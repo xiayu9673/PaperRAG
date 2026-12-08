@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>个人rag知识库</title>
+  <link rel="stylesheet" href="/assets/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Navigation Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-top-row">
+          <div class="brand-identity">
+            <div class="brand-logo" aria-hidden="true">
+              <svg width="26" height="26" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <path d="M5.4 10.6C9.1 10.3 11.0 12.6 10.8 16.8C10.6 20.6 11.8 23.4 14.9 25.2C11.0 24.6 8.5 21.5 8.3 17.2C8.2 14.0 7.3 12.0 5.4 10.6Z" fill="#3b668c"/>
+                <path d="M15.0 25.2C12.5 21.0 13.8 15.6 18.3 10.8C20.2 8.7 21.6 6.4 22.0 4.0C23.7 7.1 22.7 11.0 19.8 14.5C16.7 18.1 15.2 21.5 15.6 24.9Z" fill="#b45309"/>
+                <path d="M16.2 22.6C16.2 19.3 17.9 16.1 21.2 13.7C22.8 12.6 24.4 11.8 26.0 11.5C24.3 13.5 22.7 15.2 20.7 17.1C18.7 19.0 17.2 20.8 16.2 22.6Z" fill="#0f766e"/>
+                <g transform="translate(21.4 22.0) rotate(-38)">
+                  <rect x="-5.2" y="-2.4" width="10.4" height="4.8" rx="2.4" fill="#efece4" stroke="#b45309" stroke-width="1.65"/>
+                  <ellipse cx="-3.0" cy="0" rx="1.6" ry="2.4" fill="#fef3c7" stroke="#b45309" stroke-width="1.5"/>
+                  <circle cx="-3.0" cy="0" r="0.7" fill="#b45309"/>
+                </g>
+              </svg>
+            </div>
+            <div class="brand-title">个人rag知识库</div>
+          </div>
+          <div class="brand-actions" aria-label="历史导航与全局检索">
+            <button type="button" class="window-nav-btn" id="btn-nav-back" disabled title="返回上一页 (⌘[)" aria-label="返回上一页">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="19" y1="12" x2="5" y2="12" />
+                <polyline points="12 19 5 12 12 5" />
+              </svg>
+            </button>
+            <button type="button" class="window-nav-btn" id="btn-nav-forward" disabled title="前往下一页 (⌘])" aria-label="前往下一页">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="5" y1="12" x2="19" y2="12" />
+                <polyline points="12 5 19 12 12 19" />
+              </svg>
+            </button>
+            <button type="button" class="window-nav-btn" id="btn-global-search" title="全局检索：跨理论库与一手库搜索文献、子库与原文 (⌘K)" aria-label="全局检索">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="8" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="sidebar-quick">
+        <button class="nav-pill active" id="nav-dashboard" data-view="dashboard">
+          <span class="nav-icon">◈</span>
+          <span>全局盘点总览</span>
+        </button>
+        <button class="nav-pill" id="nav-search" data-view="search">
+          <span class="nav-icon">⌕</span>
+          <span>混合检索测试台</span>
+        </button>
+      </div>
+
+      <div class="sidebar-scroll">
+        <!-- Theory KB Section -->
+        <section class="nav-section">
+          <div class="nav-section-header">
+            <span class="section-dot dot-theory"></span>
+            <span class="section-label">理论文献库</span>
+            <button type="button" class="icon-btn" id="btn-new-theory-subkb" title="新建理论子库" aria-label="新建理论子库">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="12" y1="5" x2="12" y2="19" />
+                <line x1="5" y1="12" x2="19" y2="12" />
+              </svg>
+            </button>
+          </div>
+          <div id="theory-tree" class="tree-list"></div>
+        </section>
+
+        <!-- Primary KB Section -->
+        <section class="nav-section">
+          <div class="nav-section-header">
+            <span class="section-dot dot-primary"></span>
+            <span class="section-label">一手资料库</span>
+            <button type="button" class="icon-btn" id="btn-new-primary-subkb" title="在当前项目新建一手子库" aria-label="新建一手子库">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="12" y1="5" x2="12" y2="19" />
+                <line x1="5" y1="12" x2="19" y2="12" />
+              </svg>
+            </button>
+          </div>
+
+          <div class="project-selector-row">
+            <select id="primary-project-select" class="project-select" aria-label="选择一手资料论文项目"></select>
+            <div class="project-menu-wrap">
+              <button type="button" class="icon-btn" id="btn-project-menu" title="项目操作（新建 / 重命名 / 挂载 / 删除）" aria-label="项目操作菜单" aria-haspopup="menu" aria-expanded="false">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="5" cy="12" r="1.4" fill="currentColor" />
+                  <circle cx="12" cy="12" r="1.4" fill="currentColor" />
+                  <circle cx="19" cy="12" r="1.4" fill="currentColor" />
+                </svg>
+              </button>
+              <div id="project-menu-popover" class="sidebar-popover hidden" role="menu">
+                <button type="button" class="popover-item" id="btn-new-project" role="menuitem">新建论文项目</button>
+                <button type="button" class="popover-item" id="btn-rename-project" role="menuitem">重命名当前项目</button>
+                <button type="button" class="popover-item" id="btn-mount-project" role="menuitem">只读挂载外部目录</button>
+                <div class="popover-divider" role="separator"></div>
+                <button type="button" class="popover-item popover-item-danger" id="btn-delete-project" role="menuitem">删除当前项目</button>
+              </div>
+            </div>
+          </div>
+          <div id="project-readonly-hint" class="readonly-pill hidden">外部只读挂载 · 原件受保护</div>
+          <div id="primary-tree" class="tree-list"></div>
+        </section>
+
+        <!-- Extensible Cleaning Workbench Section (hidden until v2 interactive UI) -->
+        <section class="nav-section hidden" id="nav-section-cleaning">
+          <div class="nav-section-header">
+            <span class="section-dot dot-cleaning"></span>
+            <span class="section-label">扩展工作台</span>
+          </div>
+          <button class="nav-pill" id="nav-cleaning" data-view="cleaning">
+            <span class="nav-icon">✦</span>
+            <span>一手资料清洗</span>
+            <span class="badge badge-teal">v2 预留</span>
+          </button>
+        </section>
+      </div>
+
+      <!-- Bottom Sync Bar -->
+      <div class="sidebar-footer">
+        <button class="btn btn-primary btn-full sidebar-sync-btn" id="btn-sync-all" title="正在读取索引状态…">立即增量同步双库</button>
+        <button type="button" class="footer-settings-btn" id="btn-open-settings" title="浏览器文献采集（知网一键保存）、AI 模型接口与本地精排设置">
+          <span class="footer-settings-left">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+            <span class="footer-control-label">扩展与设置</span>
+          </span>
+          <span class="footer-settings-chevron" aria-hidden="true">›</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace Area -->
+    <main class="main-canvas">
+      <div id="pending-banner" class="alert-banner hidden">
+        <span id="pending-banner-text">检测到本地文件有新增或变动，尚未更新向量索引。</span>
+        <button class="btn btn-sm btn-amber" id="btn-banner-sync">立即同步索引</button>
+      </div>
+
+      <!-- View 1: Global Overview Dashboard -->
+      <section id="view-dashboard" class="view active">
+        <header class="view-header">
+          <div>
+            <h1>双库资料总览与缺口清单</h1>
+            <p class="subtitle">双库文献收录一览与待补缺口清单（支持主流 MCP Agent 实时共享）</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-ghost" id="btn-refresh-all" title="重新扫描本地目录与缺口清单，刷新最新篇数与待同步状态（不执行向量化）">刷新盘点</button>
+            <button class="btn btn-secondary" id="btn-dash-ai-analyze">✦ AI 缺口与写作建议</button>
+            <button class="btn btn-primary" id="btn-dash-add-gap">+ 记录资料缺口</button>
+          </div>
+        </header>
+
+        <div class="kpi-grid" id="dashboard-kpis"></div>
+
+        <div class="dashboard-columns">
+          <div class="card">
+            <div class="card-header">
+              <h2><span class="section-dot dot-theory"></span>理论文献库 · 子库覆盖度</h2>
+              <button class="btn btn-xs btn-ghost" id="btn-dash-new-theory-sub">+ 新建子库</button>
+            </div>
+            <div id="dash-theory-matrix" class="coverage-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2><span class="section-dot dot-primary"></span>一手资料库 · <span id="dash-primary-project-name">当前项目</span></h2>
+            </div>
+            <div id="dash-primary-matrix" class="coverage-list"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>全局待补缺口清单（人工盘点 + AI 写作建议）</h2>
+            <div class="tab-group" id="dash-gap-filter">
+              <button class="tab-btn active" data-filter="all">全部待补</button>
+              <button class="tab-btn" data-filter="ai">仅看 AI 建议</button>
+              <button class="tab-btn" data-filter="human">仅看手动记录</button>
+            </div>
+          </div>
+          <div id="dash-gap-list" class="gap-list"></div>
+        </div>
+      </section>
+
+      <!-- View 2: KB / Sub-KB Workspace -->
+      <section id="view-browser" class="view hidden">
+        <header class="view-header">
+          <div>
+            <div class="breadcrumb" id="browser-breadcrumb"></div>
+            <h1 id="browser-title">知识库视图</h1>
+            <p class="subtitle" id="browser-desc"></p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-ghost" id="btn-rename-subkb">重命名子库</button>
+            <button class="btn btn-ghost btn-danger-text" id="btn-delete-subkb" title="删除当前子库（为防误删，需先清空子库内文件）">删除子库</button>
+            <button class="btn btn-ghost" id="btn-open-finder">在 Finder 打开</button>
+          </div>
+        </header>
+
+        <!-- Upload Dropzone OR Read-only Shield -->
+        <div id="upload-dropzone" class="dropzone">
+          <input type="file" id="file-upload-input" multiple accept=".pdf,.docx,.md,.markdown,.txt,.ris" hidden />
+          <div class="dropzone-inner">
+            <div class="dropzone-main" id="dropzone-trigger" role="button" tabindex="0" title="点击或拖拽文件到此导入">
+              <div class="dropzone-icon-badge" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="17 8 12 3 7 8" />
+                  <line x1="12" y1="3" x2="12" y2="15" />
+                </svg>
+              </div>
+              <div class="dropzone-copy">
+                <div class="dropzone-title">拖拽文献或书目到此导入当前子库</div>
+                <div class="format-pills">
+                  <span class="format-pill">PDF</span>
+                  <span class="format-pill">Word</span>
+                  <span class="format-pill">MD</span>
+                  <span class="format-pill">TXT</span>
+                  <span class="format-pill ris" title="支持从 Zotero 导出的 .ris 书目与本地 PDF 附件">RIS · Zotero</span>
+                </div>
+              </div>
+            </div>
+            <div class="dropzone-actions">
+              <button type="button" class="import-tile-btn" id="btn-pick-files" title="选择一个或多个本地文献，也支持直接选 .ris 文件">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                  <polyline points="14 2 14 8 20 8" />
+                  <line x1="12" y1="18" x2="12" y2="12" />
+                  <line x1="9" y1="15" x2="15" y2="15" />
+                </svg>
+                <span>选择文件</span>
+              </button>
+              <button type="button" class="import-tile-btn ris" id="btn-ris-import" title="解析 Zotero 导出的 .ris，自动拷贝本地 PDF 并填入作者/年份/标签">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+                  <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+                  <line x1="9" y1="7" x2="16" y2="7" />
+                  <line x1="9" y1="11" x2="14" y2="11" />
+                </svg>
+                <span>Zotero / RIS</span>
+              </button>
+              <button type="button" class="import-tile-btn" id="btn-pdf-slice-import" title="从整本长 PDF / 地方志无损按页切分章节导入">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="6" cy="6" r="3" />
+                  <circle cx="6" cy="18" r="3" />
+                  <line x1="20" y1="4" x2="8.12" y2="15.88" />
+                  <line x1="14.47" y1="14.48" x2="20" y2="20" />
+                  <line x1="8.12" y1="8.12" x2="12" y2="12" />
+                </svg>
+                <span>切分长 PDF</span>
+              </button>
+              <label class="inline-check dropzone-sync-toggle" title="导入完成后自动触发增量同步建库">
+                <input type="checkbox" id="chk-auto-sync" checked />
+                <span>自动同步</span>
+              </label>
+            </div>
+          </div>
+        </div>
+        <div id="upload-inline-progress" class="inline-progress-card hidden"></div>
+        <div id="readonly-banner" class="readonly-banner hidden">
+          <span>🔒 当前项目为<strong>外部只读挂载目录</strong>：为保护你的原始田野文件，界面已锁定上传、移动与删除操作；你仍可自由预览、打标签、写缺口清单与触发增量同步。</span>
+        </div>
+
+        <!-- File Inventory Table Card -->
+        <div class="card">
+          <div class="table-toolbar">
+            <input type="search" id="filter-search" class="search-input" placeholder="筛选文件名、标题、作者/受访者、标签…" />
+            <select id="filter-status" class="select-sm">
+              <option value="all">全部状态</option>
+              <option value="pending">仅看未同步</option>
+              <option value="warning">仅看扫描件/异常预警</option>
+            </select>
+            <select id="filter-clean-status" class="select-sm hidden">
+              <option value="all">全部清洗状态</option>
+              <option value="raw">原始未洗</option>
+              <option value="needs_review">待校对</option>
+              <option value="cleaned">已校对</option>
+              <option value="verified">已核验</option>
+            </select>
+            <span class="table-count" id="table-count-label">0 份资料</span>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>文献 / 资料标题</th>
+                  <th style="width: 110px" id="th-subkb-col">所属子库</th>
+                  <th style="width: 92px">年份/日期</th>
+                  <th style="width: 120px" id="th-author-col">作者</th>
+                  <th style="width: 150px">标签</th>
+                  <th style="width: 92px" id="th-clean-col" class="hidden">清洗状态</th>
+                  <th style="width: 108px">操作</th>
+                </tr>
+              </thead>
+              <tbody id="file-table-body"></tbody>
+            </table>
+          </div>
+          <div id="file-empty-state" class="empty-state hidden">
+            当前子库还没有资料。你可以直接把文件拖入上方区域，或在 Finder 中放入对应文件夹后点击同步。
+          </div>
+        </div>
+
+        <!-- Scoped Gap Checklist -->
+        <div class="card gap-card">
+          <div class="card-header">
+            <h2>
+              <span>缺口待补清单</span>
+              <span class="badge badge-warn" id="browser-gap-count">0</span>
+            </h2>
+            <div class="gap-controls">
+              <button type="button" class="btn btn-xs btn-secondary" id="btn-browser-ai-analyze">✦ AI 诊断本子库</button>
+              <label class="inline-check">
+                <input type="checkbox" id="chk-show-done-gaps" />
+                <span>显示已补齐</span>
+              </label>
+            </div>
+          </div>
+          <form id="form-quick-gap" class="quick-gap-form">
+            <input type="text" id="input-quick-gap-title" placeholder="记一条当前还缺的文献或一手访谈（如：缺 2023 年后英文制度缝隙综述 / 缺镇分管领导反面访谈）…" required />
+            <select id="input-quick-gap-priority" aria-label="优先级">
+              <option value="high">高优先</option>
+              <option value="medium" selected>中优先</option>
+              <option value="low">低优先</option>
+            </select>
+            <button type="submit" class="btn btn-secondary">添加缺口</button>
+          </form>
+          <div id="browser-gap-list" class="gap-list compact"></div>
+        </div>
+      </section>
+
+      <!-- View 3: Hybrid Search Sandbox -->
+      <section id="view-search" class="view hidden">
+        <header class="view-header">
+          <div>
+            <h1>双库检索测试台</h1>
+            <p class="subtitle">与各主流 MCP Agent 共享同一本地双库检索引擎，快速定位原文页码与原话片段</p>
+          </div>
+        </header>
+
+        <div class="card search-panel">
+          <form id="form-search" class="search-form">
+            <div class="search-row-main">
+              <div class="kb-toggle" id="search-kb-toggle">
+                <button type="button" class="toggle-btn" data-kb="all">全部双库</button>
+                <button type="button" class="toggle-btn active" data-kb="theory">理论文献库</button>
+                <button type="button" class="toggle-btn" data-kb="primary">一手资料库</button>
+              </div>
+              <input type="text" id="search-query-input" placeholder="输入理论概念、英文关键词、访谈主题或受访者编号（如 A-03）…" />
+              <button type="submit" class="btn btn-primary" id="btn-run-search">检索</button>
+            </div>
+            <div class="search-row-filters">
+              <select id="search-project" class="select-sm hidden"></select>
+              <select id="search-subkb" class="select-sm">
+                <option value="">全部子库</option>
+              </select>
+              <select id="search-mode" class="select-sm">
+                <option value="hybrid">综合检索（语义 + 关键词）</option>
+                <option value="semantic">按语义理解检索</option>
+                <option value="keyword">按关键词精确匹配</option>
+              </select>
+              <input type="text" id="search-tag" class="input-sm" placeholder="按标签过滤（可选）" />
+              <input type="text" id="search-exact" class="input-sm" placeholder="精确原话子串（可选）" />
+            </div>
+          </form>
+        </div>
+
+        <div id="search-progress-bar" class="search-progress-bar hidden"></div>
+        <div id="search-results" class="search-results">
+          <div class="empty-state">输入检索词后点击「检索」，即可实时测试命中片段并一键打开原文与切片透视。</div>
+        </div>
+      </section>
+
+      <!-- View 4: Reserved v2 Primary Cleaning Workbench -->
+      <section id="view-cleaning" class="view hidden">
+        <header class="view-header">
+          <div>
+            <div class="breadcrumb">一手资料库 / 扩展工作台</div>
+            <h1>一手资料清洗工作台 <span class="badge badge-teal">架构已预留 · v2 迭代</span></h1>
+            <p class="subtitle">专为田野调查访谈录音转录稿设计的非破坏性校对与降噪框架：底层数据表（<code>cleaning_rules</code> / <code>cleaning_proposals</code>）、插件协议与清洗状态跟踪已全面就绪</p>
+          </div>
+          <div class="header-actions">
+            <select id="cleaning-project-select" class="select-sm"></select>
+          </div>
+        </header>
+
+        <div class="kpi-grid" id="cleaning-kpis"></div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>已锁定的学术清洗边界护栏</h2>
+            <span class="badge badge-teal">严格只读原文</span>
+          </div>
+          <div id="cleaning-boundaries" class="boundary-grid"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>后续 v2 规划扩展模块（可直接插拔接入）</h2>
+          </div>
+          <div id="cleaning-modules" class="module-grid"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Right Slide-Over Document Detail Drawer -->
+  <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
+  <aside id="doc-drawer" class="doc-drawer hidden" aria-label="资料详情与预览">
+    <div class="drawer-header">
+      <div class="drawer-title-group">
+        <div class="drawer-badges" id="drawer-badges"></div>
+        <h2 id="drawer-title">文档标题</h2>
+        <div class="drawer-path mono" id="drawer-path"></div>
+      </div>
+      <div class="drawer-header-actions">
+        <button class="btn btn-xs btn-ghost" id="btn-drawer-reveal">Finder 定位</button>
+        <button class="btn btn-xs btn-ghost" id="btn-drawer-open">系统打开</button>
+        <button class="btn btn-xs btn-ghost" id="btn-drawer-expand">宽屏</button>
+        <button class="icon-btn" id="btn-drawer-close" title="关闭">✕</button>
+      </div>
+    </div>
+
+    <div id="drawer-warning" class="drawer-warning hidden"></div>
+    <div id="drawer-oxr-bar" class="drawer-oxr-bar hidden"></div>
+
+    <!-- Compact Metadata & Annotation Editor -->
+    <form id="form-annotation" class="annotation-box">
+      <div class="ann-grid">
+        <label>
+          <span>年份 / 日期</span>
+          <input type="text" id="ann-year" placeholder="如 2025 或 2026-03" />
+        </label>
+        <label>
+          <span id="ann-author-label">作者 / 受访者角色</span>
+          <input type="text" id="ann-author" placeholder="如 周雪光 / 村支书A-03" />
+        </label>
+        <label id="ann-clean-wrap">
+          <span>清洗状态（一手）</span>
+          <select id="ann-clean-status">
+            <option value="raw">原始未洗</option>
+            <option value="needs_review">待校对</option>
+            <option value="cleaned">已校对</option>
+            <option value="verified">已核验</option>
+          </select>
+        </label>
+      </div>
+      <div class="ann-row">
+        <label class="flex-1">
+          <span>自由标签（逗号分隔，AI 检索可按标签过滤）</span>
+          <input type="text" id="ann-tags" placeholder="制度缝隙, 基层减负, 关键引语" />
+        </label>
+      </div>
+      <div class="ann-row">
+        <label class="flex-1">
+          <span>人工备忘 / 缺口说明</span>
+          <input type="text" id="ann-note" placeholder="记录核心论点、引语页码或待核实处…" />
+        </label>
+        <button type="submit" class="btn btn-sm btn-primary" id="btn-save-annotation">保存标注</button>
+      </div>
+    </form>
+
+    <div id="drawer-ai-summary" class="drawer-ai-summary"></div>
+
+    <!-- Preview vs OCR vs Chunks Tabs -->
+    <div class="drawer-tabs">
+      <button class="drawer-tab active" data-tab="preview">原文预览</button>
+      <button class="drawer-tab hidden" id="drawer-tab-btn-ocr" data-tab="ocr">OCR 识别全文</button>
+      <button class="drawer-tab" data-tab="chunks">文本切片 (<span id="drawer-chunk-count">0</span>)</button>
+    </div>
+
+    <div class="drawer-body">
+      <div id="drawer-tab-preview" class="drawer-pane active"></div>
+      <div id="drawer-tab-ocr" class="drawer-pane hidden"></div>
+      <div id="drawer-tab-chunks" class="drawer-pane hidden"></div>
+    </div>
+  </aside>
+
+  <!-- Global Search Palette (⌘K / Top-Left Search Icon) -->
+  <div id="global-search-backdrop" class="global-search-backdrop hidden">
+    <div id="global-search-palette" class="global-search-palette" role="dialog" aria-modal="true" aria-label="全局检索">
+      <div class="gsearch-input-row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="8" />
+          <line x1="21" y1="21" x2="16.65" y2="16.65" />
+        </svg>
+        <input type="text" id="global-search-input" placeholder="全局检索文献标题、作者、标签、子库，或按全文按钮跨双库检索…" autocomplete="off" />
+        <button type="button" class="btn btn-xs btn-secondary" id="btn-gsearch-fulltext">跨双库全文检索</button>
+        <span class="kbd">ESC</span>
+      </div>
+      <div id="gsearch-progress-bar" class="gsearch-progress-bar hidden"></div>
+      <div id="global-search-results" class="gsearch-results"></div>
+      <div class="gsearch-footer">
+        <span>↑↓ 选择 · Enter 打开或全文检索 · ⌘[ / ⌘] 后退前进 · Esc 关闭</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Generic Modal Container -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal-dialog" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h3 id="modal-title">操作</h3>
+        <button class="icon-btn" id="btn-modal-close">✕</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Task Progress Dock (Floating Bottom-Right) -->
+  <div id="task-dock" class="task-dock hidden" aria-live="polite"></div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="/assets/app.js"></script>
+</body>
+</html>

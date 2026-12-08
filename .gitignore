@@ -1,0 +1,15 @@
+.venv/
+.pytest_cache/
+__pycache__/
+*.pyc
+.DS_Store
+*.log
+*.app/
+.env
+config.toml
+knowledge_base/
+scripts/start_backend_hidden.vbs
+scripts/launch_studio_windows.vbs
+dist/
+build/
+*.egg-info/

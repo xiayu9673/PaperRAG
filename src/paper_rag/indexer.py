@@ -1,0 +1,1834 @@
+"""Incremental sync, live filesystem inventory, and dual-KB coordination engine."""
+
+from __future__ import annotations
+
+import hashlib
+import inspect
+import json
+import re
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+import numpy as np
+
+from paper_rag.chunker import TextChunk, chunk_primary_document, chunk_theory_document
+from paper_rag.cleaning import CleaningWorkbenchService
+from paper_rag.config import RagConfig, load_config
+from paper_rag.embedder import EmbedderProtocol, LocalEmbedder
+from paper_rag.parsers import (
+    ParsedDocument,
+    clean_author_metadata,
+    extract_file_front_metadata,
+    get_pdf_page_count,
+    is_junk_author,
+    iter_indexable_files,
+    iter_pdf_page_batches,
+    parse_document,
+)
+from paper_rag.reranker import LocalReranker, RerankerProtocol
+from paper_rag.store import KnowledgeBaseStore, SearchHit
+from paper_rag.studio_db import (
+    PRIMARY_STARTER_SUBKBS,
+    THEORY_STARTER_SUBKBS,
+    StudioStore,
+)
+
+
+@dataclass
+class SyncReport:
+    kb: str
+    project: str | None = None
+    added: list[str] = field(default_factory=list)
+    updated: list[str] = field(default_factory=list)
+    skipped: int = 0
+    deleted: list[str] = field(default_factory=list)
+    warnings: list[dict[str, Any]] = field(default_factory=list)
+    errors: list[dict[str, str]] = field(default_factory=list)
+    batched_files: list[dict[str, Any]] = field(default_factory=list)
+    model_reset: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "kb": self.kb,
+            "project": self.project,
+            "added_count": len(self.added),
+            "updated_count": len(self.updated),
+            "skipped_count": self.skipped,
+            "deleted_count": len(self.deleted),
+            "added": self.added,
+            "updated": self.updated,
+            "deleted": self.deleted,
+            "warnings": self.warnings,
+            "errors": self.errors,
+            "batched_files": self.batched_files,
+            "model_reset": self.model_reset,
+        }
+
+
+_PLACEHOLDER_ONLY_RE = re.compile(r"<!--\s*(?:OXR|本地\s*OCR)\s*未识别到文本内容\s*-->")
+
+
+def _has_real_ocr_body(md_path: Path) -> bool:
+    """Return True if a derived `.oxr.md` / `.ocr.md` has real text beyond placeholder comments."""
+    try:
+        if not md_path.is_file() or md_path.stat().st_size == 0:
+            return False
+        text = md_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    if "---" in text:
+        body = text.split("---", 1)[1]
+    else:
+        body = text
+    stripped_lines: list[str] = []
+    for line in body.splitlines():
+        s = line.strip()
+        if not s or s.startswith("## [") or _PLACEHOLDER_ONLY_RE.fullmatch(s):
+            continue
+        stripped_lines.append(s)
+    return bool(stripped_lines)
+
+
+def find_valid_derived_text(pdf_path: Path, root_dir: Path) -> str | None:
+    """Return relative path to valid `.oxr.md` or `.ocr.md` sibling if present."""
+    if pdf_path.suffix.lower() != ".pdf":
+        return None
+    for suffix in (".oxr.md", ".ocr.md"):
+        cand = pdf_path.with_name(f"{pdf_path.stem}{suffix}")
+        if _has_real_ocr_body(cand):
+            try:
+                return cand.relative_to(root_dir).as_posix()
+            except ValueError:
+                return cand.name
+    return None
+
+
+def _companion_parent_pdf(path: Path) -> Path | None:
+    """Return parent `.pdf` path if `path` is a sibling `.oxr.md` or `.ocr.md` companion."""
+    lower = path.name.lower()
+    for suffix in (".oxr.md", ".ocr.md"):
+        if lower.endswith(suffix):
+            parent_pdf = path.with_name(path.name[: -len(suffix)] + ".pdf")
+            if parent_pdf.is_file():
+                return parent_pdf
+    return None
+
+
+def _expand_pdf_derived_keys(
+    keys: set[tuple[str, str]] | None,
+) -> set[tuple[str, str]] | None:
+    """Include `.oxr.md`/`.ocr.md` keys whenever a parent `.pdf` matches annotation filters."""
+    if keys is None:
+        return None
+    expanded = set(keys)
+    for proj, rel in keys:
+        if rel.lower().endswith(".pdf"):
+            stem = rel[:-4]
+            expanded.add((proj, f"{stem}.oxr.md"))
+            expanded.add((proj, f"{stem}.ocr.md"))
+    return expanded
+
+
+def filter_scanned_warnings(
+    warnings: list[str], has_valid_derived: bool
+) -> tuple[list[str], list[str]]:
+    """Suppress redundant scanned-PDF warnings once valid OCR/OXR text exists."""
+    if not has_valid_derived or not warnings:
+        return warnings, []
+    active: list[str] = []
+    suppressed: list[str] = []
+    for w in warnings:
+        if "疑似扫描图片无文字层" in w or "未能提取到可检索文本" in w:
+            suppressed.append(w)
+        else:
+            active.append(w)
+    return active, suppressed
+
+
+def _accepts_kwarg(fn: Any, name: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    if name in sig.parameters:
+        return True
+    return any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
+
+
+def _call_embed_documents(
+    embedder: EmbedderProtocol,
+    texts: list[str],
+    progress_cb: Callable[[dict[str, Any]], None] | None = None,
+) -> np.ndarray:
+    if progress_cb is not None and _accepts_kwarg(embedder.embed_documents, "progress_cb"):
+        return embedder.embed_documents(texts, progress_cb=progress_cb)
+    return embedder.embed_documents(texts)
+
+
+def _call_embed_query(
+    embedder: EmbedderProtocol,
+    query: str,
+    progress_cb: Callable[[dict[str, Any]], None] | None = None,
+) -> np.ndarray:
+    if progress_cb is not None and _accepts_kwarg(embedder.embed_query, "progress_cb"):
+        return embedder.embed_query(query, progress_cb=progress_cb)
+    return embedder.embed_query(query)
+
+
+def _call_rerank_score(
+    reranker: RerankerProtocol,
+    query: str,
+    documents: list[str],
+    progress_cb: Callable[[dict[str, Any]], None] | None = None,
+) -> list[float]:
+    if progress_cb is not None and _accepts_kwarg(reranker.score, "progress_cb"):
+        return reranker.score(query, documents, progress_cb=progress_cb)
+    return reranker.score(query, documents)
+
+
+def compute_file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            block = f.read(65536)
+            if not block:
+                break
+            h.update(block)
+    return h.hexdigest()
+
+
+def _discover_sub_kb_dirs(root_dir: Path, max_depth: int = 2) -> list[str]:
+    """Return sorted relative POSIX paths of non-hidden subdirectories up to max_depth."""
+    if not root_dir.exists():
+        return []
+    found: list[str] = []
+
+    def _walk(cur: Path, depth: int) -> None:
+        if depth > max_depth:
+            return
+        for child in sorted(cur.iterdir()):
+            if not child.is_dir():
+                continue
+            if child.name.startswith(".") or child.name.startswith("__"):
+                continue
+            rel = child.relative_to(root_dir).as_posix()
+            found.append(rel)
+            if depth < max_depth:
+                _walk(child, depth + 1)
+
+    _walk(root_dir, 1)
+    return found
+
+
+class DualKnowledgeEngine:
+    """Coordinates Theory KB, Project-Scoped Primary KB, Studio DB, and Cleaning Hooks."""
+
+    def __init__(
+        self,
+        config: RagConfig,
+        embedder: EmbedderProtocol | None = None,
+        reranker: RerankerProtocol | None = None,
+    ) -> None:
+        self.config = config
+        self.config.ensure_directories()
+        self._config_mtime: float = (
+            config.config_path.stat().st_mtime if config.config_path.exists() else 0.0
+        )
+        self.embedder: EmbedderProtocol = embedder or LocalEmbedder(
+            model_name=config.embedding.model_name,
+            cache_dir=config.model_cache_dir,
+            idle_unload_seconds=config.embedding.idle_unload_seconds,
+        )
+        self.reranker: RerankerProtocol = reranker or LocalReranker(
+            model_name=config.reranker.model_name,
+            cache_dir=config.model_cache_dir,
+            idle_unload_seconds=config.reranker.idle_unload_seconds,
+        )
+        self.theory_store = KnowledgeBaseStore(
+            db_path=config.theory_db_path,
+            kb_type="theory",
+            retrieval_cfg=config.retrieval,
+        )
+        self.primary_store = KnowledgeBaseStore(
+            db_path=config.primary_db_path,
+            kb_type="primary",
+            retrieval_cfg=config.retrieval,
+        )
+        self.studio_store = StudioStore(db_path=config.studio_db_path)
+        self.cleaning = CleaningWorkbenchService(self.studio_store)
+        self._theory_sync_lock = threading.RLock()
+        self._primary_sync_lock = threading.RLock()
+
+    def close(self) -> None:
+        self.theory_store.close()
+        self.primary_store.close()
+        self.studio_store.close()
+        if hasattr(self.embedder, "unload"):
+            self.embedder.unload()
+        if hasattr(self.reranker, "unload"):
+            self.reranker.unload()
+
+    def reload_config_if_changed(self) -> None:
+        """Pick up newly mounted `[primary_projects]` or toggles without restarting server."""
+        if not self.config.config_path.exists():
+            return
+        mtime = self.config.config_path.stat().st_mtime
+        if mtime != self._config_mtime:
+            fresh = load_config(self.config.config_path)
+            self.config.mounted_primary_projects = fresh.mounted_primary_projects
+            self.config.theory_chunking = fresh.theory_chunking
+            self.config.primary_chunking = fresh.primary_chunking
+            self.config.retrieval = fresh.retrieval
+            self.config.reranker = fresh.reranker
+            self.config.oxr = fresh.oxr
+            self.config.parsing = fresh.parsing
+            self.config.llm = fresh.llm
+            self.theory_store.retrieval_cfg = fresh.retrieval
+            self.primary_store.retrieval_cfg = fresh.retrieval
+            if not fresh.reranker.enabled and hasattr(self.reranker, "unload"):
+                self.reranker.unload()
+            self._config_mtime = mtime
+
+    def get_store(self, kb: str) -> KnowledgeBaseStore:
+        norm = kb.strip().lower()
+        if norm in {"theory", "theory_kb"}:
+            return self.theory_store
+        if norm in {"primary", "primary_kb"}:
+            return self.primary_store
+        raise ValueError(f"Unknown kb {kb!r}. Expected 'theory' or 'primary'.")
+
+    # ------------------------------------------------------------------
+    # Starter Sub-KB Template Seeding
+    # ------------------------------------------------------------------
+    def seed_theory_templates(self) -> list[str]:
+        created: list[str] = []
+        self.config.ensure_directories()
+        for name, desc, target in THEORY_STARTER_SUBKBS:
+            d = self.config.theory_dir / name
+            if not d.exists():
+                d.mkdir(parents=True, exist_ok=True)
+                created.append(name)
+            self.studio_store.upsert_sub_kb_setting(
+                kb="theory",
+                sub_kb=name,
+                project="",
+                description=desc,
+                target_count=target,
+                only_if_absent=True,
+            )
+        return created
+
+    def seed_primary_project_templates(self, project: str) -> list[str]:
+        self.reload_config_if_changed()
+        projects = self.config.resolve_primary_projects()
+        if project in self.config.mounted_primary_projects:
+            raise PermissionError(f"项目 '{project}' 为外部只读挂载目录，不允许写入模板文件夹。")
+        proj_dir = projects.get(project) or (self.config.primary_dir / project)
+        proj_dir.mkdir(parents=True, exist_ok=True)
+
+        created: list[str] = []
+        for name, desc, target in PRIMARY_STARTER_SUBKBS:
+            d = proj_dir / name
+            if not d.exists():
+                d.mkdir(parents=True, exist_ok=True)
+                created.append(name)
+            self.studio_store.upsert_sub_kb_setting(
+                kb="primary",
+                project=project,
+                sub_kb=name,
+                description=desc,
+                target_count=target,
+                only_if_absent=True,
+            )
+        return created
+
+    # ------------------------------------------------------------------
+    # Incremental Sync
+    # ------------------------------------------------------------------
+    def _auto_fill_doc_annotation(
+        self,
+        *,
+        kb: str,
+        project: str,
+        rel_path: str,
+        year: str,
+        author: str,
+        respect_touched: bool = False,
+    ) -> bool:
+        """Auto-populate empty or junk year/author fields without overwriting user edits."""
+        clean_year = str(year or "").strip()
+        clean_author = clean_author_metadata(author)
+        if not clean_year and not clean_author:
+            return False
+
+        cur = self.studio_store.get_annotation(kb, rel_path, project)
+        if respect_touched and cur.get("updated_at"):
+            has_any_user_data = bool(
+                cur.get("year_or_date")
+                or (cur.get("author_or_role") and not is_junk_author(cur.get("author_or_role")))
+                or cur.get("tags")
+                or cur.get("note")
+                or cur.get("clean_status", "raw") != "raw"
+            )
+            if has_any_user_data:
+                return False
+
+        fill_year = clean_year if (clean_year and not cur.get("year_or_date")) else None
+        cur_author = cur.get("author_or_role") or ""
+        fill_author = (
+            clean_author
+            if (clean_author and (not cur_author or is_junk_author(cur_author)))
+            else None
+        )
+        if fill_year is None and fill_author is None:
+            return False
+
+        self.studio_store.upsert_annotation(
+            kb=kb,
+            project=project,
+            relative_path=rel_path,
+            year_or_date=fill_year,
+            author_or_role=fill_author,
+        )
+        return True
+
+    def _propagate_derived_metadata(
+        self,
+        *,
+        kb: str,
+        project: str,
+        root_dir: Path,
+        file_path: Path,
+        rel_path: str,
+        year: str,
+        author: str,
+    ) -> None:
+        """When an OXR/OCR derived file yields year/author, also fill its sibling source PDF."""
+        parent_pdf = _companion_parent_pdf(file_path)
+        if parent_pdf is None or not parent_pdf.is_file():
+            return
+        try:
+            pdf_rel = parent_pdf.relative_to(root_dir).as_posix()
+        except ValueError:
+            return
+        self._auto_fill_doc_annotation(
+            kb=kb,
+            project=project,
+            rel_path=pdf_rel,
+            year=year,
+            author=author,
+            respect_touched=False,
+        )
+
+    def _maybe_backfill_front_metadata(
+        self,
+        *,
+        kb: str,
+        project: str,
+        root_dir: Path,
+        file_path: Path,
+        rel_path: str,
+    ) -> None:
+        """Fast backfill on skipped files that have not yet had year/author populated."""
+        cur = self.studio_store.get_annotation(kb, rel_path, project)
+        parent_pdf = _companion_parent_pdf(file_path)
+        pdf_rel = ""
+        cur_pdf: dict[str, Any] | None = None
+        if parent_pdf is not None and parent_pdf.is_file():
+            try:
+                pdf_rel = parent_pdf.relative_to(root_dir).as_posix()
+                cur_pdf = self.studio_store.get_annotation(kb, pdf_rel, project)
+            except ValueError:
+                pdf_rel = ""
+
+        def _needs_fill(ann_rec: dict[str, Any]) -> bool:
+            missing = (
+                not ann_rec.get("year_or_date")
+                or not ann_rec.get("author_or_role")
+                or is_junk_author(ann_rec.get("author_or_role"))
+            )
+            if not missing:
+                return False
+            if not ann_rec.get("updated_at"):
+                return True
+            return not (
+                ann_rec.get("year_or_date")
+                or (
+                    ann_rec.get("author_or_role")
+                    and not is_junk_author(ann_rec.get("author_or_role"))
+                )
+                or ann_rec.get("tags")
+                or ann_rec.get("note")
+                or ann_rec.get("clean_status", "raw") != "raw"
+            )
+
+        if not _needs_fill(cur) and not (cur_pdf is not None and _needs_fill(cur_pdf)):
+            return
+
+        meta = extract_file_front_metadata(file_path)
+        if not meta["year"] and not meta["author"]:
+            return
+        self._auto_fill_doc_annotation(
+            kb=kb,
+            project=project,
+            rel_path=rel_path,
+            year=meta["year"],
+            author=meta["author"],
+            respect_touched=True,
+        )
+        if pdf_rel and cur_pdf is not None and _needs_fill(cur_pdf):
+            self._auto_fill_doc_annotation(
+                kb=kb,
+                project=project,
+                rel_path=pdf_rel,
+                year=meta["year"],
+                author=meta["author"],
+                respect_touched=True,
+            )
+
+    def _parse_chunk_embed_file(
+        self,
+        *,
+        file_path: Path,
+        kb_type: str,
+        display_name: str,
+        file_index: int = 1,
+        file_total: int = 1,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
+        event_cb: Callable[[dict[str, Any]], None] | None = None,
+    ) -> tuple[
+        str,
+        str,
+        int,
+        list[str],
+        list[TextChunk],
+        np.ndarray,
+        dict[str, Any] | None,
+        str,
+    ]:
+        """Parse, chunk, and embed one file; long PDFs (>= threshold) auto-run in page batches and merge."""
+        threshold = self.config.parsing.long_pdf_threshold_pages
+        batch_pages = self.config.parsing.pdf_batch_pages
+        chunk_fn = (
+            chunk_theory_document if kb_type == "theory" else chunk_primary_document
+        )
+        chunk_cfg = (
+            self.config.theory_chunking
+            if kb_type == "theory"
+            else self.config.primary_chunking
+        )
+
+        if file_path.suffix.lower() == ".pdf" and get_pdf_page_count(file_path) >= threshold:
+            merged_chunks: list[TextChunk] = []
+            emb_parts: list[np.ndarray] = []
+            warnings: list[str] = []
+            total_scanned = 0
+            title = file_path.stem
+            author = ""
+            year = ""
+            page_count = 0
+            total_batches = 0
+
+            for batch in iter_pdf_page_batches(file_path, batch_pages=batch_pages):
+                title = batch.title
+                author = batch.author
+                year = batch.year
+                page_count = batch.page_count
+                total_batches = batch.total_batches
+                total_scanned += batch.scanned_pages
+                warnings.extend(batch.warnings)
+
+                if event_cb is not None:
+                    event_cb(
+                        {
+                            "stage": "sync",
+                            "substage": "parsing",
+                            "file": display_name,
+                            "file_index": file_index,
+                            "file_total": file_total,
+                            "batch_index": batch.batch_index,
+                            "total_batches": batch.total_batches,
+                            "page_start": batch.page_start,
+                            "page_end": batch.page_end,
+                            "page_count": batch.page_count,
+                            "chunks_done": len(merged_chunks),
+                            "chunks_total": len(merged_chunks),
+                        }
+                    )
+
+                if batch.blocks:
+                    batch_doc = ParsedDocument(
+                        source_path=file_path,
+                        title=title,
+                        author=author,
+                        page_count=page_count,
+                        blocks=batch.blocks,
+                    )
+                    batch_chunks = chunk_fn(
+                        batch_doc,
+                        chunk_size=chunk_cfg.chunk_size,
+                        chunk_overlap=chunk_cfg.chunk_overlap,
+                    )
+                    if batch_chunks:
+                        base_chunks_done = len(merged_chunks)
+                        for ch in batch_chunks:
+                            ch.chunk_index = len(merged_chunks)
+                            merged_chunks.append(ch)
+                        batch_total_chunks = len(merged_chunks)
+
+                        def _on_long_pdf_emb(evt: dict[str, Any]) -> None:
+                            if event_cb is None:
+                                return
+                            ev_type = evt.get("event")
+                            if ev_type == "model_loading":
+                                event_cb(
+                                    {
+                                        "stage": "sync",
+                                        "substage": "model_loading",
+                                        "model": evt.get("model", ""),
+                                        "file": display_name,
+                                        "file_index": file_index,
+                                        "file_total": file_total,
+                                        "batch_index": batch.batch_index,
+                                        "total_batches": batch.total_batches,
+                                        "page_start": batch.page_start,
+                                        "page_end": batch.page_end,
+                                        "page_count": batch.page_count,
+                                        "chunks_done": base_chunks_done,
+                                        "chunks_total": batch_total_chunks,
+                                    }
+                                )
+                            elif ev_type == "embedding":
+                                event_cb(
+                                    {
+                                        "stage": "sync",
+                                        "substage": "embedding",
+                                        "file": display_name,
+                                        "file_index": file_index,
+                                        "file_total": file_total,
+                                        "batch_index": batch.batch_index,
+                                        "total_batches": batch.total_batches,
+                                        "page_start": batch.page_start,
+                                        "page_end": batch.page_end,
+                                        "page_count": batch.page_count,
+                                        "chunks_done": base_chunks_done + int(evt.get("done", 0)),
+                                        "chunks_total": batch_total_chunks,
+                                    }
+                                )
+
+                        batch_emb = _call_embed_documents(
+                            self.embedder,
+                            [c.content for c in batch_chunks],
+                            progress_cb=_on_long_pdf_emb,
+                        )
+                        if batch_emb.shape[0] > 0:
+                            emb_parts.append(batch_emb)
+
+                batch_done_evt = {
+                    "stage": "sync",
+                    "substage": "batch_done",
+                    "file": display_name,
+                    "file_index": file_index,
+                    "file_total": file_total,
+                    "batch_index": batch.batch_index,
+                    "total_batches": batch.total_batches,
+                    "page_start": batch.page_start,
+                    "page_end": batch.page_end,
+                    "page_count": batch.page_count,
+                    "chunks_done": len(merged_chunks),
+                    "chunks_total": len(merged_chunks),
+                }
+                if progress_cb is not None:
+                    progress_cb(batch_done_evt)
+                if event_cb is not None:
+                    event_cb(batch_done_evt)
+
+            if total_scanned > 0:
+                warnings.append(
+                    f"检测到 {total_scanned}/{page_count} 页疑似扫描图片无文字层，建议 OCR 处理后再重新同步。"
+                )
+            if not merged_chunks and not warnings:
+                warnings.append("未能提取到可检索文本（可能为空白 PDF、纯扫描件或受加密保护）。")
+
+            merged_emb = (
+                np.vstack(emb_parts).astype(np.float32, copy=False)
+                if emb_parts
+                else np.zeros((0, 0), dtype=np.float32)
+            )
+            batch_meta = {
+                "file": display_name,
+                "page_count": page_count,
+                "batches": total_batches,
+                "batch_pages": batch_pages,
+                "chunks": len(merged_chunks),
+            }
+            return title, author, page_count, warnings, merged_chunks, merged_emb, batch_meta, year
+
+        if event_cb is not None:
+            event_cb(
+                {
+                    "stage": "sync",
+                    "substage": "parsing",
+                    "file": display_name,
+                    "file_index": file_index,
+                    "file_total": file_total,
+                    "chunks_done": 0,
+                    "chunks_total": 0,
+                }
+            )
+        parsed = parse_document(
+            file_path, batch_pages=batch_pages, long_pdf_threshold=threshold
+        )
+        chunks = chunk_fn(
+            parsed,
+            chunk_size=chunk_cfg.chunk_size,
+            chunk_overlap=chunk_cfg.chunk_overlap,
+        )
+        total_chunks = len(chunks)
+        if event_cb is not None and total_chunks > 0:
+            event_cb(
+                {
+                    "stage": "sync",
+                    "substage": "embedding",
+                    "file": display_name,
+                    "file_index": file_index,
+                    "file_total": file_total,
+                    "chunks_done": 0,
+                    "chunks_total": total_chunks,
+                }
+            )
+
+        def _on_std_emb(evt: dict[str, Any]) -> None:
+            if event_cb is None:
+                return
+            ev_type = evt.get("event")
+            if ev_type == "model_loading":
+                event_cb(
+                    {
+                        "stage": "sync",
+                        "substage": "model_loading",
+                        "model": evt.get("model", ""),
+                        "file": display_name,
+                        "file_index": file_index,
+                        "file_total": file_total,
+                        "chunks_done": 0,
+                        "chunks_total": total_chunks,
+                    }
+                )
+            elif ev_type == "embedding":
+                event_cb(
+                    {
+                        "stage": "sync",
+                        "substage": "embedding",
+                        "file": display_name,
+                        "file_index": file_index,
+                        "file_total": file_total,
+                        "chunks_done": int(evt.get("done", 0)),
+                        "chunks_total": total_chunks,
+                    }
+                )
+
+        embeddings = _call_embed_documents(
+            self.embedder,
+            [c.content for c in chunks],
+            progress_cb=_on_std_emb,
+        )
+        return (
+            parsed.title,
+            parsed.author,
+            parsed.page_count,
+            parsed.warnings,
+            chunks,
+            embeddings,
+            None,
+            parsed.year,
+        )
+
+    def sync_theory(
+        self,
+        force_reindex: bool = False,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
+        event_cb: Callable[[dict[str, Any]], None] | None = None,
+    ) -> SyncReport:
+        """Incrementally sync `theory_dir` into physically isolated `theory.db` (serialized)."""
+        acquired = self._theory_sync_lock.acquire(blocking=False)
+        if not acquired:
+            if event_cb is not None:
+                event_cb({"stage": "sync", "substage": "queued", "kb": "theory"})
+            self._theory_sync_lock.acquire()
+        try:
+            return self._sync_theory_locked(
+                force_reindex=force_reindex,
+                progress_cb=progress_cb,
+                event_cb=event_cb,
+            )
+        finally:
+            self._theory_sync_lock.release()
+
+    def _sync_theory_locked(
+        self,
+        *,
+        force_reindex: bool = False,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
+        event_cb: Callable[[dict[str, Any]], None] | None = None,
+    ) -> SyncReport:
+        self.reload_config_if_changed()
+        self.config.ensure_directories()
+        report = SyncReport(kb="theory")
+
+        existing = self.theory_store.get_indexed_documents()
+        current_files = list(iter_indexable_files(self.config.theory_dir))
+        seen_sources: set[str] = set()
+        model_checked = False
+        dirty_items: list[tuple[Path, str, str, str, str, float, dict[str, Any] | None]] = []
+
+        for file_path in current_files:
+            source_str = str(file_path.resolve())
+            seen_sources.add(source_str)
+            rel_path = file_path.relative_to(self.config.theory_dir).as_posix()
+            rel_parent = file_path.relative_to(self.config.theory_dir).parent
+            topic = "" if str(rel_parent) == "." else rel_parent.as_posix()
+
+            try:
+                file_hash = compute_file_sha256(file_path)
+                file_mtime = file_path.stat().st_mtime
+            except OSError as exc:
+                report.errors.append({"file": rel_path, "error": str(exc)})
+                continue
+
+            prev = existing.get(source_str)
+            if (
+                not force_reindex
+                and prev is not None
+                and prev["file_hash"] == file_hash
+                and prev["topic"] == topic
+                and prev["relative_path"] == rel_path
+            ):
+                self._maybe_backfill_front_metadata(
+                    kb="theory",
+                    project="",
+                    root_dir=self.config.theory_dir,
+                    file_path=file_path,
+                    rel_path=rel_path,
+                )
+                report.skipped += 1
+                continue
+
+            dirty_items.append(
+                (file_path, source_str, rel_path, topic, file_hash, file_mtime, prev)
+            )
+
+        file_total = len(dirty_items)
+        if event_cb is not None:
+            event_cb(
+                {
+                    "stage": "sync",
+                    "substage": "scanning",
+                    "file_total": file_total,
+                    "skipped": report.skipped,
+                }
+            )
+
+        for file_idx, (
+            file_path,
+            source_str,
+            rel_path,
+            topic,
+            file_hash,
+            file_mtime,
+            prev,
+        ) in enumerate(dirty_items, 1):
+            try:
+                (
+                    title,
+                    author,
+                    page_count,
+                    warnings,
+                    chunks,
+                    embeddings,
+                    batch_meta,
+                    year,
+                ) = self._parse_chunk_embed_file(
+                    file_path=file_path,
+                    kb_type="theory",
+                    display_name=rel_path,
+                    file_index=file_idx,
+                    file_total=file_total,
+                    progress_cb=progress_cb,
+                    event_cb=event_cb,
+                )
+                if chunks and not model_checked:
+                    report.model_reset = self.theory_store.ensure_embedding_model(
+                        self.embedder.model_name,
+                        int(embeddings.shape[1]),
+                        force_reset=force_reindex,
+                    )
+                    model_checked = True
+                    if report.model_reset:
+                        existing = {}
+
+                if event_cb is not None:
+                    event_cb(
+                        {
+                            "stage": "sync",
+                            "substage": "writing_db",
+                            "file": rel_path,
+                            "file_index": file_idx,
+                            "file_total": file_total,
+                            "chunks_done": len(chunks),
+                            "chunks_total": len(chunks),
+                        }
+                    )
+
+                self.theory_store.upsert_document(
+                    source_path=source_str,
+                    relative_path=rel_path,
+                    file_hash=file_hash,
+                    file_mtime=file_mtime,
+                    title=title,
+                    author=author,
+                    topic=topic,
+                    project="",
+                    sub_kb=topic,
+                    page_count=page_count,
+                    warnings=warnings,
+                    chunks=chunks,
+                    embeddings=embeddings,
+                )
+                if batch_meta is not None:
+                    report.batched_files.append(batch_meta)
+                if warnings:
+                    report.warnings.append({"file": rel_path, "warnings": warnings})
+
+                if prev is None:
+                    report.added.append(rel_path)
+                else:
+                    report.updated.append(rel_path)
+
+                self._auto_fill_doc_annotation(
+                    kb="theory",
+                    project="",
+                    rel_path=rel_path,
+                    year=year,
+                    author=author,
+                    respect_touched=False,
+                )
+                self._propagate_derived_metadata(
+                    kb="theory",
+                    project="",
+                    root_dir=self.config.theory_dir,
+                    file_path=file_path,
+                    rel_path=rel_path,
+                    year=year,
+                    author=author,
+                )
+            except Exception as exc:
+                report.errors.append({"file": rel_path, "error": str(exc)})
+
+        for old_source, old_rec in existing.items():
+            if old_source not in seen_sources:
+                if self.theory_store.delete_document_by_source(old_source):
+                    report.deleted.append(str(old_rec["relative_path"]))
+
+        return report
+
+    def sync_primary(
+        self,
+        project: str | None = None,
+        force_reindex: bool = False,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
+        event_cb: Callable[[dict[str, Any]], None] | None = None,
+    ) -> SyncReport:
+        """Incrementally sync project-scoped primary source folders into `primary.db` (serialized)."""
+        acquired = self._primary_sync_lock.acquire(blocking=False)
+        if not acquired:
+            if event_cb is not None:
+                event_cb({"stage": "sync", "substage": "queued", "kb": "primary"})
+            self._primary_sync_lock.acquire()
+        try:
+            return self._sync_primary_locked(
+                project=project,
+                force_reindex=force_reindex,
+                progress_cb=progress_cb,
+                event_cb=event_cb,
+            )
+        finally:
+            self._primary_sync_lock.release()
+
+    def _sync_primary_locked(
+        self,
+        *,
+        project: str | None = None,
+        force_reindex: bool = False,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
+        event_cb: Callable[[dict[str, Any]], None] | None = None,
+    ) -> SyncReport:
+        self.reload_config_if_changed()
+        self.config.ensure_directories()
+        report = SyncReport(kb="primary", project=project)
+
+        all_projects = self.config.resolve_primary_projects()
+        if project is not None:
+            if project not in all_projects:
+                raise ValueError(
+                    f"Primary project {project!r} not found. "
+                    f"Available projects: {list(all_projects.keys())}"
+                )
+            target_projects = {project: all_projects[project]}
+        else:
+            target_projects = all_projects
+
+        existing = self.primary_store.get_indexed_documents(project=project)
+        seen_sources: set[str] = set()
+        model_checked = False
+        dirty_items: list[
+            tuple[Path, str, str, str, str, str, str, float, dict[str, Any] | None]
+        ] = []
+
+        for proj_name, proj_dir in target_projects.items():
+            if not proj_dir.exists():
+                report.warnings.append(
+                    {
+                        "file": f"[{proj_name}]",
+                        "warnings": [f"挂载目录不存在：{proj_dir}"],
+                    }
+                )
+                continue
+
+            for file_path in iter_indexable_files(proj_dir):
+                source_str = str(file_path.resolve())
+                seen_sources.add(source_str)
+                rel_path = file_path.relative_to(proj_dir).as_posix()
+                rel_parent = file_path.relative_to(proj_dir).parent
+                sub_kb = "" if str(rel_parent) == "." else rel_parent.as_posix()
+                display_name = f"{proj_name}/{rel_path}"
+
+                try:
+                    file_hash = compute_file_sha256(file_path)
+                    file_mtime = file_path.stat().st_mtime
+                except OSError as exc:
+                    report.errors.append({"file": display_name, "error": str(exc)})
+                    continue
+
+                prev = existing.get(source_str)
+                if (
+                    not force_reindex
+                    and prev is not None
+                    and prev["file_hash"] == file_hash
+                    and prev["project"] == proj_name
+                    and prev.get("sub_kb", "") == sub_kb
+                    and prev["relative_path"] == rel_path
+                ):
+                    self._maybe_backfill_front_metadata(
+                        kb="primary",
+                        project=proj_name,
+                        root_dir=proj_dir,
+                        file_path=file_path,
+                        rel_path=rel_path,
+                    )
+                    report.skipped += 1
+                    continue
+
+                dirty_items.append(
+                    (
+                        file_path,
+                        source_str,
+                        rel_path,
+                        proj_name,
+                        sub_kb,
+                        display_name,
+                        file_hash,
+                        file_mtime,
+                        prev,
+                    )
+                )
+
+        file_total = len(dirty_items)
+        if event_cb is not None:
+            event_cb(
+                {
+                    "stage": "sync",
+                    "substage": "scanning",
+                    "file_total": file_total,
+                    "skipped": report.skipped,
+                }
+            )
+
+        for file_idx, (
+            file_path,
+            source_str,
+            rel_path,
+            proj_name,
+            sub_kb,
+            display_name,
+            file_hash,
+            file_mtime,
+            prev,
+        ) in enumerate(dirty_items, 1):
+            try:
+                (
+                    title,
+                    author,
+                    page_count,
+                    warnings,
+                    chunks,
+                    embeddings,
+                    batch_meta,
+                    year,
+                ) = self._parse_chunk_embed_file(
+                    file_path=file_path,
+                    kb_type="primary",
+                    display_name=display_name,
+                    file_index=file_idx,
+                    file_total=file_total,
+                    progress_cb=progress_cb,
+                    event_cb=event_cb,
+                )
+                if chunks and not model_checked:
+                    report.model_reset = self.primary_store.ensure_embedding_model(
+                        self.embedder.model_name,
+                        int(embeddings.shape[1]),
+                        force_reset=force_reindex,
+                    )
+                    model_checked = True
+                    if report.model_reset:
+                        existing = {}
+
+                if event_cb is not None:
+                    event_cb(
+                        {
+                            "stage": "sync",
+                            "substage": "writing_db",
+                            "file": display_name,
+                            "file_index": file_idx,
+                            "file_total": file_total,
+                            "chunks_done": len(chunks),
+                            "chunks_total": len(chunks),
+                        }
+                    )
+
+                self.primary_store.upsert_document(
+                    source_path=source_str,
+                    relative_path=rel_path,
+                    file_hash=file_hash,
+                    file_mtime=file_mtime,
+                    title=title,
+                    author=author,
+                    topic="",
+                    project=proj_name,
+                    sub_kb=sub_kb,
+                    page_count=page_count,
+                    warnings=warnings,
+                    chunks=chunks,
+                    embeddings=embeddings,
+                )
+                if batch_meta is not None:
+                    report.batched_files.append(batch_meta)
+                if warnings:
+                    report.warnings.append(
+                        {"file": display_name, "warnings": warnings}
+                    )
+
+                if prev is None:
+                    report.added.append(display_name)
+                else:
+                    report.updated.append(display_name)
+
+                self._auto_fill_doc_annotation(
+                    kb="primary",
+                    project=proj_name,
+                    rel_path=rel_path,
+                    year=year,
+                    author=author,
+                    respect_touched=False,
+                )
+                self._propagate_derived_metadata(
+                    kb="primary",
+                    project=proj_name,
+                    root_dir=proj_dir,
+                    file_path=file_path,
+                    rel_path=rel_path,
+                    year=year,
+                    author=author,
+                )
+            except Exception as exc:
+                report.errors.append({"file": display_name, "error": str(exc)})
+
+        for old_source, old_rec in existing.items():
+            if old_source not in seen_sources:
+                if self.primary_store.delete_document_by_source(old_source):
+                    report.deleted.append(
+                        f"{old_rec['project']}/{old_rec['relative_path']}"
+                    )
+
+        return report
+
+    # ------------------------------------------------------------------
+    # Search (Enhanced with sub_kb, tag, clean_status, rerank)
+    # ------------------------------------------------------------------
+    def _apply_rerank(
+        self,
+        query: str,
+        hits: list[SearchHit],
+        top_k: int,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
+    ) -> list[SearchHit]:
+        if not hits or not query.strip():
+            return hits[:top_k]
+        total_docs = len(hits)
+        if progress_cb is not None:
+            progress_cb(
+                {
+                    "stage": "search",
+                    "substage": "reranking",
+                    "done": 0,
+                    "total": total_docs,
+                }
+            )
+
+        def _on_rr(evt: dict[str, Any]) -> None:
+            if progress_cb is None:
+                return
+            ev_type = evt.get("event")
+            if ev_type == "reranker_loading":
+                progress_cb(
+                    {
+                        "stage": "search",
+                        "substage": "reranker_loading",
+                        "model": evt.get("model", ""),
+                        "done": 0,
+                        "total": total_docs,
+                    }
+                )
+            elif ev_type == "reranking":
+                progress_cb(
+                    {
+                        "stage": "search",
+                        "substage": "reranking",
+                        "done": int(evt.get("done", 0)),
+                        "total": int(evt.get("total", total_docs)),
+                    }
+                )
+
+        scores = _call_rerank_score(
+            self.reranker,
+            query,
+            [h.content for h in hits],
+            progress_cb=_on_rr,
+        )
+        for hit, s in zip(hits, scores):
+            hit.rerank_score = round(float(s), 4)
+        hits.sort(
+            key=lambda h: (-(h.rerank_score or 0.0), -h.score, h.doc_id, h.chunk_index)
+        )
+        return hits[:top_k]
+
+    def _compute_query_vec_with_progress(
+        self,
+        query: str,
+        mode: str,
+        progress_cb: Callable[[dict[str, Any]], None] | None,
+    ) -> tuple[np.ndarray | None, float]:
+        if mode not in {"hybrid", "semantic"} or not query.strip():
+            return None, 0.0
+        t0 = time.perf_counter()
+        if progress_cb is not None:
+            progress_cb(
+                {
+                    "stage": "search",
+                    "substage": "query_embedding",
+                    "model": self.embedder.model_name,
+                }
+            )
+
+        def _on_q_emb(evt: dict[str, Any]) -> None:
+            if progress_cb is not None and evt.get("event") == "model_loading":
+                progress_cb(
+                    {
+                        "stage": "search",
+                        "substage": "embed_loading",
+                        "model": evt.get("model", ""),
+                    }
+                )
+
+        q_vec = _call_embed_query(self.embedder, query, progress_cb=_on_q_emb)
+        return q_vec, (time.perf_counter() - t0) * 1000.0
+
+    def search_theory(
+        self,
+        query: str,
+        *,
+        top_k: int = 6,
+        topic: str | None = None,
+        doc_filter: str | None = None,
+        tag: str | None = None,
+        mode: str = "hybrid",
+        exact_phrase: str | None = None,
+        rerank: bool | None = None,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
+        timing_out: dict[str, Any] | None = None,
+    ) -> list[SearchHit]:
+        t_all = time.perf_counter()
+        self.reload_config_if_changed()
+        allowed_keys: set[tuple[str, str]] | None = None
+        if tag:
+            allowed_keys = _expand_pdf_derived_keys(
+                self.studio_store.filter_matching_paths(
+                    kb="theory",
+                    project="",
+                    tag=tag,
+                )
+            )
+        use_rerank = (
+            self.config.reranker.enabled if rerank is None else bool(rerank)
+        ) and bool(query.strip())
+        fetch_k = (
+            min(50, max(top_k * self.config.reranker.candidate_multiplier, 18))
+            if use_rerank
+            else top_k
+        )
+
+        q_vec, embed_ms = self._compute_query_vec_with_progress(query, mode, progress_cb)
+        if progress_cb is not None:
+            progress_cb({"stage": "search", "substage": "hybrid_recall", "kb": "theory"})
+        t_rec = time.perf_counter()
+        hits = self.theory_store.search(
+            query=query,
+            embedder=self.embedder if mode != "keyword" else None,
+            top_k=fetch_k,
+            topic=topic,
+            doc_filter=doc_filter,
+            exact_phrase=exact_phrase,
+            allowed_doc_keys=allowed_keys,
+            mode=mode,
+            query_vec=q_vec,
+        )
+        recall_ms = (time.perf_counter() - t_rec) * 1000.0
+
+        rerank_ms = 0.0
+        candidates = len(hits)
+        if use_rerank and hits:
+            t_rr = time.perf_counter()
+            out_hits = self._apply_rerank(query, hits, top_k=top_k, progress_cb=progress_cb)
+            rerank_ms = (time.perf_counter() - t_rr) * 1000.0
+        else:
+            out_hits = hits[:top_k]
+
+        if timing_out is not None:
+            timing_out.update(
+                {
+                    "embed_ms": round(embed_ms, 1),
+                    "recall_ms": round(recall_ms, 1),
+                    "rerank_ms": round(rerank_ms, 1),
+                    "candidates": candidates,
+                    "total_ms": round((time.perf_counter() - t_all) * 1000.0, 1),
+                }
+            )
+        return out_hits
+
+    def search_primary(
+        self,
+        query: str,
+        *,
+        project: str | None = None,
+        sub_kb: str | None = None,
+        top_k: int = 6,
+        doc_filter: str | None = None,
+        tag: str | None = None,
+        clean_status: str | None = None,
+        mode: str = "hybrid",
+        exact_phrase: str | None = None,
+        rerank: bool | None = None,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
+        timing_out: dict[str, Any] | None = None,
+    ) -> list[SearchHit]:
+        t_all = time.perf_counter()
+        self.reload_config_if_changed()
+        allowed_keys: set[tuple[str, str]] | None = None
+        if tag or clean_status:
+            allowed_keys = _expand_pdf_derived_keys(
+                self.studio_store.filter_matching_paths(
+                    kb="primary",
+                    project=project,
+                    tag=tag,
+                    clean_status=clean_status,
+                )
+            )
+        use_rerank = (
+            self.config.reranker.enabled if rerank is None else bool(rerank)
+        ) and bool(query.strip())
+        fetch_k = (
+            min(50, max(top_k * self.config.reranker.candidate_multiplier, 18))
+            if use_rerank
+            else top_k
+        )
+
+        q_vec, embed_ms = self._compute_query_vec_with_progress(query, mode, progress_cb)
+        if progress_cb is not None:
+            progress_cb({"stage": "search", "substage": "hybrid_recall", "kb": "primary"})
+        t_rec = time.perf_counter()
+        hits = self.primary_store.search(
+            query=query,
+            embedder=self.embedder if mode != "keyword" else None,
+            top_k=fetch_k,
+            project=project,
+            sub_kb=sub_kb,
+            doc_filter=doc_filter,
+            exact_phrase=exact_phrase,
+            allowed_doc_keys=allowed_keys,
+            mode=mode,
+            query_vec=q_vec,
+        )
+        recall_ms = (time.perf_counter() - t_rec) * 1000.0
+
+        rerank_ms = 0.0
+        candidates = len(hits)
+        if use_rerank and hits:
+            t_rr = time.perf_counter()
+            out_hits = self._apply_rerank(query, hits, top_k=top_k, progress_cb=progress_cb)
+            rerank_ms = (time.perf_counter() - t_rr) * 1000.0
+        else:
+            out_hits = hits[:top_k]
+
+        if timing_out is not None:
+            timing_out.update(
+                {
+                    "embed_ms": round(embed_ms, 1),
+                    "recall_ms": round(recall_ms, 1),
+                    "rerank_ms": round(rerank_ms, 1),
+                    "candidates": candidates,
+                    "total_ms": round((time.perf_counter() - t_all) * 1000.0, 1),
+                }
+            )
+        return out_hits
+
+    # ------------------------------------------------------------------
+    # Live Filesystem + Index Merged Inventory (for Studio UI & MCP Overview)
+    # ------------------------------------------------------------------
+    def _build_file_records(
+        self,
+        *,
+        kb: str,
+        root_dir: Path,
+        project: str,
+        indexed_by_source: dict[str, dict[str, Any]],
+        annotations: dict[tuple[str, str], dict[str, Any]],
+    ) -> tuple[list[dict[str, Any]], int]:
+        records: list[dict[str, Any]] = []
+        seen_sources: set[str] = set()
+        pending_count = 0
+
+        if root_dir.exists():
+            primary_items: list[tuple[Path, str, Any, dict[str, Any] | None, str]] = []
+            companions_by_pdf: dict[str, list[tuple[Path, str, dict[str, Any] | None]]] = {}
+
+            for file_path in iter_indexable_files(root_dir):
+                src = str(file_path.resolve())
+                seen_sources.add(src)
+                stat = file_path.stat()
+                idx_rec = indexed_by_source.get(src)
+
+                if idx_rec is None:
+                    sync_status = "pending_new"
+                    pending_count += 1
+                elif abs(float(idx_rec["file_mtime"]) - stat.st_mtime) > 1.0:
+                    sync_status = "pending_modified"
+                    pending_count += 1
+                else:
+                    sync_status = "synced"
+
+                parent_pdf = _companion_parent_pdf(file_path)
+                if parent_pdf is not None:
+                    companions_by_pdf.setdefault(str(parent_pdf.resolve()), []).append(
+                        (file_path, sync_status, idx_rec)
+                    )
+                else:
+                    primary_items.append((file_path, src, stat, idx_rec, sync_status))
+
+            for file_path, src, stat, idx_rec, sync_status in primary_items:
+                rel = file_path.relative_to(root_dir).as_posix()
+                rel_parent = file_path.relative_to(root_dir).parent
+                sub_kb = "" if str(rel_parent) == "." else rel_parent.as_posix()
+
+                ann = annotations.get(
+                    (project, rel),
+                    {
+                        "year_or_date": "",
+                        "author_or_role": "",
+                        "tags": [],
+                        "clean_status": "raw",
+                        "note": "",
+                    },
+                )
+                raw_warnings = (
+                    json.loads(str(idx_rec["warnings_json"]))
+                    if (idx_rec and idx_rec.get("warnings_json"))
+                    else []
+                )
+                derived_rel = (
+                    find_valid_derived_text(file_path, root_dir)
+                    if file_path.suffix.lower() == ".pdf"
+                    else None
+                )
+                derived_kind = (
+                    "oxr"
+                    if (derived_rel and derived_rel.lower().endswith(".oxr.md"))
+                    else "ocr"
+                    if (derived_rel and derived_rel.lower().endswith(".ocr.md"))
+                    else ""
+                )
+
+                pdf_chunks = int(idx_rec["chunk_count"]) if idx_rec else 0
+                derived_chunks = 0
+                effective_sync_status = sync_status
+                companions = companions_by_pdf.get(src, [])
+                if companions:
+                    chosen_comp = companions[0]
+                    if derived_rel:
+                        for comp in companions:
+                            if comp[0].relative_to(root_dir).as_posix() == derived_rel:
+                                chosen_comp = comp
+                                break
+                    if chosen_comp[2] is not None:
+                        derived_chunks = int(chosen_comp[2]["chunk_count"])
+                    if effective_sync_status == "synced" and any(
+                        c_status != "synced" for _, c_status, _ in companions
+                    ):
+                        effective_sync_status = "pending_modified"
+
+                warnings, suppressed_warnings = filter_scanned_warnings(
+                    raw_warnings, bool(derived_rel)
+                )
+                records.append(
+                    {
+                        "kb": kb,
+                        "project": project,
+                        "sub_kb": sub_kb,
+                        "relative_path": rel,
+                        "filename": file_path.name,
+                        "extension": file_path.suffix.lower(),
+                        "source_path": src,
+                        "size_bytes": stat.st_size,
+                        "mtime": stat.st_mtime,
+                        "sync_status": effective_sync_status,
+                        "doc_id": int(idx_rec["doc_id"]) if idx_rec else None,
+                        "title": str(idx_rec["title"]) if idx_rec else file_path.stem,
+                        "author": (
+                            ann["author_or_role"]
+                            or (clean_author_metadata(str(idx_rec["author"])) if idx_rec else "")
+                        ),
+                        "page_count": int(idx_rec["page_count"]) if idx_rec else 0,
+                        "chunk_count": pdf_chunks if pdf_chunks > 0 else derived_chunks,
+                        "derived_chunk_count": derived_chunks,
+                        "warnings": warnings,
+                        "suppressed_warnings": suppressed_warnings,
+                        "has_warning": bool(warnings),
+                        "derived_text_rel_path": derived_rel,
+                        "derived_text_kind": derived_kind,
+                        "year_or_date": ann["year_or_date"],
+                        "author_or_role": ann["author_or_role"],
+                        "tags": ann["tags"],
+                        "clean_status": ann["clean_status"],
+                        "note": ann["note"],
+                    }
+                )
+
+        # Detect deleted files still lingering in SQLite index
+        for src in indexed_by_source:
+            if src not in seen_sources:
+                pending_count += 1
+
+        return records, pending_count
+
+    def get_studio_overview(self) -> dict[str, Any]:
+        """Return full live dual-KB hierarchy, sub-KB coverage, gaps, and sync health."""
+        self.reload_config_if_changed()
+        self.config.ensure_directories()
+
+        # --- 1. Theory KB ---
+        t_indexed = self.theory_store.get_indexed_documents()
+        t_anns = self.studio_store.list_annotations("theory", project="")
+        t_files, t_pending = self._build_file_records(
+            kb="theory",
+            root_dir=self.config.theory_dir,
+            project="",
+            indexed_by_source=t_indexed,
+            annotations=t_anns,
+        )
+        t_settings = {
+            s["sub_kb"]: s
+            for s in self.studio_store.list_sub_kb_settings(kb="theory", project="")
+        }
+        t_gaps = self.studio_store.list_gaps(kb="theory", project="")
+        t_dirs = _discover_sub_kb_dirs(self.config.theory_dir, max_depth=2)
+        t_sub_names = sorted(
+            set(t_dirs) | {f["sub_kb"] for f in t_files if f["sub_kb"]}
+        )
+
+        theory_sub_kbs: list[dict[str, Any]] = []
+        for sub in t_sub_names:
+            direct_and_nested = [
+                f
+                for f in t_files
+                if f["sub_kb"] == sub or f["sub_kb"].startswith(f"{sub}/")
+            ]
+            setting = t_settings.get(sub, {"description": ""})
+            open_gaps = [
+                g for g in t_gaps if g["sub_kb"] == sub and g["status"] == "open"
+            ]
+            theory_sub_kbs.append(
+                {
+                    "sub_kb": sub,
+                    "depth": sub.count("/") + 1,
+                    "parent": sub.rsplit("/", 1)[0] if "/" in sub else "",
+                    "name": sub.rsplit("/", 1)[-1],
+                    "description": setting.get("description", ""),
+                    "file_count": len(direct_and_nested),
+                    "synced_count": sum(
+                        1 for f in direct_and_nested if f["sync_status"] == "synced"
+                    ),
+                    "warning_count": sum(
+                        1 for f in direct_and_nested if f["has_warning"]
+                    ),
+                    "open_gap_count": len(open_gaps),
+                    "is_empty": len(direct_and_nested) == 0,
+                }
+            )
+        t_root_files = [f for f in t_files if not f["sub_kb"]]
+
+        # --- 2. Primary KB (Projects -> Sub-KBs) ---
+        projects_map = self.config.resolve_primary_projects()
+        p_all_gaps = self.studio_store.list_gaps(kb="primary")
+        primary_projects: list[dict[str, Any]] = []
+        total_p_files = 0
+        total_p_pending = 0
+        total_p_warnings = 0
+
+        for proj_name, proj_dir in projects_map.items():
+            is_ext = proj_name in self.config.mounted_primary_projects
+            p_indexed = self.primary_store.get_indexed_documents(project=proj_name)
+            p_anns = self.studio_store.list_annotations("primary", project=proj_name)
+            p_files, p_pending = self._build_file_records(
+                kb="primary",
+                root_dir=proj_dir,
+                project=proj_name,
+                indexed_by_source=p_indexed,
+                annotations=p_anns,
+            )
+            total_p_files += len(p_files)
+            total_p_pending += p_pending
+            total_p_warnings += sum(1 for f in p_files if f["has_warning"])
+
+            p_settings = {
+                s["sub_kb"]: s
+                for s in self.studio_store.list_sub_kb_settings(
+                    kb="primary", project=proj_name
+                )
+            }
+            p_gaps = [g for g in p_all_gaps if g["project"] == proj_name]
+            p_dirs = _discover_sub_kb_dirs(proj_dir, max_depth=2)
+            p_sub_names = sorted(
+                set(p_dirs) | {f["sub_kb"] for f in p_files if f["sub_kb"]}
+            )
+
+            sub_kbs_info: list[dict[str, Any]] = []
+            for sub in p_sub_names:
+                matched = [
+                    f
+                    for f in p_files
+                    if f["sub_kb"] == sub or f["sub_kb"].startswith(f"{sub}/")
+                ]
+                setting = p_settings.get(sub, {"description": ""})
+                open_gaps = [
+                    g for g in p_gaps if g["sub_kb"] == sub and g["status"] == "open"
+                ]
+                sub_kbs_info.append(
+                    {
+                        "sub_kb": sub,
+                        "depth": sub.count("/") + 1,
+                        "parent": sub.rsplit("/", 1)[0] if "/" in sub else "",
+                        "name": sub.rsplit("/", 1)[-1],
+                        "description": setting.get("description", ""),
+                        "file_count": len(matched),
+                        "synced_count": sum(
+                            1 for f in matched if f["sync_status"] == "synced"
+                        ),
+                        "warning_count": sum(1 for f in matched if f["has_warning"]),
+                        "open_gap_count": len(open_gaps),
+                        "is_empty": len(matched) == 0,
+                    }
+                )
+
+            primary_projects.append(
+                {
+                    "project": proj_name,
+                    "directory": str(proj_dir),
+                    "exists_on_disk": proj_dir.exists(),
+                    "is_external_mount": is_ext,
+                    "read_only": is_ext,
+                    "file_count": len(p_files),
+                    "root_file_count": sum(1 for f in p_files if not f["sub_kb"]),
+                    "pending_sync_count": p_pending,
+                    "warning_count": sum(1 for f in p_files if f["has_warning"]),
+                    "open_gap_count": sum(1 for g in p_gaps if g["status"] == "open"),
+                    "sub_kbs": sub_kbs_info,
+                }
+            )
+
+        all_open_gaps = [g for g in (t_gaps + p_all_gaps) if g["status"] == "open"]
+        return {
+            "summary": {
+                "theory_file_count": len(t_files),
+                "primary_file_count": total_p_files,
+                "pending_sync_count": t_pending + total_p_pending,
+                "warning_count": sum(1 for f in t_files if f["has_warning"])
+                + total_p_warnings,
+                "open_gap_count": len(all_open_gaps),
+                "ai_gap_count": sum(1 for g in all_open_gaps if g["source"] == "ai"),
+                "empty_sub_kb_count": sum(1 for s in theory_sub_kbs if s["is_empty"])
+                + sum(
+                    1
+                    for p in primary_projects
+                    for s in p["sub_kbs"]
+                    if s["is_empty"]
+                ),
+            },
+            "embedding": {
+                "model_name": self.embedder.model_name,
+                "is_loaded_in_memory": self.embedder.is_loaded,
+                "idle_unload_seconds": self.config.embedding.idle_unload_seconds,
+            },
+            "reranker": {
+                "enabled": self.config.reranker.enabled,
+                "model_name": self.reranker.model_name,
+                "is_loaded_in_memory": self.reranker.is_loaded,
+                "idle_unload_seconds": self.config.reranker.idle_unload_seconds,
+            },
+            "parsing": {
+                "long_pdf_threshold_pages": self.config.parsing.long_pdf_threshold_pages,
+                "pdf_batch_pages": self.config.parsing.pdf_batch_pages,
+            },
+            "theory": {
+                "directory": str(self.config.theory_dir),
+                "file_count": len(t_files),
+                "root_file_count": len(t_root_files),
+                "pending_sync_count": t_pending,
+                "warning_count": sum(1 for f in t_files if f["has_warning"]),
+                "open_gap_count": sum(1 for g in t_gaps if g["status"] == "open"),
+                "sub_kbs": theory_sub_kbs,
+            },
+            "primary": {
+                "directory": str(self.config.primary_dir),
+                "project_count": len(primary_projects),
+                "file_count": total_p_files,
+                "pending_sync_count": total_p_pending,
+                "projects": primary_projects,
+            },
+        }
+
+    def list_live_files(
+        self,
+        *,
+        kb: str,
+        project: str = "",
+        sub_kb: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """List merged filesystem + index + annotation file records for a KB scope."""
+        self.reload_config_if_changed()
+        if kb == "theory":
+            root_dir = self.config.theory_dir
+            indexed = self.theory_store.get_indexed_documents()
+            anns = self.studio_store.list_annotations("theory", project="")
+            files, _ = self._build_file_records(
+                kb="theory",
+                root_dir=root_dir,
+                project="",
+                indexed_by_source=indexed,
+                annotations=anns,
+            )
+        elif kb == "primary":
+            projects = self.config.resolve_primary_projects()
+            if project not in projects:
+                return []
+            root_dir = projects[project]
+            indexed = self.primary_store.get_indexed_documents(project=project)
+            anns = self.studio_store.list_annotations("primary", project=project)
+            files, _ = self._build_file_records(
+                kb="primary",
+                root_dir=root_dir,
+                project=project,
+                indexed_by_source=indexed,
+                annotations=anns,
+            )
+        else:
+            raise ValueError(f"Unknown kb: {kb}")
+
+        if sub_kb is not None:
+            if sub_kb == "__root__":
+                files = [f for f in files if not f["sub_kb"]]
+            elif sub_kb != "":
+                files = [
+                    f
+                    for f in files
+                    if f["sub_kb"] == sub_kb or f["sub_kb"].startswith(f"{sub_kb}/")
+                ]
+        return files
+
+    def list_primary_projects(self) -> list[dict[str, Any]]:
+        self.reload_config_if_changed()
+        configured = self.config.resolve_primary_projects()
+        indexed_stats = {
+            p["project"]: p for p in self.primary_store.stats().get("projects", [])
+        }
+        all_names = sorted(set(configured.keys()) | set(indexed_stats.keys()))
+        result: list[dict[str, Any]] = []
+        for name in all_names:
+            dir_path = configured.get(name)
+            st = indexed_stats.get(name, {})
+            sub_dirs = _discover_sub_kb_dirs(dir_path, max_depth=2) if (dir_path and dir_path.exists()) else []
+            result.append(
+                {
+                    "project": name,
+                    "directory": str(dir_path) if dir_path else "(仅存于索引，磁盘目录未配置)",
+                    "exists_on_disk": bool(dir_path and dir_path.exists()),
+                    "is_external_mount": name in self.config.mounted_primary_projects,
+                    "sub_kbs": sub_dirs,
+                    "document_count": int(st.get("document_count", 0)),
+                    "chunk_count": int(st.get("chunk_count", 0)),
+                }
+            )
+        return result
+
+    def status(self) -> dict[str, Any]:
+        self.reload_config_if_changed()
+        return {
+            "config_path": str(self.config.config_path),
+            "theory_dir": str(self.config.theory_dir),
+            "primary_dir": str(self.config.primary_dir),
+            "studio_db_path": str(self.config.studio_db_path),
+            "embedding": {
+                "model_name": self.embedder.model_name,
+                "is_loaded_in_memory": self.embedder.is_loaded,
+                "idle_unload_seconds": self.config.embedding.idle_unload_seconds,
+            },
+            "reranker": {
+                "enabled": self.config.reranker.enabled,
+                "model_name": self.reranker.model_name,
+                "is_loaded_in_memory": self.reranker.is_loaded,
+                "idle_unload_seconds": self.config.reranker.idle_unload_seconds,
+            },
+            "parsing": {
+                "long_pdf_threshold_pages": self.config.parsing.long_pdf_threshold_pages,
+                "pdf_batch_pages": self.config.parsing.pdf_batch_pages,
+            },
+            "theory_kb": self.theory_store.stats(),
+            "primary_kb": self.primary_store.stats(),
+            "primary_projects": self.list_primary_projects(),
+            "open_gaps": len(self.studio_store.list_gaps(status="open")),
+            "cleaning_workbench": self.cleaning.get_workbench_overview()["status"],
+        }

@@ -1,0 +1,38 @@
+[project]
+name = "paper-rag"
+version = "0.1.0"
+description = "Dual-KB local academic RAG system (Theory Literature + Project-Scoped Primary Sources) with shared MCP server for all MCP-compatible AI agents."
+requires-python = ">=3.12"
+dependencies = [
+    "mcp>=1.6.0",
+    "fastembed>=0.5.0",
+    "numpy>=2.0.0",
+    "pymupdf>=1.25.0",
+    "python-docx>=1.1.0",
+    "jieba>=0.42.1",
+]
+
+[project.optional-dependencies]
+win-ocr = [
+    "rapidocr-onnxruntime>=1.4.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+paper-rag = "paper_rag.cli:main"
+paper-rag-mcp = "paper_rag.mcp_server:main"
+paper-rag-studio = "paper_rag.web_server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/paper_rag"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

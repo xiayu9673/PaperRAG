@@ -1,0 +1,273 @@
+"""Build and install `Paper RAG Studio.app` for macOS Desktop & /Applications."""
+
+from __future__ import annotations
+
+import getpass
+import os
+import plistlib
+import re
+import shutil
+import stat
+import subprocess
+import tempfile
+from pathlib import Path
+
+import pymupdf
+from PIL import Image
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+APP_NAME = "个人rag知识库.app"
+_SAFE_USER = re.sub(r"[^A-Za-z0-9_-]", "-", getpass.getuser() or "user").strip("-") or "user"
+LAUNCH_AGENT_LABEL = f"local.{_SAFE_USER}.paper-rag-studio"
+PORT = 8765
+
+
+def _generate_icns(dest_icns: Path) -> None:
+    """Render the unfolding-scroll vector mark to 1024x1024 RGBA and pack to .icns."""
+    size = 1024
+    svg = f"""<svg width="{size}" height="{size}" viewBox="0 0 {size} {size}" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- macOS icon squircle backdrop (warm archival paper; solid fill for MuPDF SVG compatibility) -->
+  <rect x="76" y="76" width="872" height="872" rx="196" fill="#faf8f4" stroke="#d6d0c4" stroke-width="10"/>
+  <!-- Unfolding scroll mark (scaled 23x from 32x32 viewBox) -->
+  <g transform="translate(144 144) scale(23)">
+    <path d="M5.4 10.6C9.1 10.3 11.0 12.6 10.8 16.8C10.6 20.6 11.8 23.4 14.9 25.2C11.0 24.6 8.5 21.5 8.3 17.2C8.2 14.0 7.3 12.0 5.4 10.6Z" fill="#3b668c"/>
+    <path d="M15.0 25.2C12.5 21.0 13.8 15.6 18.3 10.8C20.2 8.7 21.6 6.4 22.0 4.0C23.7 7.1 22.7 11.0 19.8 14.5C16.7 18.1 15.2 21.5 15.6 24.9Z" fill="#b45309"/>
+    <path d="M16.2 22.6C16.2 19.3 17.9 16.1 21.2 13.7C22.8 12.6 24.4 11.8 26.0 11.5C24.3 13.5 22.7 15.2 20.7 17.1C18.7 19.0 17.2 20.8 16.2 22.6Z" fill="#0f766e"/>
+    <g transform="translate(21.4 22.0) rotate(-38)">
+      <rect x="-5.2" y="-2.4" width="10.4" height="4.8" rx="2.4" fill="#faf8f4" stroke="#b45309" stroke-width="1.1"/>
+      <ellipse cx="-3.0" cy="0" rx="1.6" ry="2.4" fill="#fef3c7" stroke="#b45309" stroke-width="1.05"/>
+      <circle cx="-3.0" cy="0" r="0.6" fill="#b45309"/>
+    </g>
+  </g>
+</svg>"""
+    doc = pymupdf.open(stream=svg.encode("utf-8"), filetype="svg")
+    pix = doc[0].get_pixmap(alpha=True)
+    doc.close()
+    img = Image.frombytes("RGBA", (pix.width, pix.height), pix.samples)
+    if img.size != (size, size):
+        img = img.resize((size, size), Image.Resampling.LANCZOS)
+    if img.getbbox() is None:
+        raise RuntimeError("Rendered SVG icon is unexpectedly blank")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        iconset = Path(tmp) / "AppIcon.iconset"
+        iconset.mkdir()
+        specs = [
+            (16, "icon_16x16.png"),
+            (32, "icon_16x16@2x.png"),
+            (32, "icon_32x32.png"),
+            (64, "icon_32x32@2x.png"),
+            (128, "icon_128x128.png"),
+            (256, "icon_128x128@2x.png"),
+            (256, "icon_256x256.png"),
+            (512, "icon_256x256@2x.png"),
+            (512, "icon_512x512.png"),
+            (1024, "icon_512x512@2x.png"),
+        ]
+        for px, fname in specs:
+            resized = img.resize((px, px), Image.Resampling.LANCZOS)
+            resized.save(iconset / fname, format="PNG")
+        subprocess.run(
+            ["iconutil", "-c", "icns", str(iconset), "-o", str(dest_icns)],
+            check=True,
+        )
+
+
+def build_bundle(target_app_dir: Path) -> None:
+    if target_app_dir.exists():
+        shutil.rmtree(target_app_dir)
+
+    macos_dir = target_app_dir / "Contents" / "MacOS"
+    res_dir = target_app_dir / "Contents" / "Resources"
+    macos_dir.mkdir(parents=True, exist_ok=True)
+    res_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Info.plist
+    info_plist = f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>个人rag知识库</string>
+  <key>CFBundleDisplayName</key>
+  <string>个人rag知识库</string>
+  <key>CFBundleIdentifier</key>
+  <string>{LAUNCH_AGENT_LABEL}</string>
+  <key>CFBundleVersion</key>
+  <string>0.2.0</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.2.0</string>
+  <key>CFBundleExecutable</key>
+  <string>PaperRAGStudio</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+</dict>
+</plist>
+"""
+    (target_app_dir / "Contents" / "Info.plist").write_text(info_plist, encoding="utf-8")
+
+    # 2. Custom Retina .icns icon
+    _generate_icns(res_dir / "AppIcon.icns")
+
+    # 3. Launcher script
+    studio_bin = PROJECT_ROOT / ".venv" / "bin" / "paper-rag-studio"
+    config_file = PROJECT_ROOT / "config.toml"
+    log_file = PROJECT_ROOT / "knowledge_base" / ".index" / "studio.log"
+    chrome_profile_dir = PROJECT_ROOT / "knowledge_base" / ".cache" / "chrome_app_profile"
+
+    launcher_script = f"""#!/usr/bin/env bash
+set -euo pipefail
+
+URL="http://127.0.0.1:{PORT}"
+HEALTH_URL="$URL/api/health"
+STUDIO_BIN="{studio_bin}"
+CONFIG_PATH="{config_file}"
+LOG_FILE="{log_file}"
+LABEL="{LAUNCH_AGENT_LABEL}"
+UID_NUM="$(/usr/bin/id -u)"
+
+mkdir -p "$(dirname "$LOG_FILE")"
+
+# Start local lightweight Paper RAG Studio backend if not already running (100% offline)
+if ! /usr/bin/curl --noproxy '*' -fsS --max-time 1 "$HEALTH_URL" >/dev/null 2>&1; then
+  /bin/launchctl kickstart -k "gui/$UID_NUM/$LABEL" >/dev/null 2>&1 || true
+  for _ in $(seq 1 15); do
+    if /usr/bin/curl --noproxy '*' -fsS --max-time 1 "$HEALTH_URL" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.2
+  done
+fi
+
+if ! /usr/bin/curl --noproxy '*' -fsS --max-time 1 "$HEALTH_URL" >/dev/null 2>&1; then
+  export PAPER_RAG_CONFIG="$CONFIG_PATH"
+  export HF_HUB_OFFLINE=1
+  export HF_HUB_DISABLE_PROGRESS_BARS=1
+  export HF_HUB_DISABLE_XET=1
+  nohup "$STUDIO_BIN" --host 127.0.0.1 --port {PORT} --config "$CONFIG_PATH" >>"$LOG_FILE" 2>&1 </dev/null &
+  for _ in $(seq 1 40); do
+    if /usr/bin/curl --noproxy '*' -fsS --max-time 1 "$HEALTH_URL" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.2
+  done
+fi
+
+# Open in standalone Chrome App window with an isolated profile so Chrome never pops up an extra search tab
+CHROME_APP=""
+for cand in "/Applications/Google Chrome.app" "$HOME/Applications/Google Chrome.app"; do
+  if [ -d "$cand" ]; then
+    CHROME_APP="$cand"
+    break
+  fi
+done
+EDGE_APP=""
+for cand in "/Applications/Microsoft Edge.app" "$HOME/Applications/Microsoft Edge.app"; do
+  if [ -d "$cand" ]; then
+    EDGE_APP="$cand"
+    break
+  fi
+done
+APP_PROFILE_DIR="{chrome_profile_dir}"
+mkdir -p "$APP_PROFILE_DIR"
+touch "$APP_PROFILE_DIR/First Run"
+
+if [ -n "$CHROME_APP" ]; then
+  /usr/bin/open -na "$CHROME_APP" --args \
+    --user-data-dir="$APP_PROFILE_DIR" \
+    --app="$URL" \
+    --window-size=1360,880 \
+    --no-first-run \
+    --no-default-browser-check \
+    --disable-session-crashed-bubble
+elif [ -n "$EDGE_APP" ]; then
+  /usr/bin/open -na "$EDGE_APP" --args \
+    --user-data-dir="$APP_PROFILE_DIR" \
+    --app="$URL" \
+    --window-size=1360,880 \
+    --no-first-run \
+    --no-default-browser-check \
+    --disable-session-crashed-bubble
+else
+  /usr/bin/open "$URL"
+fi
+"""
+    launcher_path = macos_dir / "PaperRAGStudio"
+    launcher_path.write_text(launcher_script, encoding="utf-8")
+    launcher_path.chmod(launcher_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    # Ad-hoc sign local bundle so macOS Finder/Gatekeeper launches smoothly
+    subprocess.run(
+        ["codesign", "--force", "--deep", "--sign", "-", str(target_app_dir)],
+        capture_output=True,
+        check=False,
+    )
+
+
+def install_launch_agent() -> Path:
+    """Install a standalone macOS LaunchAgent so Studio runs independently & offline."""
+    agents_dir = Path.home() / "Library" / "LaunchAgents"
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    plist_path = agents_dir / f"{LAUNCH_AGENT_LABEL}.plist"
+
+    # Keep LaunchAgent logs & WorkingDirectory outside ~/Desktop to avoid macOS launchd EX_CONFIG (78)
+    logs_dir = Path.home() / "Library" / "Logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    log_file = str(logs_dir / "paper-rag-studio.log")
+
+    python_bin = str(PROJECT_ROOT / ".venv" / "bin" / "python")
+    config_file = str(PROJECT_ROOT / "config.toml")
+
+    plist_data = {
+        "Label": LAUNCH_AGENT_LABEL,
+        "ProgramArguments": [
+            python_bin,
+            "-m",
+            "paper_rag.web_server",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(PORT),
+            "--config",
+            config_file,
+        ],
+        "WorkingDirectory": str(Path.home()),
+        "EnvironmentVariables": {
+            "PAPER_RAG_CONFIG": config_file,
+            "HF_HUB_OFFLINE": "1",
+            "HF_HUB_DISABLE_PROGRESS_BARS": "1",
+            "HF_HUB_DISABLE_XET": "1",
+            "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        },
+        "RunAtLoad": True,
+        "KeepAlive": True,
+        "ThrottleInterval": 10,
+        "ProcessType": "Background",
+        "StandardOutPath": log_file,
+        "StandardErrorPath": log_file,
+    }
+    with plist_path.open("wb") as f:
+        plistlib.dump(plist_data, f)
+    return plist_path
+
+
+def main() -> None:
+    plist_path = install_launch_agent()
+    print(f"Installed LaunchAgent: {plist_path}")
+    targets = [
+        Path("/Applications") / APP_NAME,
+        Path.home() / "Desktop" / APP_NAME,
+    ]
+    for target in targets:
+        build_bundle(target)
+        print(f"Installed: {target}")
+
+
+if __name__ == "__main__":
+    main()

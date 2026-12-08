@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>个人rag知识库 Clipper</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="popup-shell">
+    <header class="popup-head">
+      <div class="brand">
+        <svg width="20" height="20" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <path d="M5.4 10.6C9.1 10.3 11.0 12.6 10.8 16.8C10.6 20.6 11.8 23.4 14.9 25.2C11.0 24.6 8.5 21.5 8.3 17.2C8.2 14.0 7.3 12.0 5.4 10.6Z" fill="#3b668c"/>
+          <path d="M15.0 25.2C12.5 21.0 13.8 15.6 18.3 10.8C20.2 8.7 21.6 6.4 22.0 4.0C23.7 7.1 22.7 11.0 19.8 14.5C16.7 18.1 15.2 21.5 15.6 24.9Z" fill="#b45309"/>
+          <path d="M16.2 22.6C16.2 19.3 17.9 16.1 21.2 13.7C22.8 12.6 24.4 11.8 26.0 11.5C24.3 13.5 22.7 15.2 20.7 17.1C18.7 19.0 17.2 20.8 16.2 22.6Z" fill="#0f766e"/>
+          <g transform="translate(21.4 22.0) rotate(-38)">
+            <rect x="-5.2" y="-2.4" width="10.4" height="4.8" rx="2.4" fill="#efece4" stroke="#b45309" stroke-width="1.65"/>
+            <ellipse cx="-3.0" cy="0" rx="1.6" ry="2.4" fill="#fef3c7" stroke="#b45309" stroke-width="1.5"/>
+            <circle cx="-3.0" cy="0" r="0.7" fill="#b45309"/>
+          </g>
+        </svg>
+        <span class="brand-name">个人rag知识库</span>
+      </div>
+      <div class="conn-pill" id="conn-pill">
+        <span class="conn-dot"></span>
+        <span id="conn-text">检测中…</span>
+      </div>
+    </header>
+
+    <div id="handover-box" class="banner banner-warn hidden">
+      <div class="banner-row">
+        <span id="handover-msg">正在等待下载 PDF…</span>
+        <button type="button" class="btn-mini" id="btn-cancel-handover">取消</button>
+      </div>
+      <div class="banner-sub">请在页面点「PDF下载」并完成验证码；下载完成后会自动导入子库并将下载目录副本移入废纸篓。</div>
+    </div>
+
+    <div id="status-banner" class="banner hidden"></div>
+
+    <div class="meta-bar">
+      <span class="kind-pill" id="page-kind-pill">识别中…</span>
+      <span class="pdf-pill hidden" id="pdf-detected-pill">已检测到 PDF 链接</span>
+      <span class="caj-pill hidden" id="caj-only-pill">仅见 CAJ · 可存摘要卡</span>
+    </div>
+
+    <form id="clipper-form" class="form">
+      <label class="field">
+        <span>标题</span>
+        <input type="text" id="field-title" required placeholder="论文标题" />
+      </label>
+
+      <div class="grid-2">
+        <label class="field">
+          <span>作者</span>
+          <input type="text" id="field-authors" placeholder="逗号分隔" />
+        </label>
+        <label class="field">
+          <span>年份</span>
+          <input type="text" id="field-year" placeholder="如 2026" />
+        </label>
+      </div>
+
+      <div class="grid-2">
+        <label class="field">
+          <span>出处 / 期刊</span>
+          <input type="text" id="field-journal" placeholder="期刊或学位单位" />
+        </label>
+        <label class="field">
+          <span>标签</span>
+          <input type="text" id="field-keywords" placeholder="逗号分隔" />
+        </label>
+      </div>
+
+      <label class="field">
+        <span>保存到子库</span>
+        <select id="field-target" required></select>
+      </label>
+
+      <label class="check-row">
+        <input type="checkbox" id="field-autosync" checked />
+        <span>保存后自动后台向量化入库</span>
+      </label>
+
+      <div class="actions">
+        <button type="submit" class="btn btn-primary" id="btn-save-direct">保存到知识库（含 PDF）</button>
+        <button type="button" class="btn btn-secondary" id="btn-arm-handover">等待页面下载并自动入库（过验证码）</button>
+        <div class="actions-sub">
+          <button type="button" class="btn btn-ghost" id="btn-save-card">仅存摘要卡 (.md)</button>
+          <a href="http://127.0.0.1:8765" target="_blank" class="btn btn-ghost link-btn">打开工作台</a>
+        </div>
+      </div>
+    </form>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

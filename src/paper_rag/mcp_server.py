@@ -1,0 +1,408 @@
+"""Shared stdio MCP Server for all MCP-compatible AI Agents.
+
+Exposes physically separated tools for Theory Literature (`theory_kb`) and
+Project-Scoped Primary Sources (`primary_kb`), sub-KB / tag filtering, context
+expansion, incremental sync, and collaborative gap-tracking with Paper RAG Studio.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sys
+from typing import Literal
+
+from mcp.server.mcpserver import MCPServer
+from mcp.types import ToolAnnotations
+
+from paper_rag.config import load_config
+from paper_rag.indexer import DualKnowledgeEngine
+from paper_rag.store import SearchHit
+
+# Strictly route all logging to stderr so stdout remains pure JSON-RPC
+logging.basicConfig(
+    level=logging.ERROR,
+    stream=sys.stderr,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+
+SERVER_INSTRUCTIONS = """\
+本 MCP 服务提供物理隔离的双学术知识库（paper-rag），并与桌面可视化工作台 Paper RAG Studio 双向共享：
+1. 理论文献库（theory_kb）：全局共享学术文献与理论笔记（按理论子库组织）-> 使用 `search_theory` / `list_theory_sources`。
+2. 一手资料库（primary_kb）：按「论文项目 -> 一手子库（如访谈转录/田野笔记/政策与档案/反例与冲突材料）」分区存放 -> 使用 `search_primary` / `list_primary_projects` / `list_primary_sources`。
+3. 资料覆盖度与缺口协作：使用 `list_kb_overview` 查看各子库覆盖进度与空库；使用 `list_kb_gaps` 读取待补清单；在审稿或写作中发现论证缺少某类文献或一手证据时，可调用 `add_kb_gap` 将建议写入桌面工作台的待补清单（自动标注为 AI 建议）。
+
+学术写作铁律：
+- 严禁混淆理论文献与一手资料来源：论证理论对话调用 `search_theory`，呈现经验/田野证据调用 `search_primary`（强烈建议先确认并传入 `project`，必要时传入 `sub_kb` 精准锁定子库）。
+- 凡需直接引用或长段转述，务必先调用 `get_chunk_context` 展开前后文核实语境，杜绝断章取义。
+- 引用一手资料原话时必须一字不改、保留受访者/文件与页码/行号出处。
+- 若双库均未检索到相关证据，如实告知用户，严禁编造文献或原话。
+"""
+
+_engine: DualKnowledgeEngine | None = None
+
+
+def get_engine() -> DualKnowledgeEngine:
+    global _engine
+    if _engine is None:
+        cfg = load_config()
+        _engine = DualKnowledgeEngine(cfg)
+    return _engine
+
+
+def _format_hits(hits: list[SearchHit], kb: str) -> str:
+    if not hits:
+        return (
+            f"在 `{kb}` 知识库中未检索到匹配片段。"
+            "建议：检查是否已执行 `sync_knowledge_base`，或放宽 `topic`/`project`/`sub_kb`/`tag`/`exact_phrase` 过滤条件，也可改用 `mode='keyword'` 尝试。"
+        )
+
+    header_note = (
+        "[理论文献库检索结果 — 引用请核对页码与原文语境]"
+        if kb == "theory"
+        else "[一手资料库检索结果 — 原话只读溯源：严禁擅自改写/润色引号内受访者原话]"
+    )
+    lines: list[str] = [header_note, f"共命中 {len(hits)} 条相关片段：", ""]
+
+    for i, h in enumerate(hits, start=1):
+        meta_parts = [f"doc_id={h.doc_id}", f"chunk_index={h.chunk_index}"]
+        if kb == "theory":
+            if h.topic:
+                meta_parts.append(f"理论子库={h.topic}")
+            if h.author:
+                meta_parts.append(f"作者={h.author}")
+        else:
+            meta_parts.append(f"项目={h.project}")
+            if h.sub_kb:
+                meta_parts.append(f"一手子库={h.sub_kb}")
+        if h.location:
+            meta_parts.append(f"位置={h.location}")
+        if h.section:
+            meta_parts.append(f"章节={h.section}")
+        score_info = f"rrf={h.score:.4f}"
+        if h.rerank_score is not None:
+            score_info = f"rerank={h.rerank_score:.3f}, " + score_info
+        if h.vector_score is not None:
+            score_info += f", vec={h.vector_score:.3f}"
+        if h.bm25_rank is not None:
+            score_info += f", bm25_rank={h.bm25_rank}"
+
+        lines.append(f"### [{i}] {h.title} (`{h.relative_path}`)")
+        lines.append(f"- 元数据: {' | '.join(meta_parts)} | 相关性: {score_info}")
+        lines.append(f"- 原文件路径: `{h.source_path}`")
+        lines.append("```text")
+        lines.append(h.content)
+        lines.append("```")
+        lines.append("")
+
+    lines.append(
+        "提示：如需避免断章取义，可调用 `get_chunk_context(kb, doc_id, chunk_index, window=2)` 查看相邻前后文。"
+    )
+    return "\n".join(lines)
+
+
+def create_server() -> MCPServer:
+    mcp = MCPServer(
+        name="paper-rag",
+        instructions=SERVER_INSTRUCTIONS,
+        log_level="ERROR",
+    )
+
+    read_only = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
+    sync_ann = ToolAnnotations(readOnlyHint=False, idempotentHint=True, openWorldHint=False)
+    write_ann = ToolAnnotations(readOnlyHint=False, idempotentHint=False, openWorldHint=False)
+
+    @mcp.tool(annotations=read_only)
+    def search_theory(
+        query: str,
+        top_k: int = 6,
+        topic: str | None = None,
+        doc_filter: str | None = None,
+        tag: str | None = None,
+        mode: Literal["hybrid", "semantic", "keyword"] = "hybrid",
+        exact_phrase: str | None = None,
+        rerank: bool | None = None,
+    ) -> str:
+        """检索全局【理论文献库】（theory_kb，中英混合检索 + 可开关本地重排器）。
+
+        Args:
+            query: 检索问题、核心概念、理论流派或关键词（支持中英文跨语言检索）。
+            top_k: 返回最相关的片段数量，默认 6（最大 50）。
+            topic: 可选，按理论子库筛选（如 "01_核心理论"、"03_研究方法"）。
+            doc_filter: 可选，按文献标题或相对路径模糊筛选。
+            tag: 可选，按桌面工作台标注的自定义标签筛选。
+            mode: 检索模式："hybrid"（默认）、"semantic"（纯语义）、"keyword"（纯关键词）。
+            exact_phrase: 可选，强制要求片段中包含该精确子串（不区分大小写）。
+            rerank: 可选，是否启用本地 Cross-Encoder 重排精排（默认 None 跟随 config.toml 全局开关，传 True/False 可单次覆盖）。
+        """
+        hits = get_engine().search_theory(
+            query=query,
+            top_k=top_k,
+            topic=topic,
+            doc_filter=doc_filter,
+            tag=tag,
+            mode=mode,
+            exact_phrase=exact_phrase,
+            rerank=rerank,
+        )
+        return _format_hits(hits, kb="theory")
+
+    @mcp.tool(annotations=read_only)
+    def search_primary(
+        query: str,
+        project: str | None = None,
+        sub_kb: str | None = None,
+        top_k: int = 6,
+        doc_filter: str | None = None,
+        tag: str | None = None,
+        clean_status: Literal["raw", "needs_review", "cleaned", "verified"] | None = None,
+        mode: Literal["hybrid", "semantic", "keyword"] = "hybrid",
+        exact_phrase: str | None = None,
+        rerank: bool | None = None,
+    ) -> str:
+        """检索按「论文项目 -> 一手子库」分区的【一手资料库】（primary_kb）。
+
+        Args:
+            query: 检索关键词、事件、受访者编号（如 "A-03"）或经验主题。
+            project: 强烈推荐传入论文项目分区名（先调用 list_primary_projects 查看），防止多篇论文串库。
+            sub_kb: 可选，限定一手子库（如 "01_访谈转录"、"03_政策与档案"、"04_反例与冲突材料"）。
+            top_k: 返回最相关的一手片段数量，默认 6（最大 50）。
+            doc_filter: 可选，按文件名或路径筛选（如某位受访者访谈稿）。
+            tag: 可选，按桌面工作台标注的自定义标签筛选。
+            clean_status: 可选，按清洗校对状态筛选（raw/needs_review/cleaned/verified）。
+            mode: 检索模式："hybrid"（默认）、"semantic"、"keyword"。
+            exact_phrase: 可选，强制精确匹配原话片段或特定代号。
+            rerank: 可选，是否启用本地 Cross-Encoder 重排精排（默认 None 跟随 config.toml 全局开关，传 True/False 可单次覆盖）。
+        """
+        hits = get_engine().search_primary(
+            query=query,
+            project=project,
+            sub_kb=sub_kb,
+            top_k=top_k,
+            doc_filter=doc_filter,
+            tag=tag,
+            clean_status=clean_status,
+            mode=mode,
+            exact_phrase=exact_phrase,
+            rerank=rerank,
+        )
+        return _format_hits(hits, kb="primary")
+
+    @mcp.tool(annotations=read_only)
+    def get_chunk_context(
+        kb: Literal["theory", "primary"],
+        doc_id: int,
+        chunk_index: int,
+        window: int = 2,
+    ) -> str:
+        """展开某个检索命中片段的前后相邻切片，还原完整语境，防止引用断章取义。"""
+        store = get_engine().get_store(kb)
+        ctx = store.get_chunk_context(doc_id=doc_id, chunk_index=chunk_index, window=window)
+        if ctx is None:
+            return f"未在 `{kb}` 知识库中找到 doc_id={doc_id}。"
+
+        lines = [
+            f"# 上下文展开：{ctx['title']} (`{ctx['relative_path']}`)",
+            f"- 知识库: `{kb}` | doc_id={ctx['doc_id']} | 总切片数={ctx['total_chunks']} | 焦点切片=#{ctx['target_chunk_index']}",
+        ]
+        if kb == "primary":
+            lines.append(f"- 论文项目: `{ctx['project']}` | [原话只读溯源：严禁改写]")
+        elif ctx["topic"]:
+            lines.append(f"- 理论子库: `{ctx['topic']}`")
+        lines.append("")
+
+        for ch in ctx["chunks"]:
+            marker = " <<< [命中焦点]" if ch["is_target"] else ""
+            loc = f" | {ch['location']}" if ch["location"] else ""
+            sec = f" | {ch['section']}" if ch["section"] else ""
+            lines.append(f"## Chunk #{ch['chunk_index']}{loc}{sec}{marker}")
+            lines.append("```text")
+            lines.append(ch["content"])
+            lines.append("```")
+            lines.append("")
+        return "\n".join(lines)
+
+    @mcp.tool(annotations=read_only)
+    def read_document_excerpt(
+        kb: Literal["theory", "primary"],
+        doc_id: int,
+        start_chunk: int = 0,
+        limit: int = 10,
+    ) -> str:
+        """按顺序分页读取指定文献或一手文档的连续区段全文。"""
+        store = get_engine().get_store(kb)
+        data = store.read_document_excerpt(
+            doc_id=doc_id, start_chunk=start_chunk, limit=limit
+        )
+        if data is None:
+            return f"未在 `{kb}` 知识库中找到 doc_id={doc_id}。"
+
+        lines = [
+            f"# 文档顺序阅读：{data['title']} (`{data['relative_path']}`)",
+            f"- 知识库: `{kb}` | doc_id={data['doc_id']} | 当前切片: {data['start_chunk']}..{data['start_chunk'] + data['returned_chunks'] - 1} / 共 {data['total_chunks']} 片",
+            f"- 原路径: `{data['source_path']}`",
+            "",
+        ]
+        for ch in data["chunks"]:
+            loc = f" | {ch['location']}" if ch["location"] else ""
+            sec = f" | {ch['section']}" if ch["section"] else ""
+            lines.append(f"## Chunk #{ch['chunk_index']}{loc}{sec}")
+            lines.append("```text")
+            lines.append(ch["content"])
+            lines.append("```")
+            lines.append("")
+
+        if data["next_start_chunk"] is not None:
+            lines.append(
+                f"提示：文档尚未读完，可继续调用 `read_document_excerpt(kb='{kb}', doc_id={doc_id}, start_chunk={data['next_start_chunk']}, limit={limit})`。"
+            )
+        return "\n".join(lines)
+
+    @mcp.tool(annotations=read_only)
+    def list_theory_sources(
+        topic: str | None = None,
+        keyword: str | None = None,
+    ) -> str:
+        """列出全局【理论文献库】中已入库的文献清单（含所属理论子库、页数、扫描预警与标注）。"""
+        eng = get_engine()
+        docs = eng.theory_store.list_documents(topic=topic, keyword=keyword)
+        anns = eng.studio_store.list_annotations("theory", project="")
+        for d in docs:
+            ann = anns.get(("", d["relative_path"]))
+            if ann:
+                d["tags"] = ann["tags"]
+                d["year_or_date"] = ann["year_or_date"]
+        return json.dumps(
+            {"kb": "theory", "count": len(docs), "documents": docs},
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    @mcp.tool(annotations=read_only)
+    def list_primary_projects() -> str:
+        """列出【一手资料库】中所有论文项目分区、对应一手子库列表、磁盘路径及文档统计。"""
+        projects = get_engine().list_primary_projects()
+        return json.dumps(
+            {"kb": "primary", "project_count": len(projects), "projects": projects},
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    @mcp.tool(annotations=read_only)
+    def list_primary_sources(
+        project: str | None = None,
+        sub_kb: str | None = None,
+        keyword: str | None = None,
+    ) -> str:
+        """列出【一手资料库】指定论文项目/子库下的全部一手文件清单（含清洗状态、标签与扫描警告）。"""
+        eng = get_engine()
+        docs = eng.primary_store.list_documents(
+            project=project, sub_kb=sub_kb, keyword=keyword
+        )
+        anns = eng.studio_store.list_annotations("primary", project=project)
+        for d in docs:
+            ann = anns.get((d["project"], d["relative_path"]))
+            if ann:
+                d["tags"] = ann["tags"]
+                d["clean_status"] = ann["clean_status"]
+                d["author_or_role"] = ann["author_or_role"]
+                d["year_or_date"] = ann["year_or_date"]
+        return json.dumps(
+            {
+                "kb": "primary",
+                "project": project,
+                "sub_kb": sub_kb,
+                "count": len(docs),
+                "documents": docs,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    @mcp.tool(annotations=read_only)
+    def list_kb_overview() -> str:
+        """查看双库及所有子知识库的覆盖度全景（含当前文件数、空子库、待同步数与缺口统计）。"""
+        return json.dumps(
+            get_engine().get_studio_overview(), ensure_ascii=False, indent=2
+        )
+
+    @mcp.tool(annotations=read_only)
+    def list_kb_gaps(
+        kb: Literal["theory", "primary"] | None = None,
+        project: str | None = None,
+        sub_kb: str | None = None,
+        status: Literal["open", "done", "all"] = "open",
+    ) -> str:
+        """读取桌面工作台中的【缺口待补清单（Gap Checklist）】，了解当前还缺哪些文献或一手资料。"""
+        st_filter = None if status == "all" else status
+        gaps = get_engine().studio_store.list_gaps(
+            kb=kb, project=project, sub_kb=sub_kb, status=st_filter
+        )
+        return json.dumps(
+            {"count": len(gaps), "gaps": gaps}, ensure_ascii=False, indent=2
+        )
+
+    @mcp.tool(annotations=write_ann)
+    def add_kb_gap(
+        kb: Literal["theory", "primary"],
+        title: str,
+        project: str = "",
+        sub_kb: str = "",
+        note: str = "",
+        priority: Literal["high", "medium", "low"] = "medium",
+    ) -> str:
+        """向桌面工作台的【缺口待补清单】追加一条建议补充项（自动标注来源为 AI 建议）。
+
+        适用场景：写作或审稿时发现理论对话缺少某领域综述/经典文献，或实证论证缺少反例/关键受访者访谈。
+        """
+        item = get_engine().studio_store.add_gap(
+            kb=kb,
+            title=title,
+            project=project if kb == "primary" else "",
+            sub_kb=sub_kb,
+            note=note,
+            priority=priority,
+            source="ai",
+        )
+        return json.dumps(
+            {"message": "已将缺口建议同步至桌面工作台待补清单（来源标记：AI 建议）", "item": item},
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    @mcp.tool(annotations=sync_ann)
+    def sync_knowledge_base(
+        kb: Literal["all", "theory", "primary"] = "all",
+        project: str | None = None,
+        force_reindex: bool = False,
+    ) -> str:
+        """增量扫描磁盘目录并同步更新本地知识库索引（绝不修改原文件）。"""
+        engine = get_engine()
+        results: dict = {}
+        if kb in {"all", "theory"}:
+            results["theory"] = engine.sync_theory(force_reindex=force_reindex).to_dict()
+        if kb in {"all", "primary"}:
+            results["primary"] = engine.sync_primary(
+                project=project, force_reindex=force_reindex
+            ).to_dict()
+        return json.dumps(results, ensure_ascii=False, indent=2)
+
+    @mcp.tool(annotations=read_only)
+    def kb_status() -> str:
+        """查看双库整体运行状态：文档/切片统计、向量模型内存状态、缺口数与清洗扩展状态。"""
+        return json.dumps(get_engine().status(), ensure_ascii=False, indent=2)
+
+    return mcp
+
+
+def main() -> None:
+    server = create_server()
+    server.run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()

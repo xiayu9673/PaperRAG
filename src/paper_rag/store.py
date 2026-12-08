@@ -1,0 +1,1014 @@
+"""Physically isolated SQLite WAL + FTS5 (jieba) + Numpy hybrid vector store.
+
+Each knowledge base (`theory.db` and `primary.db`) runs on its own SQLite WAL
+database file, enabling lock-free concurrent reads across Antigravity, Claude
+Desktop, and Claude Code, with automatic cross-process cache invalidation via
+SQLite `PRAGMA data_version`.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import sqlite3
+import threading
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import jieba
+import numpy as np
+
+from paper_rag.chunker import TextChunk
+from paper_rag.config import RetrievalConfig
+from paper_rag.embedder import EmbedderProtocol
+
+# Silence jieba startup logging so MCP stdio stays clean
+jieba.setLogLevel(logging.ERROR)
+
+SCHEMA_VERSION = "1"
+TOKEN_KEEP_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]+")
+HYPHEN_CODE_RE = re.compile(r"\b([A-Za-z]+)-(\d+)\b")
+
+
+def tokenize_for_fts(text: str) -> str:
+    """Tokenize Chinese + English academic text cleanly for SQLite FTS5 BM25."""
+    if not text:
+        return ""
+    tokens: list[str] = []
+    # Preserve compact IDs like "A-03" as both "a03" and individual parts
+    for m in HYPHEN_CODE_RE.finditer(text):
+        tokens.append(f"{m.group(1)}{m.group(2)}".lower())
+
+    for raw in jieba.cut_for_search(text):
+        for piece in TOKEN_KEEP_RE.findall(raw):
+            tok = piece.lower()
+            if tok:
+                tokens.append(tok)
+    return " ".join(tokens)
+
+
+def build_fts5_query(query: str, max_terms: int = 24) -> str:
+    """Convert raw user query into a syntax-safe FTS5 OR query."""
+    tokens = tokenize_for_fts(query).split()
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for tok in tokens:
+        if tok not in seen:
+            seen.add(tok)
+            deduped.append(tok)
+        if len(deduped) >= max_terms:
+            break
+    if not deduped:
+        return ""
+    escaped = ['"' + t.replace('"', '""') + '"' for t in deduped]
+    return " OR ".join(escaped)
+
+
+@dataclass
+class SearchHit:
+    kb: str
+    chunk_id: int
+    doc_id: int
+    chunk_index: int
+    title: str
+    author: str
+    source_path: str
+    relative_path: str
+    topic: str
+    project: str
+    sub_kb: str
+    section: str
+    location: str
+    content: str
+    score: float
+    vector_score: float | None
+    bm25_rank: int | None
+    vector_rank: int | None
+    rerank_score: float | None = None
+
+
+@dataclass
+class _VectorCache:
+    local_epoch: int
+    data_version: int
+    chunk_ids: np.ndarray  # int64 (N,)
+    doc_ids: np.ndarray  # int64 (N,)
+    topics: list[str]
+    projects: list[str]
+    sub_kbs: list[str]
+    rel_paths: list[str]
+    titles: list[str]
+    matrix: np.ndarray  # float32 (N, D)
+
+
+class KnowledgeBaseStore:
+    """Isolated SQLite WAL hybrid store for a single knowledge base."""
+
+    def __init__(
+        self,
+        db_path: Path,
+        kb_type: str,
+        retrieval_cfg: RetrievalConfig | None = None,
+    ) -> None:
+        if kb_type not in {"theory", "primary"}:
+            raise ValueError(f"kb_type must be 'theory' or 'primary', got {kb_type!r}")
+        self.db_path = db_path
+        self.kb_type = kb_type
+        self.retrieval_cfg = retrieval_cfg or RetrievalConfig()
+        self._lock = threading.RLock()
+        self._local_epoch = 0
+        self._cache: _VectorCache | None = None
+
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = self._open_connection()
+        self._init_schema()
+
+    def _open_connection(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=15.0, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA busy_timeout=10000;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        return conn
+
+    def close(self) -> None:
+        with self._lock:
+            self._cache = None
+            self._conn.close()
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            self._conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS documents (
+                    doc_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    source_path TEXT NOT NULL UNIQUE,
+                    relative_path TEXT NOT NULL,
+                    file_hash TEXT NOT NULL,
+                    file_mtime REAL NOT NULL,
+                    title TEXT NOT NULL,
+                    author TEXT NOT NULL DEFAULT '',
+                    topic TEXT NOT NULL DEFAULT '',
+                    project TEXT NOT NULL DEFAULT '',
+                    sub_kb TEXT NOT NULL DEFAULT '',
+                    page_count INTEGER NOT NULL DEFAULT 0,
+                    chunk_count INTEGER NOT NULL DEFAULT 0,
+                    warnings_json TEXT NOT NULL DEFAULT '[]',
+                    indexed_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_documents_project ON documents(project);
+                CREATE INDEX IF NOT EXISTS idx_documents_topic ON documents(topic);
+
+                CREATE TABLE IF NOT EXISTS chunks (
+                    chunk_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    doc_id INTEGER NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+                    chunk_index INTEGER NOT NULL,
+                    content TEXT NOT NULL,
+                    section TEXT NOT NULL DEFAULT '',
+                    location TEXT NOT NULL DEFAULT '',
+                    page_start INTEGER,
+                    page_end INTEGER,
+                    line_start INTEGER,
+                    line_end INTEGER,
+                    embedding BLOB NOT NULL,
+                    UNIQUE(doc_id, chunk_index)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_chunks_doc_idx ON chunks(doc_id, chunk_index);
+
+                CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+                    tokenized_content,
+                    tokenize='unicode61'
+                );
+                """
+            )
+            self._migrate_schema()
+            self._set_meta_if_absent("schema_version", SCHEMA_VERSION)
+            self._set_meta_if_absent("kb_type", self.kb_type)
+            self._conn.commit()
+
+    def _migrate_schema(self) -> None:
+        """Apply idempotent forward schema migrations for existing SQLite databases."""
+        cols = {
+            str(r["name"])
+            for r in self._conn.execute("PRAGMA table_info(documents)").fetchall()
+        }
+        if "sub_kb" not in cols:
+            self._conn.execute(
+                "ALTER TABLE documents ADD COLUMN sub_kb TEXT NOT NULL DEFAULT ''"
+            )
+            # Backfill sub_kb from relative_path for existing primary records
+            if self.kb_type == "primary":
+                rows = self._conn.execute(
+                    "SELECT doc_id, relative_path FROM documents"
+                ).fetchall()
+                for r in rows:
+                    rel = str(r["relative_path"])
+                    sub = rel.rsplit("/", 1)[0] if "/" in rel else ""
+                    self._conn.execute(
+                        "UPDATE documents SET sub_kb = ? WHERE doc_id = ?",
+                        (sub, int(r["doc_id"])),
+                    )
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_documents_sub_kb ON documents(project, sub_kb)"
+        )
+
+    def _set_meta_if_absent(self, key: str, value: str) -> None:
+        self._conn.execute(
+            "INSERT OR IGNORE INTO meta(key, value) VALUES (?, ?)", (key, value)
+        )
+
+    def get_meta(self, key: str, default: str = "") -> str:
+        with self._lock:
+            row = self._conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+            return str(row["value"]) if row else default
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO meta(key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, value),
+            )
+            self._conn.commit()
+
+    def ensure_embedding_model(self, model_name: str, dim: int, force_reset: bool = False) -> bool:
+        """Verify stored embedding model matches active model.
+
+        Returns True if the database had to be reset due to model change.
+        """
+        with self._lock:
+            stored_model = self.get_meta("embedding_model", "")
+            stored_dim = self.get_meta("embedding_dim", "")
+            if stored_model and (stored_model != model_name or stored_dim != str(dim)):
+                if not force_reset:
+                    raise RuntimeError(
+                        f"Knowledge base '{self.kb_type}' was indexed with model "
+                        f"{stored_model!r} (dim={stored_dim}), but current config uses "
+                        f"{model_name!r} (dim={dim}). Run sync with force_reindex=True to rebuild."
+                    )
+                self.clear_all()
+                self.set_meta("embedding_model", model_name)
+                self.set_meta("embedding_dim", str(dim))
+                return True
+
+            self.set_meta("embedding_model", model_name)
+            self.set_meta("embedding_dim", str(dim))
+            return False
+
+    def clear_all(self) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM chunks_fts")
+            self._conn.execute("DELETE FROM chunks")
+            self._conn.execute("DELETE FROM documents")
+            self._conn.commit()
+            self._local_epoch += 1
+            self._cache = None
+
+    def get_indexed_documents(self, project: str | None = None) -> dict[str, dict[str, Any]]:
+        """Return mapping source_path -> document record dict."""
+        with self._lock:
+            if project is not None:
+                rows = self._conn.execute(
+                    "SELECT * FROM documents WHERE project = ?", (project,)
+                ).fetchall()
+            else:
+                rows = self._conn.execute("SELECT * FROM documents").fetchall()
+            return {str(r["source_path"]): dict(r) for r in rows}
+
+    def delete_document_by_source(self, source_path: str) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT doc_id FROM documents WHERE source_path = ?", (source_path,)
+            ).fetchone()
+            if not row:
+                return False
+            doc_id = int(row["doc_id"])
+            self._conn.execute(
+                "DELETE FROM chunks_fts WHERE rowid IN (SELECT chunk_id FROM chunks WHERE doc_id = ?)",
+                (doc_id,),
+            )
+            self._conn.execute("DELETE FROM chunks WHERE doc_id = ?", (doc_id,))
+            self._conn.execute("DELETE FROM documents WHERE doc_id = ?", (doc_id,))
+            self._conn.commit()
+            self._local_epoch += 1
+            self._cache = None
+            return True
+
+    def rename_project_references(
+        self,
+        old_project: str,
+        new_project: str,
+        *,
+        old_root: Path | None = None,
+        new_root: Path | None = None,
+    ) -> int:
+        """Update `project` (and `source_path` prefix if moved) in `documents` without re-embedding."""
+        old_prefix = str(old_root.resolve()) if old_root is not None else None
+        new_prefix = str(new_root.resolve()) if new_root is not None else None
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT doc_id, source_path FROM documents WHERE project = ?",
+                (old_project,),
+            ).fetchall()
+            for r in rows:
+                doc_id = int(r["doc_id"])
+                src = str(r["source_path"])
+                if old_prefix is not None and new_prefix is not None:
+                    if src == old_prefix:
+                        new_src = new_prefix
+                    elif src.startswith(old_prefix + os.sep):
+                        new_src = new_prefix + src[len(old_prefix) :]
+                    else:
+                        new_src = src
+                    self._conn.execute(
+                        "UPDATE documents SET project = ?, source_path = ? WHERE doc_id = ?",
+                        (new_project, new_src, doc_id),
+                    )
+                else:
+                    self._conn.execute(
+                        "UPDATE documents SET project = ? WHERE doc_id = ?",
+                        (new_project, doc_id),
+                    )
+            self._conn.commit()
+            self._local_epoch += 1
+            self._cache = None
+            return len(rows)
+
+    def delete_project_references(self, project: str) -> int:
+        """Delete all documents, chunks, and FTS rows belonging to `project`."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS cnt FROM documents WHERE project = ?",
+                (project,),
+            ).fetchone()
+            cnt = int(row["cnt"]) if row else 0
+            if cnt == 0:
+                return 0
+            self._conn.execute(
+                """
+                DELETE FROM chunks_fts
+                WHERE rowid IN (
+                    SELECT c.chunk_id
+                    FROM chunks c
+                    JOIN documents d ON c.doc_id = d.doc_id
+                    WHERE d.project = ?
+                )
+                """,
+                (project,),
+            )
+            self._conn.execute(
+                "DELETE FROM chunks WHERE doc_id IN (SELECT doc_id FROM documents WHERE project = ?)",
+                (project,),
+            )
+            self._conn.execute("DELETE FROM documents WHERE project = ?", (project,))
+            self._conn.commit()
+            self._local_epoch += 1
+            self._cache = None
+            return cnt
+
+    def upsert_document(
+        self,
+        *,
+        source_path: str,
+        relative_path: str,
+        file_hash: str,
+        file_mtime: float,
+        title: str,
+        author: str,
+        topic: str,
+        project: str,
+        sub_kb: str = "",
+        page_count: int,
+        warnings: list[str],
+        chunks: list[TextChunk],
+        embeddings: np.ndarray,
+    ) -> int:
+        """Atomically replace a document's metadata, chunks, FTS index, and vectors."""
+        if len(chunks) != int(embeddings.shape[0]):
+            raise ValueError("chunks length must match embeddings row count")
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            cur = self._conn.cursor()
+            try:
+                cur.execute("BEGIN IMMEDIATE")
+                existing = cur.execute(
+                    "SELECT doc_id FROM documents WHERE source_path = ?", (source_path,)
+                ).fetchone()
+                if existing:
+                    old_doc_id = int(existing["doc_id"])
+                    cur.execute(
+                        "DELETE FROM chunks_fts WHERE rowid IN "
+                        "(SELECT chunk_id FROM chunks WHERE doc_id = ?)",
+                        (old_doc_id,),
+                    )
+                    cur.execute("DELETE FROM chunks WHERE doc_id = ?", (old_doc_id,))
+                    cur.execute(
+                        """
+                        UPDATE documents
+                        SET relative_path = ?, file_hash = ?, file_mtime = ?,
+                            title = ?, author = ?, topic = ?, project = ?, sub_kb = ?,
+                            page_count = ?, chunk_count = ?, warnings_json = ?, indexed_at = ?
+                        WHERE doc_id = ?
+                        """,
+                        (
+                            relative_path,
+                            file_hash,
+                            file_mtime,
+                            title,
+                            author,
+                            topic,
+                            project,
+                            sub_kb,
+                            page_count,
+                            len(chunks),
+                            json.dumps(warnings, ensure_ascii=False),
+                            now_iso,
+                            old_doc_id,
+                        ),
+                    )
+                    doc_id = old_doc_id
+                else:
+                    cur.execute(
+                        """
+                        INSERT INTO documents(
+                            source_path, relative_path, file_hash, file_mtime,
+                            title, author, topic, project, sub_kb,
+                            page_count, chunk_count, warnings_json, indexed_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            source_path,
+                            relative_path,
+                            file_hash,
+                            file_mtime,
+                            title,
+                            author,
+                            topic,
+                            project,
+                            sub_kb,
+                            page_count,
+                            len(chunks),
+                            json.dumps(warnings, ensure_ascii=False),
+                            now_iso,
+                        ),
+                    )
+                    doc_id = int(cur.lastrowid)
+
+                for i, chunk in enumerate(chunks):
+                    vec_bytes = np.asarray(embeddings[i], dtype=np.float32).tobytes()
+                    cur.execute(
+                        """
+                        INSERT INTO chunks(
+                            doc_id, chunk_index, content, section, location,
+                            page_start, page_end, line_start, line_end, embedding
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            doc_id,
+                            chunk.chunk_index,
+                            chunk.content,
+                            chunk.section,
+                            chunk.location,
+                            chunk.page_start,
+                            chunk.page_end,
+                            chunk.line_start,
+                            chunk.line_end,
+                            vec_bytes,
+                        ),
+                    )
+                    chunk_id = int(cur.lastrowid)
+                    tokenized = tokenize_for_fts(
+                        f"{title} {chunk.section} {chunk.content}"
+                    )
+                    cur.execute(
+                        "INSERT INTO chunks_fts(rowid, tokenized_content) VALUES (?, ?)",
+                        (chunk_id, tokenized),
+                    )
+
+                self._conn.commit()
+                self._local_epoch += 1
+                self._cache = None
+                return doc_id
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def _current_data_version(self) -> int:
+        row = self._conn.execute("PRAGMA data_version").fetchone()
+        return int(row[0]) if row else 0
+
+    def _load_vector_cache(self) -> _VectorCache:
+        data_version = self._current_data_version()
+        if (
+            self._cache is not None
+            and self._cache.local_epoch == self._local_epoch
+            and self._cache.data_version == data_version
+        ):
+            return self._cache
+
+        rows = self._conn.execute(
+            """
+            SELECT c.chunk_id, c.doc_id, c.embedding,
+                   d.topic, d.project, d.sub_kb, d.relative_path, d.title
+            FROM chunks c
+            JOIN documents d ON d.doc_id = c.doc_id
+            ORDER BY c.chunk_id ASC
+            """
+        ).fetchall()
+
+        if not rows:
+            cache = _VectorCache(
+                local_epoch=self._local_epoch,
+                data_version=data_version,
+                chunk_ids=np.zeros((0,), dtype=np.int64),
+                doc_ids=np.zeros((0,), dtype=np.int64),
+                topics=[],
+                projects=[],
+                sub_kbs=[],
+                rel_paths=[],
+                titles=[],
+                matrix=np.zeros((0, 0), dtype=np.float32),
+            )
+            self._cache = cache
+            return cache
+
+        chunk_ids = np.array([int(r["chunk_id"]) for r in rows], dtype=np.int64)
+        doc_ids = np.array([int(r["doc_id"]) for r in rows], dtype=np.int64)
+        topics = [str(r["topic"]) for r in rows]
+        projects = [str(r["project"]) for r in rows]
+        sub_kbs = [str(r["sub_kb"]) for r in rows]
+        rel_paths = [str(r["relative_path"]) for r in rows]
+        titles = [str(r["title"]) for r in rows]
+        vecs = [np.frombuffer(r["embedding"], dtype=np.float32) for r in rows]
+        matrix = np.vstack(vecs).astype(np.float32, copy=False)
+
+        cache = _VectorCache(
+            local_epoch=self._local_epoch,
+            data_version=data_version,
+            chunk_ids=chunk_ids,
+            doc_ids=doc_ids,
+            topics=topics,
+            projects=projects,
+            sub_kbs=sub_kbs,
+            rel_paths=rel_paths,
+            titles=titles,
+            matrix=matrix,
+        )
+        self._cache = cache
+        return cache
+
+    def _build_doc_filter_sql(
+        self,
+        *,
+        project: str | None = None,
+        topic: str | None = None,
+        sub_kb: str | None = None,
+        doc_filter: str | None = None,
+        exact_phrase: str | None = None,
+        allowed_doc_keys: set[tuple[str, str]] | None = None,
+    ) -> tuple[str, list[Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if project:
+            clauses.append("d.project = ?")
+            params.append(project)
+        if topic:
+            clauses.append("(LOWER(d.topic) = ? OR LOWER(d.topic) LIKE ?)")
+            tl = topic.lower().strip("/")
+            params.extend([tl, f"{tl}/%"])
+        if sub_kb is not None and sub_kb != "":
+            clauses.append("(LOWER(d.sub_kb) = ? OR LOWER(d.sub_kb) LIKE ?)")
+            sl = sub_kb.lower().strip("/")
+            params.extend([sl, f"{sl}/%"])
+        if doc_filter:
+            clauses.append("(LOWER(d.relative_path) LIKE ? OR LOWER(d.title) LIKE ?)")
+            needle = f"%{doc_filter.lower()}%"
+            params.extend([needle, needle])
+        if exact_phrase:
+            clauses.append("INSTR(LOWER(c.content), LOWER(?)) > 0")
+            params.append(exact_phrase)
+        if allowed_doc_keys is not None:
+            if not allowed_doc_keys:
+                clauses.append("1=0")
+            else:
+                pair_clauses = []
+                for proj, rel in sorted(allowed_doc_keys):
+                    pair_clauses.append("(d.project = ? AND d.relative_path = ?)")
+                    params.extend([proj, rel])
+                clauses.append("(" + " OR ".join(pair_clauses) + ")")
+        where_sql = (" AND ".join(clauses)) if clauses else "1=1"
+        return where_sql, params
+
+    def search(
+        self,
+        query: str,
+        embedder: EmbedderProtocol | None = None,
+        *,
+        top_k: int = 6,
+        project: str | None = None,
+        topic: str | None = None,
+        sub_kb: str | None = None,
+        doc_filter: str | None = None,
+        exact_phrase: str | None = None,
+        allowed_doc_keys: set[tuple[str, str]] | None = None,
+        mode: str = "hybrid",
+        query_vec: np.ndarray | None = None,
+    ) -> list[SearchHit]:
+        """Run hybrid (Vector + BM25 RRF), semantic-only, or keyword-only search."""
+        if mode not in {"hybrid", "semantic", "keyword"}:
+            raise ValueError("mode must be one of 'hybrid', 'semantic', 'keyword'")
+
+        top_k = max(1, min(int(top_k), 50))
+        candidate_k = max(top_k * 5, 30)
+
+        with self._lock:
+            where_sql, where_params = self._build_doc_filter_sql(
+                project=project,
+                topic=topic,
+                sub_kb=sub_kb,
+                doc_filter=doc_filter,
+                exact_phrase=exact_phrase,
+                allowed_doc_keys=allowed_doc_keys,
+            )
+
+            # Determine eligible chunk IDs when exact_phrase or SQL filters apply
+            eligible_ids: set[int] | None = None
+            if (
+                exact_phrase
+                or project
+                or topic
+                or sub_kb
+                or doc_filter
+                or allowed_doc_keys is not None
+            ):
+                id_rows = self._conn.execute(
+                    f"""
+                    SELECT c.chunk_id
+                    FROM chunks c
+                    JOIN documents d ON d.doc_id = c.doc_id
+                    WHERE {where_sql}
+                    """,
+                    where_params,
+                ).fetchall()
+                eligible_ids = {int(r["chunk_id"]) for r in id_rows}
+                if not eligible_ids:
+                    return []
+
+            vector_ranks: dict[int, tuple[int, float]] = {}
+            bm25_ranks: dict[int, int] = {}
+
+            # 1. Dense semantic leg
+            if mode in {"hybrid", "semantic"} and query.strip() and (
+                query_vec is not None or embedder is not None
+            ):
+                cache = self._load_vector_cache()
+                if cache.matrix.shape[0] > 0:
+                    q_vec = (
+                        query_vec
+                        if query_vec is not None
+                        else embedder.embed_query(query)  # type: ignore[union-attr]
+                    )
+                    if q_vec.shape[0] == cache.matrix.shape[1]:
+                        if eligible_ids is not None:
+                            mask = np.array(
+                                [int(cid) in eligible_ids for cid in cache.chunk_ids],
+                                dtype=bool,
+                            )
+                            sub_ids = cache.chunk_ids[mask]
+                            sub_mat = cache.matrix[mask]
+                        else:
+                            sub_ids = cache.chunk_ids
+                            sub_mat = cache.matrix
+
+                        if sub_mat.shape[0] > 0:
+                            sims = sub_mat @ q_vec
+                            k = min(candidate_k, sims.shape[0])
+                            if k == sims.shape[0]:
+                                top_indices = np.argsort(-sims)
+                            else:
+                                part = np.argpartition(-sims, k - 1)[:k]
+                                top_indices = part[np.argsort(-sims[part])]
+
+                            for rank, idx in enumerate(top_indices, start=1):
+                                cid = int(sub_ids[int(idx)])
+                                vector_ranks[cid] = (rank, float(sims[int(idx)]))
+
+            # 2. Sparse BM25 lexical leg (SQLite FTS5 + jieba)
+            if mode in {"hybrid", "keyword"} and query.strip():
+                fts_query = build_fts5_query(query)
+                if fts_query:
+                    bm25_rows = self._conn.execute(
+                        f"""
+                        SELECT c.chunk_id, bm25(chunks_fts) AS bm25_score
+                        FROM chunks_fts
+                        JOIN chunks c ON c.chunk_id = chunks_fts.rowid
+                        JOIN documents d ON d.doc_id = c.doc_id
+                        WHERE chunks_fts MATCH ? AND {where_sql}
+                        ORDER BY bm25_score ASC
+                        LIMIT ?
+                        """,
+                        [fts_query, *where_params, candidate_k],
+                    ).fetchall()
+                    for rank, row in enumerate(bm25_rows, start=1):
+                        bm25_ranks[int(row["chunk_id"])] = rank
+
+            # Exact-phrase / keyword fallback if query has no FTS hit (e.g. punctuation/raw substring)
+            if not vector_ranks and not bm25_ranks and (exact_phrase or (mode == "keyword" and query.strip())):
+                needle = exact_phrase or query.strip()
+                fb_rows = self._conn.execute(
+                    f"""
+                    SELECT c.chunk_id
+                    FROM chunks c
+                    JOIN documents d ON d.doc_id = c.doc_id
+                    WHERE INSTR(LOWER(c.content), LOWER(?)) > 0 AND {where_sql}
+                    ORDER BY c.doc_id ASC, c.chunk_index ASC
+                    LIMIT ?
+                    """,
+                    [needle, *where_params, top_k],
+                ).fetchall()
+                for rank, row in enumerate(fb_rows, start=1):
+                    bm25_ranks[int(row["chunk_id"])] = rank
+
+            # 3. Fuse via Reciprocal Rank Fusion (RRF)
+            all_ids = set(vector_ranks.keys()) | set(bm25_ranks.keys())
+            if not all_ids:
+                return []
+
+            rrf_k = self.retrieval_cfg.rrf_k
+            w_vec = self.retrieval_cfg.vector_weight if mode != "keyword" else 0.0
+            w_bm25 = self.retrieval_cfg.bm25_weight if mode != "semantic" else 0.0
+
+            scored: list[tuple[float, int]] = []
+            for cid in all_ids:
+                score = 0.0
+                if cid in vector_ranks:
+                    v_rank, _ = vector_ranks[cid]
+                    score += w_vec / (rrf_k + v_rank)
+                if cid in bm25_ranks:
+                    b_rank = bm25_ranks[cid]
+                    score += w_bm25 / (rrf_k + b_rank)
+                scored.append((score, cid))
+
+            scored.sort(key=lambda pair: (-pair[0], pair[1]))
+            top_pairs = scored[:top_k]
+            top_ids = [cid for _, cid in top_pairs]
+
+            placeholders = ",".join("?" for _ in top_ids)
+            detail_rows = self._conn.execute(
+                f"""
+                SELECT c.chunk_id, c.doc_id, c.chunk_index, c.content, c.section, c.location,
+                       d.title, d.author, d.source_path, d.relative_path, d.topic, d.project, d.sub_kb
+                FROM chunks c
+                JOIN documents d ON d.doc_id = c.doc_id
+                WHERE c.chunk_id IN ({placeholders})
+                """,
+                top_ids,
+            ).fetchall()
+            by_id = {int(r["chunk_id"]): r for r in detail_rows}
+
+            hits: list[SearchHit] = []
+            for rrf_score, cid in top_pairs:
+                row = by_id.get(cid)
+                if not row:
+                    continue
+                v_info = vector_ranks.get(cid)
+                hits.append(
+                    SearchHit(
+                        kb=self.kb_type,
+                        chunk_id=cid,
+                        doc_id=int(row["doc_id"]),
+                        chunk_index=int(row["chunk_index"]),
+                        title=str(row["title"]),
+                        author=str(row["author"]),
+                        source_path=str(row["source_path"]),
+                        relative_path=str(row["relative_path"]),
+                        topic=str(row["topic"]),
+                        project=str(row["project"]),
+                        sub_kb=str(row["sub_kb"]),
+                        section=str(row["section"]),
+                        location=str(row["location"]),
+                        content=str(row["content"]),
+                        score=round(rrf_score, 6),
+                        vector_score=round(v_info[1], 4) if v_info else None,
+                        vector_rank=v_info[0] if v_info else None,
+                        bm25_rank=bm25_ranks.get(cid),
+                    )
+                )
+            return hits
+
+    def get_chunk_context(self, doc_id: int, chunk_index: int, window: int = 2) -> dict[str, Any] | None:
+        window = max(0, min(int(window), 10))
+        lo = max(0, int(chunk_index) - window)
+        hi = int(chunk_index) + window
+        with self._lock:
+            doc = self._conn.execute(
+                "SELECT * FROM documents WHERE doc_id = ?", (doc_id,)
+            ).fetchone()
+            if not doc:
+                return None
+            rows = self._conn.execute(
+                """
+                SELECT chunk_id, chunk_index, content, section, location
+                FROM chunks
+                WHERE doc_id = ? AND chunk_index BETWEEN ? AND ?
+                ORDER BY chunk_index ASC
+                """,
+                (doc_id, lo, hi),
+            ).fetchall()
+            return {
+                "kb": self.kb_type,
+                "doc_id": int(doc["doc_id"]),
+                "title": str(doc["title"]),
+                "author": str(doc["author"]),
+                "source_path": str(doc["source_path"]),
+                "relative_path": str(doc["relative_path"]),
+                "topic": str(doc["topic"]),
+                "project": str(doc["project"]),
+                "total_chunks": int(doc["chunk_count"]),
+                "target_chunk_index": int(chunk_index),
+                "chunks": [
+                    {
+                        "chunk_id": int(r["chunk_id"]),
+                        "chunk_index": int(r["chunk_index"]),
+                        "section": str(r["section"]),
+                        "location": str(r["location"]),
+                        "is_target": int(r["chunk_index"]) == int(chunk_index),
+                        "content": str(r["content"]),
+                    }
+                    for r in rows
+                ],
+            }
+
+    def read_document_excerpt(
+        self, doc_id: int, start_chunk: int = 0, limit: int = 10
+    ) -> dict[str, Any] | None:
+        start_chunk = max(0, int(start_chunk))
+        limit = max(1, min(int(limit), 30))
+        with self._lock:
+            doc = self._conn.execute(
+                "SELECT * FROM documents WHERE doc_id = ?", (doc_id,)
+            ).fetchone()
+            if not doc:
+                return None
+            rows = self._conn.execute(
+                """
+                SELECT chunk_id, chunk_index, content, section, location
+                FROM chunks
+                WHERE doc_id = ? AND chunk_index >= ?
+                ORDER BY chunk_index ASC
+                LIMIT ?
+                """,
+                (doc_id, start_chunk, limit),
+            ).fetchall()
+            total = int(doc["chunk_count"])
+            next_start = start_chunk + len(rows) if (start_chunk + len(rows)) < total else None
+            return {
+                "kb": self.kb_type,
+                "doc_id": int(doc["doc_id"]),
+                "title": str(doc["title"]),
+                "author": str(doc["author"]),
+                "source_path": str(doc["source_path"]),
+                "relative_path": str(doc["relative_path"]),
+                "topic": str(doc["topic"]),
+                "project": str(doc["project"]),
+                "total_chunks": total,
+                "start_chunk": start_chunk,
+                "returned_chunks": len(rows),
+                "next_start_chunk": next_start,
+                "chunks": [
+                    {
+                        "chunk_id": int(r["chunk_id"]),
+                        "chunk_index": int(r["chunk_index"]),
+                        "section": str(r["section"]),
+                        "location": str(r["location"]),
+                        "content": str(r["content"]),
+                    }
+                    for r in rows
+                ],
+            }
+
+    def list_documents(
+        self,
+        *,
+        project: str | None = None,
+        topic: str | None = None,
+        sub_kb: str | None = None,
+        keyword: str | None = None,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if project:
+            clauses.append("project = ?")
+            params.append(project)
+        if topic:
+            clauses.append("(LOWER(topic) = ? OR LOWER(topic) LIKE ?)")
+            tl = topic.lower().strip("/")
+            params.extend([tl, f"{tl}/%"])
+        if sub_kb:
+            clauses.append("(LOWER(sub_kb) = ? OR LOWER(sub_kb) LIKE ?)")
+            sl = sub_kb.lower().strip("/")
+            params.extend([sl, f"{sl}/%"])
+        if keyword:
+            clauses.append(
+                "(LOWER(title) LIKE ? OR LOWER(relative_path) LIKE ? OR LOWER(author) LIKE ?)"
+            )
+            needle = f"%{keyword.lower()}%"
+            params.extend([needle, needle, needle])
+        where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                SELECT doc_id, title, author, source_path, relative_path,
+                       topic, project, sub_kb, page_count, chunk_count, warnings_json, indexed_at
+                FROM documents
+                {where_sql}
+                ORDER BY project ASC, sub_kb ASC, topic ASC, relative_path ASC
+                """,
+                params,
+            ).fetchall()
+            result: list[dict[str, Any]] = []
+            for r in rows:
+                warnings = json.loads(str(r["warnings_json"])) if r["warnings_json"] else []
+                result.append(
+                    {
+                        "doc_id": int(r["doc_id"]),
+                        "title": str(r["title"]),
+                        "author": str(r["author"]),
+                        "source_path": str(r["source_path"]),
+                        "relative_path": str(r["relative_path"]),
+                        "topic": str(r["topic"]),
+                        "project": str(r["project"]),
+                        "sub_kb": str(r["sub_kb"]),
+                        "page_count": int(r["page_count"]),
+                        "chunk_count": int(r["chunk_count"]),
+                        "warnings": warnings,
+                        "indexed_at": str(r["indexed_at"]),
+                    }
+                )
+            return result
+
+    def stats(self) -> dict[str, Any]:
+        with self._lock:
+            doc_cnt = int(
+                self._conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+            )
+            chunk_cnt = int(
+                self._conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+            )
+            by_project_rows = self._conn.execute(
+                """
+                SELECT project, COUNT(*) AS doc_count, COALESCE(SUM(chunk_count), 0) AS chunk_count
+                FROM documents
+                GROUP BY project
+                ORDER BY project ASC
+                """
+            ).fetchall()
+            by_topic_rows = self._conn.execute(
+                """
+                SELECT topic, COUNT(*) AS doc_count, COALESCE(SUM(chunk_count), 0) AS chunk_count
+                FROM documents
+                GROUP BY topic
+                ORDER BY topic ASC
+                """
+            ).fetchall()
+            return {
+                "kb": self.kb_type,
+                "db_path": str(self.db_path),
+                "embedding_model": self.get_meta("embedding_model", ""),
+                "embedding_dim": self.get_meta("embedding_dim", ""),
+                "document_count": doc_cnt,
+                "chunk_count": chunk_cnt,
+                "projects": [
+                    {
+                        "project": str(r["project"]),
+                        "document_count": int(r["doc_count"]),
+                        "chunk_count": int(r["chunk_count"]),
+                    }
+                    for r in by_project_rows
+                    if str(r["project"])
+                ],
+                "topics": [
+                    {
+                        "topic": str(r["topic"]) or "(根目录)",
+                        "document_count": int(r["doc_count"]),
+                        "chunk_count": int(r["chunk_count"]),
+                    }
+                    for r in by_topic_rows
+                ]
+                if self.kb_type == "theory"
+                else [],
+            }

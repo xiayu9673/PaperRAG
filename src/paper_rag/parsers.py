@@ -1,0 +1,877 @@
+"""Academic document parsers for PDF, DOCX, Markdown, and plain text.
+
+Preserves exact provenance (page numbers, line numbers, section headings) and
+detects image-only scanned PDFs without mutating source files.
+"""
+
+from __future__ import annotations
+
+import gc
+import math
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterator
+
+import pymupdf
+from docx import Document as DocxDocument
+from docx.oxml.table import CT_Tbl
+from docx.oxml.text.paragraph import CT_P
+from docx.table import Table
+from docx.text.paragraph import Paragraph
+
+SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".md", ".markdown", ".txt"}
+SKIP_FILENAMES = {"_README.md", "README.md", ".DS_Store"}
+
+# Heading detection heuristics for Chinese & English academic papers
+HEADING_PATTERNS = [
+    re.compile(r"^#{1,6}\s+(.+)$"),
+    re.compile(r"^(第[一二三四五六七八九十百]+[章节部分篇]\s*.*)$"),
+    re.compile(r"^([一二三四五六七八九十]+、\s*.{1,50})$"),
+    re.compile(r"^(\d+(?:\.\d+){0,2}\.?\s+[^\d\s].{1,80})$"),
+    re.compile(
+        r"^((?:Abstract|Introduction|Literature Review|Theoretical Framework|"
+        r"Methodology|Methods|Data|Findings|Results|Discussion|Conclusion|"
+        r"Conclusions|References|Appendix|"
+        r"摘要|引言|导论|问题提出|文献综述|理论框架|研究方法|研究设计|研究发现|讨论|结语|结论|参考文献)\b.*)$",
+        re.IGNORECASE,
+    ),
+]
+
+
+@dataclass
+class ParsedBlock:
+    text: str
+    section: str = ""
+    page_start: int | None = None
+    page_end: int | None = None
+    line_start: int | None = None
+    line_end: int | None = None
+    para_start: int | None = None
+    para_end: int | None = None
+
+
+_JUNK_AUTHOR_EXACT = {
+    "cnki",
+    "wanfang",
+    "vip",
+    "cqvip",
+    "ssreader",
+    "chaoxing",
+    "duxiu",
+    "wps",
+    "wps office",
+    "microsoft",
+    "microsoft word",
+    "adobe",
+    "acrobat",
+    "readerex",
+    "readerex_dis",
+    "ttkn",
+    "admin",
+    "administrator",
+    "user",
+    "owner",
+    "dell",
+    "hp",
+    "lenovo",
+    "apple",
+    "mac",
+    "windows",
+    "unknown",
+    "anonymous",
+    "author",
+    "default",
+    "pc",
+    "cajviewer",
+    "foxit",
+    "pdffactory",
+    "latex",
+    "tex",
+    "pandoc",
+    "calibre",
+    "pymupdf",
+    "none",
+    "null",
+    "n/a",
+    "na",
+}
+
+_JUNK_AUTHOR_PREFIXES = (
+    "readerex",
+    "cnki",
+    "wps",
+    "adobe",
+    "microsoft",
+    "desktop-",
+    "laptop-",
+    "win-",
+)
+
+_BYLINE_STOPWORDS = (
+    "学报",
+    "大学",
+    "学院",
+    "期刊",
+    "研究",
+    "视角",
+    "视域",
+    "机制",
+    "摘要",
+    "关键词",
+    "基金",
+    "网络",
+    "论文",
+    "社科",
+    "社会科学",
+    "哲学",
+    "乡村",
+    "治理",
+    "发展",
+    "理论",
+    "逻辑",
+    "路径",
+    "分析",
+    "调查",
+    "变迁",
+    "片区",
+    "农业",
+    "产业",
+    "空间",
+    "生产",
+    "经营",
+    "创新",
+    "策略",
+    "模式",
+    "体系",
+    "问题",
+    "探索",
+    "实践",
+    "思考",
+    "评述",
+    "引言",
+    "导论",
+    "地理",
+    "社会",
+    "中国",
+    "农村",
+    "为例",
+    "推进",
+    "振兴",
+    "首发",
+    "出版",
+    "收稿",
+    "日期",
+    "格式",
+    "引用",
+    "题目",
+    "作者",
+)
+
+
+def is_junk_author(value: str | None) -> bool:
+    """Return True if an extracted/PDF author string is an export placeholder or noise."""
+    val = str(value or "").strip()
+    if not val or len(val) > 120:
+        return True
+    if ":" in val or "：" in val:
+        return True
+    low = val.lower()
+    if low in _JUNK_AUTHOR_EXACT:
+        return True
+    if any(low.startswith(pfx) for pfx in _JUNK_AUTHOR_PREFIXES):
+        return True
+    # Pure digits, whitespace, or punctuation
+    if not re.search(r"[\u4e00-\u9fffA-Za-z]", val):
+        return True
+    if any(sw in val for sw in ("下载", "导出", "ReaderEx", "CAJ")):
+        return True
+    return False
+
+
+def clean_author_metadata(value: str | None) -> str:
+    """Return stripped author metadata, or empty string if it is a known placeholder."""
+    val = str(value or "").strip()
+    return "" if is_junk_author(val) else val
+
+
+def _strip_derived_preamble(text: str) -> str:
+    """Strip OXR/OCR header block so parser timestamps are not read as publication dates."""
+    stripped = text.lstrip()
+    if stripped.startswith(">") or (
+        ("OXR 深度解析派生稿" in stripped[:300]) or ("本地离线 OCR 派生稿" in stripped[:300])
+    ):
+        if "OXR 深度解析派生稿" in stripped[:400] or "本地离线 OCR 派生稿" in stripped[:400]:
+            sep_idx = stripped.find("\n---")
+            if sep_idx != -1:
+                after = stripped[sep_idx + 4 :]
+                # Strip first page marker line too if immediately following
+                return re.sub(r"^\s*##\s*\[[^\]]+\]\s*\n*", "", after)
+    return stripped
+
+
+def _normalize_cjk_authors(raw: str) -> str:
+    """Clean superscripts and separators from an author line; normalize to '、'-joined names."""
+    cleaned = re.sub(r"[#\[\]()（）【】*†‡§]+", " ", raw)
+    # Remove standalone superscript numbers like '1', '2,3'
+    cleaned = re.sub(r"(?:(?<=[\u4e00-\u9fff\s,，、;；])|^)\d+(?:\s*,\s*\d+)*(?=$|[\s,，、;；])", " ", cleaned)
+    cleaned = cleaned.replace("，", "、").replace(",", "、").replace(";", "、").replace("；", "、")
+    tokens: list[str] = []
+    seen: set[str] = set()
+    for part in re.split(r"[、\s]+", cleaned):
+        tok = part.strip(" .．·-")
+        if not tok or is_junk_author(tok):
+            continue
+        if any(sw in tok for sw in _BYLINE_STOPWORDS):
+            continue
+        if re.fullmatch(r"[\u4e00-\u9fff]{2,4}", tok):
+            pass
+        elif re.fullmatch(r"[A-Za-z][A-Za-z.\s-]{1,35}", tok):
+            pass
+        else:
+            continue
+        if tok not in seen:
+            seen.add(tok)
+            tokens.append(tok)
+    return "、".join(tokens)
+
+
+def _extract_year_from_filename(filename: str) -> str:
+    """Fallback extraction of publication year or year-range (e.g. '1990-2000') from filename."""
+    stem = Path(filename).stem
+    m_range = re.search(r"(?<!\d)((?:19|20)\d{2}\s*[-–—~]\s*(?:19|20)\d{2})(?!\d)", stem)
+    if m_range:
+        return re.sub(r"\s*[-–—~]\s*", "-", m_range.group(1))
+    m_single = re.search(r"(?<![pP第\d])((?:19|20)\d{2})(?!\d)", stem)
+    if m_single:
+        return m_single.group(1)
+    return ""
+
+
+def extract_front_page_metadata(text: str, *, filename: str = "") -> dict[str, str]:
+    """Heuristically extract academic publication year & authors from front-page text."""
+    body = _strip_derived_preamble(text or "")
+    front = body[:2800]
+    lines = [ln.strip() for ln in front.splitlines()]
+
+    # ---- Author extraction ----
+    author = ""
+
+    # 1. Explicit labeled author field (same line, or next line if not itself a label)
+    m_lbl = re.search(
+        r"(?:^|\n)\s*(?:作\s*者|Authors?)\s*[:：]\s*([^\n]{2,90})",
+        front,
+        re.IGNORECASE,
+    )
+    if not m_lbl:
+        m_lbl = re.search(
+            r"(?:^|\n)\s*(?:作\s*者|Authors?)\s*[:：][ \t]*\n[ \t]*([^\n]{2,90})",
+            front,
+            re.IGNORECASE,
+        )
+    if m_lbl:
+        prefix_slice = front[max(0, m_lbl.start()) : m_lbl.start() + 12]
+        val_raw = m_lbl.group(1).strip()
+        if (
+            "简介" not in prefix_slice
+            and "单位" not in prefix_slice
+            and not val_raw.endswith((":", "："))
+        ):
+            cand = _normalize_cjk_authors(val_raw)
+            if cand:
+                author = cand
+
+    # 2. Monograph / book cover byline ('# 朱云云 姚富坤 著')
+    if not author:
+        m_mono = re.search(
+            r"(?:^|\n)[#\s]*([\u4e00-\u9fff]{2,4}(?:[\s、，,]+[\u4e00-\u9fff]{2,4}){0,5})\s*(?:等\s*)?(?:编著|主编|著|译)\s*(?:$|\n)",
+            front,
+        )
+        if m_mono:
+            cand = _normalize_cjk_authors(m_mono.group(1))
+            if cand:
+                author = cand
+
+    # 3. Journal byline immediately preceding affiliation line '(南京农业大学...)' or '(建德市审计局，浙江 杭州 311600)'
+    if not author:
+        aff_pat = re.compile(
+            r"^[（(]\s*(?:1\s*[\.、．]?\s*)?(?:"
+            r"[\u4e00-\u9fff]{2,35}(?:大学|学院|研究院|研究所|中心|党校|社科院|社会科学院|局|厅|委|办|政府|公司|集团|银行|医院|协会|学会|事务所|编辑部|报社|出版社)"
+            r"|[^）)\n]{4,60}\d{6}\s*[）)]"
+            r")"
+        )
+        for idx, ln in enumerate(lines[:50]):
+            if not aff_pat.match(ln):
+                continue
+            byline_parts: list[str] = []
+            for back in range(idx - 1, max(-1, idx - 7), -1):
+                cand_ln = lines[back]
+                if not cand_ln:
+                    if byline_parts:
+                        break
+                    continue
+                if len(cand_ln) > 35 or any(ch in cand_ln for ch in "。：:？?！!—《》"):
+                    break
+                if any(sw in cand_ln for sw in _BYLINE_STOPWORDS):
+                    break
+                stripped_ln = re.sub(r"[\d,，、\s\*†‡]+", "", cand_ln)
+                if stripped_ln and not re.fullmatch(r"[\u4e00-\u9fff]{2,16}", stripped_ln):
+                    break
+                byline_parts.append(cand_ln)
+            if byline_parts:
+                joined = " ".join(reversed(byline_parts))
+                cand = _normalize_cjk_authors(joined)
+                if cand:
+                    author = cand
+                    break
+
+    # 4. Citation / reference format line fallback on CNKI covers ('作者1，作者2．标题[J/OL]')
+    if not author:
+        m_cite = re.search(
+            r"(?:^|\n)\s*([\u4e00-\u9fff]{2,4}(?:[，,、]\s*[\u4e00-\u9fff]{2,4}){1,4})\s*[，．.]\s*[^\n]{4,90}(?:\[J|［J)",
+            front,
+        )
+        if m_cite:
+            cand = _normalize_cjk_authors(m_cite.group(1))
+            if cand:
+                author = cand
+
+    # 5. Chinese journal Author Bio line ('作者简介: 张三，女，...; 李四，男，...')
+    if not author:
+        m_bio = re.search(
+            r"作者简介\s*[:：]\s*([^\n。]{2,220}(?:\n[^\n。]{0,120})?)",
+            front,
+        )
+        if m_bio:
+            bio_raw = re.sub(r"\s+", " ", m_bio.group(1))
+            bio_names: list[str] = []
+            for seg in re.split(r"[;；]", bio_raw):
+                seg = seg.strip()
+                m_name = re.match(r"^([\u4e00-\u9fff]{2,4})\s*[（(，,、]", seg)
+                if m_name:
+                    nm = m_name.group(1)
+                    if not any(sw in nm for sw in _BYLINE_STOPWORDS) and nm not in bio_names:
+                        bio_names.append(nm)
+            if bio_names:
+                author = "、".join(bio_names)
+
+    author = clean_author_metadata(author)
+
+    # ---- Year extraction ----
+    year = ""
+
+    # 1. Explicit publication / online-first date
+    m_pub = re.search(
+        r"(?:网络首发日期|发表日期|出版日期|刊出日期|出版时间|出版年月)\s*[:：]\s*\n?\s*((?:19|20)\d{2})",
+        front,
+    )
+    if m_pub:
+        year = m_pub.group(1)
+
+    # 2. Standalone journal issue masthead date in top 25 lines
+    if not year:
+        for ln in [l for l in lines if l][:25]:
+            if len(ln) > 42 or any(ch in ln for ch in "。！？；"):
+                continue
+            m_zh = re.search(r"((?:19|20)\d{2})\s*年\s*(?:\d{1,2}\s*月|第\s*\d+\s*期)", ln)
+            if m_zh:
+                year = m_zh.group(1)
+                break
+            m_en = re.search(
+                r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z.]*[\s,，]+((?:19|20)\d{2})",
+                ln,
+                re.IGNORECASE,
+            )
+            if m_en:
+                year = m_en.group(1)
+                break
+
+    # 3. Copyright / received date fallback
+    if not year:
+        m_fb = re.search(
+            r"(?:©|Copyright|收稿日期)\s*[:：]?\s*\n?\s*((?:19|20)\d{2})",
+            front,
+            re.IGNORECASE,
+        )
+        if m_fb:
+            year = m_fb.group(1)
+
+    # 4. Filename year / year-range fallback
+    if not year and filename:
+        year = _extract_year_from_filename(filename)
+
+    return {"year": year, "author": author}
+
+
+def extract_file_front_metadata(path: Path) -> dict[str, str]:
+    """Lightweight probe to extract front-page year & author from a file without full parse."""
+    ext = path.suffix.lower()
+    if ext == ".pdf":
+        pdf_author = ""
+        front_parts: list[str] = []
+        try:
+            with pymupdf.open(str(path)) as doc:
+                meta = doc.metadata or {}
+                pdf_author = clean_author_metadata(meta.get("author") or "")
+                for idx in range(min(2, len(doc))):
+                    front_parts.append(doc[idx].get_text("text") or "")
+        except Exception:
+            pass
+        front_text = "\n".join(front_parts).strip()
+        if len(re.sub(r"\s+", "", front_text)) < 50:
+            # Scanned PDF: also inspect sibling .oxr.md / .ocr.md if present
+            for suffix in (".oxr.md", ".ocr.md"):
+                sib = path.with_name(f"{path.stem}{suffix}")
+                if sib.is_file():
+                    try:
+                        sib_text, _ = _read_text_with_fallback(sib)
+                        front_text = f"{front_text}\n{sib_text[:4096]}".strip()
+                        break
+                    except Exception:
+                        pass
+        extracted = extract_front_page_metadata(front_text, filename=path.name)
+        return {
+            "year": extracted["year"],
+            "author": extracted["author"] or pdf_author,
+        }
+
+    if ext in {".md", ".markdown", ".txt"}:
+        try:
+            content, _ = _read_text_with_fallback(path)
+            return extract_front_page_metadata(content[:4096], filename=path.name)
+        except Exception:
+            return {"year": _extract_year_from_filename(path.name), "author": ""}
+
+    if ext == ".docx":
+        try:
+            doc = DocxDocument(str(path))
+            doc_author = clean_author_metadata(doc.core_properties.author or "")
+            paras: list[str] = []
+            for p in doc.paragraphs[:25]:
+                if p.text.strip():
+                    paras.append(p.text.strip())
+            extracted = extract_front_page_metadata("\n".join(paras), filename=path.name)
+            return {
+                "year": extracted["year"],
+                "author": extracted["author"] or doc_author,
+            }
+        except Exception:
+            return {"year": _extract_year_from_filename(path.name), "author": ""}
+
+    return {"year": "", "author": ""}
+
+
+@dataclass
+class ParsedDocument:
+    source_path: Path
+    title: str
+    author: str = ""
+    page_count: int = 0
+    blocks: list[ParsedBlock] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    year: str = ""
+
+
+@dataclass
+class PdfBatchResult:
+    source_path: Path
+    batch_index: int
+    total_batches: int
+    page_start: int
+    page_end: int
+    page_count: int
+    title: str
+    author: str = ""
+    blocks: list[ParsedBlock] = field(default_factory=list)
+    scanned_pages: int = 0
+    warnings: list[str] = field(default_factory=list)
+    year: str = ""
+
+
+def is_indexable_file(path: Path) -> bool:
+    """Return True if path is a supported document and not a hidden/temp/readme file."""
+    if not path.is_file():
+        return False
+    name = path.name
+    if name.startswith(".") or name.startswith("~$"):
+        return False
+    if name in SKIP_FILENAMES:
+        return False
+    return path.suffix.lower() in SUPPORTED_EXTENSIONS
+
+
+def iter_indexable_files(root_dir: Path) -> Iterator[Path]:
+    """Recursively yield supported files under root_dir, skipping hidden folders."""
+    if not root_dir.exists():
+        return
+    for path in sorted(root_dir.rglob("*")):
+        try:
+            rel_parts = path.relative_to(root_dir).parts
+        except ValueError:
+            continue
+        if any(part.startswith(".") for part in rel_parts):
+            continue
+        if is_indexable_file(path):
+            yield path
+
+
+def _detect_heading(line: str) -> str | None:
+    stripped = line.strip()
+    if not stripped or len(stripped) > 100:
+        return None
+    # Skip lines ending with sentence punctuation (unlikely to be headings)
+    if stripped[-1] in "。！？；.!?;,，":
+        return None
+    for pat in HEADING_PATTERNS:
+        m = pat.match(stripped)
+        if m:
+            heading = m.group(1).strip()
+            return heading[:100]
+    return None
+
+
+def get_pdf_page_count(path: Path) -> int:
+    """Return total page count of a PDF without holding it open."""
+    with pymupdf.open(str(path)) as doc:
+        return len(doc)
+
+
+def iter_pdf_page_batches(
+    path: Path, batch_pages: int = 30
+) -> Iterator[PdfBatchResult]:
+    """Parse a PDF in isolated page-range batches, releasing PyMuPDF C cache between batches."""
+    batch_pages = max(1, int(batch_pages))
+    with pymupdf.open(str(path)) as probe:
+        meta = probe.metadata or {}
+        title = (meta.get("title") or "").strip() or path.stem
+        author = clean_author_metadata(meta.get("author") or "")
+        year = ""
+        page_count = len(probe)
+        front_parts: list[str] = []
+        for idx in range(min(2, page_count)):
+            try:
+                front_parts.append(probe[idx].get_text("text") or "")
+            except Exception:
+                pass
+        front_meta = extract_front_page_metadata("\n".join(front_parts), filename=path.name)
+        if front_meta["author"]:
+            author = front_meta["author"]
+        year = front_meta["year"]
+
+    if page_count == 0:
+        yield PdfBatchResult(
+            source_path=path,
+            batch_index=1,
+            total_batches=1,
+            page_start=0,
+            page_end=0,
+            page_count=0,
+            title=title,
+            author=author,
+            blocks=[],
+            scanned_pages=0,
+            warnings=["未能提取到可检索文本（可能为空白 PDF、纯扫描件或受加密保护）。"],
+            year=year,
+        )
+        return
+
+    total_batches = math.ceil(page_count / batch_pages)
+    current_section = ""
+
+    for b_idx in range(total_batches):
+        start_idx = b_idx * batch_pages
+        end_idx = min(page_count, start_idx + batch_pages)
+        blocks: list[ParsedBlock] = []
+        warnings: list[str] = []
+        batch_scanned_pages = 0
+
+        with pymupdf.open(str(path)) as doc:
+            for idx in range(start_idx, end_idx):
+                page_num = idx + 1
+                try:
+                    page = doc[idx]
+                    # Sort blocks in reading order to handle multi-column academic PDFs
+                    raw_blocks = page.get_text("blocks", sort=True)
+                    text_parts: list[str] = []
+                    for blk in raw_blocks:
+                        # blk tuple: (x0, y0, x1, y1, text, block_no, block_type)
+                        if len(blk) >= 7 and blk[6] != 0:
+                            continue
+                        blk_text = str(blk[4]).strip()
+                        if blk_text:
+                            text_parts.append(blk_text)
+
+                    page_text = "\n\n".join(text_parts).strip()
+                    if len(page_text) < 20 and len(page.get_images(full=False)) > 0:
+                        batch_scanned_pages += 1
+
+                    if not page_text:
+                        continue
+
+                    # Update section heading if top lines of page contain a clear heading
+                    for line in page_text.splitlines()[:8]:
+                        maybe_heading = _detect_heading(line)
+                        if maybe_heading:
+                            current_section = maybe_heading
+                            break
+
+                    blocks.append(
+                        ParsedBlock(
+                            text=page_text,
+                            section=current_section,
+                            page_start=page_num,
+                            page_end=page_num,
+                        )
+                    )
+                except Exception as exc:
+                    warnings.append(f"第 {page_num} 页解析异常已跳过：{exc}")
+
+        try:
+            pymupdf.TOOLS.store_shrink(100)
+        except Exception:
+            pass
+        gc.collect()
+
+        yield PdfBatchResult(
+            source_path=path,
+            batch_index=b_idx + 1,
+            total_batches=total_batches,
+            page_start=start_idx + 1,
+            page_end=end_idx,
+            page_count=page_count,
+            title=title,
+            author=author,
+            blocks=blocks,
+            scanned_pages=batch_scanned_pages,
+            warnings=warnings,
+            year=year,
+        )
+
+
+def _parse_pdf(
+    path: Path, batch_pages: int = 30, long_pdf_threshold: int = 50
+) -> ParsedDocument:
+    page_count = get_pdf_page_count(path)
+    effective_batch = (
+        max(1, int(batch_pages))
+        if page_count > max(1, int(long_pdf_threshold))
+        else max(1, page_count)
+    )
+
+    blocks: list[ParsedBlock] = []
+    warnings: list[str] = []
+    scanned_pages = 0
+    title = path.stem
+    author = ""
+    year = ""
+
+    for batch in iter_pdf_page_batches(path, batch_pages=effective_batch):
+        title = batch.title
+        author = batch.author
+        year = batch.year
+        blocks.extend(batch.blocks)
+        scanned_pages += batch.scanned_pages
+        warnings.extend(batch.warnings)
+
+    if scanned_pages > 0:
+        warnings.append(
+            f"检测到 {scanned_pages}/{page_count} 页疑似扫描图片无文字层，建议 OCR 处理后再重新同步。"
+        )
+    if not blocks and not warnings:
+        warnings.append("未能提取到可检索文本（可能为空白 PDF、纯扫描件或受加密保护）。")
+
+    return ParsedDocument(
+        source_path=path,
+        title=title,
+        author=author,
+        page_count=page_count,
+        blocks=blocks,
+        warnings=warnings,
+        year=year,
+    )
+
+
+def _iter_docx_items(doc: DocxDocument) -> Iterator[Paragraph | Table]:
+    body = doc.element.body
+    for child in body.iterchildren():
+        if isinstance(child, CT_P):
+            yield Paragraph(child, doc)
+        elif isinstance(child, CT_Tbl):
+            yield Table(child, doc)
+
+
+def _format_docx_table(table: Table) -> str:
+    rows: list[str] = []
+    for row in table.rows:
+        cells = [cell.text.strip().replace("\n", " ") for cell in row.cells]
+        if any(cells):
+            rows.append("| " + " | ".join(cells) + " |")
+    return "\n".join(rows)
+
+
+def _parse_docx(path: Path) -> ParsedDocument:
+    doc = DocxDocument(str(path))
+    props = doc.core_properties
+    title = (props.title or "").strip() or path.stem
+    author = clean_author_metadata(props.author or "")
+
+    blocks: list[ParsedBlock] = []
+    warnings: list[str] = []
+    current_section = ""
+    para_idx = 0
+
+    for item in _iter_docx_items(doc):
+        if isinstance(item, Paragraph):
+            text = item.text.strip()
+            if not text:
+                continue
+            para_idx += 1
+            style_name = (item.style.name if item.style else "") or ""
+            if "heading" in style_name.lower() or "标题" in style_name:
+                current_section = text[:100]
+            else:
+                maybe_heading = _detect_heading(text)
+                if maybe_heading and len(text) <= 60:
+                    current_section = maybe_heading
+            blocks.append(
+                ParsedBlock(
+                    text=text,
+                    section=current_section,
+                    para_start=para_idx,
+                    para_end=para_idx,
+                )
+            )
+        elif isinstance(item, Table):
+            table_md = _format_docx_table(item)
+            if not table_md:
+                continue
+            para_idx += 1
+            blocks.append(
+                ParsedBlock(
+                    text=table_md,
+                    section=current_section,
+                    para_start=para_idx,
+                    para_end=para_idx,
+                )
+            )
+
+    if not blocks:
+        warnings.append("DOCX 文档中未提取到正文或表格内容。")
+
+    front_meta = extract_front_page_metadata(
+        "\n".join(b.text for b in blocks[:25]), filename=path.name
+    )
+    return ParsedDocument(
+        source_path=path,
+        title=title,
+        author=front_meta["author"] or author,
+        page_count=0,
+        blocks=blocks,
+        warnings=warnings,
+        year=front_meta["year"],
+    )
+
+
+def _read_text_with_fallback(path: Path) -> tuple[str, list[str]]:
+    warnings: list[str] = []
+    raw_bytes = path.read_bytes()
+    for encoding in ("utf-8-sig", "utf-8", "gb18030"):
+        try:
+            return raw_bytes.decode(encoding), warnings
+        except UnicodeDecodeError:
+            continue
+    warnings.append("文件编码非标准 UTF-8/GB18030，已使用容错模式读取。")
+    return raw_bytes.decode("utf-8", errors="replace"), warnings
+
+
+def _parse_text(path: Path) -> ParsedDocument:
+    """Parse Markdown or TXT preserving exact line numbers and verbatim text."""
+    content, warnings = _read_text_with_fallback(path)
+    lines = content.splitlines()
+
+    title = path.stem
+    for line in lines[:15]:
+        stripped = line.strip()
+        if stripped.startswith("# "):
+            title = stripped[2:].strip() or title
+            break
+
+    blocks: list[ParsedBlock] = []
+    current_section = ""
+    buf_lines: list[str] = []
+    buf_start_line: int | None = None
+
+    def flush(end_line: int) -> None:
+        nonlocal buf_lines, buf_start_line
+        if buf_lines and buf_start_line is not None:
+            block_text = "\n".join(buf_lines)
+            if block_text.strip():
+                blocks.append(
+                    ParsedBlock(
+                        text=block_text,
+                        section=current_section,
+                        line_start=buf_start_line,
+                        line_end=end_line,
+                    )
+                )
+        buf_lines = []
+        buf_start_line = None
+
+    for idx, line in enumerate(lines, start=1):
+        stripped = line.strip()
+        if not stripped:
+            flush(idx - 1)
+            continue
+
+        # Markdown heading starts a fresh logical block
+        if stripped.startswith("#"):
+            flush(idx - 1)
+            heading = stripped.lstrip("#").strip()
+            if heading:
+                current_section = heading[:100]
+            blocks.append(
+                ParsedBlock(
+                    text=line,
+                    section=current_section,
+                    line_start=idx,
+                    line_end=idx,
+                )
+            )
+            continue
+
+        if buf_start_line is None:
+            buf_start_line = idx
+        buf_lines.append(line)
+
+    if buf_lines:
+        flush(len(lines))
+
+    if not blocks:
+        warnings.append("文本文件为空或仅包含空白字符。")
+
+    front_meta = extract_front_page_metadata(content[:4096], filename=path.name)
+    return ParsedDocument(
+        source_path=path,
+        title=title,
+        author=front_meta["author"],
+        page_count=0,
+        blocks=blocks,
+        warnings=warnings,
+        year=front_meta["year"],
+    )
+
+
+def parse_document(
+    path: Path, batch_pages: int = 30, long_pdf_threshold: int = 50
+) -> ParsedDocument:
+    """Dispatch document parser by extension."""
+    ext = path.suffix.lower()
+    if ext == ".pdf":
+        return _parse_pdf(
+            path, batch_pages=batch_pages, long_pdf_threshold=long_pdf_threshold
+        )
+    if ext == ".docx":
+        return _parse_docx(path)
+    if ext in {".md", ".markdown", ".txt"}:
+        return _parse_text(path)
+    raise ValueError(f"Unsupported file format: {path}")

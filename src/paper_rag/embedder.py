@@ -1,0 +1,361 @@
+"""Local offline ONNX embedding engine with lazy loading, stdout safety, and idle unload.
+
+Supports:
+1. Qwen3-Embedding-0.6B INT8 ONNX (`onnx-community/Qwen3-Embedding-0.6B-ONNX`,
+   1024-dim, 32K context, Apache 2.0, zero PyTorch).
+2. FastEmbed models (e.g. `jinaai/jina-embeddings-v2-base-zh`, `BAAI/bge-small-zh-v1.5`).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import gc
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable, Iterable, Protocol
+
+import numpy as np
+
+DEFAULT_QWEN3_MODEL = "Qwen/Qwen3-Embedding-0.6B"
+QWEN3_ONNX_REPO = "onnx-community/Qwen3-Embedding-0.6B-ONNX"
+QWEN3_TASK_INSTRUCTION = (
+    "Given a web search query, retrieve relevant passages that answer the query"
+)
+QWEN3_EOS_ID = 151643
+QWEN3_NUM_LAYERS = 28
+QWEN3_NUM_KV_HEADS = 8
+QWEN3_HEAD_DIM = 128
+QWEN3_MAX_LENGTH = 4096
+
+
+class EmbedderProtocol(Protocol):
+    @property
+    def model_name(self) -> str: ...
+
+    @property
+    def is_loaded(self) -> bool: ...
+
+    def embed_documents(self, texts: list[str]) -> np.ndarray: ...
+
+    def embed_query(self, query: str) -> np.ndarray: ...
+
+
+@contextlib.contextmanager
+def _redirect_stdout_to_stderr():
+    """Prevent any third-party library output from polluting MCP stdio JSON-RPC."""
+    old_stdout = sys.stdout
+    sys.stdout = sys.stderr
+    try:
+        yield
+    finally:
+        sys.stdout = old_stdout
+
+
+def _normalize_rows(mat: np.ndarray) -> np.ndarray:
+    arr = np.asarray(mat, dtype=np.float32)
+    if arr.ndim == 1:
+        norm = float(np.linalg.norm(arr))
+        return arr / norm if norm > 1e-12 else arr
+    norms = np.linalg.norm(arr, axis=1, keepdims=True)
+    norms = np.where(norms > 1e-12, norms, 1.0)
+    return arr / norms
+
+
+class _Qwen3OnnxBackend:
+    """Zero-PyTorch ONNX Runtime backend for Qwen3-Embedding-0.6B (INT8)."""
+
+    def __init__(self, cache_dir: Path | None) -> None:
+        import onnxruntime as ort
+        from huggingface_hub import hf_hub_download
+        from tokenizers import Tokenizer
+
+        model_dir = self._resolve_or_download(cache_dir, hf_hub_download)
+        tok_path = model_dir / "tokenizer.json"
+        onnx_path = model_dir / "onnx" / "model_int8.onnx"
+
+        self._tokenizer = Tokenizer.from_file(str(tok_path))
+        self._tokenizer.no_truncation()
+        self._tokenizer.no_padding()
+
+        sess_opts = ort.SessionOptions()
+        sess_opts.log_severity_level = 3
+        self._session = ort.InferenceSession(
+            str(onnx_path), sess_options=sess_opts, providers=["CPUExecutionProvider"]
+        )
+
+    @staticmethod
+    def _has_all_files(root: Path) -> bool:
+        return (
+            (root / "config.json").is_file()
+            and (root / "tokenizer.json").is_file()
+            and (root / "onnx" / "model_int8.onnx").is_file()
+        )
+
+    @classmethod
+    def _resolve_or_download(cls, cache_dir: Path | None, hf_hub_download) -> Path:
+        candidates: list[Path] = []
+        if cache_dir is not None:
+            candidates.append(cache_dir)
+            candidates.append(cache_dir / "qwen3-onnx")
+
+        for cand in candidates:
+            if cls._has_all_files(cand):
+                return cand
+
+        target_dir = (
+            cache_dir / "qwen3-onnx"
+            if cache_dir is not None
+            else Path.home() / ".cache" / "paper-rag" / "qwen3-onnx"
+        )
+        target_dir.mkdir(parents=True, exist_ok=True)
+        endpoint = os.environ.get("HF_ENDPOINT") or None
+        for fn in ("config.json", "tokenizer.json", "onnx/model_int8.onnx"):
+            hf_hub_download(
+                QWEN3_ONNX_REPO,
+                fn,
+                local_dir=str(target_dir),
+                endpoint=endpoint,
+            )
+        return target_dir
+
+    def _encode_batch(self, texts: list[str]) -> np.ndarray:
+        encoded_ids: list[list[int]] = []
+        for text in texts:
+            enc = self._tokenizer.encode(text)
+            ids = list(enc.ids)
+            if len(ids) > QWEN3_MAX_LENGTH - 1:
+                ids = ids[: QWEN3_MAX_LENGTH - 1]
+            if not ids or ids[-1] != QWEN3_EOS_ID:
+                ids.append(QWEN3_EOS_ID)
+            encoded_ids.append(ids)
+
+        batch_size = len(encoded_ids)
+        max_len = max(len(x) for x in encoded_ids)
+
+        input_ids = np.full((batch_size, max_len), QWEN3_EOS_ID, dtype=np.int64)
+        attention_mask = np.zeros((batch_size, max_len), dtype=np.int64)
+
+        # Left-pad batch so the real EOS token always lands at index -1
+        for i, ids in enumerate(encoded_ids):
+            seq_len = len(ids)
+            start = max_len - seq_len
+            input_ids[i, start:] = ids
+            attention_mask[i, start:] = 1
+
+        position_ids = np.maximum(np.cumsum(attention_mask, axis=1) - 1, 0).astype(
+            np.int64
+        )
+        empty_kv = np.zeros(
+            (batch_size, QWEN3_NUM_KV_HEADS, 0, QWEN3_HEAD_DIM), dtype=np.float32
+        )
+
+        feeds: dict[str, np.ndarray] = {
+            "input_ids": input_ids,
+            "attention_mask": attention_mask,
+            "position_ids": position_ids,
+        }
+        for layer in range(QWEN3_NUM_LAYERS):
+            feeds[f"past_key_values.{layer}.key"] = empty_kv
+            feeds[f"past_key_values.{layer}.value"] = empty_kv
+
+        (last_hidden,) = self._session.run(["last_hidden_state"], feeds)
+        pooled = np.asarray(last_hidden[:, -1, :], dtype=np.float32)
+        return _normalize_rows(pooled)
+
+    def embed(
+        self,
+        texts: list[str],
+        batch_size: int = 8,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
+    ) -> list[np.ndarray]:
+        bs = max(1, min(int(batch_size), 8))
+        total = len(texts)
+        out: list[np.ndarray] = []
+        for start in range(0, total, bs):
+            vecs = self._encode_batch(texts[start : start + bs])
+            for row in vecs:
+                out.append(row)
+            if progress_cb is not None:
+                progress_cb(
+                    {
+                        "event": "embedding",
+                        "done": min(start + bs, total),
+                        "total": total,
+                    }
+                )
+        return out
+
+
+class LocalEmbedder:
+    """Offline ONNX embedder optimized for 16GB macOS multi-client MCP usage."""
+
+    def __init__(
+        self,
+        model_name: str = DEFAULT_QWEN3_MODEL,
+        cache_dir: Path | None = None,
+        idle_unload_seconds: int = 900,
+    ) -> None:
+        self._model_name = model_name
+        self._cache_dir = cache_dir
+        self._idle_unload_seconds = max(0, int(idle_unload_seconds))
+        self._lock = threading.RLock()
+        self._model = None
+        self._dim: int | None = None
+        self._last_used_at: float = 0.0
+        self._timer: threading.Timer | None = None
+
+    @property
+    def model_name(self) -> str:
+        return self._model_name
+
+    @property
+    def is_loaded(self) -> bool:
+        return self._model is not None
+
+    @property
+    def dim(self) -> int | None:
+        return self._dim
+
+    def _is_qwen3(self) -> bool:
+        return "qwen3-embedding" in self._model_name.lower()
+
+    def _uses_e5_prefix(self) -> bool:
+        return "e5-" in self._model_name.lower() or "/e5" in self._model_name.lower()
+
+    def _schedule_idle_check(self) -> None:
+        if self._idle_unload_seconds <= 0:
+            return
+        if self._timer is not None:
+            self._timer.cancel()
+        timer = threading.Timer(self._idle_unload_seconds, self._maybe_unload)
+        timer.daemon = True
+        timer.start()
+        self._timer = timer
+
+    def _maybe_unload(self) -> None:
+        with self._lock:
+            if self._model is None:
+                return
+            elapsed = time.monotonic() - self._last_used_at
+            if elapsed >= self._idle_unload_seconds - 1:
+                self._model = None
+                self._timer = None
+                gc.collect()
+            else:
+                remaining = max(1.0, self._idle_unload_seconds - elapsed)
+                timer = threading.Timer(remaining, self._maybe_unload)
+                timer.daemon = True
+                timer.start()
+                self._timer = timer
+
+    def unload(self) -> None:
+        """Manually release the ONNX model from memory."""
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+            if self._model is not None:
+                self._model = None
+                gc.collect()
+
+    def _ensure_loaded(
+        self, progress_cb: Callable[[dict[str, Any]], None] | None = None
+    ):
+        with self._lock:
+            if self._model is None:
+                if progress_cb is not None:
+                    progress_cb({"event": "model_loading", "model": self._model_name})
+                os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+                os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+                os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+                with _redirect_stdout_to_stderr():
+                    if self._is_qwen3():
+                        self._model = _Qwen3OnnxBackend(self._cache_dir)
+                    else:
+                        from fastembed import TextEmbedding
+
+                        kwargs: dict = {"model_name": self._model_name}
+                        if self._cache_dir is not None:
+                            fe_sub = self._cache_dir / "fastembed"
+                            kwargs["cache_dir"] = (
+                                str(fe_sub) if fe_sub.exists() else str(self._cache_dir)
+                            )
+                        try:
+                            self._model = TextEmbedding(**kwargs, local_files_only=True)
+                        except Exception:
+                            self._model = TextEmbedding(**kwargs, local_files_only=False)
+                if progress_cb is not None:
+                    progress_cb({"event": "model_loaded", "model": self._model_name})
+            self._last_used_at = time.monotonic()
+            self._schedule_idle_check()
+            return self._model
+
+    def warmup(self) -> int:
+        """Download (if needed) and load the model, returning vector dimensionality."""
+        vec = self.embed_query("学术知识库初始化测试 academic knowledge base warmup")
+        return int(vec.shape[0])
+
+    def _prepare_passages(self, texts: Iterable[str]) -> list[str]:
+        if self._uses_e5_prefix():
+            return [f"passage: {t}" for t in texts]
+        return list(texts)
+
+    def _prepare_query(self, query: str) -> str:
+        if self._is_qwen3():
+            return f"Instruct: {QWEN3_TASK_INSTRUCTION}\nQuery:{query}"
+        if self._uses_e5_prefix():
+            return f"query: {query}"
+        return query
+
+    def embed_documents(
+        self,
+        texts: list[str],
+        batch_size: int = 8,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
+    ) -> np.ndarray:
+        if not texts:
+            dim = self._dim or 0
+            return np.zeros((0, dim), dtype=np.float32)
+
+        with self._lock:
+            model = self._ensure_loaded(progress_cb=progress_cb)
+            prepared = self._prepare_passages(texts)
+            total = len(prepared)
+            bs = max(1, int(batch_size))
+            with _redirect_stdout_to_stderr():
+                if isinstance(model, _Qwen3OnnxBackend):
+                    vecs = model.embed(
+                        prepared, batch_size=bs, progress_cb=progress_cb
+                    )
+                else:
+                    vecs = []
+                    for idx, vec in enumerate(model.embed(prepared, batch_size=bs), 1):
+                        vecs.append(vec)
+                        if progress_cb is not None and (idx % bs == 0 or idx == total):
+                            progress_cb(
+                                {"event": "embedding", "done": idx, "total": total}
+                            )
+            mat = _normalize_rows(np.vstack(vecs))
+            self._dim = int(mat.shape[1])
+            self._last_used_at = time.monotonic()
+            self._schedule_idle_check()
+            return mat
+
+    def embed_query(
+        self,
+        query: str,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
+    ) -> np.ndarray:
+        with self._lock:
+            model = self._ensure_loaded(progress_cb=progress_cb)
+            prepared = self._prepare_query(query)
+            with _redirect_stdout_to_stderr():
+                vecs = list(model.embed([prepared]))
+            vec = _normalize_rows(np.asarray(vecs[0], dtype=np.float32))
+            self._dim = int(vec.shape[0])
+            self._last_used_at = time.monotonic()
+            self._schedule_idle_check()
+            return vec

@@ -1,0 +1,511 @@
+"""Pure-offline local OCR parser for scanned PDFs (macOS Vision & Windows/Linux RapidOCR).
+
+Designed as a zero-network, zero-cost local fallback when scanned archives
+(e.g., confidential fieldwork transcripts or local gazetteers) should never
+leave the user's machine. Writes a sibling `<stem>.ocr.md` file while keeping
+the original PDF permanently read-only.
+"""
+
+from __future__ import annotations
+
+import gc
+import hashlib
+import importlib.util
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+import pymupdf
+
+_COMPILE_LOCK = threading.Lock()
+_RAPIDOCR_LOCK = threading.Lock()
+_RAPIDOCR_INSTANCE: Any = None
+
+_VISION_SWIFT_SOURCE = r"""
+import Foundation
+import Vision
+import ImageIO
+
+struct OcrItem: Codable {
+    let file: String
+    let text: String
+}
+
+let args = Array(CommandLine.arguments.dropFirst())
+var results: [OcrItem] = []
+
+for path in args {
+    let url = URL(fileURLWithPath: path)
+    guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+          let cgImage = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+        results.append(OcrItem(file: path, text: ""))
+        continue
+    }
+
+    var lines: [String] = []
+    let request = VNRecognizeTextRequest { req, _ in
+        guard let observations = req.results as? [VNRecognizedTextObservation] else {
+            return
+        }
+        for obs in observations {
+            if let top = obs.topCandidates(1).first {
+                let s = top.string.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !s.isEmpty {
+                    lines.append(s)
+                }
+            }
+        }
+    }
+    request.recognitionLevel = .accurate
+    request.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US"]
+    request.usesLanguageCorrection = true
+
+    let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+    do {
+        try handler.perform([request])
+    } catch {
+        // Leave lines empty on per-page failure
+    }
+    results.append(OcrItem(file: path, text: lines.joined(separator: "\n")))
+}
+
+let encoder = JSONEncoder()
+if let data = try? encoder.encode(results),
+   let str = String(data: data, encoding: .utf8) {
+    print(str)
+} else {
+    print("[]")
+}
+"""
+
+
+@dataclass
+class LocalOcrResult:
+    source_pdf: Path
+    output_md: Path
+    total_pages: int
+    recognized_pages: int
+    engine: str
+    char_count: int
+
+
+def _has_macos_vision() -> bool:
+    """Return True if macOS Swift + Vision runtime is available on this host."""
+    return sys.platform == "darwin" and bool(
+        shutil.which("swiftc") or shutil.which("swift")
+    )
+
+
+def _has_rapidocr() -> bool:
+    """Return True if cross-platform offline `rapidocr_onnxruntime` is installed."""
+    return importlib.util.find_spec("rapidocr_onnxruntime") is not None
+
+
+def _has_windows_winrt_ocr() -> bool:
+    """Return True on Windows 10/11 when PowerShell WinRT OCR fallback is callable."""
+    return sys.platform.startswith("win") and bool(shutil.which("powershell"))
+
+
+def get_local_ocr_engine_name() -> str:
+    """Return human-readable local offline OCR engine label for this host, or ''."""
+    if _has_macos_vision():
+        return "macOS Vision"
+    if _has_rapidocr():
+        return "RapidOCR ONNX"
+    if _has_windows_winrt_ocr():
+        return "Windows OCR"
+    return ""
+
+
+def is_local_ocr_available() -> bool:
+    """Return True if at least one pure-offline local OCR engine is ready."""
+    return bool(get_local_ocr_engine_name())
+
+
+def is_vision_ocr_available() -> bool:
+    """Backward-compatible alias for `is_local_ocr_available`."""
+    return is_local_ocr_available()
+
+
+def _ensure_vision_binary(
+    cache_dir: Path,
+    progress_cb: Callable[[dict[str, Any]], None] | None = None,
+) -> Path | None:
+    """Compile the small Swift Vision helper once and cache it under `cache_dir`."""
+    swiftc = shutil.which("swiftc")
+    if not swiftc:
+        return None
+    ocr_cache = cache_dir / "vision_ocr"
+    ocr_cache.mkdir(parents=True, exist_ok=True)
+    src_hash = hashlib.sha256(_VISION_SWIFT_SOURCE.encode("utf-8")).hexdigest()[:12]
+    bin_path = ocr_cache / f"vision_ocr_{src_hash}"
+    if bin_path.exists() and bin_path.is_file():
+        return bin_path
+
+    with _COMPILE_LOCK:
+        if bin_path.exists() and bin_path.is_file():
+            return bin_path
+        if progress_cb is not None:
+            progress_cb({"stage": "ocr", "substage": "compiling_vision"})
+        src_path = ocr_cache / f"vision_ocr_{src_hash}.swift"
+        src_path.write_text(_VISION_SWIFT_SOURCE, encoding="utf-8")
+        tmp_bin = ocr_cache / f"vision_ocr_{src_hash}.tmp"
+        res = subprocess.run(
+            [swiftc, "-O", str(src_path), "-o", str(tmp_bin)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(
+                f"macOS Vision OCR 工具编译失败：{(res.stderr or res.stdout)[:300]}"
+            )
+        tmp_bin.replace(bin_path)
+        return bin_path
+
+
+def _run_vision_ocr_on_images(
+    image_paths: list[Path],
+    cache_dir: Path,
+    progress_cb: Callable[[dict[str, Any]], None] | None = None,
+) -> list[str]:
+    if not image_paths:
+        return []
+    if not _has_macos_vision():
+        raise RuntimeError("当前系统不支持 macOS Vision 本地离线 OCR。")
+
+    bin_path = _ensure_vision_binary(cache_dir, progress_cb=progress_cb)
+    str_paths = [str(p) for p in image_paths]
+    if bin_path is not None:
+        proc = subprocess.run(
+            [str(bin_path), *str_paths],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+    else:
+        swift_bin = shutil.which("swift")
+        assert swift_bin is not None
+        proc = subprocess.run(
+            [swift_bin, "-", *str_paths],
+            input=_VISION_SWIFT_SOURCE,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"macOS Vision OCR 执行失败：{(proc.stderr or proc.stdout)[:300]}"
+        )
+    try:
+        items = json.loads(proc.stdout.strip() or "[]")
+    except Exception as exc:
+        raise RuntimeError(f"Vision OCR 返回非 JSON 输出：{proc.stdout[:200]}") from exc
+
+    by_file = {str(it.get("file", "")): str(it.get("text", "")).strip() for it in items}
+    return [by_file.get(str(p), "") for p in image_paths]
+
+
+def _run_rapidocr_on_images(image_paths: list[Path]) -> list[str]:
+    global _RAPIDOCR_INSTANCE
+    if not image_paths:
+        return []
+    with _RAPIDOCR_LOCK:
+        if _RAPIDOCR_INSTANCE is None:
+            from rapidocr_onnxruntime import RapidOCR
+
+            _RAPIDOCR_INSTANCE = RapidOCR()
+        engine = _RAPIDOCR_INSTANCE
+
+    outputs: list[str] = []
+    for p in image_paths:
+        res, _ = engine(str(p))
+        if not res:
+            outputs.append("")
+            continue
+        lines = [str(item[1]).strip() for item in res if len(item) >= 2 and str(item[1]).strip()]
+        outputs.append("\n".join(lines))
+    return outputs
+
+
+def _run_windows_winrt_ocr_on_images(image_paths: list[Path]) -> list[str]:
+    if not image_paths:
+        return []
+    creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    ps_script = r"""
+param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Paths)
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+})[0]
+function Await-WinRT($WinRtTask, $ResultType) {
+    $netTask = $asTaskGeneric.MakeGenericMethod($ResultType).Invoke($null, @($WinRtTask))
+    $netTask.Wait(-1) | Out-Null
+    return $netTask.Result
+}
+$ocr = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+if ($null -eq $ocr) {
+    Write-Output "[]"
+    exit 0
+}
+$results = @()
+foreach ($p in $Paths) {
+    try {
+        $file = Await-WinRT ([Windows.Storage.StorageFile]::GetFileFromPathAsync($p)) ([Windows.Storage.StorageFile])
+        $stream = Await-WinRT ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+        $decoder = Await-WinRT ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+        $bitmap = Await-WinRT ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+        $ocrRes = Await-WinRT ($ocr.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+        $results += [PSCustomObject]@{ file = $p; text = ($ocrRes.Text -as [string]) }
+        $stream.Dispose()
+    } catch {
+        $results += [PSCustomObject]@{ file = $p; text = "" }
+    }
+}
+$results | ConvertTo-Json -Compress
+"""
+    with tempfile.NamedTemporaryFile(
+        mode="w", suffix=".ps1", encoding="utf-8", delete=False
+    ) as tf:
+        tf.write(ps_script)
+        ps_path = Path(tf.name)
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ps_path), *[str(p) for p in image_paths]],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=300,
+            creationflags=creation_flags,
+        )
+    finally:
+        ps_path.unlink(missing_ok=True)
+
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"Windows 本地离线 OCR 执行失败：{(proc.stderr or proc.stdout)[:300]}"
+        )
+    raw = proc.stdout.strip() or "[]"
+    parsed = json.loads(raw)
+    if isinstance(parsed, dict):
+        parsed = [parsed]
+    by_file = {str(it.get("file", "")): str(it.get("text", "")).strip() for it in parsed}
+    return [by_file.get(str(p), "") for p in image_paths]
+
+
+def _run_local_ocr_dispatch(
+    image_paths: list[Path],
+    cache_dir: Path,
+    progress_cb: Callable[[dict[str, Any]], None] | None = None,
+) -> tuple[list[str], str]:
+    if _has_macos_vision():
+        return (
+            _run_vision_ocr_on_images(image_paths, cache_dir, progress_cb=progress_cb),
+            "macOS Vision (offline)",
+        )
+    if _has_rapidocr():
+        return _run_rapidocr_on_images(image_paths), "RapidOCR ONNX (offline)"
+    if _has_windows_winrt_ocr():
+        return _run_windows_winrt_ocr_on_images(image_paths), "Windows OCR (offline)"
+    raise RuntimeError("当前运行环境暂无可用的本地离线 OCR 引擎。")
+
+
+def _format_page_heading(page_no: int, printed_page_start: int | None) -> str:
+    if printed_page_start is not None and printed_page_start >= 1:
+        book_pno = printed_page_start + page_no - 1
+        return f"## [原书页码 p.{book_pno} | PDF p.{page_no}]"
+    return f"## [原文页码 p.{page_no}]"
+
+
+def parse_pdf_with_local_ocr(
+    pdf_path: Path,
+    *,
+    cache_dir: Path,
+    dpi: int = 200,
+    batch_pages: int = 10,
+    printed_page_start: int | None = None,
+    progress_cb: Callable[[dict[str, Any]], None] | None = None,
+    ocr_images_fn: Callable[[list[Path]], list[str]] | None = None,
+) -> LocalOcrResult:
+    """Run offline macOS Vision OCR on a PDF and write sibling `<stem>.ocr.md`.
+
+    Never modifies or deletes `pdf_path`.
+    """
+    resolved_pdf = pdf_path.resolve()
+    if not resolved_pdf.exists() or resolved_pdf.suffix.lower() != ".pdf":
+        raise ValueError(f"仅支持对本地 PDF 文件执行本地 OCR：{resolved_pdf}")
+
+    if ocr_images_fn is None and not is_local_ocr_available():
+        raise RuntimeError("当前运行环境暂无可用的本地离线 OCR 引擎。")
+
+    detected_engine = get_local_ocr_engine_name() or "Local Offline OCR"
+
+    if printed_page_start is not None and int(printed_page_start) < 1:
+        printed_page_start = None
+    elif printed_page_start is not None:
+        printed_page_start = int(printed_page_start)
+
+    per_batch = max(1, min(int(batch_pages or 10), 30))
+    render_dpi = max(100, min(int(dpi or 200), 350))
+
+    page_sections: list[str] = []
+    recognized_pages = 0
+    total_chars = 0
+
+    with pymupdf.open(str(resolved_pdf)) as doc:
+        total_pages = len(doc)
+        if total_pages == 0:
+            raise ValueError("PDF 文件页数为 0，无法执行本地 OCR。")
+
+        total_batches = (total_pages + per_batch - 1) // per_batch
+        batch_idx = 0
+        for start_idx in range(0, total_pages, per_batch):
+            batch_idx += 1
+            end_idx = min(total_pages - 1, start_idx + per_batch - 1)
+            page_start = start_idx + 1
+            page_end = end_idx + 1
+
+            if progress_cb is not None:
+                progress_cb(
+                    {
+                        "stage": "ocr",
+                        "substage": "rendering",
+                        "file": resolved_pdf.name,
+                        "batch_index": batch_idx,
+                        "total_batches": total_batches,
+                        "page_start": page_start,
+                        "page_end": page_end,
+                        "page_count": total_pages,
+                        "recognized_pages": recognized_pages,
+                        "chunks_done": total_chars,
+                    }
+                )
+
+            with tempfile.TemporaryDirectory(prefix="paper_rag_ocr_") as tmp_dir:
+                tmp_root = Path(tmp_dir)
+                img_paths: list[Path] = []
+                page_nos: list[int] = []
+                for idx in range(start_idx, end_idx + 1):
+                    page = doc[idx]
+                    pix = page.get_pixmap(dpi=render_dpi, alpha=False)
+                    img_file = tmp_root / f"page_{idx + 1:04d}.png"
+                    pix.save(str(img_file))
+                    img_paths.append(img_file)
+                    page_nos.append(idx + 1)
+
+                if progress_cb is not None:
+                    progress_cb(
+                        {
+                            "stage": "ocr",
+                            "substage": "recognizing",
+                            "file": resolved_pdf.name,
+                            "batch_index": batch_idx,
+                            "total_batches": total_batches,
+                            "page_start": page_start,
+                            "page_end": page_end,
+                            "page_count": total_pages,
+                            "recognized_pages": recognized_pages,
+                            "chunks_done": total_chars,
+                        }
+                    )
+
+                def _forward_compile_evt(evt: dict[str, Any]) -> None:
+                    if progress_cb is not None:
+                        progress_cb(
+                            {
+                                **evt,
+                                "file": resolved_pdf.name,
+                                "batch_index": batch_idx,
+                                "total_batches": total_batches,
+                                "page_start": page_start,
+                                "page_end": page_end,
+                                "page_count": total_pages,
+                                "recognized_pages": recognized_pages,
+                                "chunks_done": total_chars,
+                            }
+                        )
+
+                if ocr_images_fn is not None:
+                    texts = ocr_images_fn(img_paths)
+                    engine_used = detected_engine
+                else:
+                    texts, engine_used = _run_local_ocr_dispatch(
+                        img_paths, cache_dir, progress_cb=_forward_compile_evt
+                    )
+                detected_engine = engine_used
+                for pno, txt in zip(page_nos, texts):
+                    cleaned = (txt or "").strip()
+                    heading = _format_page_heading(pno, printed_page_start)
+                    if cleaned:
+                        recognized_pages += 1
+                        total_chars += len(cleaned)
+                        page_sections.append(f"{heading}\n\n{cleaned}")
+                    else:
+                        page_sections.append(f"{heading}\n\n<!-- 本地 OCR 未识别到文本内容 -->")
+
+            try:
+                pymupdf.TOOLS.store_shrink(100)
+            except Exception:
+                pass
+            gc.collect()
+
+            if progress_cb is not None:
+                progress_cb(
+                    {
+                        "stage": "ocr",
+                        "substage": "batch_done",
+                        "file": resolved_pdf.name,
+                        "batch_index": batch_idx,
+                        "total_batches": total_batches,
+                        "page_start": page_start,
+                        "page_end": page_end,
+                        "page_count": total_pages,
+                        "recognized_pages": recognized_pages,
+                        "chunks_done": total_chars,
+                    }
+                )
+
+    if recognized_pages == 0:
+        raise RuntimeError(
+            "本地离线 OCR 未能从该 PDF 提取到任何文本内容，已取消生成空派生文件。"
+        )
+
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    printed_note = ""
+    if printed_page_start is not None:
+        printed_end = printed_page_start + total_pages - 1
+        printed_note = f"；原书印刷页码：`p.{printed_page_start}-{printed_end}`"
+
+    header = (
+        f"# {resolved_pdf.stem}\n\n"
+        f"> **本地离线 OCR 派生稿**（纯本地运行，原扫描 PDF 永久只读保留）\n"
+        f"> - 原文件：`{resolved_pdf.name}`（共 {total_pages} 页，识别 {recognized_pages} 页{printed_note}）\n"
+        f"> - 解析引擎：{detected_engine} @ {render_dpi} DPI\n"
+        f"> - 生成时间：{now_iso}\n\n---\n\n"
+    )
+    full_markdown = header + "\n\n".join(page_sections).strip() + "\n"
+
+    output_md = resolved_pdf.with_name(f"{resolved_pdf.stem}.ocr.md")
+    output_md.write_text(full_markdown, encoding="utf-8")
+
+    return LocalOcrResult(
+        source_pdf=resolved_pdf,
+        output_md=output_md,
+        total_pages=total_pages,
+        recognized_pages=recognized_pages,
+        engine=detected_engine,
+        char_count=len(full_markdown),
+    )

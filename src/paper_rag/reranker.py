@@ -1,0 +1,167 @@
+"""Local offline ONNX Cross-Encoder Reranker with lazy loading and idle unload."""
+
+from __future__ import annotations
+
+import gc
+import math
+import os
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable, Protocol
+
+from paper_rag.embedder import _redirect_stdout_to_stderr
+
+DEFAULT_RERANKER_MODEL = "BAAI/bge-reranker-v2-m3-int8"
+
+
+class RerankerProtocol(Protocol):
+    @property
+    def model_name(self) -> str: ...
+
+    @property
+    def is_loaded(self) -> bool: ...
+
+    def score(self, query: str, documents: list[str]) -> list[float]: ...
+
+
+def _sigmoid(x: float) -> float:
+    clamped = max(-30.0, min(30.0, float(x)))
+    return 1.0 / (1.0 + math.exp(-clamped))
+
+
+class LocalReranker:
+    """FastEmbed ONNX Cross-Encoder reranker with lazy load and 15-min idle unload."""
+
+    def __init__(
+        self,
+        model_name: str = DEFAULT_RERANKER_MODEL,
+        cache_dir: Path | None = None,
+        idle_unload_seconds: int = 900,
+    ) -> None:
+        self._model_name = model_name
+        self._cache_dir = cache_dir
+        self._idle_unload_seconds = max(0, int(idle_unload_seconds))
+        self._lock = threading.RLock()
+        self._model = None
+        self._last_used_at: float = 0.0
+        self._timer: threading.Timer | None = None
+
+    @property
+    def model_name(self) -> str:
+        return self._model_name
+
+    @property
+    def is_loaded(self) -> bool:
+        return self._model is not None
+
+    def _resolve_cache_dir(self) -> str | None:
+        if self._cache_dir is None:
+            return None
+        fe_sub = self._cache_dir / "fastembed"
+        if fe_sub.exists() or self._cache_dir.name == ".cache":
+            fe_sub.mkdir(parents=True, exist_ok=True)
+            return str(fe_sub)
+        self._cache_dir.mkdir(parents=True, exist_ok=True)
+        return str(self._cache_dir)
+
+    def _schedule_idle_check(self) -> None:
+        if self._idle_unload_seconds <= 0:
+            return
+        if self._timer is not None:
+            self._timer.cancel()
+        timer = threading.Timer(self._idle_unload_seconds, self._maybe_unload)
+        timer.daemon = True
+        timer.start()
+        self._timer = timer
+
+    def _maybe_unload(self) -> None:
+        with self._lock:
+            if self._model is None:
+                return
+            elapsed = time.monotonic() - self._last_used_at
+            if elapsed >= self._idle_unload_seconds - 1:
+                self._model = None
+                self._timer = None
+                gc.collect()
+            else:
+                remaining = max(1.0, self._idle_unload_seconds - elapsed)
+                timer = threading.Timer(remaining, self._maybe_unload)
+                timer.daemon = True
+                timer.start()
+                self._timer = timer
+
+    def unload(self) -> None:
+        """Manually release the ONNX reranker from memory."""
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+            if self._model is not None:
+                self._model = None
+                gc.collect()
+
+    def _ensure_loaded(
+        self, progress_cb: Callable[[dict[str, Any]], None] | None = None
+    ):
+        with self._lock:
+            if self._model is None:
+                if progress_cb is not None:
+                    progress_cb({"event": "reranker_loading", "model": self._model_name})
+                os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+                os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+                os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+                with _redirect_stdout_to_stderr():
+                    from fastembed.rerank.cross_encoder import TextCrossEncoder
+
+                    kwargs: dict = {"model_name": self._model_name}
+                    resolved_cache = self._resolve_cache_dir()
+                    if resolved_cache is not None:
+                        kwargs["cache_dir"] = resolved_cache
+                    try:
+                        self._model = TextCrossEncoder(**kwargs, local_files_only=True)
+                    except Exception:
+                        self._model = TextCrossEncoder(**kwargs, local_files_only=False)
+                if progress_cb is not None:
+                    progress_cb({"event": "reranker_loaded", "model": self._model_name})
+            self._last_used_at = time.monotonic()
+            self._schedule_idle_check()
+            return self._model
+
+    def warmup(self) -> bool:
+        """Download (if needed) and load the reranker model."""
+        scores = self.score(
+            "制度缝隙与基层治理",
+            ["基层行动者利用制度缝隙进行策略性变通。", "今天天气不错。"],
+        )
+        return len(scores) == 2
+
+    def score(
+        self,
+        query: str,
+        documents: list[str],
+        batch_size: int = 8,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
+    ) -> list[float]:
+        if not documents:
+            return []
+        bs = max(1, int(batch_size))
+        total = len(documents)
+        with self._lock:
+            model = self._ensure_loaded(progress_cb=progress_cb)
+            raw_scores: list[float] = []
+            with _redirect_stdout_to_stderr():
+                for start in range(0, total, bs):
+                    sub = documents[start : start + bs]
+                    raw_scores.extend(list(model.rerank(query, sub, batch_size=bs)))
+                    if progress_cb is not None:
+                        progress_cb(
+                            {
+                                "event": "reranking",
+                                "done": min(start + bs, total),
+                                "total": total,
+                            }
+                        )
+            self._last_used_at = time.monotonic()
+            self._schedule_idle_check()
+            return [_sigmoid(s) for s in raw_scores]
