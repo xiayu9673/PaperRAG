@@ -183,10 +183,38 @@ def _create_windows_shortcut(
     description: str,
 ) -> None:
     shortcut_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Prefer native Unicode COM IShellLinkW + IPersistFile via pywin32 so Chinese
+    # shortcut names and Chinese paths work on English & non-Chinese Windows locales.
+    try:
+        import pythoncom  # type: ignore[import-not-found]
+        from win32com.shell import shell as win32_shell  # type: ignore[import-not-found]
+
+        shortcut = pythoncom.CoCreateInstance(
+            win32_shell.CLSID_ShellLink,
+            None,
+            pythoncom.CLSCTX_INPROC_SERVER,
+            win32_shell.IID_IShellLink,
+        )
+        shortcut.SetPath(str(target_path))
+        shortcut.SetArguments(str(arguments))
+        shortcut.SetWorkingDirectory(str(working_dir))
+        shortcut.SetIconLocation(str(icon_path), 0)
+        shortcut.SetDescription(str(description))
+        persist = shortcut.QueryInterface(pythoncom.IID_IPersistFile)
+        persist.Save(str(shortcut_path), 0)
+        return
+    except ImportError:
+        pass
+
+    # Fallback: WScript.Shell converts non-ASCII .lnk filenames via system ANSI codepage
+    # (turning Chinese into `???.lnk` on English Windows), so save to an ASCII temp file
+    # and rename using Unicode-safe Path.replace().
+    tmp_lnk = shortcut_path.parent / f"_paperrag_tmp_{os.getpid()}.lnk"
     esc = lambda s: s.replace("'", "''")
     ps_cmd = (
         "$ws = New-Object -ComObject WScript.Shell; "
-        f"$sc = $ws.CreateShortcut('{esc(str(shortcut_path))}'); "
+        f"$sc = $ws.CreateShortcut('{esc(str(tmp_lnk))}'); "
         f"$sc.TargetPath = '{esc(target_path)}'; "
         f"$sc.Arguments = '{esc(arguments)}'; "
         f"$sc.WorkingDirectory = '{esc(str(working_dir))}'; "
@@ -206,10 +234,12 @@ def _create_windows_shortcut(
         creationflags=creation_flags,
     )
     if res.returncode != 0:
+        tmp_lnk.unlink(missing_ok=True)
         detail = (res.stderr or res.stdout or "").strip()
         raise RuntimeError(
             f"CreateShortcut failed for {shortcut_path} (exit {res.returncode}): {detail}"
         )
+    tmp_lnk.replace(shortcut_path)
 
 
 def install_windows_shortcuts(project_root: Path = PROJECT_ROOT) -> dict[str, Path]:
