@@ -92,7 +92,7 @@ shell.CurrentDirectory = "{str(project_root)}"
 cmd = """" & pyExe & """ -m paper_rag.web_server --host 127.0.0.1 --port {PORT} --config """ & cfgPath & """"
 shell.Run cmd, 0, False
 ''',
-        encoding="utf-8",
+        encoding="utf-16",
     )
 
     launcher_vbs = scripts_dir / "launch_studio_windows.vbs"
@@ -168,7 +168,7 @@ Else
   shell.Run url, 1, False
 End If
 ''',
-        encoding="utf-8",
+        encoding="utf-16",
     )
     return backend_vbs, launcher_vbs
 
@@ -196,14 +196,20 @@ def _create_windows_shortcut(
     )
     encoded_cmd = base64.b64encode(ps_cmd.encode("utf-16-le")).decode("ascii")
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.run(
+    res = subprocess.run(
         ["powershell", "-NoProfile", "-EncodedCommand", encoded_cmd],
-        check=True,
+        check=False,
         capture_output=True,
         text=True,
         encoding="utf-8",
+        errors="replace",
         creationflags=creation_flags,
     )
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout or "").strip()
+        raise RuntimeError(
+            f"CreateShortcut failed for {shortcut_path} (exit {res.returncode}): {detail}"
+        )
 
 
 def install_windows_shortcuts(project_root: Path = PROJECT_ROOT) -> dict[str, Path]:
@@ -228,10 +234,14 @@ def install_windows_shortcuts(project_root: Path = PROJECT_ROOT) -> dict[str, Pa
         / "PaperRAGStudioBackend.lnk"
     )
 
+    wscript_exe = str(
+        Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "wscript.exe"
+    )
+
     for sc_path in (desktop_lnk, start_menu_lnk):
         _create_windows_shortcut(
             shortcut_path=sc_path,
-            target_path="wscript.exe",
+            target_path=wscript_exe,
             arguments=f'"{launcher_vbs}"',
             working_dir=project_root,
             icon_path=ico_path,
@@ -240,7 +250,7 @@ def install_windows_shortcuts(project_root: Path = PROJECT_ROOT) -> dict[str, Pa
 
     _create_windows_shortcut(
         shortcut_path=startup_lnk,
-        target_path="wscript.exe",
+        target_path=wscript_exe,
         arguments=f'"{backend_vbs}"',
         working_dir=project_root,
         icon_path=ico_path,
