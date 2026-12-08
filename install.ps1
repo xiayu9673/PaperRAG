@@ -7,6 +7,7 @@ $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
 $env:PYTHONUTF8 = "1"
+$env:HF_HUB_DISABLE_SYMLINKS_WARNING = "1"
 
 $ProjectDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $ProjectDir
@@ -152,7 +153,6 @@ if ($CheckOnly) {
 # ---- Step 3: uv sync ----
 Write-Host ""
 Write-Log "3/6 创建 Python 3.12 虚拟环境并安装核心依赖（含 Windows 离线 OCR）..."
-$env:PYTHONUTF8 = "1"
 & $uvBin sync --python 3.12 --no-dev --extra win-ocr
 if ($LASTEXITCODE -ne 0) {
     Write-Warn "默认 PyPI 源连接异常，自动切换清华大学 PyPI 镜像重试..."

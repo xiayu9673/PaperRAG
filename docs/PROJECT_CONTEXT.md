@@ -14,7 +14,8 @@
   - `reranker.py`：`BAAI/bge-reranker-v2-m3-int8`（INT8 ONNX，8K 上下文，可开关，懒加载 + 15 分钟闲置释放）
   - `parsers.py` / `chunker.py`：支持 PDF / DOCX / MD / TXT；>50 页长 PDF 自动按 30 页分批解析、分批向量化再无损合并
   - `pdf_tools.py` / `ris_importer.py`：整本地方志/专著目录读取与无损页码切分导入；Zotero/RIS 整夹批量导入与元数据自动写入
-  - `oxr_client.py` / `local_ocr.py`：SoMark OXR 按需深度解析（<=8MB 自动切批、HTTP 413 拆批重试）与纯本地 macOS Vision 离线 OCR
+  - `oxr_client.py` / `local_ocr.py`：SoMark OXR 按需深度解析（<=8MB 自动切批、HTTP 413 拆批重试）与跨平台纯离线 OCR（macOS Apple Vision；Windows RapidOCR ONNX + WinRT OCR 兜底）
+  - `platform_utils.py`：跨平台 OS 抽象层（资源管理器/Finder、回收站/废纸篓、原生文件夹选择器、Windows 文件锁重试、下载目录识别与 UTF-8 控制台）
   - `clipper.py` & `browser_extension/`：Chrome / Edge 浏览器文献采集插件与本地接收引擎（知网含 WebVPN、PDF 标签页、标准学术元标签网页，支持下载目录接管后自动移入废纸篓）
   - `llm_client.py`：可选 DeepSeek 官方 / OpenAI 兼容接口（按需单篇摘要 + 元数据级缺口诊断与写作建议）
   - `store.py` / `indexer.py`：双库 SQLite WAL + FTS5（`jieba`）+ 向量 RRF 混合检索与增量同步
@@ -23,11 +24,12 @@
   - `mcp_server.py`：12 个学术写作 MCP 工具（通过标准 MCP 协议面向各类主流 AI Agent 共享）
   - `web_server.py` & `web/`：Paper RAG Studio 本地工作台（`127.0.0.1:8765`，含「扩展与设置」三标签统一中心）
 - **自动化测试**：`tests/test_rag_pipeline.py`、`tests/test_studio_and_v2.py`
-- **打包与图标脚本**：`scripts/build_macos_app.py`（生成桌面与 `/Applications/个人rag知识库.app`）、`scripts/build_extension_icons.py`
+- **打包与图标脚本**：`scripts/build_macos_app.py`（生成桌面与 `/Applications/个人rag知识库.app`）、`scripts/build_windows_app.py`（生成 `.ico` 图标、静默后台/Edge 单窗启动器及桌面/自启快捷方式）、`scripts/pack_windows_lite.py`（一键打纯净 Windows 轻量安装包）、`scripts/build_extension_icons.py`、`install.ps1`、`双击安装_Windows.bat`、`.github/workflows/ci.yml`
 - **知识库与离线缓存**：`knowledge_base/`（含 `theory/`、`primary/`、`.index/`、`.cache/`）
 - **归档文档**：
   - [产品极简设计原则与更新日志规则（迭代必读）](DESIGN_PRINCIPLES.md)
-  - [2026-12-08 更新日志（浏览器采集、扩展中心与跨平台待办）](CHANGELOG_2026-12-08.md)
+  - [2026-12-08 更新日志（浏览器采集、扩展中心与 Windows 10/11 跨平台适配）](CHANGELOG_2026-12-08.md)
+  - [Windows 三阶段测试与验收指南](WINDOWS_TEST_GUIDE.md)
   - [2026-12-06 全天更新日志](CHANGELOG_2026-12-06.md)
   - [初始架构实施计划](implementation_plan.md)
   - [当前阶段交付说明](walkthrough.md)
@@ -63,7 +65,7 @@
 
 ## 四、后续 v2 规划与日志维护要求
 
-- **Windows 10 / 11 跨平台适配（待办）**：安装启动脚本（`.bat`/PowerShell + Edge/Chrome `--app`）、`explorer /select` 与回收站适配、原生文件夹选择框、跨平台离线 OCR（RapidOCR ONNX）及 Windows 路径/GBK/文件占用锁防护；验证策略采用 **GitHub Actions `windows-latest` + GCP \$300 赠金按需开关机 Windows VM + 发版前真机 Win11 复核**（适配当前 MacBook Air 16GB/256GB 剩余约 21GB 空间约束）。
+- **Windows 10 / 11 跨平台适配（已完成 CI + GCP 云机实测，待发版前真机 Win11 十分钟复核）**：已完成跨平台系统抽象层、`RapidOCR ONNX` 离线 OCR、一键安装与 VC++ 自动补装、`IShellLinkW` 中文快捷方式、`pythonw.exe` 无窗口日志重定向，以及 `windows-latest` + `macos-latest` 双矩阵 CI 与 GCP Windows VM 全链路实测。
 - **浏览器采集插件（二期）**：在一期知网/PDF/学术元标签基础上，扩展万方、维普、Google Scholar 及网页快照采集。
 - **一手资料清洗工作台（v2）**：基于 `src/paper_rag/cleaning.py` 中的 `CleaningPluginProtocol` 与 `studio.db` 的 `cleaning_rules`、`cleaning_proposals` 表，逐步落地 ASR 人名/地名实体校对、公开事实核验与无关寒暄非破坏性折叠（采用“提案—人工审批—派生视图”模式，原件永久只读）。
 - **AI 模型扩展与批量摘要（二期）**：在已落地的 DeepSeek / OpenAI 兼容接口基础上，后续接入 Gemini 原生 API、本地 Ollama 离线大模型及多选/子库批量摘要。

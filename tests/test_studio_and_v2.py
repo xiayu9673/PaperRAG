@@ -2459,3 +2459,40 @@ def test_windows_cross_platform_helpers_and_guards(tmp_path: Path, monkeypatch) 
         for stream in {sys.stdout, sys.stderr}:
             if stream is not None:
                 stream.close()
+
+    # Lightweight Windows package builder excludes private data & enforces CRLF/single-BOM
+    from zipfile import ZipFile
+    from scripts.pack_windows_lite import build_windows_lite_zip
+
+    lite_zip = tmp_path / "PaperRAG_Windows_Lite_test.zip"
+    pack_res = build_windows_lite_zip(lite_zip, project_root=project_root)
+    assert lite_zip.is_file()
+    assert 10_000 < pack_res["size_bytes"] < 5_000_000
+    with ZipFile(lite_zip, "r") as zf:
+        names = zf.namelist()
+        assert "PaperRAG_Windows_Lite/双击安装_Windows.bat" in names
+        assert "PaperRAG_Windows_Lite/install.ps1" in names
+        assert "PaperRAG_Windows_Lite/必读_Windows体验与测试说明.txt" in names
+        assert "PaperRAG_Windows_Lite/pyproject.toml" in names
+        assert "PaperRAG_Windows_Lite/uv.lock" in names
+        assert "PaperRAG_Windows_Lite/src/paper_rag/web_server.py" in names
+        assert "PaperRAG_Windows_Lite/browser_extension/manifest.json" in names
+        assert "PaperRAG_Windows_Lite/scripts/build_windows_app.py" in names
+
+        forbidden_markers = (
+            "config.toml",
+            "knowledge_base/",
+            ".venv/",
+            ".git/",
+            "install.sh",
+            "双击安装.command",
+            ".vbs",
+        )
+        for entry in names:
+            assert not any(m in entry for m in forbidden_markers), f"Unexpected entry in lite zip: {entry}"
+
+        bat_bytes = zf.read("PaperRAG_Windows_Lite/双击安装_Windows.bat")
+        assert b"\r\n" in bat_bytes
+        ps1_bytes = zf.read("PaperRAG_Windows_Lite/install.ps1")
+        assert ps1_bytes.startswith(b"\xef\xbb\xbf")
+        assert not ps1_bytes.startswith(b"\xef\xbb\xbf\xef\xbb\xbf")
