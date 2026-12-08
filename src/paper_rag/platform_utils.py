@@ -7,6 +7,7 @@ case-normalized path containment) so core RAG logic stays platform-agnostic.
 
 from __future__ import annotations
 
+import base64
 import gc
 import os
 import shutil
@@ -253,26 +254,29 @@ def _pick_directory_windows(prompt: str, default_dir: str) -> Path | None:
     esc_prompt = prompt.replace("'", "''")
     esc_default = default_dir.replace("'", "''")
     ps_script = (
-        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
         "Add-Type -AssemblyName System.Windows.Forms; "
         "$dlg = New-Object System.Windows.Forms.FolderBrowserDialog; "
         f"$dlg.Description = '{esc_prompt}'; "
         "$dlg.ShowNewFolderButton = $false; "
         + (f"$dlg.SelectedPath = '{esc_default}'; " if default_dir else "")
         + "if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) "
-        "{ Write-Output $dlg.SelectedPath }"
+        "{ Write-Output ([Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($dlg.SelectedPath))) }"
     )
+    encoded_script = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
     res = subprocess.run(
-        ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
+        ["powershell", "-NoProfile", "-STA", "-EncodedCommand", encoded_script],
         capture_output=True,
         text=True,
-        encoding="utf-8",
+        encoding="ascii",
         errors="replace",
         timeout=300,
         creationflags=creation_flags,
     )
     if res.returncode == 0:
-        chosen_raw = res.stdout.strip()
+        chosen_b64 = res.stdout.strip()
+        if not chosen_b64:
+            return None
+        chosen_raw = base64.b64decode(chosen_b64).decode("utf-8").strip()
         if not chosen_raw:
             return None
         chosen = Path(chosen_raw).resolve()

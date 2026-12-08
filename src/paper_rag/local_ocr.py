@@ -242,7 +242,7 @@ def _run_windows_winrt_ocr_on_images(image_paths: list[Path]) -> list[str]:
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     ps_script = r"""
 param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Paths)
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
 $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]

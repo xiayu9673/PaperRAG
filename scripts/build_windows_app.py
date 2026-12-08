@@ -185,7 +185,6 @@ def _create_windows_shortcut(
     shortcut_path.parent.mkdir(parents=True, exist_ok=True)
     esc = lambda s: s.replace("'", "''")
     ps_cmd = (
-        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
         "$ws = New-Object -ComObject WScript.Shell; "
         f"$sc = $ws.CreateShortcut('{esc(str(shortcut_path))}'); "
         f"$sc.TargetPath = '{esc(target_path)}'; "
