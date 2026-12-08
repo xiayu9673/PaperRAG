@@ -64,13 +64,37 @@ if ($disk -and $disk.FreeSpace) {
 }
 Write-Host ""
 
-# ---- Step 1: Browser check ----
-Write-Log "1/6 检测 Microsoft Edge / Google Chrome..."
+# ---- Step 1: Browser & VC++ Runtime check ----
+Write-Log "1/6 检测独立窗口浏览器与 Microsoft Visual C++ 运行库..."
 $browserExe = Find-Browser
 if ($browserExe) {
     Write-Ok "已就绪独立窗口浏览器: $browserExe"
 } else {
     Write-Warn "未检测到 Edge 或 Chrome（如系统缺失，运行前请安装 Chrome 或 Edge 以获得最佳单窗体验）"
+}
+
+$vcDll = Join-Path $env:SystemRoot "System32\vcruntime140_1.dll"
+$msvcpDll = Join-Path $env:SystemRoot "System32\msvcp140.dll"
+if ((Test-Path $vcDll) -and (Test-Path $msvcpDll)) {
+    Write-Ok "已就绪 Microsoft Visual C++ 运行库 (ONNX 本地引擎依赖)"
+} else {
+    Write-Warn "系统缺少 Microsoft Visual C++ 运行库 (vcruntime140_1.dll)，ONNX 本地向量引擎需要该组件"
+    if (-not $CheckOnly) {
+        Write-Log "正在自动下载并安装微软官方 Visual C++ 2015-2022 运行库 (约 24MB，弹出权限提示请点“是”)..."
+        $vcUrl = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") {
+            "https://aka.ms/vs/17/release/vc_redist.arm64.exe"
+        } else {
+            "https://aka.ms/vs/17/release/vc_redist.x64.exe"
+        }
+        $vcInstaller = Join-Path $env:TEMP "vc_redist.exe"
+        Invoke-WebRequest -UseBasicParsing -Uri $vcUrl -OutFile $vcInstaller
+        Start-Process -FilePath $vcInstaller -ArgumentList "/install /passive /norestart" -Wait -Verb RunAs
+        if ((Test-Path $vcDll) -and (Test-Path $msvcpDll)) {
+            Write-Ok "Microsoft Visual C++ 运行库安装完成"
+        } else {
+            throw "Visual C++ 运行库安装未完成，请手动安装 $vcUrl 后重新运行本脚本。"
+        }
+    }
 }
 
 # ---- Step 2: Check / Install uv & Python 3.12+ ----
