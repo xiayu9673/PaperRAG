@@ -945,7 +945,7 @@ def test_ris_parser_and_zotero_local_import(tmp_path: Path) -> None:
     doc2.save(str(pdf_generic))
     doc2.close()
 
-    file_uri_cn = f"file://{quote(str(pdf_cn.resolve()), safe='/')}"
+    file_uri_cn = pdf_cn.resolve().as_uri()
     ris_content = "\n".join(
         [
             "TY  - JOUR",

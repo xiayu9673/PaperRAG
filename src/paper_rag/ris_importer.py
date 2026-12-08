@@ -100,12 +100,17 @@ def resolve_attachment_path(
     is_relative = False
     if lower.startswith("file://"):
         parsed = urlparse(raw)
+        netloc = unquote(parsed.netloc or "")
         url_path = unquote(parsed.path or "")
-        # On Windows file:///C:/... leaves a leading slash before drive letter.
-        if re.match(r"^/[A-Za-z]:/", url_path):
+        if netloc and netloc.lower() != "localhost":
+            # Handle malformed Windows URIs like file://C:/path or file://C:\path
+            if re.match(r"^[A-Za-z]:($|[/\\])", netloc):
+                url_path = f"{netloc}{url_path}"
+            else:
+                url_path = f"//{netloc}{url_path}"
+        # On Windows file:///C:/... (or file:///C:\...) leaves a leading slash before drive letter.
+        if re.match(r"^/[A-Za-z]:[/\\]", url_path):
             url_path = url_path[1:]
-        if parsed.netloc and parsed.netloc.lower() != "localhost":
-            url_path = f"//{parsed.netloc}{url_path}"
         cand = Path(url_path)
     elif raw.startswith("~"):
         cand = Path(raw).expanduser()
