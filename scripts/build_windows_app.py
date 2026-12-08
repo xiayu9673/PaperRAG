@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import os
 import subprocess
 import sys
@@ -194,9 +195,10 @@ def _create_windows_shortcut(
         f"$sc.Description = '{esc(description)}'; "
         "$sc.Save()"
     )
+    encoded_cmd = base64.b64encode(ps_cmd.encode("utf-16-le")).decode("ascii")
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     subprocess.run(
-        ["powershell", "-NoProfile", "-Command", ps_cmd],
+        ["powershell", "-NoProfile", "-EncodedCommand", encoded_cmd],
         check=True,
         capture_output=True,
         text=True,

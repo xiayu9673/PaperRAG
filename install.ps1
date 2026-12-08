@@ -1,4 +1,4 @@
-﻿﻿param(
+﻿param(
     [switch]$CheckOnly,
     [switch]$NoLaunch
 )
@@ -18,11 +18,11 @@ function Write-Err([string]$Msg)  { Write-Host "  [X] $Msg" -ForegroundColor Red
 
 function Find-Browser {
     $candidates = @(
-        "$env:ProgramFiles(x86)\Microsoft\Edge\Application\msedge.exe",
+        "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
         "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
         "$env:LocalAppData\Microsoft\Edge\Application\msedge.exe",
         "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
-        "$env:ProgramFiles(x86)\Google\Chrome\Application\chrome.exe",
+        "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
         "$env:LocalAppData\Google\Chrome\Application\chrome.exe"
     )
     foreach ($p in $candidates) {

@@ -2433,10 +2433,11 @@ def test_windows_cross_platform_helpers_and_guards(tmp_path: Path) -> None:
     with Image.open(ico_out) as im:
         assert im.format == "ICO"
 
-    # install.ps1 must have UTF-8 BOM for PowerShell 5.1 compatibility
+    # install.ps1 must have strictly ONE UTF-8 BOM for PowerShell 5.1 compatibility
     ps1 = project_root / "install.ps1"
     assert ps1.is_file()
-    raw_head = ps1.read_bytes()[:3]
-    assert raw_head == b"\xef\xbb\xbf", f"Expected UTF-8 BOM in install.ps1, got {raw_head!r}"
+    raw_head = ps1.read_bytes()[:6]
+    assert raw_head.startswith(b"\xef\xbb\xbf"), f"Expected UTF-8 BOM in install.ps1, got {raw_head!r}"
+    assert not raw_head.startswith(b"\xef\xbb\xbf\xef\xbb\xbf"), f"Duplicate UTF-8 BOM in install.ps1: {raw_head!r}"
     assert (project_root / "双击安装_Windows.bat").is_file()
     assert (project_root / ".github" / "workflows" / "ci.yml").is_file()
