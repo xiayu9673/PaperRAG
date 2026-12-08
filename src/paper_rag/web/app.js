@@ -3347,7 +3347,7 @@ async function openSettingsModal(initialTab = "clipper") {
   const hasKey = Boolean(cur.api_key_masked);
 
   const clipper = state.overview?.clipper || {};
-  const extDir = clipper.extension_dir || "<项目目录>/browser_extension";
+  const extDir = clipper.extension_dir || "<PaperRAG 安装目录>/browser_extension";
   const endpoint = clipper.endpoint || "http://127.0.0.1:8765";
   const extReady = clipper.extension_ready !== false;
   const pUi = getPlatformUi();

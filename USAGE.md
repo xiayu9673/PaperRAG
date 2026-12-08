@@ -42,7 +42,7 @@
 ## 五、常用终端命令
 
 ```bash
-BIN=<项目目录>/.venv/bin/paper-rag
+BIN=<你的PaperRAG目录>/.venv/bin/paper-rag   # 例如 ~/Documents/PaperRAG_macOS_Lite
 
 $BIN search --kb theory "制度缝隙"              # 默认按 config.toml 开启 Reranker 精排
 $BIN search --kb theory --no-rerank "制度缝隙"  # 单次关闭重排，纯看 RRF 混合初筛
