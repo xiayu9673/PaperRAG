@@ -6,6 +6,7 @@
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
+$env:PYTHONUTF8 = "1"
 
 $ProjectDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $ProjectDir
@@ -167,7 +168,7 @@ rr = LocalReranker(model_name=cfg.reranker.model_name, cache_dir=cfg.model_cache
 _ = rr.score("测试", ["测试片段"])
 print("  -> 双模型本地缓存准备完毕！")
 "@
-    & $venvPy -c $warmupScript
+    $warmupScript | & $venvPy -
     if ($LASTEXITCODE -ne 0) {
         throw "离线模型预热失败。"
     }
@@ -190,7 +191,10 @@ try:
 finally:
     eng.close()
 "@
-& $venvPy -c $seedScript
+$seedScript | & $venvPy -
+if ($LASTEXITCODE -ne 0) {
+    throw "初始化知识库模板失败。"
+}
 & $venvPy (Join-Path $ProjectDir "scripts\build_windows_app.py")
 if ($LASTEXITCODE -ne 0) {
     throw "生成 Windows 桌面快捷方式失败。"
