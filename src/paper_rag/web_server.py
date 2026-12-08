@@ -2989,12 +2989,34 @@ def create_app(
     return _ClipperCorsMiddleware(Starlette(routes=routes, lifespan=lifespan))
 
 
+def _ensure_stdio_for_windowless(log_file: Path | None = None) -> None:
+    """Ensure sys.stdout/sys.stderr are valid text streams under windowless pythonw.exe."""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+
+    stream = None
+    if log_file is not None:
+        try:
+            log_file.parent.mkdir(parents=True, exist_ok=True)
+            stream = open(log_file, "a", encoding="utf-8", buffering=1)
+        except Exception:
+            stream = None
+
+    if stream is None:
+        stream = open(os.devnull, "w", encoding="utf-8")
+
+    if sys.stdout is None:
+        sys.stdout = stream
+    if sys.stderr is None:
+        sys.stderr = stream
+
+
 def main(argv: list[str] | None = None) -> None:
+    was_windowless = (sys.stdout is None) or (sys.stderr is None)
+    if was_windowless:
+        _ensure_stdio_for_windowless(None)
+
     ensure_utf8_console()
-    logging.basicConfig(
-        level=logging.INFO,
-        format="[%(asctime)s] %(levelname)s %(name)s: %(message)s",
-    )
     _sanitize_stale_ssl_env()
     parser = argparse.ArgumentParser(description="Paper RAG Studio local web workbench")
     parser.add_argument("--host", default="127.0.0.1")
@@ -3003,8 +3025,45 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     cfg = load_config(args.config)
-    app = create_app(config=cfg)
-    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    if was_windowless:
+        try:
+            cfg.index_dir.mkdir(parents=True, exist_ok=True)
+            log_stream = open(
+                cfg.index_dir / "studio.log", "a", encoding="utf-8", buffering=1
+            )
+        except Exception:
+            log_stream = None
+        if log_stream is not None:
+            temp_streams = {
+                s
+                for s in (sys.stdout, sys.stderr)
+                if s is not None and getattr(s, "name", None) == os.devnull
+            }
+            sys.stdout = log_stream
+            sys.stderr = log_stream
+            for s in temp_streams:
+                try:
+                    s.close()
+                except Exception:
+                    pass
+
+    logging.basicConfig(
+        level=logging.INFO,
+        format="[%(asctime)s] %(levelname)s %(name)s: %(message)s",
+        force=True,
+    )
+    try:
+        app = create_app(config=cfg)
+        uvicorn.run(
+            app,
+            host=args.host,
+            port=args.port,
+            log_level="warning",
+            use_colors=False,
+        )
+    except Exception:
+        logging.exception("Paper RAG Studio backend failed to start")
+        raise
 
 
 if __name__ == "__main__":

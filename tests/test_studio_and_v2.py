@@ -2362,7 +2362,7 @@ def test_clipper_targets_import_downloads_handover_dedup_and_cors(tmp_path: Path
         engine.close()
 
 
-def test_windows_cross_platform_helpers_and_guards(tmp_path: Path) -> None:
+def test_windows_cross_platform_helpers_and_guards(tmp_path: Path, monkeypatch) -> None:
     """Verify platform_utils labels, reserved Windows filenames, path guards, overview platform info, .ico generation, and install.ps1 BOM."""
     import sys
     from PIL import Image
@@ -2441,3 +2441,21 @@ def test_windows_cross_platform_helpers_and_guards(tmp_path: Path) -> None:
     assert not raw_head.startswith(b"\xef\xbb\xbf\xef\xbb\xbf"), f"Duplicate UTF-8 BOM in install.ps1: {raw_head!r}"
     assert (project_root / "双击安装_Windows.bat").is_file()
     assert (project_root / ".github" / "workflows" / "ci.yml").is_file()
+
+    # Windowless pythonw.exe stdio guard binds UTF-8 log stream cleanly
+    from paper_rag.web_server import _ensure_stdio_for_windowless
+
+    studio_log = tmp_path / "studio.log"
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    _ensure_stdio_for_windowless(studio_log)
+    try:
+        assert sys.stdout is not None and sys.stderr is not None
+        assert sys.stdout.isatty() is False
+        assert sys.stderr.isatty() is False
+        print("windowless stdio 中文日志测试")
+        assert "windowless stdio 中文日志测试" in studio_log.read_text(encoding="utf-8")
+    finally:
+        for stream in {sys.stdout, sys.stderr}:
+            if stream is not None:
+                stream.close()
