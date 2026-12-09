@@ -162,7 +162,10 @@ If browserExe = "" Then
 End If
 
 If browserExe <> "" Then
-  args = "--user-data-dir=""" & profileDir & """ --app=" & url & " --window-size=1360,880 --no-first-run --no-default-browser-check --disable-session-crashed-bubble"
+  args = "--user-data-dir=""" & profileDir & """ --app=" & url & " --window-size=1360,880 --no-first-run --no-default-browser-check --disable-session-crashed-bubble --disable-sync --disable-signin-interception"
+  If LCase(fso.GetFileName(browserExe)) = "msedge.exe" Then
+    args = args & " --disable-features=msImplicitSignin"
+  End If
   shell.Run """" & browserExe & """ " & args, 1, False
 Else
   shell.Run url, 1, False

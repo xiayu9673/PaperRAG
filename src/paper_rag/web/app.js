@@ -738,6 +738,7 @@ async function refreshOverview() {
   ]);
   state.overview = ov;
   state.allOpenGaps = gapResp.gaps || [];
+  updateNavButtons();
 
   const projects = ov.primary.projects || [];
   if (!projects.length) {
@@ -997,16 +998,22 @@ function updateNavButtons() {
   const fwdBtn = $("btn-nav-forward");
   if (!backBtn || !fwdBtn) return;
 
+  const platform = getPlatformUi();
+  const backKey = platform.os === "macos" ? "⌘[" : "Alt+←";
+  const forwardKey = platform.os === "macos" ? "⌘]" : "Alt+→";
+  $("btn-global-search").title = `全局检索：跨理论库与一手库搜索文献、子库与原文 (${platform.mod_key}K)`;
+  $("global-search-key-hint").textContent =
+    `↑↓ 选择 · Enter 打开或全文检索 · ${backKey} / ${forwardKey} 后退前进 · Esc 关闭`;
   const canBack = state.navIndex > 0;
   const canFwd = state.navIndex >= 0 && state.navIndex < state.navHistory.length - 1;
   backBtn.disabled = !canBack;
   fwdBtn.disabled = !canFwd;
   backBtn.title = canBack
-    ? `返回上一页：${describeNavSnapshot(state.navHistory[state.navIndex - 1])} (⌘[)`
-    : "返回上一页 (⌘[)";
+    ? `返回上一页：${describeNavSnapshot(state.navHistory[state.navIndex - 1])} (${backKey})`
+    : `返回上一页 (${backKey})`;
   fwdBtn.title = canFwd
-    ? `前往下一页：${describeNavSnapshot(state.navHistory[state.navIndex + 1])} (⌘])`
-    : "前往下一页 (⌘])";
+    ? `前往下一页：${describeNavSnapshot(state.navHistory[state.navIndex + 1])} (${forwardKey})`
+    : `前往下一页 (${forwardKey})`;
 }
 
 function pushNavHistory(snap = captureNavSnapshot()) {
@@ -1334,7 +1341,18 @@ function renderFileTable() {
 
   $("table-count-label").textContent = `${filtered.length} / ${state.browserFiles.length} 份资料`;
   const tbody = $("file-table-body");
-  $("file-empty-state").classList.toggle("hidden", filtered.length > 0);
+  const emptyState = $("file-empty-state");
+  emptyState.classList.toggle("hidden", filtered.length > 0);
+  if (!filtered.length) {
+    if (state.browserFiles.length || q || statusF !== "all" || (kb === "primary" && cleanF !== "all")) {
+      emptyState.textContent = "没有符合当前筛选条件的资料。";
+    } else if (isReadOnly) {
+      emptyState.textContent = "当前外部目录还没有可显示的资料。";
+    } else {
+      emptyState.textContent =
+        `当前子库还没有资料。拖入文件，或在${getPlatformUi().file_manager}中放入文件后点击同步。`;
+    }
+  }
 
   const isSpecificSub = Boolean(state.browserScope.sub_kb && state.browserScope.sub_kb !== "__root__");
 
@@ -2093,7 +2111,7 @@ function openPdfSliceModal() {
       </div>
       <label>
         <span>方式一：输入本地 PDF 绝对路径（推荐，免重复传输大文件）</span>
-        <input name="local_path" id="slice-local-path" placeholder="/Users/你的用户名/Desktop/..." />
+        <input name="local_path" id="slice-local-path" placeholder="输入本地 PDF 的完整路径" />
       </label>
       <label>
         <span>方式二：或直接选择本地 PDF 文件</span>
@@ -2441,7 +2459,7 @@ function openRisImportModal(preloaded = null) {
       <details class="drawer-ocr-fold">
         <summary>高级：或粘贴本地 .ris 绝对路径</summary>
         <div style="display:flex;gap:6px;margin-top:8px">
-          <input id="ris-local-path" style="flex:1" placeholder="/Users/你的用户名/Desktop/文献导出/文献导出.ris" />
+          <input id="ris-local-path" style="flex:1" placeholder="输入本地 RIS 文件的完整路径" />
           <button type="button" class="btn btn-secondary btn-xs" id="btn-ris-preview-path">解析预览</button>
         </div>
       </details>
@@ -2450,7 +2468,7 @@ function openRisImportModal(preloaded = null) {
           当前仅上传了单独的 <code>.ris</code> 文件，未包含本地附件。点击上方「📁 选择 Zotero 导出文件夹」，或在下方填写导出文件夹路径以定位 PDF：
         </div>
         <div style="display:flex;gap:6px">
-          <input id="ris-base-dir" style="flex:1" placeholder="/Users/你的用户名/Desktop/文献导出" />
+          <input id="ris-base-dir" style="flex:1" placeholder="输入 Zotero 导出文件夹的完整路径" />
           <button type="button" class="btn btn-secondary btn-xs" id="btn-ris-relocate">重新定位附件</button>
         </div>
       </div>

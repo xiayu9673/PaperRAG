@@ -11,11 +11,36 @@ $env:HF_HUB_DISABLE_SYMLINKS_WARNING = "1"
 
 $ProjectDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $ProjectDir
+$cfgToml = Join-Path $ProjectDir "config.toml"
+$backendUrl = "http://127.0.0.1:8765"
 
 function Write-Log([string]$Msg)  { Write-Host "[PaperRAG] $Msg" -ForegroundColor Cyan }
 function Write-Ok([string]$Msg)   { Write-Host "  [OK] $Msg" -ForegroundColor Green }
 function Write-Warn([string]$Msg) { Write-Host "  [!] $Msg" -ForegroundColor Yellow }
 function Write-Err([string]$Msg)  { Write-Host "  [X] $Msg" -ForegroundColor Red }
+
+function Get-ModelCacheStatus([string]$PythonExe) {
+    if ($PythonExe) {
+        try {
+            $result = & $PythonExe (Join-Path $ProjectDir "src\paper_rag\model_cache.py") $cfgToml
+            if ($LASTEXITCODE -eq 0) {
+                return ($result | ConvertFrom-Json)
+            }
+        } catch {
+            Write-Warn "无法检查本地模型缓存：$($_.Exception.Message)"
+        }
+    }
+    return @{qwen = $false; bge = $false}
+}
+
+function Test-ProjectBackend {
+    try {
+        $health = Invoke-RestMethod -Uri "$backendUrl/api/health" -TimeoutSec 1
+        return $health.ok -eq $true -and $health.app -eq "Paper RAG Studio" -and $health.config_path -eq $backendConfigPath
+    } catch {
+        return $false
+    }
+}
 
 function Find-Browser {
     $candidates = @(
@@ -137,14 +162,12 @@ if ($pyFound) {
     }
 }
 
-$qwenOnnx = Join-Path $ProjectDir "knowledge_base\.cache\qwen3-onnx\onnx\model_int8.onnx"
-$rerankDir = Join-Path $ProjectDir "knowledge_base\.cache\fastembed\models--onnx-community--bge-reranker-v2-m3-ONNX"
-
 if ($CheckOnly) {
+    $cacheStatus = Get-ModelCacheStatus $pyFound
     Write-Host ""
     Write-Log "模型缓存检查:"
-    if (Test-Path $qwenOnnx) { Write-Ok "Qwen3-Embedding-0.6B INT8 已就绪" } else { Write-Warn "Qwen3-Embedding-0.6B 尚未下载（正式安装时会自动下载约 600MB）" }
-    if (Test-Path $rerankDir) { Write-Ok "bge-reranker-v2-m3-int8 已就绪" } else { Write-Warn "bge-reranker-v2-m3-int8 尚未下载（正式安装时会自动下载约 560MB）" }
+    if ($cacheStatus.qwen) { Write-Ok "Qwen3-Embedding-0.6B INT8 已就绪" } else { Write-Warn "Qwen3-Embedding-0.6B 缓存不完整或尚未核验" }
+    if ($cacheStatus.bge) { Write-Ok "bge-reranker-v2-m3-int8 已就绪" } else { Write-Warn "bge-reranker-v2-m3-int8 缓存不完整或尚未核验" }
     Write-Host ""
     Write-Ok "环境预检结束（-CheckOnly 未修改任何文件）。"
     exit 0
@@ -168,7 +191,9 @@ $venvPy = Join-Path $ProjectDir ".venv\Scripts\python.exe"
 
 # ---- Step 4: Pre-download offline AI models ----
 Write-Log "4/6 检测并预下载本地离线 AI 向量与重排模型..."
-if ((Test-Path $qwenOnnx) -and (Test-Path $rerankDir)) {
+$cacheStatus = Get-ModelCacheStatus $venvPy
+$backendConfigPath = if ($cacheStatus.config_path) { $cacheStatus.config_path } else { $cfgToml }
+if ($cacheStatus.qwen -and $cacheStatus.bge) {
     Write-Ok "检测到本地离线模型缓存已完整存在，跳过联网下载"
 } else {
     try {
@@ -177,22 +202,7 @@ if ((Test-Path $qwenOnnx) -and (Test-Path $rerankDir)) {
         $env:HF_ENDPOINT = "https://hf-mirror.com"
         Write-Warn "直连 Hugging Face 较慢/受限，已自动启用国内镜像: $($env:HF_ENDPOINT)"
     }
-    $warmupScript = @"
-from pathlib import Path
-from paper_rag.config import load_config
-from paper_rag.embedder import LocalEmbedder
-from paper_rag.reranker import LocalReranker
-
-cfg = load_config(Path("config.toml"))
-print("  -> 正在下载/校验向量模型:", cfg.embedding.model_name)
-emb = LocalEmbedder(model_name=cfg.embedding.model_name, cache_dir=cfg.model_cache_dir)
-_ = emb.embed_query("模型预热测试")
-print("  -> 正在下载/校验重排模型:", cfg.reranker.model_name)
-rr = LocalReranker(model_name=cfg.reranker.model_name, cache_dir=cfg.model_cache_dir)
-_ = rr.score("测试", ["测试片段"])
-print("  -> 双模型本地缓存准备完毕！")
-"@
-    $warmupScript | & $venvPy -
+    & $venvPy -m paper_rag.cli --config $cfgToml warmup
     if ($LASTEXITCODE -ne 0) {
         throw "离线模型预热失败。"
     }
@@ -201,21 +211,7 @@ print("  -> 双模型本地缓存准备完毕！")
 
 # ---- Step 5: Seed templates + build Windows shortcuts & startup ----
 Write-Log "5/6 初始化知识库模板、生成桌面快捷方式与开机自启..."
-$seedScript = @"
-from pathlib import Path
-from paper_rag.config import load_config
-from paper_rag.indexer import DualKnowledgeEngine
-
-cfg = load_config(Path("config.toml"))
-cfg.ensure_directories()
-eng = DualKnowledgeEngine(cfg)
-try:
-    eng.seed_theory_templates()
-    eng.seed_primary_project_templates("default")
-finally:
-    eng.close()
-"@
-$seedScript | & $venvPy -
+& $venvPy -m paper_rag.cli --config $cfgToml seed-templates --project default
 if ($LASTEXITCODE -ne 0) {
     throw "初始化知识库模板失败。"
 }
@@ -229,28 +225,30 @@ Write-Ok "桌面快捷方式、开始菜单及开机静默后台启动项创建�
 Write-Log "6/6 启动本地后台服务..."
 $backendVbs = Join-Path $ProjectDir "scripts\start_backend_hidden.vbs"
 $launcherVbs = Join-Path $ProjectDir "scripts\launch_studio_windows.vbs"
-Start-Process -FilePath "wscript.exe" -ArgumentList "`"$backendVbs`"" -WindowStyle Hidden
-
-$healthy = $false
-for ($i = 0; $i -lt 30; $i++) {
-    try {
-        $h = Invoke-RestMethod -Uri "http://127.0.0.1:8765/api/health" -TimeoutSec 1
-        if ($h.ok) {
+if (Test-ProjectBackend) {
+    Write-Ok "本项目的后台已在运行，继续使用现有进程 ($backendUrl)"
+} else {
+    $port = ([uri]$backendUrl).Port
+    $listeners = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
+    if ($listeners | Where-Object { $_.Port -eq $port -and $_.Address.ToString() -in @("127.0.0.1", "0.0.0.0", "::") }) {
+        throw "端口 $port 已被占用，请先关闭使用该端口的程序或另一份 PaperRAG，再重试安装。"
+    }
+    Start-Process -FilePath "wscript.exe" -ArgumentList "`"$backendVbs`"" -WindowStyle Hidden
+    $healthy = $false
+    for ($i = 0; $i -lt 30; $i++) {
+        if (Test-ProjectBackend) {
             $healthy = $true
             break
         }
-    } catch {
         Start-Sleep -Milliseconds 300
     }
-}
-if ($healthy) {
-    Write-Ok "本地后台服务已启动 (http://127.0.0.1:8765)"
-} else {
-    Write-Warn "后台服务启动稍慢，若界面暂未响应请查看 knowledge_base\.index\studio.log"
+    if (-not $healthy) {
+        throw "后台服务未能启动，请查看 knowledge_base\.index\studio.log 后重试。"
+    }
+    Write-Ok "本地后台服务已启动 ($backendUrl)"
 }
 
 $mcpExe = Join-Path $ProjectDir ".venv\Scripts\paper-rag-mcp.exe"
-$cfgToml = Join-Path $ProjectDir "config.toml"
 
 Write-Host ""
 Write-Host "================================================================"

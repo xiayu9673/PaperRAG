@@ -19,8 +19,14 @@ from typing import Any, Callable, Iterable, Protocol
 
 import numpy as np
 
+from paper_rag.model_cache import (
+    QWEN3_FILES,
+    QWEN3_ONNX_REPO,
+    QWEN3_ONNX_REVISION,
+    invalid_model_files,
+)
+
 DEFAULT_QWEN3_MODEL = "Qwen/Qwen3-Embedding-0.6B"
-QWEN3_ONNX_REPO = "onnx-community/Qwen3-Embedding-0.6B-ONNX"
 QWEN3_TASK_INSTRUCTION = (
     "Given a web search query, retrieve relevant passages that answer the query"
 )
@@ -88,11 +94,7 @@ class _Qwen3OnnxBackend:
 
     @staticmethod
     def _has_all_files(root: Path) -> bool:
-        return (
-            (root / "config.json").is_file()
-            and (root / "tokenizer.json").is_file()
-            and (root / "onnx" / "model_int8.onnx").is_file()
-        )
+        return not invalid_model_files(root, QWEN3_FILES)
 
     @classmethod
     def _resolve_or_download(cls, cache_dir: Path | None, hf_hub_download) -> Path:
@@ -112,13 +114,17 @@ class _Qwen3OnnxBackend:
         )
         target_dir.mkdir(parents=True, exist_ok=True)
         endpoint = os.environ.get("HF_ENDPOINT") or None
-        for fn in ("config.json", "tokenizer.json", "onnx/model_int8.onnx"):
+        for fn in invalid_model_files(target_dir, QWEN3_FILES):
             hf_hub_download(
                 QWEN3_ONNX_REPO,
                 fn,
+                revision=QWEN3_ONNX_REVISION,
                 local_dir=str(target_dir),
                 endpoint=endpoint,
+                force_download=(target_dir / fn).is_file(),
             )
+        if not cls._has_all_files(target_dir):
+            raise RuntimeError("Qwen3 模型文件不完整，请重新运行安装程序。")
         return target_dir
 
     def _encode_batch(self, texts: list[str]) -> np.ndarray:

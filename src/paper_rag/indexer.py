@@ -782,6 +782,7 @@ class DualKnowledgeEngine:
         report = SyncReport(kb="theory")
 
         existing = self.theory_store.get_indexed_documents()
+        annotations = self.studio_store.list_annotations("theory")
         current_files = list(iter_indexable_files(self.config.theory_dir))
         seen_sources: set[str] = set()
         model_checked = False
@@ -802,12 +803,14 @@ class DualKnowledgeEngine:
                 continue
 
             prev = existing.get(source_str)
+            imported_title = annotations.get(("", rel_path), {}).get("title")
             if (
                 not force_reindex
                 and prev is not None
                 and prev["file_hash"] == file_hash
                 and prev["topic"] == topic
                 and prev["relative_path"] == rel_path
+                and (not imported_title or prev["title"] == imported_title)
             ):
                 self._maybe_backfill_front_metadata(
                     kb="theory",
@@ -890,7 +893,7 @@ class DualKnowledgeEngine:
                     relative_path=rel_path,
                     file_hash=file_hash,
                     file_mtime=file_mtime,
-                    title=title,
+                    title=annotations.get(("", rel_path), {}).get("title") or title,
                     author=author,
                     topic=topic,
                     project="",
@@ -984,6 +987,7 @@ class DualKnowledgeEngine:
             target_projects = all_projects
 
         existing = self.primary_store.get_indexed_documents(project=project)
+        annotations = self.studio_store.list_annotations("primary", project)
         seen_sources: set[str] = set()
         model_checked = False
         dirty_items: list[
@@ -1016,6 +1020,7 @@ class DualKnowledgeEngine:
                     continue
 
                 prev = existing.get(source_str)
+                imported_title = annotations.get((proj_name, rel_path), {}).get("title")
                 if (
                     not force_reindex
                     and prev is not None
@@ -1023,6 +1028,7 @@ class DualKnowledgeEngine:
                     and prev["project"] == proj_name
                     and prev.get("sub_kb", "") == sub_kb
                     and prev["relative_path"] == rel_path
+                    and (not imported_title or prev["title"] == imported_title)
                 ):
                     self._maybe_backfill_front_metadata(
                         kb="primary",
@@ -1117,7 +1123,7 @@ class DualKnowledgeEngine:
                     relative_path=rel_path,
                     file_hash=file_hash,
                     file_mtime=file_mtime,
-                    title=title,
+                    title=annotations.get((proj_name, rel_path), {}).get("title") or title,
                     author=author,
                     topic="",
                     project=proj_name,
@@ -1517,7 +1523,7 @@ class DualKnowledgeEngine:
                         "mtime": stat.st_mtime,
                         "sync_status": effective_sync_status,
                         "doc_id": int(idx_rec["doc_id"]) if idx_rec else None,
-                        "title": str(idx_rec["title"]) if idx_rec else file_path.stem,
+                        "title": ann.get("title") or (str(idx_rec["title"]) if idx_rec else file_path.stem),
                         "author": (
                             ann["author_or_role"]
                             or (clean_author_metadata(str(idx_rec["author"])) if idx_rec else "")

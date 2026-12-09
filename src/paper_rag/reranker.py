@@ -8,11 +8,19 @@ import os
 import threading
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Callable, Protocol
 
 from paper_rag.embedder import _redirect_stdout_to_stderr
+from paper_rag.model_cache import (
+    BGE_MODEL_NAME,
+    BGE_ONNX_REPO,
+    bge_cache_files,
+    fastembed_cache_dir,
+    invalid_model_files,
+)
 
-DEFAULT_RERANKER_MODEL = "BAAI/bge-reranker-v2-m3-int8"
+DEFAULT_RERANKER_MODEL = BGE_MODEL_NAME
 
 
 class RerankerProtocol(Protocol):
@@ -58,12 +66,41 @@ class LocalReranker:
     def _resolve_cache_dir(self) -> str | None:
         if self._cache_dir is None:
             return None
-        fe_sub = self._cache_dir / "fastembed"
-        if fe_sub.exists() or self._cache_dir.name == ".cache":
-            fe_sub.mkdir(parents=True, exist_ok=True)
-            return str(fe_sub)
-        self._cache_dir.mkdir(parents=True, exist_ok=True)
-        return str(self._cache_dir)
+        cache_dir = fastembed_cache_dir(self._cache_dir)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        return str(cache_dir)
+
+    def _repair_truncated_cache(self, cache_dir: Path) -> None:
+        snapshot = bge_cache_files(cache_dir)
+        if snapshot is None:
+            return
+        directory, sizes = snapshot
+        truncated = [
+            file_name
+            for file_name in invalid_model_files(directory, sizes)
+            if (directory / file_name).is_file()
+        ]
+        if not truncated:
+            return
+        from huggingface_hub import hf_hub_download
+        from huggingface_hub.constants import HF_HUB_OFFLINE
+
+        if HF_HUB_OFFLINE:
+            raise RuntimeError("BGE 重排模型缓存不完整，请联网重新运行安装程序。")
+        # A copied Windows snapshot can contain ordinary files, not cache symlinks.
+        # Download to a staging directory so a valid blob replaces the damaged copy.
+        with TemporaryDirectory(prefix=".paper-rag-repair-", dir=cache_dir) as staging:
+            for file_name in truncated:
+                downloaded = Path(hf_hub_download(
+                    BGE_ONNX_REPO,
+                    file_name,
+                    revision=directory.name,
+                    local_dir=staging,
+                    force_download=True,
+                ))
+                if downloaded.stat().st_size != sizes[file_name]:
+                    raise RuntimeError(f"BGE 模型文件下载不完整：{file_name}")
+                downloaded.replace(directory / file_name)
 
     def _schedule_idle_check(self) -> None:
         if self._idle_unload_seconds <= 0:
@@ -118,6 +155,8 @@ class LocalReranker:
                     resolved_cache = self._resolve_cache_dir()
                     if resolved_cache is not None:
                         kwargs["cache_dir"] = resolved_cache
+                        if self._model_name.lower() == DEFAULT_RERANKER_MODEL.lower():
+                            self._repair_truncated_cache(Path(resolved_cache))
                     try:
                         self._model = TextCrossEncoder(**kwargs, local_files_only=True)
                     except Exception:

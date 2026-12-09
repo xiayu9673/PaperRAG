@@ -1064,11 +1064,26 @@ def test_ris_parser_and_zotero_local_import(tmp_path: Path) -> None:
             ann_pdf = engine.studio_store.get_annotation(
                 "theory", "04_目标期刊范文/共生理论与乡村治理.pdf"
             )
+            assert ann_pdf["title"] == "党建引领下的共生型乡村治理研究"
             assert ann_pdf["year_or_date"] == "2024"
             assert ann_pdf["author_or_role"] == "张三、李四"
             assert ann_pdf["tags"] == ["共生理论", "乡村治理", "基层党建"]
             assert "社会学研究" in ann_pdf["note"]
             assert "核心范文：适合对照讨论。" in ann_pdf["note"]
+
+            scoped = {"kb": "theory", "sub_kb": "04_目标期刊范文"}
+            files = client.get("/api/files", params=scoped).json()["files"]
+            pdf_entry = next(f for f in files if f["filename"] == "共生理论与乡村治理.pdf")
+            assert pdf_entry["title"] == ann_pdf["title"]
+            preview = client.get(
+                "/api/file/preview", params={**scoped, "rel_path": pdf_entry["relative_path"]}
+            ).json()
+            assert preview["title"] == ann_pdf["title"]
+            by_title = client.post(
+                "/api/search", json={"kb": "theory", "query": ann_pdf["title"],
+                                     "mode": "keyword", "rerank": False}
+            ).json()
+            assert any(hit["title"] == ann_pdf["title"] for hit in by_title["hits"])
 
             # Searchable via API immediately (both PDF and generated MD card)
             search_md = client.post(
@@ -1078,7 +1093,13 @@ def test_ris_parser_and_zotero_local_import(tmp_path: Path) -> None:
             assert search_md["count"] >= 1
             assert any("地方政府制度变迁讲义" in h["title"] for h in search_md["hits"])
 
-            # 5. Re-importing same .ris skips exact SHA-256 duplicates without creating _1 copies
+            # Simulate a copy indexed by a version that only stored the attachment name.
+            engine.studio_store.upsert_annotation(
+                kb="theory", relative_path=pdf_entry["relative_path"], title=""
+            )
+            engine.sync_theory(force_reindex=True)
+
+            # Reimport restores the title and index without creating a second attachment.
             dup_resp = client.post(
                 "/api/ris/import",
                 json={
@@ -1086,13 +1107,19 @@ def test_ris_parser_and_zotero_local_import(tmp_path: Path) -> None:
                     "kb": "theory",
                     "sub_kb": "04_目标期刊范文",
                     "create_md_cards": True,
-                    "auto_sync": False,
+                    "auto_sync": True,
                 },
             )
             assert dup_resp.status_code == 200, dup_resp.text
             dup = dup_resp.json()
             assert dup["saved"] == []
             assert len(dup["skipped_duplicates"]) == 3
+            assert dup["sync_report"]["updated_count"] == 1
+            by_title = client.post(
+                "/api/search", json={"kb": "theory", "query": ann_pdf["title"],
+                                     "mode": "keyword", "rerank": False}
+            ).json()
+            assert any(hit["title"] == ann_pdf["title"] for hit in by_title["hits"])
     finally:
         engine.close()
 
@@ -2433,6 +2460,13 @@ def test_windows_cross_platform_helpers_and_guards(tmp_path: Path, monkeypatch) 
     with Image.open(ico_out) as im:
         assert im.format == "ICO"
 
+    from scripts.build_windows_app import write_windows_launchers
+
+    _, launcher = write_windows_launchers(tmp_path)
+    launcher_script = launcher.read_text(encoding="utf-16")
+    assert "--disable-sync" in launcher_script
+    assert "--disable-features=msImplicitSignin" in launcher_script
+
     # install.ps1 must have strictly ONE UTF-8 BOM for PowerShell 5.1 compatibility
     ps1 = project_root / "install.ps1"
     assert ps1.is_file()
@@ -2475,6 +2509,7 @@ def test_windows_cross_platform_helpers_and_guards(tmp_path: Path, monkeypatch) 
         assert "PaperRAG_Windows_Lite/必读_Windows体验与测试说明.txt" in names
         assert "PaperRAG_Windows_Lite/pyproject.toml" in names
         assert "PaperRAG_Windows_Lite/uv.lock" in names
+        assert "PaperRAG_Windows_Lite/src/paper_rag/cli.py" in names
         assert "PaperRAG_Windows_Lite/src/paper_rag/web_server.py" in names
         assert "PaperRAG_Windows_Lite/browser_extension/manifest.json" in names
         assert "PaperRAG_Windows_Lite/scripts/build_windows_app.py" in names
@@ -2496,3 +2531,45 @@ def test_windows_cross_platform_helpers_and_guards(tmp_path: Path, monkeypatch) 
         ps1_bytes = zf.read("PaperRAG_Windows_Lite/install.ps1")
         assert ps1_bytes.startswith(b"\xef\xbb\xbf")
         assert not ps1_bytes.startswith(b"\xef\xbb\xbf\xef\xbb\xbf")
+        ps1_text = ps1_bytes.decode("utf-8-sig")
+        assert "-m paper_rag.cli --config $cfgToml warmup" in ps1_text
+        assert "-m paper_rag.cli --config $cfgToml seed-templates --project default" in ps1_text
+        assert "| & $venvPy -" not in ps1_text, "PowerShell 5.1 can prefix stdin with a BOM"
+
+
+def test_bad_search_payload_duplicate_project_and_pdf_upload_name(tmp_path: Path) -> None:
+    cfg = load_config(_write_test_config(tmp_path))
+    engine = DualKnowledgeEngine(
+        cfg, embedder=DeterministicTestEmbedder(), reranker=DeterministicTestReranker()
+    )
+    try:
+        with TestClient(create_app(engine=engine)) as client:
+            for payload in ({"query": "题名", "top_k": "abc"}, {"query": "题名", "top_k": -2},
+                            {"exact_phrase": [1]}, []):
+                resp = client.post("/api/search", json=payload)
+                assert resp.status_code == 400 and "error" in resp.json()
+            bad_json = client.post(
+                "/api/search", content="{", headers={"Content-Type": "application/json"}
+            )
+            assert bad_json.status_code == 400 and "JSON" in bad_json.json()["error"]
+
+            created = client.post("/api/project/create", json={"project": "同名项目"})
+            assert created.status_code == 200
+            directory = Path(created.json()["directory"])
+            original = directory / "访谈.md"
+            original.write_text("保留原件", encoding="utf-8")
+            duplicate = client.post("/api/project/create", json={"project": "同名项目"})
+            assert duplicate.status_code == 409 and "已存在" in duplicate.json()["error"]
+            assert original.read_text(encoding="utf-8") == "保留原件"
+
+            files = {"file": ("中文章节目录.pdf", _make_pdf_bytes("PDF source"), "application/pdf")}
+            toc = client.post("/api/pdf/inspect-toc", files=files)
+            assert toc.status_code == 200 and toc.json()["filename"] == "中文章节目录.pdf"
+            sliced = client.post(
+                "/api/pdf/slice-import", files=files,
+                data={"kb": "theory", "page_start": "1", "page_end": "1", "auto_sync": "false"},
+            )
+            assert sliced.status_code == 200, sliced.text
+            assert (cfg.theory_dir / "中文章节目录_p1-1.pdf").is_file()
+    finally:
+        engine.close()

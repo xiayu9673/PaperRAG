@@ -227,14 +227,27 @@ else
 fi
 
 # ---- Check local model status (helpful in both check-only & install modes) ----
-QWEN_ONNX="$PROJECT_DIR/knowledge_base/.cache/qwen3-onnx/onnx/model_int8.onnx"
-RERANK_DIR="$PROJECT_DIR/knowledge_base/.cache/fastembed/models--onnx-community--bge-reranker-v2-m3-ONNX"
+# Verify required model files and their byte sizes, so a truncated download is not
+# mistaken for a ready cache. Prints "<qwen> <bge>" as 0/1 flags.
+model_cache_status() {
+  local py=""
+  for cand in "$PROJECT_DIR/.venv/bin/python" python3.13 python3.12 python3; do
+    if command -v "$cand" >/dev/null 2>&1 && "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1; then
+      py="$cand"; break
+    fi
+  done
+  if [ -z "$py" ]; then echo "0 0"; return; fi
+  "$py" "$PROJECT_DIR/src/paper_rag/model_cache.py" "$PROJECT_DIR/config.toml" 2>/dev/null \
+    | "$py" -c 'import json,sys; d=json.load(sys.stdin); print(int(d["qwen"]), int(d["bge"]))' 2>/dev/null \
+    || echo "0 0"
+}
 
 if [ "$CHECK_ONLY" -eq 1 ]; then
+  read -r QWEN_OK BGE_OK <<<"$(model_cache_status)"
   echo ""
   log "模型缓存检查:"
-  [ -f "$QWEN_ONNX" ] && ok "Qwen3-Embedding-0.6B INT8 已就绪" || warn "Qwen3-Embedding-0.6B 尚未下载（正式安装时会自动下载约 600MB）"
-  [ -d "$RERANK_DIR" ] && ok "bge-reranker-v2-m3-int8 已就绪" || warn "bge-reranker-v2-m3-int8 尚未下载（正式安装时会自动下载约 560MB）"
+  [ "$QWEN_OK" = "1" ] && ok "Qwen3-Embedding-0.6B INT8 已就绪" || warn "Qwen3-Embedding-0.6B 缓存不完整或尚未下载（正式安装时会自动下载约 600MB）"
+  [ "$BGE_OK" = "1" ] && ok "bge-reranker-v2-m3-int8 已就绪" || warn "bge-reranker-v2-m3-int8 缓存不完整或尚未下载（正式安装时会自动下载约 560MB）"
   echo ""
   ok "环境预检结束（--check-only 未修改任何文件）。"
   exit 0
@@ -251,47 +264,24 @@ ok "Python 运行环境与依赖包安装完成"
 
 # ---- Step 5: Ensure offline AI models cached ----
 log "5/6 检测并预下载本地离线 AI 向量与重排模型..."
-if [ -f "$QWEN_ONNX" ] && [ -d "$RERANK_DIR" ]; then
+read -r QWEN_OK BGE_OK <<<"$(model_cache_status)"
+if [ "$QWEN_OK" = "1" ] && [ "$BGE_OK" = "1" ]; then
   ok "检测到本地离线模型缓存已完整存在，跳过联网下载"
 else
   if ! curl -fsI --max-time 3 https://huggingface.co >/dev/null 2>&1; then
     export HF_ENDPOINT="https://hf-mirror.com"
     warn "直连 Hugging Face 较慢/受限，已自动启用国内镜像: $HF_ENDPOINT"
   fi
-  "$PROJECT_DIR/.venv/bin/python" -c '
-from pathlib import Path
-from paper_rag.config import load_config
-from paper_rag.embedder import LocalEmbedder
-from paper_rag.reranker import LocalReranker
-
-cfg = load_config(Path("config.toml"))
-print("  -> 正在下载/校验向量模型:", cfg.embedding.model_name)
-emb = LocalEmbedder(model_name=cfg.embedding.model_name, cache_dir=cfg.model_cache_dir)
-_ = emb.embed_query("模型预热测试")
-print("  -> 正在下载/校验重排模型:", cfg.reranker.model_name)
-rr = LocalReranker(model_name=cfg.reranker.model_name, cache_dir=cfg.model_cache_dir)
-_ = rr.score("测试", ["测试片段"])
-print("  -> 双模型本地缓存准备完毕！")
-'
+  if ! "$PROJECT_DIR/.venv/bin/python" -m paper_rag.cli --config "$PROJECT_DIR/config.toml" warmup; then
+    err "离线模型预热失败，请检查网络后重新运行安装程序。"
+    exit 1
+  fi
   ok "本地 AI 模型预下载与校验完成"
 fi
 
 # ---- Step 6: Seed starter folders, build .app, load LaunchAgent ----
 log "6/6 初始化知识库模板、生成桌面 App 并启动本地后台服务..."
-"$PROJECT_DIR/.venv/bin/python" -c '
-from pathlib import Path
-from paper_rag.config import load_config
-from paper_rag.indexer import DualKnowledgeEngine
-
-cfg = load_config(Path("config.toml"))
-cfg.ensure_directories()
-eng = DualKnowledgeEngine(cfg)
-try:
-    eng.seed_theory_templates()
-    eng.seed_primary_project_templates("default")
-finally:
-    eng.close()
-'
+"$PROJECT_DIR/.venv/bin/python" -m paper_rag.cli --config "$PROJECT_DIR/config.toml" seed-templates --project default
 "$PROJECT_DIR/.venv/bin/python" "$PROJECT_DIR/scripts/build_macos_app.py"
 
 SAFE_USER="$(/usr/bin/id -un | tr -c 'A-Za-z0-9_-' '-' | sed 's/^-*//;s/-*$//')"

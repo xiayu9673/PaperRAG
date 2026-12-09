@@ -90,6 +90,7 @@ class StudioStore:
                     kb TEXT NOT NULL,
                     project TEXT NOT NULL DEFAULT '',
                     relative_path TEXT NOT NULL,
+                    title TEXT NOT NULL DEFAULT '',
                     year_or_date TEXT NOT NULL DEFAULT '',
                     author_or_role TEXT NOT NULL DEFAULT '',
                     tags_json TEXT NOT NULL DEFAULT '[]',
@@ -157,20 +158,22 @@ class StudioStore:
                     ON cleaning_proposals(project, relative_path, status);
                 """
             )
-            cols = {
-                str(r["name"])
-                for r in self._conn.execute("PRAGMA table_info(doc_annotations)").fetchall()
-            }
-            for col_name, col_def in (
-                ("ai_summary", "TEXT NOT NULL DEFAULT ''"),
-                ("ai_summary_model", "TEXT NOT NULL DEFAULT ''"),
-                ("ai_summary_updated_at", "TEXT NOT NULL DEFAULT ''"),
-            ):
-                if col_name not in cols:
-                    self._conn.execute(
-                        f"ALTER TABLE doc_annotations ADD COLUMN {col_name} {col_def}"
-                    )
-            self._conn.commit()
+            # Studio and MCP can open the same legacy database at the same time.
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                cols = {
+                    str(r["name"])
+                    for r in self._conn.execute("PRAGMA table_info(doc_annotations)").fetchall()
+                }
+                for col_name in ("title", "ai_summary", "ai_summary_model", "ai_summary_updated_at"):
+                    if col_name not in cols:
+                        self._conn.execute(
+                            f"ALTER TABLE doc_annotations ADD COLUMN {col_name} TEXT NOT NULL DEFAULT ''"
+                        )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
 
     # ------------------------------------------------------------------
     # Sub-KB Settings (Targets & Descriptions)
@@ -513,6 +516,7 @@ class StudioStore:
             "kb": str(row["kb"]),
             "project": str(row["project"]),
             "relative_path": str(row["relative_path"]),
+            "title": str(row["title"]),
             "year_or_date": str(row["year_or_date"]),
             "author_or_role": str(row["author_or_role"]),
             "tags": json.loads(str(row["tags_json"])) if row["tags_json"] else [],
@@ -541,6 +545,7 @@ class StudioStore:
                     "kb": kb,
                     "project": project,
                     "relative_path": relative_path,
+                    "title": "",
                     "year_or_date": "",
                     "author_or_role": "",
                     "tags": [],
@@ -579,6 +584,7 @@ class StudioStore:
         kb: str,
         relative_path: str,
         project: str = "",
+        title: str | None = None,
         year_or_date: str | None = None,
         author_or_role: str | None = None,
         tags: list[str] | None = None,
@@ -591,6 +597,7 @@ class StudioStore:
     ) -> dict[str, Any]:
         with self._lock:
             cur_val = self.get_annotation(kb, relative_path, project)
+            new_title = title.strip() if title is not None else cur_val["title"]
             new_year = year_or_date.strip() if year_or_date is not None else cur_val["year_or_date"]
             new_author = (
                 author_or_role.strip()
@@ -632,11 +639,12 @@ class StudioStore:
             self._conn.execute(
                 """
                 INSERT INTO doc_annotations(
-                    kb, project, relative_path, year_or_date, author_or_role,
+                    kb, project, relative_path, title, year_or_date, author_or_role,
                     tags_json, read_status, clean_status, note,
                     ai_summary, ai_summary_model, ai_summary_updated_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(kb, project, relative_path) DO UPDATE SET
+                    title = excluded.title,
                     year_or_date = excluded.year_or_date,
                     author_or_role = excluded.author_or_role,
                     tags_json = excluded.tags_json,
@@ -652,6 +660,7 @@ class StudioStore:
                     kb,
                     project,
                     relative_path,
+                    new_title,
                     new_year,
                     new_author,
                     json.dumps(clean_tags, ensure_ascii=False),

@@ -579,6 +579,7 @@ def _upsert_ris_annotation_non_destructive(
         kb=kb,
         project=project,
         relative_path=rel_path,
+        title=existing["title"] or record.title,
         year_or_date=existing["year_or_date"] or payload["year_or_date"],
         author_or_role=existing["author_or_role"] or payload["author_or_role"],
         tags=merged_tags,

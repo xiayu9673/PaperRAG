@@ -28,19 +28,19 @@
             <div class="brand-title">个人rag知识库</div>
           </div>
           <div class="brand-actions" aria-label="历史导航与全局检索">
-            <button type="button" class="window-nav-btn" id="btn-nav-back" disabled title="返回上一页 (⌘[)" aria-label="返回上一页">
+            <button type="button" class="window-nav-btn" id="btn-nav-back" disabled title="返回上一页" aria-label="返回上一页">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <line x1="19" y1="12" x2="5" y2="12" />
                 <polyline points="12 19 5 12 12 5" />
               </svg>
             </button>
-            <button type="button" class="window-nav-btn" id="btn-nav-forward" disabled title="前往下一页 (⌘])" aria-label="前往下一页">
+            <button type="button" class="window-nav-btn" id="btn-nav-forward" disabled title="前往下一页" aria-label="前往下一页">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <line x1="5" y1="12" x2="19" y2="12" />
                 <polyline points="12 5 19 12 12 19" />
               </svg>
             </button>
-            <button type="button" class="window-nav-btn" id="btn-global-search" title="全局检索：跨理论库与一手库搜索文献、子库与原文 (⌘K)" aria-label="全局检索">
+            <button type="button" class="window-nav-btn" id="btn-global-search" title="全局检索：跨理论库与一手库搜索文献、子库与原文" aria-label="全局检索">
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <circle cx="11" cy="11" r="8" />
                 <line x1="21" y1="21" x2="16.65" y2="16.65" />
@@ -207,7 +207,7 @@
           <div class="header-actions">
             <button class="btn btn-ghost" id="btn-rename-subkb">重命名子库</button>
             <button class="btn btn-ghost btn-danger-text" id="btn-delete-subkb" title="删除当前子库（为防误删，需先清空子库内文件）">删除子库</button>
-            <button class="btn btn-ghost" id="btn-open-finder">在 Finder 打开</button>
+            <button class="btn btn-ghost" id="btn-open-finder">打开所在文件夹</button>
           </div>
         </header>
 
@@ -311,7 +311,7 @@
             </table>
           </div>
           <div id="file-empty-state" class="empty-state hidden">
-            当前子库还没有资料。你可以直接把文件拖入上方区域，或在 Finder 中放入对应文件夹后点击同步。
+            当前子库还没有资料。
           </div>
         </div>
 
@@ -428,7 +428,7 @@
         <div class="drawer-path mono" id="drawer-path"></div>
       </div>
       <div class="drawer-header-actions">
-        <button class="btn btn-xs btn-ghost" id="btn-drawer-reveal">Finder 定位</button>
+        <button class="btn btn-xs btn-ghost" id="btn-drawer-reveal">定位原件</button>
         <button class="btn btn-xs btn-ghost" id="btn-drawer-open">系统打开</button>
         <button class="btn btn-xs btn-ghost" id="btn-drawer-expand">宽屏</button>
         <button class="icon-btn" id="btn-drawer-close" title="关闭">✕</button>
@@ -505,7 +505,7 @@
       <div id="gsearch-progress-bar" class="gsearch-progress-bar hidden"></div>
       <div id="global-search-results" class="gsearch-results"></div>
       <div class="gsearch-footer">
-        <span>↑↓ 选择 · Enter 打开或全文检索 · ⌘[ / ⌘] 后退前进 · Esc 关闭</span>
+        <span id="global-search-key-hint">↑↓ 选择 · Enter 打开或全文检索 · Esc 关闭</span>
       </div>
     </div>
   </div>

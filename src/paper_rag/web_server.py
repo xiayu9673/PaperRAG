@@ -644,7 +644,7 @@ def create_app(
                     "read_only": is_ro,
                     "size_bytes": target.stat().st_size,
                     "doc_id": doc_id,
-                    "title": str(idx_rec["title"]) if idx_rec else target.stem,
+                    "title": ann["title"] or (str(idx_rec["title"]) if idx_rec else target.stem),
                     "page_count": int(idx_rec["page_count"]) if idx_rec else 0,
                     "chunk_count": effective_chunk_count,
                     "chunks_source_rel_path": chunks_source_rel,
@@ -1077,11 +1077,18 @@ def create_app(
         apply_template = bool(body.get("apply_template", True))
         try:
             proj = validate_project_name(raw_name)
-            proj_dir = active_engine.config.primary_dir / proj
-            proj_dir.mkdir(parents=True, exist_ok=True)
-            created_subs: list[str] = []
-            if apply_template:
-                created_subs = active_engine.seed_primary_project_templates(proj)
+            with active_engine._primary_sync_lock:
+                active_engine.reload_config_if_changed()
+                if proj in active_engine.config.mounted_primary_projects:
+                    return _err(f"项目「{proj}」已存在。", 409)
+                proj_dir = active_engine.config.primary_dir / proj
+                try:
+                    proj_dir.mkdir(parents=True, exist_ok=False)
+                except FileExistsError:
+                    return _err(f"项目「{proj}」已存在。", 409)
+                created_subs = (
+                    active_engine.seed_primary_project_templates(proj) if apply_template else []
+                )
             return JSONResponse(
                 {
                     "ok": True,
@@ -1434,12 +1441,28 @@ def create_app(
         return JSONResponse(task_tracker.legacy_sync_progress())
 
     async def api_search(request: Request) -> JSONResponse:
-        body = await request.json()
+        try:
+            body = await request.json()
+        except (json.JSONDecodeError, UnicodeError):
+            return _err("请提交有效的 JSON 检索参数。")
+        if not isinstance(body, dict):
+            return _err("检索参数必须为 JSON 对象。")
         kb = str(body.get("kb", "theory"))
         query = str(body.get("query", "")).strip()
         mode = str(body.get("mode", "hybrid"))
-        top_k = int(body.get("top_k", 8) or 8)
-        exact_phrase = (body.get("exact_phrase") or "").strip() or None
+        raw_top_k = body.get("top_k")
+        try:
+            top_k = int(raw_top_k) if raw_top_k is not None else 8
+        except (TypeError, ValueError, OverflowError):
+            return _err("top_k 必须为正整数。")
+        if top_k < 1 or isinstance(raw_top_k, bool) or (
+            isinstance(raw_top_k, float) and raw_top_k != top_k
+        ):
+            return _err("top_k 必须为正整数。")
+        exact_phrase = body.get("exact_phrase")
+        if exact_phrase is not None and not isinstance(exact_phrase, str):
+            return _err("精确短语必须为文本。")
+        exact_phrase = (exact_phrase or "").strip() or None
         if "rerank" in body:
             rerank_raw = body.get("rerank")
         elif "use_reranker" in body:
@@ -2270,8 +2293,8 @@ def create_app(
 
     async def _resolve_pdf_input(
         request: Request,
-    ) -> tuple[Path, Path | None, dict[str, Any]]:
-        """Extract a source PDF path from JSON (`local_path`) or multipart (`file`)."""
+    ) -> tuple[Path, str, Path | None, dict[str, Any]]:
+        """Return the readable PDF path, original filename, temp path and inputs."""
         ctype = (request.headers.get("content-type") or "").lower()
         if "multipart/form-data" in ctype:
             form = await request.form()
@@ -2284,30 +2307,33 @@ def create_app(
                 tmp_fd, tmp_name = tempfile.mkstemp(prefix="paper_rag_src_", suffix=".pdf")
                 os.close(tmp_fd)
                 tmp_path = Path(tmp_name)
-                with tmp_path.open("wb") as out_f:
-                    while True:
-                        chunk = await upload.read(UPLOAD_CHUNK_BYTES)
-                        if not chunk:
-                            break
-                        out_f.write(chunk)
-                return tmp_path, tmp_path, payload
+                try:
+                    with tmp_path.open("wb") as out_f:
+                        while chunk := await upload.read(UPLOAD_CHUNK_BYTES):
+                            out_f.write(chunk)
+                except BaseException:
+                    tmp_path.unlink(missing_ok=True)
+                    raise
+                return tmp_path, orig_name, tmp_path, payload
             local_raw = str(payload.get("local_path", "")).strip()
             if not local_raw:
                 raise ValueError("请提供本地 PDF 路径或选择 PDF 文件。")
-            return Path(local_raw).expanduser(), None, payload
+            src = Path(local_raw).expanduser()
+            return src, src.name, None, payload
 
         body = await request.json()
         local_raw = str(body.get("local_path", "")).strip()
         if not local_raw:
             raise ValueError("请提供 local_path 参数。")
-        return Path(local_raw).expanduser(), None, body
+        src = Path(local_raw).expanduser()
+        return src, src.name, None, body
 
     async def api_pdf_inspect_toc(request: Request) -> JSONResponse:
         tmp_cleanup: Path | None = None
         try:
-            src_path, tmp_cleanup, _ = await _resolve_pdf_input(request)
+            src_path, source_name, tmp_cleanup, _ = await _resolve_pdf_input(request)
             info = await anyio.to_thread.run_sync(inspect_pdf_toc, src_path)
-            return JSONResponse({"ok": True, **info})
+            return JSONResponse({"ok": True, **info, "filename": source_name})
         except Exception as exc:
             return _err(str(exc), 400, exc=exc)
         finally:
@@ -2320,7 +2346,7 @@ def create_app(
         task_started = False
         tid = ""
         try:
-            src_path, tmp_cleanup, payload = await _resolve_pdf_input(request)
+            src_path, source_name, tmp_cleanup, payload = await _resolve_pdf_input(request)
             if not req_tid and payload.get("task_id"):
                 req_tid = str(payload.get("task_id"))
             kb = str(payload.get("kb", "theory"))
@@ -2345,7 +2371,7 @@ def create_app(
 
             raw_out = str(payload.get("output_name", "")).strip()
             if not raw_out:
-                raw_out = f"{src_path.stem}_p{page_start}-{page_end}.pdf"
+                raw_out = f"{Path(source_name).stem}_p{page_start}-{page_end}.pdf"
             elif not raw_out.lower().endswith(".pdf"):
                 raw_out = f"{raw_out}.pdf"
             out_name = _safe_filename(raw_out)
@@ -2668,7 +2694,8 @@ def create_app(
             )
 
             sync_report = None
-            if auto_sync and result["saved"]:
+            # A duplicate attachment from an older install can gain a title.
+            if auto_sync and (result["saved"] or result["skipped_duplicates"]):
                 task_tracker.set_step(
                     tid,
                     "sync",

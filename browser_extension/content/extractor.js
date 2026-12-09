@@ -87,17 +87,22 @@
   const isCnki =
     /cnki\.net/i.test(location.hostname) ||
     /\/kcms2?\/(article\/abstract|detail)/i.test(location.pathname) ||
-    Boolean(document.querySelector(".wx-tit h1, #ChDivSummary, #pdfDown, .btn-dlpdf"));
+    Boolean(document.querySelector(".wx-tit h1, .paperDetail .paperDetail_tt, #ChDivSummary, #pdfDown, .btn-dlpdf"));
 
   if (isCnki) {
+    const journalPortal = document.querySelector(".paperDetail .paperDetail_tt");
     const rawTitle =
       cleanText(document.querySelector(".wx-tit h1")?.textContent) ||
+      cleanText(journalPortal?.textContent) ||
       cleanText(document.querySelector("h1.title, .title")?.textContent) ||
       firstMeta(["citation_title", "og:title"]) ||
       cleanText(document.title).replace(/[-_]\s*中国知网.*$/i, "");
 
+    const authorElements = journalPortal
+      ? journalPortal.parentElement.querySelector(".paperDetail_author")?.querySelectorAll("a") || []
+      : document.querySelectorAll("#authorpart a, .author span a, .author a, #authorpart span");
     let authors = [];
-    document.querySelectorAll("#authorpart a, .author span a, .author a, #authorpart span").forEach((el) => {
+    authorElements.forEach((el) => {
       const t = cleanText(el.textContent).replace(/[\d,，;；]+$/g, "").trim();
       if (t && t.length <= 24 && !/更多|展开|收起/.test(t)) {
         authors.push(t);
@@ -116,14 +121,16 @@
     const journal =
       topTipParts[0] ||
       firstMeta(["citation_journal_title", "citation_dissertation_institution"]) ||
+      (journalPortal ? cleanText(document.title) : "") ||
       "";
     const year =
       extractYear(topTipParts.join(" ")) ||
       extractYear(firstMeta(["citation_publication_date", "citation_date"])) ||
+      extractYear(document.querySelector(".paperDetail_publish")?.textContent) ||
       "";
 
     let keywords = [];
-    document.querySelectorAll(".keywords a, p.keywords a").forEach((el) => {
+    document.querySelectorAll(".keywords a, p.keywords a, .paperDetail_html.pd1 > .paperDetail_author > a").forEach((el) => {
       const t = cleanText(el.textContent).replace(/[;；,，]+$/g, "");
       if (t) keywords.push(t);
     });
@@ -135,6 +142,7 @@
     const abstract =
       cleanText(document.querySelector("#ChDivSummary")?.textContent) ||
       cleanText(document.querySelector(".abstract-text")?.textContent) ||
+      cleanText(document.querySelector(".paperDetail_html.pd1 > p")?.textContent) ||
       firstMeta(["citation_abstract", "description", "og:description"]);
 
     let doi = firstMeta(["citation_doi"]);
