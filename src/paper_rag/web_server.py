@@ -83,6 +83,7 @@ from paper_rag.ris_importer import (
 )
 from paper_rag.studio_db import VALID_CLEAN_STATUSES
 from paper_rag.task_tracker import TaskTracker
+from paper_rag import __version__
 
 logger = logging.getLogger("paper_rag.studio")
 
@@ -489,7 +490,7 @@ def create_app(
             {
                 "ok": True,
                 "app": "Paper RAG Studio",
-                "version": "0.2.0",
+                "version": __version__,
                 "config_path": str(active_engine.config.config_path),
             }
         )

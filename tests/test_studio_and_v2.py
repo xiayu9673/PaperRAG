@@ -2585,7 +2585,8 @@ def test_local_api_rejects_cross_site_and_rebinding_requests(tmp_path: Path) -> 
             # DNS rebinding: a foreign Host header is refused even for reads.
             rebound = client.get("/api/health", headers={"Host": "evil.example:8765"})
             assert rebound.status_code == 403
-            assert client.get("/api/health").status_code == 200
+            health = client.get("/api/health")
+            assert health.status_code == 200 and health.json()["version"] == "1.0.0"
 
             # Cross-site no-cors POST (text/plain skips CORS preflight) is refused.
             payload = json.dumps({"project": "跨站项目"})
