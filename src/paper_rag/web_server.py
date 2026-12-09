@@ -95,22 +95,60 @@ _CLIPPER_ORIGIN_RE = re.compile(
 )
 
 
+# Hostnames the local studio answers to. Anything else (e.g. an attacker domain that
+# DNS-rebinds to 127.0.0.1) is rejected, so foreign web pages cannot read local files.
+ALLOWED_HOSTNAMES = {"127.0.0.1", "localhost", "[::1]"}
+_UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+def _split_host(host: str) -> str:
+    host = host.strip().lower()
+    if host.startswith("["):
+        return host.split("]", 1)[0] + "]"
+    return host.rsplit(":", 1)[0] if ":" in host else host
+
+
 class _ClipperCorsMiddleware:
-    """Strictly scope CORS headers on `/api/clipper/*` to local & browser-extension origins."""
+    """Guard the local API against cross-site requests and DNS rebinding.
+
+    - Every HTTP request must carry a loopback `Host` header.
+    - State-changing requests outside `/api/clipper/*` must be same-origin (or carry no
+      Origin, e.g. curl / MCP tooling); browsers always send Origin on cross-site POSTs,
+      including `no-cors` text/plain and multipart forms that skip CORS preflight.
+    - `/api/clipper/*` additionally allows browser-extension origins with scoped CORS.
+    """
 
     def __init__(self, app: Any) -> None:
         self.app = app
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
-        if scope.get("type") != "http" or not str(scope.get("path", "")).startswith("/api/clipper/"):
+        if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
 
         origin = ""
+        host = ""
         for k, v in scope.get("headers", []):
-            if k.lower() == b"origin":
+            key = k.lower()
+            if key == b"origin":
                 origin = v.decode("latin-1").strip()
-                break
+            elif key == b"host":
+                host = v.decode("latin-1").strip()
+
+        if _split_host(host) not in ALLOWED_HOSTNAMES:
+            resp = JSONResponse({"error": "不允许的访问主机"}, status_code=403)
+            await resp(scope, receive, send)
+            return
+
+        path = str(scope.get("path", ""))
+        if not path.startswith("/api/clipper/"):
+            method = str(scope.get("method", "")).upper()
+            if origin and method in _UNSAFE_METHODS and origin.lower() != f"http://{host.lower()}":
+                resp = JSONResponse({"error": "不允许的跨站来源"}, status_code=403)
+                await resp(scope, receive, send)
+                return
+            await self.app(scope, receive, send)
+            return
 
         if origin:
             if not _CLIPPER_ORIGIN_RE.match(origin):
@@ -1740,6 +1778,9 @@ def create_app(
         base_url = str(body.get("base_url") or cur_llm.base_url or "").strip()
         model = str(body.get("model") or cur_llm.model or "").strip()
         raw_key = str(body.get("api_key") or "").strip()
+        # Never send the stored key to an endpoint other than the one it was saved for.
+        if not raw_key and base_url.rstrip("/") != (cur_llm.base_url or "").strip().rstrip("/"):
+            return _err("测试新的接口地址时请重新填写 API Key。")
         final_key = raw_key or cur_llm.api_key
         timeout_sec = int(body.get("timeout_seconds") or cur_llm.timeout_seconds or 120)
         probe_cfg = LlmConfig(

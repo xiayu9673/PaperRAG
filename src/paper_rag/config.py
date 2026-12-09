@@ -308,7 +308,7 @@ def add_mounted_primary_project(
         section_body = text[start:end]
 
         if key_re.search(section_body):
-            new_body = key_re.sub(entry_line, section_body, count=1)
+            new_body = key_re.sub(lambda _m: entry_line, section_body, count=1)
         else:
             suffix = "" if section_body.endswith("\n") else "\n"
             new_body = f"{section_body}{suffix}{entry_line}\n"
@@ -404,7 +404,7 @@ def set_reranker_enabled(config_path: Path, enabled: bool) -> bool:
         section_body = text[start:end]
 
         if key_re.search(section_body):
-            new_body = key_re.sub(entry_line, section_body, count=1)
+            new_body = key_re.sub(lambda _m: entry_line, section_body, count=1)
         else:
             suffix = "" if section_body.endswith("\n") else "\n"
             new_body = f"{section_body}{suffix}{entry_line}\n"

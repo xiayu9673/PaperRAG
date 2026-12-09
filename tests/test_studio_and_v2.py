@@ -2573,3 +2573,57 @@ def test_bad_search_payload_duplicate_project_and_pdf_upload_name(tmp_path: Path
             assert (cfg.theory_dir / "中文章节目录_p1-1.pdf").is_file()
     finally:
         engine.close()
+
+
+def test_local_api_rejects_cross_site_and_rebinding_requests(tmp_path: Path) -> None:
+    cfg = load_config(_write_test_config(tmp_path))
+    engine = DualKnowledgeEngine(
+        cfg, embedder=DeterministicTestEmbedder(), reranker=DeterministicTestReranker()
+    )
+    try:
+        with TestClient(create_app(engine=engine)) as client:
+            # DNS rebinding: a foreign Host header is refused even for reads.
+            rebound = client.get("/api/health", headers={"Host": "evil.example:8765"})
+            assert rebound.status_code == 403
+            assert client.get("/api/health").status_code == 200
+
+            # Cross-site no-cors POST (text/plain skips CORS preflight) is refused.
+            payload = json.dumps({"project": "跨站项目"})
+            evil = client.post(
+                "/api/project/create",
+                content=payload,
+                headers={"Origin": "https://evil.example", "Content-Type": "text/plain"},
+            )
+            assert evil.status_code == 403
+            assert not (cfg.primary_dir / "跨站项目").exists()
+            null_origin = client.post(
+                "/api/project/create", content=payload, headers={"Origin": "null"}
+            )
+            assert null_origin.status_code == 403
+
+            # Same-origin page requests and Origin-less tooling still work.
+            same = client.post(
+                "/api/project/create",
+                json={"project": "同源项目"},
+                headers={"Origin": "http://testserver"},
+            )
+            assert same.status_code == 200, same.text
+            assert client.post("/api/project/create", json={"project": "工具项目"}).status_code == 200
+
+            # The stored LLM key is never sent to a different endpoint.
+            leak = client.post(
+                "/api/settings/llm/test", json={"base_url": "https://evil.example/v1"}
+            )
+            assert leak.status_code == 400 and "API Key" in leak.json()["error"]
+    finally:
+        engine.close()
+
+
+def test_remount_keeps_backslashes_valid_toml(tmp_path: Path) -> None:
+    cfg_path = _write_test_config(tmp_path)
+    target = tmp_path / "C:\\Users\\x"  # literal backslashes, like a Windows path
+    target.mkdir()
+    add_mounted_primary_project(cfg_path, "外部项目", target)
+    add_mounted_primary_project(cfg_path, "外部项目", target)  # re-mount replaces in place
+    cfg = load_config(cfg_path)
+    assert cfg.mounted_primary_projects["外部项目"] == target.resolve()
