@@ -68,7 +68,7 @@ README_MAC_TEST_TXT = """=======================================================
 _EXCLUDE_NAMES = {"__pycache__", ".DS_Store", ".git", ".venv", ".pytest_cache"}
 _EXCLUDE_SUFFIXES = {".pyc", ".pyo", ".log", ".vbs"}
 
-_TOP_FILES = ("安装与体验指南.md", "README.md", "USAGE.md", "pyproject.toml", "uv.lock")
+_TOP_FILES = ("安装与体验指南.md", "README.md", "LICENSE", "USAGE.md", "pyproject.toml", "uv.lock")
 _EXECUTABLES = ("install.sh", "双击安装.command")
 _DIRS = ("src", "browser_extension")
 _SCRIPTS = (

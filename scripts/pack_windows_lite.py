@@ -103,7 +103,7 @@ def build_windows_lite_zip(
         )
 
         # 3. Root docs and project manifests
-        for name in ("安装与体验指南.md", "README.md", "USAGE.md", "pyproject.toml", "uv.lock"):
+        for name in ("安装与体验指南.md", "README.md", "LICENSE", "USAGE.md", "pyproject.toml", "uv.lock"):
             src_f = resolved_root / name
             if src_f.is_file():
                 write_entry(name, src_f.read_bytes())

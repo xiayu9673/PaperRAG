@@ -55,3 +55,9 @@
 3. 向导会自动配置 Python 3.12、跨平台纯离线 OCR（RapidOCR ONNX）及离线向量/重排模型，并在桌面与开始菜单生成 **「个人rag知识库」** 快捷方式（同时配置开机静默自启后台）。
 
 详细安装排错、3 分钟体验路线、Windows 三阶段验收及 MCP 接入模板请参见 [安装与体验指南.md](./安装与体验指南.md) 与 [Windows 测试指南](./docs/WINDOWS_TEST_GUIDE.md)。
+
+---
+
+## 五、许可证
+
+本项目代码以 [MIT License](./LICENSE) 开源。安装时自动下载的本地模型（`Qwen3-Embedding-0.6B`、`bge-reranker-v2-m3`）不随仓库分发，均遵循其各自的 Apache 2.0 许可证。
