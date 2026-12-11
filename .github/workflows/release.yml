@@ -1,0 +1,72 @@
+name: Release Packages
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish macOS / Windows Packages
+    runs-on: ubuntu-latest
+    env:
+      PYTHONUTF8: "1"
+      HF_HUB_OFFLINE: "1"
+      HF_HUB_DISABLE_PROGRESS_BARS: "1"
+
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Set up Python 3.12 and sync dependencies
+        run: uv sync --python 3.12
+
+      - name: Run full offline test suite before publishing
+        run: uv run pytest -v
+
+      - name: Build macOS and Windows lightweight release ZIPs
+        run: |
+          mkdir -p dist
+          TAG="${GITHUB_REF_NAME}"
+          uv run python scripts/pack_macos_lite.py -o "dist/PaperRAG_${TAG}_macOS.zip"
+          uv run python scripts/pack_windows_lite.py -o "dist/PaperRAG_${TAG}_Windows.zip"
+          ls -lh dist/
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          LATEST_CHANGELOG="$(ls -1 docs/CHANGELOG_*.md | sort | tail -n 1)"
+          cat > release_notes.md <<EOF
+          ## 个人rag知识库 ${TAG}
+
+          写论文、做调研专用的纯本地双知识库：理论文献库 + 按课题分区的一手资料库，句句有出处，可通过 MCP 接入各类 AI 助手。
+
+          ### 下载与安装
+          | 系统 | 文件 | 安装方式 |
+          | --- | --- | --- |
+          | macOS | \`PaperRAG_${TAG}_macOS.zip\` | 解压到常驻目录（如「文稿」），右键 \`双击安装.command\` →「打开」 |
+          | Windows 10 / 11 | \`PaperRAG_${TAG}_Windows.zip\` | 解压到常驻目录（如 \`D:\\PaperRAG\`），双击 \`双击安装_Windows.bat\`（SmartScreen 选「更多信息 → 仍要运行」） |
+
+          首次安装需联网，会自动准备 Python 3.12、依赖与约 1.1 GB 本地离线模型（国内网络自动切换镜像）；装完后基础检索可完全离线使用。
+
+          完整更新记录见 [${LATEST_CHANGELOG}](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/${LATEST_CHANGELOG})。本项目以 MIT 许可证开源。
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "dist/PaperRAG_${TAG}_macOS.zip" "dist/PaperRAG_${TAG}_Windows.zip" --clobber
+            gh release edit "$TAG" --notes-file release_notes.md
+          else
+            gh release create "$TAG" \
+              "dist/PaperRAG_${TAG}_macOS.zip" \
+              "dist/PaperRAG_${TAG}_Windows.zip" \
+              --title "${TAG}" \
+              --notes-file release_notes.md
+          fi

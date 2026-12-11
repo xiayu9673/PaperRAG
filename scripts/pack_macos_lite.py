@@ -77,7 +77,7 @@ _SCRIPTS = (
     "scripts/package_for_sharing.py",
 )
 _KB_READMES = ("knowledge_base/theory/_README.md", "knowledge_base/primary/_README.md")
-_DOCS = ("docs/CHANGELOG_2026-12-09.md", "docs/CHANGELOG_2026-12-08.md")
+_DOCS = ("docs/CHANGELOG_2026-12-11.md", "docs/CHANGELOG_2026-12-09.md", "docs/CHANGELOG_2026-12-08.md")
 
 
 def _iter_dir_files(base_dir: Path) -> list[Path]:

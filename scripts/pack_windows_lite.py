@@ -127,6 +127,7 @@ def build_windows_lite_zip(
         # 6. Essential user-facing docs
         for doc_rel in (
             "docs/WINDOWS_TEST_GUIDE.md",
+            "docs/CHANGELOG_2026-12-11.md",
             "docs/CHANGELOG_2026-12-09.md",
             "docs/CHANGELOG_2026-12-08.md",
         ):

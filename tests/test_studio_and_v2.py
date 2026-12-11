@@ -2588,7 +2588,9 @@ def test_local_api_rejects_cross_site_and_rebinding_requests(tmp_path: Path) -> 
             rebound = client.get("/api/health", headers={"Host": "evil.example:8765"})
             assert rebound.status_code == 403
             health = client.get("/api/health")
-            assert health.status_code == 200 and health.json()["version"] == "1.0.0"
+            from paper_rag import __version__
+
+            assert health.status_code == 200 and health.json()["version"] == __version__
 
             # Cross-site no-cors POST (text/plain skips CORS preflight) is refused.
             payload = json.dumps({"project": "跨站项目"})
