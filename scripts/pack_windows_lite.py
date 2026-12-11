@@ -125,7 +125,11 @@ def build_windows_lite_zip(
                 write_entry(script_rel, sf.read_bytes())
 
         # 6. Essential user-facing docs
-        for doc_rel in ("docs/WINDOWS_TEST_GUIDE.md", "docs/CHANGELOG_2026-12-08.md"):
+        for doc_rel in (
+            "docs/WINDOWS_TEST_GUIDE.md",
+            "docs/CHANGELOG_2026-12-09.md",
+            "docs/CHANGELOG_2026-12-08.md",
+        ):
             df = resolved_root / doc_rel
             if df.is_file():
                 write_entry(doc_rel, df.read_bytes())

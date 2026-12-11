@@ -1,6 +1,7 @@
 ﻿param(
     [switch]$CheckOnly,
-    [switch]$NoLaunch
+    [switch]$NoLaunch,
+    [switch]$RestartBackend
 )
 
 $ErrorActionPreference = "Stop"
@@ -33,13 +34,53 @@ function Get-ModelCacheStatus([string]$PythonExe) {
     return @{qwen = $false; bge = $false}
 }
 
-function Test-ProjectBackend {
+function Get-ProjectVersion {
+    $initPy = Join-Path $ProjectDir "src\paper_rag\__init__.py"
+    if (Test-Path $initPy) {
+        $verMatch = Select-String -Path $initPy -Pattern '__version__\s*=\s*"([^"]+)"' | Select-Object -First 1
+        if ($verMatch) {
+            return $verMatch.Matches[0].Groups[1].Value
+        }
+    }
+    return ""
+}
+
+function Get-ProjectBackendHealth {
     try {
         $health = Invoke-RestMethod -Uri "$backendUrl/api/health" -TimeoutSec 1
-        return $health.ok -eq $true -and $health.app -eq "Paper RAG Studio" -and $health.config_path -eq $backendConfigPath
+        if ($health.ok -eq $true -and $health.app -eq "Paper RAG Studio" -and $health.config_path -eq $backendConfigPath) {
+            return $health
+        }
     } catch {
-        return $false
     }
+    return $null
+}
+
+function Stop-ProjectBackend {
+    $normRoot = [System.IO.Path]::GetFullPath($ProjectDir).TrimEnd('\').ToLowerInvariant()
+    $procs = Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'" -ErrorAction SilentlyContinue
+    $stopped = $false
+    foreach ($proc in $procs) {
+        $cmdLine = [string]$proc.CommandLine
+        $exePath = [string]$proc.ExecutablePath
+        if ($cmdLine -like "*paper_rag.web_server*" -and (
+            $cmdLine.ToLowerInvariant().Contains($normRoot) -or
+            $exePath.ToLowerInvariant().StartsWith($normRoot + "\")
+        )) {
+            Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+            $stopped = $true
+        }
+    }
+    if ($stopped) {
+        $port = ([uri]$backendUrl).Port
+        for ($i = 0; $i -lt 20; $i++) {
+            $busy = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() |
+                Where-Object { $_.Port -eq $port -and $_.Address.ToString() -in @("127.0.0.1", "0.0.0.0", "::") }
+            if (-not $busy) { break }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+    return $stopped
 }
 
 function Find-Browser {
@@ -225,9 +266,21 @@ Write-Ok "桌面快捷方式、开始菜单及开机静默后台启动项创建�
 Write-Log "6/6 启动本地后台服务..."
 $backendVbs = Join-Path $ProjectDir "scripts\start_backend_hidden.vbs"
 $launcherVbs = Join-Path $ProjectDir "scripts\launch_studio_windows.vbs"
-if (Test-ProjectBackend) {
-    Write-Ok "本项目的后台已在运行，继续使用现有进程 ($backendUrl)"
-} else {
+$expectedVersion = Get-ProjectVersion
+$runningHealth = Get-ProjectBackendHealth
+$reuseRunning = $false
+if ($null -ne $runningHealth) {
+    $runningVer = [string]$runningHealth.version
+    if (-not $RestartBackend -and (-not $expectedVersion -or $runningVer -eq $expectedVersion)) {
+        $reuseRunning = $true
+        Write-Ok "本项目的后台已在运行 (v$runningVer)，继续使用现有进程 ($backendUrl)"
+    } else {
+        Write-Log "检测到本项目正在运行旧版或需重启的后台 (v$runningVer -> v$expectedVersion)，正在重启..."
+        $null = Stop-ProjectBackend
+    }
+}
+
+if (-not $reuseRunning) {
     $port = ([uri]$backendUrl).Port
     $listeners = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
     if ($listeners | Where-Object { $_.Port -eq $port -and $_.Address.ToString() -in @("127.0.0.1", "0.0.0.0", "::") }) {
@@ -236,7 +289,8 @@ if (Test-ProjectBackend) {
     Start-Process -FilePath "wscript.exe" -ArgumentList "`"$backendVbs`"" -WindowStyle Hidden
     $healthy = $false
     for ($i = 0; $i -lt 30; $i++) {
-        if (Test-ProjectBackend) {
+        $probe = Get-ProjectBackendHealth
+        if ($null -ne $probe) {
             $healthy = $true
             break
         }

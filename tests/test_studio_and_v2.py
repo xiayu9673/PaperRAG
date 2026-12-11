@@ -2508,6 +2508,8 @@ def test_windows_cross_platform_helpers_and_guards(tmp_path: Path, monkeypatch) 
         assert "PaperRAG_Windows_Lite/install.ps1" in names
         assert "PaperRAG_Windows_Lite/必读_Windows体验与测试说明.txt" in names
         assert "PaperRAG_Windows_Lite/pyproject.toml" in names
+        assert "PaperRAG_Windows_Lite/LICENSE" in names
+        assert "PaperRAG_Windows_Lite/docs/CHANGELOG_2026-12-09.md" in names
         assert "PaperRAG_Windows_Lite/uv.lock" in names
         assert "PaperRAG_Windows_Lite/src/paper_rag/cli.py" in names
         assert "PaperRAG_Windows_Lite/src/paper_rag/web_server.py" in names
