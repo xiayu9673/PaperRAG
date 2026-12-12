@@ -85,10 +85,13 @@ def default_cache_status(cache_dir: Path) -> dict[str, bool]:
 
 
 if __name__ == "__main__":
-    # The Windows preflight executes this file before installing the project.
-    from config import load_config
+    # Support both `python -m paper_rag.model_cache` and direct script execution (e.g. Windows preflight).
+    try:
+        from paper_rag.config import load_config
+    except ImportError:
+        from config import load_config
 
-    cfg = load_config(sys.argv[1])
+    cfg = load_config(sys.argv[1] if len(sys.argv) > 1 else None)
     status = default_cache_status(cfg.model_cache_dir)
     status["qwen"] &= cfg.embedding.model_name.lower() == "qwen/qwen3-embedding-0.6b"
     status["bge"] &= cfg.reranker.model_name.lower() == BGE_MODEL_NAME.lower()

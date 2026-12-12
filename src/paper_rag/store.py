@@ -8,12 +8,14 @@ SQLite `PRAGMA data_version`.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
 import re
 import sqlite3
 import threading
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,9 +31,28 @@ from paper_rag.embedder import EmbedderProtocol
 # Silence jieba startup logging so MCP stdio stays clean
 jieba.setLogLevel(logging.ERROR)
 
+logger = logging.getLogger("paper_rag.store")
+
 SCHEMA_VERSION = "1"
 TOKEN_KEEP_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]+")
 HYPHEN_CODE_RE = re.compile(r"\b([A-Za-z]+)-(\d+)\b")
+
+
+def normalize_nfc(text: str) -> str:
+    """Normalize metadata keys and query filters to Unicode NFC."""
+    return unicodedata.normalize("NFC", text) if text else ""
+
+
+def _escape_like(value: str) -> str:
+    """Escape SQLite LIKE wildcards (\\, %, _) for use with `ESCAPE '\\'`."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _resolve_preserving_leaf_case(path: Path) -> str:
+    """Resolve parent symlinks while preserving the leaf segment's exact case across OSes."""
+    if path.name:
+        return str(path.parent.resolve() / path.name)
+    return str(path.resolve())
 
 
 def tokenize_for_fts(text: str) -> str:
@@ -214,7 +235,7 @@ class KnowledgeBaseStore:
                     "SELECT doc_id, relative_path FROM documents"
                 ).fetchall()
                 for r in rows:
-                    rel = str(r["relative_path"])
+                    rel = normalize_nfc(str(r["relative_path"]))
                     sub = rel.rsplit("/", 1)[0] if "/" in rel else ""
                     self._conn.execute(
                         "UPDATE documents SET sub_kb = ? WHERE doc_id = ?",
@@ -234,14 +255,26 @@ class KnowledgeBaseStore:
             row = self._conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
             return str(row["value"]) if row else default
 
+    @contextlib.contextmanager
+    def _write_tx(self):
+        """Run a SQLite write transaction with guaranteed rollback on any error."""
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield self._conn
+            self._conn.commit()
+        except BaseException:
+            if self._conn.in_transaction:
+                self._conn.rollback()
+            raise
+
     def set_meta(self, key: str, value: str) -> None:
         with self._lock:
-            self._conn.execute(
-                "INSERT INTO meta(key, value) VALUES (?, ?) "
-                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (key, value),
-            )
-            self._conn.commit()
+            with self._write_tx():
+                self._conn.execute(
+                    "INSERT INTO meta(key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (key, value),
+                )
 
     def ensure_embedding_model(self, model_name: str, dim: int, force_reset: bool = False) -> bool:
         """Verify stored embedding model matches active model.
@@ -269,10 +302,10 @@ class KnowledgeBaseStore:
 
     def clear_all(self) -> None:
         with self._lock:
-            self._conn.execute("DELETE FROM chunks_fts")
-            self._conn.execute("DELETE FROM chunks")
-            self._conn.execute("DELETE FROM documents")
-            self._conn.commit()
+            with self._write_tx():
+                self._conn.execute("DELETE FROM chunks_fts")
+                self._conn.execute("DELETE FROM chunks")
+                self._conn.execute("DELETE FROM documents")
             self._local_epoch += 1
             self._cache = None
 
@@ -281,27 +314,38 @@ class KnowledgeBaseStore:
         with self._lock:
             if project is not None:
                 rows = self._conn.execute(
-                    "SELECT * FROM documents WHERE project = ?", (project,)
+                    "SELECT * FROM documents WHERE project = ?",
+                    (normalize_nfc(project),),
                 ).fetchall()
             else:
                 rows = self._conn.execute("SELECT * FROM documents").fetchall()
             return {str(r["source_path"]): dict(r) for r in rows}
 
+    def update_document_mtime(self, source_path: str, file_mtime: float) -> bool:
+        """Lightweight update of stored `file_mtime` when content hash is unchanged."""
+        with self._lock:
+            with self._write_tx():
+                cur = self._conn.execute(
+                    "UPDATE documents SET file_mtime = ? WHERE source_path = ?",
+                    (float(file_mtime), source_path),
+                )
+                return cur.rowcount > 0
+
     def delete_document_by_source(self, source_path: str) -> bool:
         with self._lock:
-            row = self._conn.execute(
-                "SELECT doc_id FROM documents WHERE source_path = ?", (source_path,)
-            ).fetchone()
-            if not row:
-                return False
-            doc_id = int(row["doc_id"])
-            self._conn.execute(
-                "DELETE FROM chunks_fts WHERE rowid IN (SELECT chunk_id FROM chunks WHERE doc_id = ?)",
-                (doc_id,),
-            )
-            self._conn.execute("DELETE FROM chunks WHERE doc_id = ?", (doc_id,))
-            self._conn.execute("DELETE FROM documents WHERE doc_id = ?", (doc_id,))
-            self._conn.commit()
+            with self._write_tx():
+                row = self._conn.execute(
+                    "SELECT doc_id FROM documents WHERE source_path = ?", (source_path,)
+                ).fetchone()
+                if not row:
+                    return False
+                doc_id = int(row["doc_id"])
+                self._conn.execute(
+                    "DELETE FROM chunks_fts WHERE rowid IN (SELECT chunk_id FROM chunks WHERE doc_id = ?)",
+                    (doc_id,),
+                )
+                self._conn.execute("DELETE FROM chunks WHERE doc_id = ?", (doc_id,))
+                self._conn.execute("DELETE FROM documents WHERE doc_id = ?", (doc_id,))
             self._local_epoch += 1
             self._cache = None
             return True
@@ -315,65 +359,145 @@ class KnowledgeBaseStore:
         new_root: Path | None = None,
     ) -> int:
         """Update `project` (and `source_path` prefix if moved) in `documents` without re-embedding."""
-        old_prefix = str(old_root.resolve()) if old_root is not None else None
-        new_prefix = str(new_root.resolve()) if new_root is not None else None
+        old_proj = normalize_nfc(old_project)
+        new_proj = normalize_nfc(new_project)
+        old_prefix = _resolve_preserving_leaf_case(old_root) if old_root is not None else None
+        new_prefix = _resolve_preserving_leaf_case(new_root) if new_root is not None else None
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT doc_id, source_path FROM documents WHERE project = ?",
-                (old_project,),
-            ).fetchall()
-            for r in rows:
-                doc_id = int(r["doc_id"])
-                src = str(r["source_path"])
-                if old_prefix is not None and new_prefix is not None:
-                    if src == old_prefix:
-                        new_src = new_prefix
-                    elif src.startswith(old_prefix + os.sep):
-                        new_src = new_prefix + src[len(old_prefix) :]
+            with self._write_tx():
+                rows = self._conn.execute(
+                    "SELECT doc_id, source_path FROM documents WHERE project = ?",
+                    (old_proj,),
+                ).fetchall()
+                for r in rows:
+                    doc_id = int(r["doc_id"])
+                    src = str(r["source_path"])
+                    if old_prefix is not None and new_prefix is not None:
+                        if src == old_prefix:
+                            new_src = new_prefix
+                        elif src.startswith(old_prefix + os.sep):
+                            new_src = new_prefix + src[len(old_prefix) :]
+                        else:
+                            new_src = src
+                        self._conn.execute(
+                            "UPDATE documents SET project = ?, source_path = ? WHERE doc_id = ?",
+                            (new_proj, new_src, doc_id),
+                        )
                     else:
-                        new_src = src
-                    self._conn.execute(
-                        "UPDATE documents SET project = ?, source_path = ? WHERE doc_id = ?",
-                        (new_project, new_src, doc_id),
+                        self._conn.execute(
+                            "UPDATE documents SET project = ? WHERE doc_id = ?",
+                            (new_proj, doc_id),
+                        )
+            self._local_epoch += 1
+            self._cache = None
+            return len(rows)
+
+    def rename_sub_kb_references(
+        self,
+        old_sub_kb: str,
+        new_sub_kb: str,
+        *,
+        project: str = "",
+        old_root: Path | None = None,
+        new_root: Path | None = None,
+    ) -> int:
+        """Update `sub_kb`, `relative_path`, `topic` (theory only), and `source_path` in `documents`."""
+        norm_old = normalize_nfc((old_sub_kb or "").strip().strip("/"))
+        norm_new = normalize_nfc((new_sub_kb or "").strip().strip("/"))
+        norm_proj = normalize_nfc((project or "").strip())
+        if not norm_old or not norm_new:
+            return 0
+        if norm_old == norm_new and old_root == new_root:
+            return 0
+
+        old_prefix = _resolve_preserving_leaf_case(old_root) if old_root is not None else None
+        new_prefix = _resolve_preserving_leaf_case(new_root) if new_root is not None else None
+        old_slash = f"{norm_old}/"
+        old_slash_len = len(old_slash)
+
+        def _replace_prefix(val: str) -> str:
+            if val == norm_old:
+                return norm_new
+            if val.startswith(old_slash):
+                return norm_new + val[len(norm_old) :]
+            return val
+
+        with self._lock:
+            with self._write_tx():
+                rows = self._conn.execute(
+                    """
+                    SELECT doc_id, sub_kb, relative_path, topic, source_path
+                    FROM documents
+                    WHERE project = ?
+                      AND (sub_kb = ? OR substr(sub_kb, 1, ?) = ?)
+                    """,
+                    (norm_proj, norm_old, old_slash_len, old_slash),
+                ).fetchall()
+                for r in rows:
+                    doc_id = int(r["doc_id"])
+                    cur_sub = normalize_nfc(str(r["sub_kb"]))
+                    cur_rel = normalize_nfc(str(r["relative_path"]))
+                    cur_topic = normalize_nfc(str(r["topic"]))
+                    cur_src = str(r["source_path"])
+
+                    updated_sub = _replace_prefix(cur_sub)
+                    updated_rel = _replace_prefix(cur_rel)
+                    updated_topic = (
+                        _replace_prefix(cur_topic)
+                        if self.kb_type == "theory"
+                        else cur_topic
                     )
-                else:
+                    if old_prefix is not None and new_prefix is not None:
+                        if cur_src == old_prefix:
+                            updated_src = new_prefix
+                        elif cur_src.startswith(old_prefix + os.sep):
+                            updated_src = new_prefix + cur_src[len(old_prefix) :]
+                        else:
+                            updated_src = cur_src
+                    else:
+                        updated_src = cur_src
+
                     self._conn.execute(
-                        "UPDATE documents SET project = ? WHERE doc_id = ?",
-                        (new_project, doc_id),
+                        """
+                        UPDATE documents
+                        SET sub_kb = ?, relative_path = ?, topic = ?, source_path = ?
+                        WHERE doc_id = ?
+                        """,
+                        (updated_sub, updated_rel, updated_topic, updated_src, doc_id),
                     )
-            self._conn.commit()
             self._local_epoch += 1
             self._cache = None
             return len(rows)
 
     def delete_project_references(self, project: str) -> int:
         """Delete all documents, chunks, and FTS rows belonging to `project`."""
+        norm_proj = normalize_nfc(project)
         with self._lock:
-            row = self._conn.execute(
-                "SELECT COUNT(*) AS cnt FROM documents WHERE project = ?",
-                (project,),
-            ).fetchone()
-            cnt = int(row["cnt"]) if row else 0
-            if cnt == 0:
-                return 0
-            self._conn.execute(
-                """
-                DELETE FROM chunks_fts
-                WHERE rowid IN (
-                    SELECT c.chunk_id
-                    FROM chunks c
-                    JOIN documents d ON c.doc_id = d.doc_id
-                    WHERE d.project = ?
+            with self._write_tx():
+                row = self._conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM documents WHERE project = ?",
+                    (norm_proj,),
+                ).fetchone()
+                cnt = int(row["cnt"]) if row else 0
+                if cnt == 0:
+                    return 0
+                self._conn.execute(
+                    """
+                    DELETE FROM chunks_fts
+                    WHERE rowid IN (
+                        SELECT c.chunk_id
+                        FROM chunks c
+                        JOIN documents d ON c.doc_id = d.doc_id
+                        WHERE d.project = ?
+                    )
+                    """,
+                    (norm_proj,),
                 )
-                """,
-                (project,),
-            )
-            self._conn.execute(
-                "DELETE FROM chunks WHERE doc_id IN (SELECT doc_id FROM documents WHERE project = ?)",
-                (project,),
-            )
-            self._conn.execute("DELETE FROM documents WHERE project = ?", (project,))
-            self._conn.commit()
+                self._conn.execute(
+                    "DELETE FROM chunks WHERE doc_id IN (SELECT doc_id FROM documents WHERE project = ?)",
+                    (norm_proj,),
+                )
+                self._conn.execute("DELETE FROM documents WHERE project = ?", (norm_proj,))
             self._local_epoch += 1
             self._cache = None
             return cnt
@@ -398,6 +522,13 @@ class KnowledgeBaseStore:
         """Atomically replace a document's metadata, chunks, FTS index, and vectors."""
         if len(chunks) != int(embeddings.shape[0]):
             raise ValueError("chunks length must match embeddings row count")
+
+        relative_path = normalize_nfc(relative_path)
+        title = normalize_nfc(title)
+        author = normalize_nfc(author)
+        topic = normalize_nfc(topic)
+        project = normalize_nfc(project)
+        sub_kb = normalize_nfc(sub_kb)
 
         now_iso = datetime.now(timezone.utc).isoformat()
         with self._lock:
@@ -502,8 +633,9 @@ class KnowledgeBaseStore:
                 self._local_epoch += 1
                 self._cache = None
                 return doc_id
-            except Exception:
-                self._conn.rollback()
+            except BaseException:
+                if self._conn.in_transaction:
+                    self._conn.rollback()
                 raise
 
     def _current_data_version(self) -> int:
@@ -584,31 +716,44 @@ class KnowledgeBaseStore:
         params: list[Any] = []
         if project:
             clauses.append("d.project = ?")
-            params.append(project)
+            params.append(normalize_nfc(project))
         if topic:
-            clauses.append("(LOWER(d.topic) = ? OR LOWER(d.topic) LIKE ?)")
-            tl = topic.lower().strip("/")
-            params.extend([tl, f"{tl}/%"])
+            tl = normalize_nfc(topic).lower().strip("/")
+            tl_slash = f"{tl}/"
+            clauses.append("(LOWER(d.topic) = ? OR substr(LOWER(d.topic), 1, ?) = ?)")
+            params.extend([tl, len(tl_slash), tl_slash])
         if sub_kb is not None and sub_kb != "":
-            clauses.append("(LOWER(d.sub_kb) = ? OR LOWER(d.sub_kb) LIKE ?)")
-            sl = sub_kb.lower().strip("/")
-            params.extend([sl, f"{sl}/%"])
+            sl = normalize_nfc(sub_kb).lower().strip("/")
+            sl_slash = f"{sl}/"
+            clauses.append("(LOWER(d.sub_kb) = ? OR substr(LOWER(d.sub_kb), 1, ?) = ?)")
+            params.extend([sl, len(sl_slash), sl_slash])
         if doc_filter:
-            clauses.append("(LOWER(d.relative_path) LIKE ? OR LOWER(d.title) LIKE ?)")
-            needle = f"%{doc_filter.lower()}%"
+            clauses.append(
+                "(LOWER(d.relative_path) LIKE ? ESCAPE '\\' OR LOWER(d.title) LIKE ? ESCAPE '\\')"
+            )
+            needle = f"%{_escape_like(normalize_nfc(doc_filter).lower())}%"
             params.extend([needle, needle])
-        if exact_phrase:
+        if exact_phrase and exact_phrase.isascii():
             clauses.append("INSTR(LOWER(c.content), LOWER(?)) > 0")
             params.append(exact_phrase)
         if allowed_doc_keys is not None:
             if not allowed_doc_keys:
                 clauses.append("1=0")
             else:
-                pair_clauses = []
-                for proj, rel in sorted(allowed_doc_keys):
-                    pair_clauses.append("(d.project = ? AND d.relative_path = ?)")
-                    params.extend([proj, rel])
-                clauses.append("(" + " OR ".join(pair_clauses) + ")")
+                norm_keys = sorted(
+                    {(normalize_nfc(proj), normalize_nfc(rel)) for proj, rel in allowed_doc_keys}
+                )
+                clauses.append(
+                    "(d.project, d.relative_path) IN ("
+                    "SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') "
+                    "FROM json_each(?))"
+                )
+                params.append(
+                    json.dumps(
+                        [[proj, rel] for proj, rel in norm_keys],
+                        ensure_ascii=False,
+                    )
+                )
         where_sql = (" AND ".join(clauses)) if clauses else "1=1"
         return where_sql, params
 
@@ -645,7 +790,13 @@ class KnowledgeBaseStore:
             )
 
             # Determine eligible chunk IDs when exact_phrase or SQL filters apply
+            py_exact_needle = (
+                normalize_nfc(exact_phrase).casefold()
+                if (exact_phrase and not exact_phrase.isascii())
+                else None
+            )
             eligible_ids: set[int] | None = None
+            eligible_ids_json: str | None = None
             if (
                 exact_phrase
                 or project
@@ -654,18 +805,36 @@ class KnowledgeBaseStore:
                 or doc_filter
                 or allowed_doc_keys is not None
             ):
-                id_rows = self._conn.execute(
-                    f"""
-                    SELECT c.chunk_id
-                    FROM chunks c
-                    JOIN documents d ON d.doc_id = c.doc_id
-                    WHERE {where_sql}
-                    """,
-                    where_params,
-                ).fetchall()
-                eligible_ids = {int(r["chunk_id"]) for r in id_rows}
+                if py_exact_needle is not None:
+                    id_rows = self._conn.execute(
+                        f"""
+                        SELECT c.chunk_id, c.content
+                        FROM chunks c
+                        JOIN documents d ON d.doc_id = c.doc_id
+                        WHERE {where_sql}
+                        """,
+                        where_params,
+                    ).fetchall()
+                    eligible_ids = {
+                        int(r["chunk_id"])
+                        for r in id_rows
+                        if py_exact_needle in normalize_nfc(str(r["content"])).casefold()
+                    }
+                else:
+                    id_rows = self._conn.execute(
+                        f"""
+                        SELECT c.chunk_id
+                        FROM chunks c
+                        JOIN documents d ON d.doc_id = c.doc_id
+                        WHERE {where_sql}
+                        """,
+                        where_params,
+                    ).fetchall()
+                    eligible_ids = {int(r["chunk_id"]) for r in id_rows}
                 if not eligible_ids:
                     return []
+                if py_exact_needle is not None:
+                    eligible_ids_json = json.dumps(sorted(eligible_ids))
 
             vector_ranks: dict[int, tuple[int, float]] = {}
             bm25_ranks: dict[int, int] = {}
@@ -681,7 +850,19 @@ class KnowledgeBaseStore:
                         if query_vec is not None
                         else embedder.embed_query(query)  # type: ignore[union-attr]
                     )
-                    if q_vec.shape[0] == cache.matrix.shape[1]:
+                    if q_vec.shape[0] != cache.matrix.shape[1]:
+                        stored_model = self.get_meta("embedding_model", "")
+                        msg = (
+                            f"Knowledge base '{self.kb_type}' vector dimension mismatch: "
+                            f"cached index dim={cache.matrix.shape[1]} "
+                            f"(stored model={stored_model or 'unknown'}), "
+                            f"query vector dim={q_vec.shape[0]}. "
+                            "向量模型维度已变更，请使用 force_reindex=True 重新同步重建索引。"
+                        )
+                        logger.warning(msg)
+                        if mode == "semantic":
+                            raise RuntimeError(msg)
+                    else:
                         if eligible_ids is not None:
                             mask = np.array(
                                 [int(cid) in eligible_ids for cid in cache.chunk_ids],
@@ -710,37 +891,76 @@ class KnowledgeBaseStore:
             if mode in {"hybrid", "keyword"} and query.strip():
                 fts_query = build_fts5_query(query)
                 if fts_query:
+                    extra_sql = ""
+                    extra_params: list[Any] = []
+                    if eligible_ids_json is not None:
+                        extra_sql = " AND c.chunk_id IN (SELECT value FROM json_each(?))"
+                        extra_params.append(eligible_ids_json)
                     bm25_rows = self._conn.execute(
                         f"""
                         SELECT c.chunk_id, bm25(chunks_fts) AS bm25_score
                         FROM chunks_fts
                         JOIN chunks c ON c.chunk_id = chunks_fts.rowid
                         JOIN documents d ON d.doc_id = c.doc_id
-                        WHERE chunks_fts MATCH ? AND {where_sql}
+                        WHERE chunks_fts MATCH ? AND {where_sql}{extra_sql}
                         ORDER BY bm25_score ASC
                         LIMIT ?
                         """,
-                        [fts_query, *where_params, candidate_k],
+                        [fts_query, *where_params, *extra_params, candidate_k],
                     ).fetchall()
                     for rank, row in enumerate(bm25_rows, start=1):
                         bm25_ranks[int(row["chunk_id"])] = rank
 
             # Exact-phrase / keyword fallback if query has no FTS hit (e.g. punctuation/raw substring)
             if not vector_ranks and not bm25_ranks and (exact_phrase or (mode == "keyword" and query.strip())):
-                needle = exact_phrase or query.strip()
-                fb_rows = self._conn.execute(
-                    f"""
-                    SELECT c.chunk_id
-                    FROM chunks c
-                    JOIN documents d ON d.doc_id = c.doc_id
-                    WHERE INSTR(LOWER(c.content), LOWER(?)) > 0 AND {where_sql}
-                    ORDER BY c.doc_id ASC, c.chunk_index ASC
-                    LIMIT ?
-                    """,
-                    [needle, *where_params, top_k],
-                ).fetchall()
-                for rank, row in enumerate(fb_rows, start=1):
-                    bm25_ranks[int(row["chunk_id"])] = rank
+                if eligible_ids_json is not None:
+                    fb_rows = self._conn.execute(
+                        """
+                        SELECT c.chunk_id
+                        FROM chunks c
+                        WHERE c.chunk_id IN (SELECT value FROM json_each(?))
+                        ORDER BY c.doc_id ASC, c.chunk_index ASC
+                        LIMIT ?
+                        """,
+                        [eligible_ids_json, top_k],
+                    ).fetchall()
+                    for rank, row in enumerate(fb_rows, start=1):
+                        bm25_ranks[int(row["chunk_id"])] = rank
+                else:
+                    needle = exact_phrase or query.strip()
+                    if needle.isascii():
+                        fb_rows = self._conn.execute(
+                            f"""
+                            SELECT c.chunk_id
+                            FROM chunks c
+                            JOIN documents d ON d.doc_id = c.doc_id
+                            WHERE INSTR(LOWER(c.content), LOWER(?)) > 0 AND {where_sql}
+                            ORDER BY c.doc_id ASC, c.chunk_index ASC
+                            LIMIT ?
+                            """,
+                            [needle, *where_params, top_k],
+                        ).fetchall()
+                        for rank, row in enumerate(fb_rows, start=1):
+                            bm25_ranks[int(row["chunk_id"])] = rank
+                    else:
+                        cf_needle = normalize_nfc(needle).casefold()
+                        cand_rows = self._conn.execute(
+                            f"""
+                            SELECT c.chunk_id, c.content
+                            FROM chunks c
+                            JOIN documents d ON d.doc_id = c.doc_id
+                            WHERE {where_sql}
+                            ORDER BY c.doc_id ASC, c.chunk_index ASC
+                            """,
+                            where_params,
+                        ).fetchall()
+                        rank = 0
+                        for row in cand_rows:
+                            if cf_needle in normalize_nfc(str(row["content"])).casefold():
+                                rank += 1
+                                bm25_ranks[int(row["chunk_id"])] = rank
+                                if rank >= top_k:
+                                    break
 
             # 3. Fuse via Reciprocal Rank Fusion (RRF)
             all_ids = set(vector_ranks.keys()) | set(bm25_ranks.keys())
@@ -912,20 +1132,22 @@ class KnowledgeBaseStore:
         params: list[Any] = []
         if project:
             clauses.append("project = ?")
-            params.append(project)
+            params.append(normalize_nfc(project))
         if topic:
-            clauses.append("(LOWER(topic) = ? OR LOWER(topic) LIKE ?)")
-            tl = topic.lower().strip("/")
-            params.extend([tl, f"{tl}/%"])
+            tl = normalize_nfc(topic).lower().strip("/")
+            tl_slash = f"{tl}/"
+            clauses.append("(LOWER(topic) = ? OR substr(LOWER(topic), 1, ?) = ?)")
+            params.extend([tl, len(tl_slash), tl_slash])
         if sub_kb:
-            clauses.append("(LOWER(sub_kb) = ? OR LOWER(sub_kb) LIKE ?)")
-            sl = sub_kb.lower().strip("/")
-            params.extend([sl, f"{sl}/%"])
+            sl = normalize_nfc(sub_kb).lower().strip("/")
+            sl_slash = f"{sl}/"
+            clauses.append("(LOWER(sub_kb) = ? OR substr(LOWER(sub_kb), 1, ?) = ?)")
+            params.extend([sl, len(sl_slash), sl_slash])
         if keyword:
             clauses.append(
-                "(LOWER(title) LIKE ? OR LOWER(relative_path) LIKE ? OR LOWER(author) LIKE ?)"
+                "(LOWER(title) LIKE ? ESCAPE '\\' OR LOWER(relative_path) LIKE ? ESCAPE '\\' OR LOWER(author) LIKE ? ESCAPE '\\')"
             )
-            needle = f"%{keyword.lower()}%"
+            needle = f"%{_escape_like(normalize_nfc(keyword).lower())}%"
             params.extend([needle, needle, needle])
         where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
 

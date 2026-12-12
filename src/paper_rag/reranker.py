@@ -71,22 +71,34 @@ class LocalReranker:
         return str(cache_dir)
 
     def _repair_truncated_cache(self, cache_dir: Path) -> None:
+        from huggingface_hub import constants as hf_constants
+
         snapshot = bge_cache_files(cache_dir)
         if snapshot is None:
+            if hf_constants.HF_HUB_OFFLINE:
+                raise RuntimeError(
+                    "BGE 重排模型本地缓存缺失，且当前处于离线模式（HF_HUB_OFFLINE=1），"
+                    "请联网运行预热/安装程序下载模型，或在配置中关闭重排器。"
+                )
             return
         directory, sizes = snapshot
+        invalid = invalid_model_files(directory, sizes)
+        if not invalid:
+            return
+        if hf_constants.HF_HUB_OFFLINE:
+            raise RuntimeError(
+                "BGE 重排模型缓存不完整，且当前处于离线模式（HF_HUB_OFFLINE=1），"
+                "请联网重新运行安装程序或预热模型。"
+            )
         truncated = [
             file_name
-            for file_name in invalid_model_files(directory, sizes)
+            for file_name in invalid
             if (directory / file_name).is_file()
         ]
         if not truncated:
             return
         from huggingface_hub import hf_hub_download
-        from huggingface_hub.constants import HF_HUB_OFFLINE
 
-        if HF_HUB_OFFLINE:
-            raise RuntimeError("BGE 重排模型缓存不完整，请联网重新运行安装程序。")
         # A copied Windows snapshot can contain ordinary files, not cache symlinks.
         # Download to a staging directory so a valid blob replaces the damaged copy.
         with TemporaryDirectory(prefix=".paper-rag-repair-", dir=cache_dir) as staging:
@@ -114,19 +126,30 @@ class LocalReranker:
 
     def _maybe_unload(self) -> None:
         with self._lock:
-            if self._model is None:
+            if self._model is None or self._idle_unload_seconds <= 0:
                 return
             elapsed = time.monotonic() - self._last_used_at
-            if elapsed >= self._idle_unload_seconds - 1:
+            threshold = max(0.0, self._idle_unload_seconds - 0.05)
+            if elapsed >= threshold:
                 self._model = None
                 self._timer = None
                 gc.collect()
             else:
-                remaining = max(1.0, self._idle_unload_seconds - elapsed)
+                remaining = max(0.05, self._idle_unload_seconds - elapsed)
                 timer = threading.Timer(remaining, self._maybe_unload)
                 timer.daemon = True
                 timer.start()
                 self._timer = timer
+
+    def update_idle_unload_seconds(self, seconds: int) -> None:
+        """Update idle unload timeout and reschedule/cancel timer safely."""
+        with self._lock:
+            self._idle_unload_seconds = max(0, int(seconds))
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+            if self._model is not None and self._idle_unload_seconds > 0:
+                self._schedule_idle_check()
 
     def unload(self) -> None:
         """Manually release the ONNX reranker from memory."""
@@ -159,7 +182,14 @@ class LocalReranker:
                             self._repair_truncated_cache(Path(resolved_cache))
                     try:
                         self._model = TextCrossEncoder(**kwargs, local_files_only=True)
-                    except Exception:
+                    except Exception as exc:
+                        from huggingface_hub import constants as hf_constants
+
+                        if hf_constants.HF_HUB_OFFLINE:
+                            raise RuntimeError(
+                                f"重排模型 {self._model_name!r} 本地缓存缺失，且当前处于离线模式（HF_HUB_OFFLINE=1），"
+                                "请联网运行预热/安装程序下载模型，或在配置中关闭重排器。"
+                            ) from exc
                         self._model = TextCrossEncoder(**kwargs, local_files_only=False)
                 if progress_cb is not None:
                     progress_cb({"event": "reranker_loaded", "model": self._model_name})

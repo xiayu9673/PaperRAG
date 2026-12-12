@@ -9,6 +9,7 @@ from __future__ import annotations
 import gc
 import math
 import re
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator
@@ -211,28 +212,59 @@ def _strip_derived_preamble(text: str) -> str:
 
 
 def _normalize_cjk_authors(raw: str) -> str:
-    """Clean superscripts and separators from an author line; normalize to '、'-joined names."""
+    """Clean superscripts and separators from an author line; normalize to '、'-joined names.
+
+    Preserves multi-word English author names (e.g. 'Michael Lipsky') while still
+    splitting whitespace-separated Chinese author lists (e.g. '朱云云 姚富坤').
+    """
     cleaned = re.sub(r"[#\[\]()（）【】*†‡§]+", " ", raw)
     # Remove standalone superscript numbers like '1', '2,3'
     cleaned = re.sub(r"(?:(?<=[\u4e00-\u9fff\s,，、;；])|^)\d+(?:\s*,\s*\d+)*(?=$|[\s,，、;；])", " ", cleaned)
+    cleaned = re.sub(r"\s+(?:and|&)\s+", "、", cleaned, flags=re.IGNORECASE)
     cleaned = cleaned.replace("，", "、").replace(",", "、").replace(";", "、").replace("；", "、")
+
     tokens: list[str] = []
     seen: set[str] = set()
-    for part in re.split(r"[、\s]+", cleaned):
-        tok = part.strip(" .．·-")
+
+    def _emit(cand: str) -> None:
+        tok = cand.strip(" ·-")
+        if tok.startswith("."):
+            tok = tok.lstrip(".")
+        tok = re.sub(r"\s+", " ", tok).strip()
         if not tok or is_junk_author(tok):
-            continue
+            return
         if any(sw in tok for sw in _BYLINE_STOPWORDS):
-            continue
+            return
         if re.fullmatch(r"[\u4e00-\u9fff]{2,4}", tok):
             pass
-        elif re.fullmatch(r"[A-Za-z][A-Za-z.\s-]{1,35}", tok):
+        elif re.fullmatch(r"[A-Za-z][A-Za-z.'\s-]{1,59}", tok):
             pass
         else:
-            continue
+            return
         if tok not in seen:
             seen.add(tok)
             tokens.append(tok)
+
+    for seg in cleaned.split("、"):
+        seg = seg.strip(" ·-")
+        if not seg:
+            continue
+        words = seg.split()
+        latin_buf: list[str] = []
+        for word in words:
+            w_clean = word.strip(" ·-")
+            if not w_clean:
+                continue
+            if re.fullmatch(r"[A-Za-z][A-Za-z.'-]*", w_clean):
+                latin_buf.append(w_clean)
+            else:
+                if latin_buf:
+                    _emit(" ".join(latin_buf))
+                    latin_buf = []
+                _emit(w_clean.strip(".．"))
+        if latin_buf:
+            _emit(" ".join(latin_buf))
+
     return "、".join(tokens)
 
 
@@ -411,6 +443,8 @@ def extract_file_front_metadata(path: Path) -> dict[str, str]:
         front_parts: list[str] = []
         try:
             with pymupdf.open(str(path)) as doc:
+                if doc.needs_pass and not doc.authenticate(""):
+                    return {"year": _extract_year_from_filename(path.name), "author": ""}
                 meta = doc.metadata or {}
                 pdf_author = clean_author_metadata(meta.get("author") or "")
                 for idx in range(min(2, len(doc))):
@@ -531,8 +565,10 @@ def _detect_heading(line: str) -> str | None:
 
 
 def get_pdf_page_count(path: Path) -> int:
-    """Return total page count of a PDF without holding it open."""
+    """Return total page count of a PDF without holding it open (0 if locked/encrypted)."""
     with pymupdf.open(str(path)) as doc:
+        if doc.needs_pass and not doc.authenticate(""):
+            return 0
         return len(doc)
 
 
@@ -542,6 +578,24 @@ def iter_pdf_page_batches(
     """Parse a PDF in isolated page-range batches, releasing PyMuPDF C cache between batches."""
     batch_pages = max(1, int(batch_pages))
     with pymupdf.open(str(path)) as probe:
+        if probe.needs_pass and not probe.authenticate(""):
+            yield PdfBatchResult(
+                source_path=path,
+                batch_index=1,
+                total_batches=1,
+                page_start=0,
+                page_end=0,
+                page_count=0,
+                title=path.stem,
+                author="",
+                blocks=[],
+                scanned_pages=0,
+                warnings=[
+                    "PDF 文件已加密（需要密码保护），无法提取文本内容，请先解除密码后再同步。"
+                ],
+                year=_extract_year_from_filename(path.name),
+            )
+            return
         meta = probe.metadata or {}
         title = (meta.get("title") or "").strip() or path.stem
         author = clean_author_metadata(meta.get("author") or "")
@@ -586,6 +640,8 @@ def iter_pdf_page_batches(
         batch_scanned_pages = 0
 
         with pymupdf.open(str(path)) as doc:
+            if doc.needs_pass:
+                doc.authenticate("")
             for idx in range(start_idx, end_idx):
                 page_num = idx + 1
                 try:
@@ -700,13 +756,97 @@ def _iter_docx_items(doc: DocxDocument) -> Iterator[Paragraph | Table]:
             yield Table(child, doc)
 
 
-def _format_docx_table(table: Table) -> str:
-    rows: list[str] = []
+_WORD_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+
+def _format_docx_table(table: Table, _seen_tcs: set | None = None) -> str:
+    """Format a DOCX table as Markdown, deduplicating merged cells and extracting nested tables."""
+    seen_tcs = _seen_tcs if _seen_tcs is not None else set()
+    output_lines: list[str] = []
+
     for row in table.rows:
-        cells = [cell.text.strip().replace("\n", " ") for cell in row.cells]
-        if any(cells):
-            rows.append("| " + " | ".join(cells) + " |")
-    return "\n".join(rows)
+        cells_text: list[str] = []
+        nested_tables: list[Table] = []
+        for cell in row.cells:
+            tc = cell._tc
+            if tc in seen_tcs:
+                continue
+            seen_tcs.add(tc)
+
+            para_parts: list[str] = []
+            for child in tc.iterchildren():
+                if isinstance(child, CT_P):
+                    p_txt = Paragraph(child, cell).text.strip()
+                    if p_txt:
+                        para_parts.append(p_txt.replace("\n", " "))
+                elif isinstance(child, CT_Tbl):
+                    nested_tables.append(Table(child, cell))
+            cells_text.append(" ".join(para_parts))
+
+        if any(cells_text):
+            output_lines.append("| " + " | ".join(cells_text) + " |")
+        for nested in nested_tables:
+            nested_md = _format_docx_table(nested, _seen_tcs=seen_tcs)
+            if nested_md:
+                output_lines.append(nested_md)
+
+    return "\n".join(output_lines)
+
+
+def _extract_xml_paragraphs(elem: ET.Element) -> str:
+    """Extract joined paragraph text from a WordprocessingML element safely."""
+    paras: list[str] = []
+    for p_el in elem.findall(f".//{_WORD_NS}p"):
+        runs = [t_el.text for t_el in p_el.findall(f".//{_WORD_NS}t") if t_el.text]
+        joined = "".join(runs).strip()
+        if joined:
+            paras.append(joined)
+    return "\n".join(paras).strip()
+
+
+def _extract_docx_notes_and_comments(doc: DocxDocument) -> list[tuple[str, str]]:
+    """Safely extract footnotes, endnotes, and comments XML parts from a DOCX package."""
+    extracted: list[tuple[str, str]] = []
+    try:
+        parts = list(doc.part.package.parts)
+    except Exception:
+        return extracted
+
+    part_order = [
+        ("footnotes.xml", "footnote", "脚注"),
+        ("endnotes.xml", "endnote", "尾注"),
+        ("comments.xml", "comment", "批注"),
+    ]
+    for suffix, tag_name, section_label in part_order:
+        for part in parts:
+            pname = str(getattr(part, "partname", "") or "").lower()
+            if not pname.endswith(f"/{suffix}") and pname != suffix:
+                continue
+            try:
+                blob = part.blob
+                if not blob:
+                    continue
+                root = ET.fromstring(blob)
+            except Exception:
+                continue
+
+            for item_el in root.findall(f"{_WORD_NS}{tag_name}"):
+                note_type = (item_el.attrib.get(f"{_WORD_NS}type") or "").strip().lower()
+                if note_type in {"separator", "continuationseparator", "continuationnotice"}:
+                    continue
+                note_id = (item_el.attrib.get(f"{_WORD_NS}id") or "").strip()
+                if tag_name in {"footnote", "endnote"} and note_id in {"-1", "0"}:
+                    continue
+                body_text = _extract_xml_paragraphs(item_el)
+                if not body_text:
+                    continue
+                if tag_name == "comment":
+                    author = (item_el.attrib.get(f"{_WORD_NS}author") or "").strip()
+                    prefix = f"[批注 {author}]" if author else (f"[批注 #{note_id}]" if note_id else "[批注]")
+                else:
+                    prefix = f"[{section_label} #{note_id}]" if note_id else f"[{section_label}]"
+                extracted.append((section_label, f"{prefix} {body_text}"))
+    return extracted
 
 
 def _parse_docx(path: Path) -> ParsedDocument:
@@ -755,6 +895,17 @@ def _parse_docx(path: Path) -> ParsedDocument:
                 )
             )
 
+    for note_section, note_text in _extract_docx_notes_and_comments(doc):
+        para_idx += 1
+        blocks.append(
+            ParsedBlock(
+                text=note_text,
+                section=note_section,
+                para_start=para_idx,
+                para_end=para_idx,
+            )
+        )
+
     if not blocks:
         warnings.append("DOCX 文档中未提取到正文或表格内容。")
 
@@ -775,7 +926,14 @@ def _parse_docx(path: Path) -> ParsedDocument:
 def _read_text_with_fallback(path: Path) -> tuple[str, list[str]]:
     warnings: list[str] = []
     raw_bytes = path.read_bytes()
-    for encoding in ("utf-8-sig", "utf-8", "gb18030"):
+    encodings: list[str] = []
+    if raw_bytes.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        encodings.append("utf-32")
+    elif raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
+        encodings.append("utf-16")
+    encodings.extend(["utf-8-sig", "utf-8", "gb18030"])
+
+    for encoding in encodings:
         try:
             return raw_bytes.decode(encoding), warnings
         except UnicodeDecodeError:
@@ -784,22 +942,59 @@ def _read_text_with_fallback(path: Path) -> tuple[str, list[str]]:
     return raw_bytes.decode("utf-8", errors="replace"), warnings
 
 
+_MD_FENCE_OPEN_RE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+
+
+def _match_fence_open(line: str) -> tuple[str, int] | None:
+    m = _MD_FENCE_OPEN_RE.match(line)
+    if not m:
+        return None
+    marker, info = m.group(1), m.group(2)
+    ch = marker[0]
+    # CommonMark: backtick fence info string cannot contain backticks (avoids ```inline```)
+    if ch == "`" and "`" in info:
+        return None
+    return ch, len(marker)
+
+
+def _is_fence_close(line: str, fence_char: str, fence_len: int) -> bool:
+    stripped = line.strip()
+    return bool(stripped) and len(stripped) >= fence_len and set(stripped) == {fence_char}
+
+
 def _parse_text(path: Path) -> ParsedDocument:
     """Parse Markdown or TXT preserving exact line numbers and verbatim text."""
     content, warnings = _read_text_with_fallback(path)
     lines = content.splitlines()
+    is_markdown = path.suffix.lower() in {".md", ".markdown"}
 
     title = path.stem
-    for line in lines[:15]:
-        stripped = line.strip()
-        if stripped.startswith("# "):
-            title = stripped[2:].strip() or title
-            break
+    if is_markdown:
+        in_title_fence = False
+        t_fence_char = ""
+        t_fence_len = 0
+        for line in lines[:15]:
+            if in_title_fence:
+                if _is_fence_close(line, t_fence_char, t_fence_len):
+                    in_title_fence = False
+                continue
+            opened = _match_fence_open(line)
+            if opened is not None:
+                in_title_fence = True
+                t_fence_char, t_fence_len = opened
+                continue
+            stripped = line.strip()
+            if stripped.startswith("# "):
+                title = stripped[2:].strip() or title
+                break
 
     blocks: list[ParsedBlock] = []
     current_section = ""
     buf_lines: list[str] = []
     buf_start_line: int | None = None
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
 
     def flush(end_line: int) -> None:
         nonlocal buf_lines, buf_start_line
@@ -819,12 +1014,30 @@ def _parse_text(path: Path) -> ParsedDocument:
 
     for idx, line in enumerate(lines, start=1):
         stripped = line.strip()
+        if is_markdown:
+            if in_fence:
+                if buf_start_line is None:
+                    buf_start_line = idx
+                buf_lines.append(line)
+                if _is_fence_close(line, fence_char, fence_len):
+                    in_fence = False
+                continue
+
+            opened = _match_fence_open(line)
+            if opened is not None:
+                in_fence = True
+                fence_char, fence_len = opened
+                if buf_start_line is None:
+                    buf_start_line = idx
+                buf_lines.append(line)
+                continue
+
         if not stripped:
             flush(idx - 1)
             continue
 
-        # Markdown heading starts a fresh logical block
-        if stripped.startswith("#"):
+        # Markdown heading starts a fresh logical block (never applied to plain .txt or fenced code)
+        if is_markdown and stripped.startswith("#"):
             flush(idx - 1)
             heading = stripped.lstrip("#").strip()
             if heading:

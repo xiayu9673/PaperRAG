@@ -16,14 +16,14 @@
   - 已预置可随时重命名/增删的 4 个理论子库：`01_核心理论`、`02_议题综述`、`03_研究方法`、`04_目标期刊范文`（支持再建二级子库）。
 - **一手资料库（按论文项目隔离）** → `knowledge_base/primary/<论文项目名>/`
   - 默认项目 `default`（及界面新建项目时一键套用模板）包含：`01_访谈转录`、`02_田野笔记`、`03_政策与档案`、`04_反例与冲突材料`。
-  - **外部只读挂载**：在界面点击一手库旁的 `⛓` 图标（或终端运行 `paper-rag mount-primary`），即可将现有论文工作区的 `02_fieldwork/` 只读挂入，界面严格锁定只读保护原件。
+  - **外部只读挂载**：在界面一手资料库标题栏点击「⋯ → 只读挂载外部目录」（或终端运行 `paper-rag mount-primary`），即可将现有论文工作区的 `02_fieldwork/` 只读挂入，界面严格锁定只读保护原件。
 
 ---
 
 ## 三、盘点缺口 & 与 AI 双向写作闭环
 
 1. **看缺口**：在「全局盘点总览」查看理论文献、一手资料和待补缺口。需要识别的扫描件会在文献列表中提示。
-2. **拖文件 & 打标注**：在任意子库拖拽导入 PDF / Word / Markdown / TXT，点击任意文件呼出右侧详情抽屉，可预览原文/PDF、透视 RAG 切片、维护年份/作者或受访者角色/自由标签/精读状态与清洗状态。
+2. **拖文件 & 打标注**：在任意子库拖拽导入 PDF / Word / Markdown / TXT，点击任意文件呼出右侧详情抽屉，可预览原文/PDF、透视 RAG 切片、维护年份/作者或受访者角色、自由标签与一手资料清洗状态。
    - **长篇 PDF 自动分批解析**：超过 50 页的 PDF（如两三百页专著、长编年报告）会在后台自动按每批 30 页切割解析（继承跨批章节标题、自动释放 PyMuPDF 内存缓存）、分批向量化再无损合并为同一文档，同时界面同步按钮实时显示 `分批解析 第 X/Y 批`（可在 `config.toml` 的 `[parsing]` 调整阈值与批大小）。
 3. **通过 MCP 协作**
    - 兼容 MCP 的客户端可按理论子库、一手项目与子库、标签和一手资料清洗状态检索。
@@ -39,12 +39,26 @@
 
 ## 五、常用终端命令
 
+### macOS / Linux（bash / zsh）
+
 ```bash
-BIN=<你的PaperRAG目录>/.venv/bin/paper-rag   # 例如 ~/Documents/PaperRAG_macOS_Lite
+BIN=<你的PaperRAG目录>/.venv/bin/paper-rag   # 例如 ~/Documents/PaperRAG_macOS_Lite/.venv/bin/paper-rag
 
 $BIN search --kb theory "制度缝隙"              # 默认按 config.toml 开启 Reranker 精排
 $BIN search --kb theory --no-rerank "制度缝隙"  # 单次关闭重排，纯看 RRF 混合初筛
 $BIN sync                                      # 手动增量同步双库
 $BIN mount-primary rural_2026 /path/02_fieldwork --sync  # 只读挂载外部目录
 $BIN studio                                    # 手动在前台启动桌面工作台服务
+```
+
+### Windows（PowerShell）
+
+```powershell
+$BIN = "<你的PaperRAG目录>\.venv\Scripts\paper-rag.exe"  # 例如 D:\PaperRAG\.venv\Scripts\paper-rag.exe
+
+& $BIN search --kb theory "制度缝隙"                      # 默认按 config.toml 开启 Reranker 精排
+& $BIN search --kb theory --no-rerank "制度缝隙"          # 单次关闭重排，纯看 RRF 混合初筛
+& $BIN sync                                               # 手动增量同步双库
+& $BIN mount-primary rural_2026 D:\Projects\02_fieldwork --sync  # 只读挂载外部目录
+& $BIN studio                                             # 手动在前台启动桌面工作台服务
 ```

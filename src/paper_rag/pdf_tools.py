@@ -2,13 +2,41 @@
 
 from __future__ import annotations
 
+import os
 import re
+import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
 import pymupdf
 
 _CHAPTER_HINT_RE = re.compile(r"^(?:卷[一二三四五六七八九十百千\d]+|第[一二三四五六七八九十百千\d]+[篇卷章])")
+
+
+def _normalize_toc_hierarchy(toc: list[list[Any]]) -> list[list[Any]]:
+    """Renormalize sliced PDF TOC levels so item 0 is level 1 and no level jumps > +1."""
+    if not toc:
+        return []
+    normalized: list[list[Any]] = []
+    # Stack of (original_level, mapped_level) maintaining strictly increasing original_level
+    stack: list[tuple[int, int]] = []
+    for item in toc:
+        if not isinstance(item, (list, tuple)) or len(item) < 3:
+            continue
+        try:
+            orig_lvl = max(1, int(item[0]))
+            bm_title = str(item[1] or "")
+            bm_page = int(item[2])
+        except (TypeError, ValueError):
+            continue
+        if bm_page < 1:
+            continue
+        while stack and stack[-1][0] >= orig_lvl:
+            stack.pop()
+        mapped_lvl = 1 if not stack else stack[-1][1] + 1
+        stack.append((orig_lvl, mapped_lvl))
+        normalized.append([mapped_lvl, bm_title, bm_page])
+    return normalized
 
 
 def inspect_pdf_toc(pdf_path: Path) -> dict[str, Any]:
@@ -20,6 +48,10 @@ def inspect_pdf_toc(pdf_path: Path) -> dict[str, Any]:
         raise ValueError("仅支持 PDF 文件。")
 
     with pymupdf.open(str(resolved)) as doc:
+        if doc.needs_pass and not doc.authenticate(""):
+            raise ValueError(
+                f"PDF 文件已加密（需要密码保护），无法读取目录或切分：{resolved.name}"
+            )
         page_count = len(doc)
         meta = doc.metadata or {}
         raw_toc = doc.get_toc() or []
@@ -40,20 +72,28 @@ def inspect_pdf_toc(pdf_path: Path) -> dict[str, Any]:
             is_scanned_likely = scanned_hits >= max(1, int(len(sample_indices) * 0.8))
 
     toc_entries: list[dict[str, Any]] = []
-    for idx, item in enumerate(raw_toc):
-        lvl, title, pno = int(item[0]), str(item[1]).strip(), int(item[2])
-        if page_count > 0:
-            pno = max(1, min(pno, page_count))
+    for item in raw_toc:
+        if not isinstance(item, (list, tuple)) or len(item) < 3:
+            continue
+        try:
+            lvl = max(1, int(item[0]))
+            title = str(item[1] or "").strip()
+            pno = int(item[2])
+        except (TypeError, ValueError):
+            continue
+        # Skip invalid or out-of-range bookmark page targets (e.g. -1, 0, > page_count)
+        if page_count <= 0 or pno < 1 or pno > page_count:
+            continue
         toc_entries.append(
             {
-                "index": idx,
+                "index": len(toc_entries),
                 "level": lvl,
                 "title": title,
                 "page": pno,
             }
         )
 
-    # Heuristic suggested chapter/volume boundaries
+    # Heuristic suggested chapter/volume boundaries (sorted by page to tolerate out-of-order TOCs)
     anchors: list[dict[str, Any]] = []
     for entry in toc_entries:
         t = entry["title"]
@@ -64,10 +104,15 @@ def inspect_pdf_toc(pdf_path: Path) -> dict[str, Any]:
     if not anchors:
         anchors = [e for e in toc_entries if e["level"] == 1][:40]
 
+    ordered_anchors = sorted(anchors, key=lambda e: (e["page"], e["index"]))
     suggested_chapters: list[dict[str, Any]] = []
-    for i, cur in enumerate(anchors):
+    for i, cur in enumerate(ordered_anchors):
         p_start = cur["page"]
-        p_end = (anchors[i + 1]["page"] - 1) if (i + 1 < len(anchors)) else page_count
+        if i + 1 < len(ordered_anchors):
+            next_page = ordered_anchors[i + 1]["page"]
+            p_end = max(p_start, min(page_count, next_page - 1))
+        else:
+            p_end = page_count
         if p_end < p_start:
             p_end = p_start
         suggested_chapters.append(
@@ -116,7 +161,23 @@ def slice_pdf_pages(
     if resolved_src.suffix.lower() != ".pdf":
         raise ValueError("仅支持切分 PDF 文件。")
 
+    resolved_dest = dest_path.resolve()
+    if resolved_dest == resolved_src:
+        raise ValueError("目标输出路径不能与源 PDF 相同，禁止覆盖原始文件。")
+    if resolved_dest.exists():
+        if resolved_dest.is_dir():
+            raise ValueError(f"目标输出路径是目录而非文件：{resolved_dest}")
+        try:
+            if os.path.samefile(resolved_dest, resolved_src):
+                raise ValueError("目标输出路径不能与源 PDF 相同，禁止覆盖原始文件。")
+        except OSError:
+            pass
+
     with pymupdf.open(str(resolved_src)) as doc:
+        if doc.needs_pass and not doc.authenticate(""):
+            raise ValueError(
+                f"源 PDF 已加密（需要密码保护），无法执行切分：{resolved_src.name}"
+            )
         total_pages = len(doc)
         if total_pages == 0:
             raise ValueError("源 PDF 页数为 0，无法切分。")
@@ -142,16 +203,28 @@ def slice_pdf_pages(
                 }
             )
         out_doc = pymupdf.open()
+        out_closed = False
+        tmp_path: Path | None = None
         try:
             out_doc.insert_pdf(doc, from_page=p_start - 1, to_page=p_end - 1)
             reindexed_toc: list[list[Any]] = []
             if include_toc and orig_toc:
+                sliced_raw: list[list[Any]] = []
                 for item in orig_toc:
-                    lvl, bm_title, bm_page = int(item[0]), str(item[1]), int(item[2])
+                    if not isinstance(item, (list, tuple)) or len(item) < 3:
+                        continue
+                    try:
+                        lvl, bm_title, bm_page = int(item[0]), str(item[1] or ""), int(item[2])
+                    except (TypeError, ValueError):
+                        continue
                     if p_start <= bm_page <= p_end:
-                        reindexed_toc.append([lvl, bm_title, bm_page - p_start + 1])
+                        sliced_raw.append([lvl, bm_title, bm_page - p_start + 1])
+                reindexed_toc = _normalize_toc_hierarchy(sliced_raw)
                 if reindexed_toc:
-                    out_doc.set_toc(reindexed_toc)
+                    try:
+                        out_doc.set_toc(reindexed_toc)
+                    except Exception:
+                        reindexed_toc = []
 
             clean_title = (title or "").strip() or dest_path.stem
             subject = f"节选自 {resolved_src.name}（PDF 第 {p_start}-{p_end} 页"
@@ -179,9 +252,26 @@ def slice_pdf_pages(
                         "toc_count": len(reindexed_toc),
                     }
                 )
-            out_doc.save(str(dest_path), garbage=4, deflate=True)
-        finally:
+            tmp_fd, tmp_name = tempfile.mkstemp(
+                prefix=f".{dest_path.stem}_",
+                suffix=".tmp.pdf",
+                dir=str(dest_path.parent),
+            )
+            os.close(tmp_fd)
+            tmp_path = Path(tmp_name)
+            out_doc.save(str(tmp_path), garbage=4, deflate=True)
             out_doc.close()
+            out_closed = True
+            os.replace(str(tmp_path), str(dest_path))
+            tmp_path = None
+        finally:
+            if not out_closed:
+                out_doc.close()
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     return {
         "output_path": str(dest_path),

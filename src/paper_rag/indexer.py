@@ -16,9 +16,10 @@ import numpy as np
 
 from paper_rag.chunker import TextChunk, chunk_primary_document, chunk_theory_document
 from paper_rag.cleaning import CleaningWorkbenchService
-from paper_rag.config import RagConfig, load_config
+from paper_rag.config import RagConfig, load_config, validate_project_name
 from paper_rag.embedder import EmbedderProtocol, LocalEmbedder
 from paper_rag.parsers import (
+    ParsedBlock,
     ParsedDocument,
     clean_author_metadata,
     extract_file_front_metadata,
@@ -28,8 +29,9 @@ from paper_rag.parsers import (
     iter_pdf_page_batches,
     parse_document,
 )
+from paper_rag.platform_utils import is_path_within
 from paper_rag.reranker import LocalReranker, RerankerProtocol
-from paper_rag.store import KnowledgeBaseStore, SearchHit
+from paper_rag.store import KnowledgeBaseStore, SearchHit, normalize_nfc
 from paper_rag.studio_db import (
     PRIMARY_STARTER_SUBKBS,
     THEORY_STARTER_SUBKBS,
@@ -69,6 +71,58 @@ class SyncReport:
 
 
 _PLACEHOLDER_ONLY_RE = re.compile(r"<!--\s*(?:OXR|本地\s*OCR)\s*未识别到文本内容\s*-->")
+_YAML_FRONTMATTER_RE = re.compile(r"\A---\s*\r?\n.*?\r?\n---\s*(?:\r?\n|\Z)", re.DOTALL)
+_DERIVED_HR_RE = re.compile(r"(?m)^---\s*$")
+_HR_ONLY_RE = re.compile(r"^-{3,}$")
+_TAIL_BOUNDARY_RE = re.compile(r"(?:\n{2,}|\n|[。！？；!?]\s*|\.\s+)")
+
+
+def _extract_batch_tail_overlap(text: str, max_chars: int) -> str:
+    """Extract a clean trailing context snippet up to `max_chars` to bridge PDF page batches."""
+    if max_chars <= 0 or not text:
+        return ""
+    cleaned = text.strip()
+    if not cleaned:
+        return ""
+    if len(cleaned) <= max_chars:
+        return cleaned
+    tail = cleaned[-max_chars:]
+    min_keep = max(16, max_chars // 3)
+    for match in _TAIL_BOUNDARY_RE.finditer(tail):
+        remaining = len(tail) - match.end()
+        if remaining >= min_keep:
+            candidate = tail[match.end() :].strip()
+            if candidate:
+                return candidate
+    prev_ch = cleaned[-max_chars - 1]
+    if prev_ch.isascii() and prev_ch.isalnum() and tail[0].isascii() and tail[0].isalnum():
+        space_idx = tail.find(" ")
+        if 0 < space_idx < min(30, len(tail) - min_keep):
+            candidate = tail[space_idx + 1 :].strip()
+            if candidate:
+                return candidate
+    return tail.strip()
+
+
+def _strip_ocr_header(text: str) -> str:
+    """Strip only leading YAML frontmatter or PaperRAG derived OCR/OXR preamble."""
+    if not text:
+        return ""
+    m_yaml = _YAML_FRONTMATTER_RE.match(text)
+    if m_yaml:
+        return text[m_yaml.end() :]
+
+    leading = text.lstrip()
+    if leading.startswith("#") or leading.startswith(">"):
+        m_hr = _DERIVED_HR_RE.search(leading)
+        if m_hr is not None:
+            head = leading[: m_hr.start()]
+            if (
+                "OXR 深度解析派生稿" in head
+                or "本地离线 OCR 派生稿" in head
+            ):
+                return leading[m_hr.end() :]
+    return text
 
 
 def _has_real_ocr_body(md_path: Path) -> bool:
@@ -79,30 +133,34 @@ def _has_real_ocr_body(md_path: Path) -> bool:
         text = md_path.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return False
-    if "---" in text:
-        body = text.split("---", 1)[1]
-    else:
-        body = text
+    body = _strip_ocr_header(text)
     stripped_lines: list[str] = []
     for line in body.splitlines():
         s = line.strip()
-        if not s or s.startswith("## [") or _PLACEHOLDER_ONLY_RE.fullmatch(s):
+        if (
+            not s
+            or s.startswith("## [")
+            or _HR_ONLY_RE.fullmatch(s)
+            or _PLACEHOLDER_ONLY_RE.fullmatch(s)
+        ):
             continue
         stripped_lines.append(s)
     return bool(stripped_lines)
 
 
 def find_valid_derived_text(pdf_path: Path, root_dir: Path) -> str | None:
-    """Return relative path to valid `.oxr.md` or `.ocr.md` sibling if present."""
+    """Return relative path to valid `.oxr.md` or `.ocr.md` sibling if present and inside `root_dir`."""
     if pdf_path.suffix.lower() != ".pdf":
         return None
     for suffix in (".oxr.md", ".ocr.md"):
         cand = pdf_path.with_name(f"{pdf_path.stem}{suffix}")
+        if not is_path_within(cand, root_dir):
+            continue
         if _has_real_ocr_body(cand):
             try:
-                return cand.relative_to(root_dir).as_posix()
+                return normalize_nfc(cand.relative_to(root_dir).as_posix())
             except ValueError:
-                return cand.name
+                return normalize_nfc(cand.name)
     return None
 
 
@@ -123,13 +181,26 @@ def _expand_pdf_derived_keys(
     """Include `.oxr.md`/`.ocr.md` keys whenever a parent `.pdf` matches annotation filters."""
     if keys is None:
         return None
-    expanded = set(keys)
+    expanded: set[tuple[str, str]] = set()
     for proj, rel in keys:
-        if rel.lower().endswith(".pdf"):
-            stem = rel[:-4]
-            expanded.add((proj, f"{stem}.oxr.md"))
-            expanded.add((proj, f"{stem}.ocr.md"))
+        norm_proj = normalize_nfc(proj)
+        norm_rel = normalize_nfc(rel)
+        expanded.add((norm_proj, norm_rel))
+        if norm_rel.lower().endswith(".pdf"):
+            stem = norm_rel[:-4]
+            expanded.add((norm_proj, f"{stem}.oxr.md"))
+            expanded.add((norm_proj, f"{stem}.ocr.md"))
     return expanded
+
+
+def _normalize_annotations_map(
+    annotations: dict[tuple[str, str], dict[str, Any]],
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """Index annotation records by NFC-normalized `(project, relative_path)` keys."""
+    out: dict[tuple[str, str], dict[str, Any]] = {}
+    for (proj, rel), rec in annotations.items():
+        out[(normalize_nfc(proj), normalize_nfc(rel))] = rec
+    return out
 
 
 def filter_scanned_warnings(
@@ -216,7 +287,7 @@ def _discover_sub_kb_dirs(root_dir: Path, max_depth: int = 2) -> list[str]:
                 continue
             if child.name.startswith(".") or child.name.startswith("__"):
                 continue
-            rel = child.relative_to(root_dir).as_posix()
+            rel = normalize_nfc(child.relative_to(root_dir).as_posix())
             found.append(rel)
             if depth < max_depth:
                 _walk(child, depth + 1)
@@ -236,9 +307,7 @@ class DualKnowledgeEngine:
     ) -> None:
         self.config = config
         self.config.ensure_directories()
-        self._config_mtime: float = (
-            config.config_path.stat().st_mtime if config.config_path.exists() else 0.0
-        )
+        self._config_fingerprint: tuple[int, int] | None = self._read_config_fingerprint()
         self.embedder: EmbedderProtocol = embedder or LocalEmbedder(
             model_name=config.embedding.model_name,
             cache_dir=config.model_cache_dir,
@@ -273,14 +342,23 @@ class DualKnowledgeEngine:
         if hasattr(self.reranker, "unload"):
             self.reranker.unload()
 
+    def _read_config_fingerprint(self) -> tuple[int, int] | None:
+        """Return `(st_mtime_ns, st_size)` for config file, or None if missing/inaccessible."""
+        try:
+            st = self.config.config_path.stat()
+            return (int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            return None
+
     def reload_config_if_changed(self) -> None:
-        """Pick up newly mounted `[primary_projects]` or toggles without restarting server."""
-        if not self.config.config_path.exists():
+        """Pick up newly mounted `[primary_projects]` or config changes without restarting server."""
+        fingerprint = self._read_config_fingerprint()
+        if fingerprint is None:
             return
-        mtime = self.config.config_path.stat().st_mtime
-        if mtime != self._config_mtime:
+        if fingerprint != self._config_fingerprint:
             fresh = load_config(self.config.config_path)
             self.config.mounted_primary_projects = fresh.mounted_primary_projects
+            self.config.embedding = fresh.embedding
             self.config.theory_chunking = fresh.theory_chunking
             self.config.primary_chunking = fresh.primary_chunking
             self.config.retrieval = fresh.retrieval
@@ -290,9 +368,33 @@ class DualKnowledgeEngine:
             self.config.llm = fresh.llm
             self.theory_store.retrieval_cfg = fresh.retrieval
             self.primary_store.retrieval_cfg = fresh.retrieval
+            if isinstance(self.embedder, LocalEmbedder):
+                if fresh.embedding.model_name != self.embedder.model_name:
+                    self.embedder.unload()
+                    self.embedder = LocalEmbedder(
+                        model_name=fresh.embedding.model_name,
+                        cache_dir=self.config.model_cache_dir,
+                        idle_unload_seconds=fresh.embedding.idle_unload_seconds,
+                    )
+                else:
+                    self.embedder.update_idle_unload_seconds(
+                        fresh.embedding.idle_unload_seconds
+                    )
+            if isinstance(self.reranker, LocalReranker):
+                if fresh.reranker.model_name != self.reranker.model_name:
+                    self.reranker.unload()
+                    self.reranker = LocalReranker(
+                        model_name=fresh.reranker.model_name,
+                        cache_dir=self.config.model_cache_dir,
+                        idle_unload_seconds=fresh.reranker.idle_unload_seconds,
+                    )
+                else:
+                    self.reranker.update_idle_unload_seconds(
+                        fresh.reranker.idle_unload_seconds
+                    )
             if not fresh.reranker.enabled and hasattr(self.reranker, "unload"):
                 self.reranker.unload()
-            self._config_mtime = mtime
+            self._config_fingerprint = fingerprint
 
     def get_store(self, kb: str) -> KnowledgeBaseStore:
         norm = kb.strip().lower()
@@ -325,10 +427,17 @@ class DualKnowledgeEngine:
 
     def seed_primary_project_templates(self, project: str) -> list[str]:
         self.reload_config_if_changed()
+        clean_project = validate_project_name(project)
         projects = self.config.resolve_primary_projects()
-        if project in self.config.mounted_primary_projects:
-            raise PermissionError(f"项目 '{project}' 为外部只读挂载目录，不允许写入模板文件夹。")
-        proj_dir = projects.get(project) or (self.config.primary_dir / project)
+        if clean_project in self.config.mounted_primary_projects:
+            raise PermissionError(
+                f"项目 '{clean_project}' 为外部只读挂载目录，不允许写入模板文件夹。"
+            )
+        primary_root = self.config.primary_dir.resolve()
+        candidate_dir = projects.get(clean_project) or (primary_root / clean_project)
+        proj_dir = candidate_dir.resolve()
+        if not is_path_within(proj_dir, primary_root) or proj_dir == primary_root:
+            raise ValueError(f"项目目录越界：{project!r}")
         proj_dir.mkdir(parents=True, exist_ok=True)
 
         created: list[str] = []
@@ -339,7 +448,7 @@ class DualKnowledgeEngine:
                 created.append(name)
             self.studio_store.upsert_sub_kb_setting(
                 kb="primary",
-                project=project,
+                project=clean_project,
                 sub_kb=name,
                 description=desc,
                 target_count=target,
@@ -413,7 +522,7 @@ class DualKnowledgeEngine:
         if parent_pdf is None or not parent_pdf.is_file():
             return
         try:
-            pdf_rel = parent_pdf.relative_to(root_dir).as_posix()
+            pdf_rel = normalize_nfc(parent_pdf.relative_to(root_dir).as_posix())
         except ValueError:
             return
         self._auto_fill_doc_annotation(
@@ -424,6 +533,32 @@ class DualKnowledgeEngine:
             author=author,
             respect_touched=False,
         )
+
+    def _clear_metadata_probed_on_change(
+        self,
+        *,
+        kb: str,
+        project: str,
+        root_dir: Path,
+        file_path: Path,
+        rel_path: str,
+        prev: dict[str, Any] | None,
+        file_hash: str,
+    ) -> None:
+        """Clear `metadata_probed` when file content changes so metadata is re-probed."""
+        if prev is not None and prev.get("file_hash") != file_hash:
+            self.studio_store.set_metadata_probed(
+                kb=kb, relative_path=rel_path, project=project, probed=False
+            )
+            parent_pdf = _companion_parent_pdf(file_path)
+            if parent_pdf is not None and parent_pdf.is_file():
+                try:
+                    pdf_rel = normalize_nfc(parent_pdf.relative_to(root_dir).as_posix())
+                    self.studio_store.set_metadata_probed(
+                        kb=kb, relative_path=pdf_rel, project=project, probed=False
+                    )
+                except ValueError:
+                    pass
 
     def _maybe_backfill_front_metadata(
         self,
@@ -441,12 +576,14 @@ class DualKnowledgeEngine:
         cur_pdf: dict[str, Any] | None = None
         if parent_pdf is not None and parent_pdf.is_file():
             try:
-                pdf_rel = parent_pdf.relative_to(root_dir).as_posix()
+                pdf_rel = normalize_nfc(parent_pdf.relative_to(root_dir).as_posix())
                 cur_pdf = self.studio_store.get_annotation(kb, pdf_rel, project)
             except ValueError:
                 pdf_rel = ""
 
         def _needs_fill(ann_rec: dict[str, Any]) -> bool:
+            if ann_rec.get("metadata_probed"):
+                return False
             missing = (
                 not ann_rec.get("year_or_date")
                 or not ann_rec.get("author_or_role")
@@ -467,28 +604,39 @@ class DualKnowledgeEngine:
                 or ann_rec.get("clean_status", "raw") != "raw"
             )
 
-        if not _needs_fill(cur) and not (cur_pdf is not None and _needs_fill(cur_pdf)):
+        need_self = _needs_fill(cur)
+        need_pdf = cur_pdf is not None and _needs_fill(cur_pdf)
+        if not need_self and not need_pdf:
             return
 
         meta = extract_file_front_metadata(file_path)
-        if not meta["year"] and not meta["author"]:
-            return
-        self._auto_fill_doc_annotation(
-            kb=kb,
-            project=project,
-            rel_path=rel_path,
-            year=meta["year"],
-            author=meta["author"],
-            respect_touched=True,
-        )
-        if pdf_rel and cur_pdf is not None and _needs_fill(cur_pdf):
-            self._auto_fill_doc_annotation(
-                kb=kb,
-                project=project,
-                rel_path=pdf_rel,
-                year=meta["year"],
-                author=meta["author"],
-                respect_touched=True,
+        if meta["year"] or meta["author"]:
+            if need_self:
+                self._auto_fill_doc_annotation(
+                    kb=kb,
+                    project=project,
+                    rel_path=rel_path,
+                    year=meta["year"],
+                    author=meta["author"],
+                    respect_touched=True,
+                )
+            if pdf_rel and need_pdf:
+                self._auto_fill_doc_annotation(
+                    kb=kb,
+                    project=project,
+                    rel_path=pdf_rel,
+                    year=meta["year"],
+                    author=meta["author"],
+                    respect_touched=True,
+                )
+
+        if need_self:
+            self.studio_store.set_metadata_probed(
+                kb=kb, relative_path=rel_path, project=project, probed=True
+            )
+        if pdf_rel and need_pdf:
+            self.studio_store.set_metadata_probed(
+                kb=kb, relative_path=pdf_rel, project=project, probed=True
             )
 
     def _parse_chunk_embed_file(
@@ -533,6 +681,12 @@ class DualKnowledgeEngine:
             year = ""
             page_count = 0
             total_batches = 0
+            carry_section = ""
+            carry_overlap_block: ParsedBlock | None = None
+            max_carry_chars = min(
+                int(chunk_cfg.chunk_overlap),
+                max(0, int(chunk_cfg.chunk_size * 0.35) - 2),
+            )
 
             for batch in iter_pdf_page_batches(file_path, batch_pages=batch_pages):
                 title = batch.title
@@ -562,19 +716,81 @@ class DualKnowledgeEngine:
                     )
 
                 if batch.blocks:
+                    normalized_blocks: list[ParsedBlock] = []
+                    for blk in batch.blocks:
+                        sec = blk.section.strip() if blk.section else ""
+                        if sec:
+                            carry_section = sec
+                        elif carry_section:
+                            sec = carry_section
+                        normalized_blocks.append(
+                            ParsedBlock(
+                                text=blk.text,
+                                section=sec,
+                                page_start=blk.page_start,
+                                page_end=blk.page_end,
+                                line_start=blk.line_start,
+                                line_end=blk.line_end,
+                                para_start=blk.para_start,
+                                para_end=blk.para_end,
+                            )
+                        )
+
+                    carry_marker = ""
+                    if carry_overlap_block is not None:
+                        effective_blocks = [carry_overlap_block, *normalized_blocks]
+                        carry_marker = carry_overlap_block.text.strip()
+                    else:
+                        effective_blocks = normalized_blocks
+
                     batch_doc = ParsedDocument(
                         source_path=file_path,
                         title=title,
                         author=author,
                         page_count=page_count,
-                        blocks=batch.blocks,
+                        blocks=effective_blocks,
                     )
                     batch_chunks = chunk_fn(
                         batch_doc,
                         chunk_size=chunk_cfg.chunk_size,
                         chunk_overlap=chunk_cfg.chunk_overlap,
                     )
+                    if (
+                        carry_marker
+                        and carry_overlap_block is not None
+                        and len(batch_chunks) > 1
+                    ):
+                        first_ch = batch_chunks[0]
+                        first_new_page = normalized_blocks[0].page_start
+                        is_pure_carry = first_ch.content.strip() == carry_marker or (
+                            carry_overlap_block.page_end is not None
+                            and first_new_page is not None
+                            and first_ch.page_end == carry_overlap_block.page_end
+                            and first_ch.page_end < first_new_page
+                        )
+                        if is_pure_carry:
+                            batch_chunks = batch_chunks[1:]
+
                     if batch_chunks:
+                        for ch in batch_chunks:
+                            if ch.section:
+                                carry_section = ch.section
+                        last_ch = batch_chunks[-1]
+                        tail_text = _extract_batch_tail_overlap(
+                            last_ch.content, max_carry_chars
+                        )
+                        if tail_text:
+                            carry_overlap_block = ParsedBlock(
+                                text=tail_text,
+                                section=last_ch.section or carry_section,
+                                page_start=last_ch.page_end,
+                                page_end=last_ch.page_end,
+                                line_start=last_ch.line_end,
+                                line_end=last_ch.line_end,
+                            )
+                        else:
+                            carry_overlap_block = None
+
                         base_chunks_done = len(merged_chunks)
                         for ch in batch_chunks:
                             ch.chunk_index = len(merged_chunks)
@@ -628,6 +844,8 @@ class DualKnowledgeEngine:
                         )
                         if batch_emb.shape[0] > 0:
                             emb_parts.append(batch_emb)
+                else:
+                    carry_overlap_block = None
 
                 batch_done_evt = {
                     "stage": "sync",
@@ -770,6 +988,58 @@ class DualKnowledgeEngine:
         finally:
             self._theory_sync_lock.release()
 
+    def _preflight_embedding_model(
+        self,
+        store: KnowledgeBaseStore,
+        *,
+        force_reindex: bool,
+        report: SyncReport,
+        scoped_project: str | None = None,
+    ) -> tuple[bool, bool]:
+        """Validate embedding model compatibility before parsing/embedding any document.
+
+        Returns `(pre_reset, model_checked)`:
+        - If stored model/dim mismatches and `force_reindex=False`, raises `RuntimeError`
+          immediately so zero files are parsed or embedded.
+        - If stored model/dim mismatches and `force_reindex=True`, clears the store
+          upfront BEFORE any file (including 0-chunk files with warnings) is written.
+        """
+        stored_model = store.get_meta("embedding_model", "")
+        stored_dim = store.get_meta("embedding_dim", "")
+        current_model = self.embedder.model_name
+        known_dim = getattr(self.embedder, "dim", None)
+
+        model_mismatch = bool(stored_model and stored_model != current_model)
+        dim_mismatch = bool(
+            stored_dim and known_dim is not None and str(known_dim) != stored_dim
+        )
+        if not model_mismatch and not dim_mismatch:
+            return False, False
+
+        if not force_reindex:
+            dim_suffix = f" (dim={known_dim})" if known_dim is not None else ""
+            raise RuntimeError(
+                f"Knowledge base '{store.kb_type}' was indexed with model "
+                f"{stored_model!r} (dim={stored_dim}), but current config uses "
+                f"{current_model!r}{dim_suffix}. Run sync with force_reindex=True to rebuild."
+            )
+
+        store.clear_all()
+        store.set_meta("embedding_model", current_model)
+        store.set_meta("embedding_dim", str(known_dim) if known_dim is not None else "")
+        report.model_reset = True
+        if scoped_project is not None:
+            report.warnings.append(
+                {
+                    "file": f"[{scoped_project}]",
+                    "warnings": [
+                        f"检测到全局 Embedding 模型/维度变更（{stored_model or '未知'} -> {current_model}），"
+                        "已对 primary 知识库执行库级重置；其他项目请随后执行同步以重建索引。"
+                    ],
+                }
+            )
+        return True, (known_dim is not None)
+
     def _sync_theory_locked(
         self,
         *,
@@ -781,19 +1051,25 @@ class DualKnowledgeEngine:
         self.config.ensure_directories()
         report = SyncReport(kb="theory")
 
-        existing = self.theory_store.get_indexed_documents()
-        annotations = self.studio_store.list_annotations("theory")
+        pre_reset, model_checked = self._preflight_embedding_model(
+            self.theory_store,
+            force_reindex=force_reindex,
+            report=report,
+        )
+
+        existing = {} if pre_reset else self.theory_store.get_indexed_documents()
+        annotations = _normalize_annotations_map(self.studio_store.list_annotations("theory"))
         current_files = list(iter_indexable_files(self.config.theory_dir))
         seen_sources: set[str] = set()
-        model_checked = False
         dirty_items: list[tuple[Path, str, str, str, str, float, dict[str, Any] | None]] = []
+        zero_chunk_upserts: list[dict[str, Any]] = []
 
         for file_path in current_files:
             source_str = str(file_path.resolve())
             seen_sources.add(source_str)
-            rel_path = file_path.relative_to(self.config.theory_dir).as_posix()
+            rel_path = normalize_nfc(file_path.relative_to(self.config.theory_dir).as_posix())
             rel_parent = file_path.relative_to(self.config.theory_dir).parent
-            topic = "" if str(rel_parent) == "." else rel_parent.as_posix()
+            topic = "" if str(rel_parent) == "." else normalize_nfc(rel_parent.as_posix())
 
             try:
                 file_hash = compute_file_sha256(file_path)
@@ -812,6 +1088,8 @@ class DualKnowledgeEngine:
                 and prev["relative_path"] == rel_path
                 and (not imported_title or prev["title"] == imported_title)
             ):
+                if abs(float(prev["file_mtime"]) - file_mtime) > 0.5:
+                    self.theory_store.update_document_mtime(source_str, file_mtime)
                 self._maybe_backfill_front_metadata(
                     kb="theory",
                     project="",
@@ -866,14 +1144,23 @@ class DualKnowledgeEngine:
                     event_cb=event_cb,
                 )
                 if chunks and not model_checked:
-                    report.model_reset = self.theory_store.ensure_embedding_model(
-                        self.embedder.model_name,
-                        int(embeddings.shape[1]),
-                        force_reset=force_reindex,
-                    )
-                    model_checked = True
-                    if report.model_reset:
-                        existing = {}
+                    actual_dim = int(embeddings.shape[1])
+                    if pre_reset and not self.theory_store.get_meta("embedding_dim", ""):
+                        self.theory_store.set_meta("embedding_dim", str(actual_dim))
+                        model_checked = True
+                    else:
+                        did_reset = self.theory_store.ensure_embedding_model(
+                            self.embedder.model_name,
+                            actual_dim,
+                            force_reset=force_reindex,
+                        )
+                        model_checked = True
+                        if did_reset:
+                            report.model_reset = True
+                            existing = {}
+                            for saved_zero in zero_chunk_upserts:
+                                self.theory_store.upsert_document(**saved_zero)
+                            zero_chunk_upserts.clear()
 
                 if event_cb is not None:
                     event_cb(
@@ -888,21 +1175,24 @@ class DualKnowledgeEngine:
                         }
                     )
 
-                self.theory_store.upsert_document(
-                    source_path=source_str,
-                    relative_path=rel_path,
-                    file_hash=file_hash,
-                    file_mtime=file_mtime,
-                    title=annotations.get(("", rel_path), {}).get("title") or title,
-                    author=author,
-                    topic=topic,
-                    project="",
-                    sub_kb=topic,
-                    page_count=page_count,
-                    warnings=warnings,
-                    chunks=chunks,
-                    embeddings=embeddings,
-                )
+                upsert_kwargs: dict[str, Any] = {
+                    "source_path": source_str,
+                    "relative_path": rel_path,
+                    "file_hash": file_hash,
+                    "file_mtime": file_mtime,
+                    "title": annotations.get(("", rel_path), {}).get("title") or title,
+                    "author": author,
+                    "topic": topic,
+                    "project": "",
+                    "sub_kb": topic,
+                    "page_count": page_count,
+                    "warnings": warnings,
+                    "chunks": chunks,
+                    "embeddings": embeddings,
+                }
+                self.theory_store.upsert_document(**upsert_kwargs)
+                if not chunks and not model_checked:
+                    zero_chunk_upserts.append(upsert_kwargs)
                 if batch_meta is not None:
                     report.batched_files.append(batch_meta)
                 if warnings:
@@ -913,6 +1203,15 @@ class DualKnowledgeEngine:
                 else:
                     report.updated.append(rel_path)
 
+                self._clear_metadata_probed_on_change(
+                    kb="theory",
+                    project="",
+                    root_dir=self.config.theory_dir,
+                    file_path=file_path,
+                    rel_path=rel_path,
+                    prev=prev,
+                    file_hash=file_hash,
+                )
                 self._auto_fill_doc_annotation(
                     kb="theory",
                     project="",
@@ -930,6 +1229,10 @@ class DualKnowledgeEngine:
                     year=year,
                     author=author,
                 )
+            except RuntimeError as exc:
+                if "was indexed with model" in str(exc):
+                    raise
+                report.errors.append({"file": rel_path, "error": str(exc)})
             except Exception as exc:
                 report.errors.append({"file": rel_path, "error": str(exc)})
 
@@ -947,7 +1250,13 @@ class DualKnowledgeEngine:
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
         event_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> SyncReport:
-        """Incrementally sync project-scoped primary source folders into `primary.db` (serialized)."""
+        """Incrementally sync project-scoped primary source folders into `primary.db` (serialized).
+
+        When `project` is specified with `force_reindex=True`, only that project's
+        documents are rebuilt while all other projects remain untouched — UNLESS the
+        global embedding model or vector dimension actually changed, in which case a
+        store-wide reset is required and explicitly reported in `report.warnings`.
+        """
         acquired = self._primary_sync_lock.acquire(blocking=False)
         if not acquired:
             if event_cb is not None:
@@ -977,29 +1286,50 @@ class DualKnowledgeEngine:
 
         all_projects = self.config.resolve_primary_projects()
         if project is not None:
-            if project not in all_projects:
+            norm_req_proj = normalize_nfc(project)
+            matched_key = next(
+                (k for k in all_projects if normalize_nfc(k) == norm_req_proj),
+                None,
+            )
+            if matched_key is None:
                 raise ValueError(
                     f"Primary project {project!r} not found. "
                     f"Available projects: {list(all_projects.keys())}"
                 )
-            target_projects = {project: all_projects[project]}
+            project = normalize_nfc(matched_key)
+            report.project = project
+            target_projects = {matched_key: all_projects[matched_key]}
         else:
             target_projects = all_projects
 
-        existing = self.primary_store.get_indexed_documents(project=project)
-        annotations = self.studio_store.list_annotations("primary", project)
-        seen_sources: set[str] = set()
-        model_checked = False
-        dirty_items: list[
-            tuple[Path, str, str, str, str, str, str, float, dict[str, Any] | None]
-        ] = []
+        pre_reset, model_checked = self._preflight_embedding_model(
+            self.primary_store,
+            force_reindex=force_reindex,
+            report=report,
+            scoped_project=project,
+        )
 
-        for proj_name, proj_dir in target_projects.items():
-            if not proj_dir.exists():
+        existing = (
+            {} if pre_reset else self.primary_store.get_indexed_documents(project=project)
+        )
+        annotations = _normalize_annotations_map(
+            self.studio_store.list_annotations("primary", project)
+        )
+        seen_sources: set[str] = set()
+        unavailable_projects: set[str] = set()
+        dirty_items: list[
+            tuple[Path, Path, str, str, str, str, str, str, float, dict[str, Any] | None]
+        ] = []
+        zero_chunk_upserts: list[dict[str, Any]] = []
+
+        for raw_proj_name, proj_dir in target_projects.items():
+            proj_name = normalize_nfc(raw_proj_name)
+            if not proj_dir.exists() or not proj_dir.is_dir():
+                unavailable_projects.add(proj_name)
                 report.warnings.append(
                     {
                         "file": f"[{proj_name}]",
-                        "warnings": [f"挂载目录不存在：{proj_dir}"],
+                        "warnings": [f"挂载目录不存在或暂不可访问（已保留原有索引）：{proj_dir}"],
                     }
                 )
                 continue
@@ -1007,9 +1337,9 @@ class DualKnowledgeEngine:
             for file_path in iter_indexable_files(proj_dir):
                 source_str = str(file_path.resolve())
                 seen_sources.add(source_str)
-                rel_path = file_path.relative_to(proj_dir).as_posix()
+                rel_path = normalize_nfc(file_path.relative_to(proj_dir).as_posix())
                 rel_parent = file_path.relative_to(proj_dir).parent
-                sub_kb = "" if str(rel_parent) == "." else rel_parent.as_posix()
+                sub_kb = "" if str(rel_parent) == "." else normalize_nfc(rel_parent.as_posix())
                 display_name = f"{proj_name}/{rel_path}"
 
                 try:
@@ -1030,6 +1360,8 @@ class DualKnowledgeEngine:
                     and prev["relative_path"] == rel_path
                     and (not imported_title or prev["title"] == imported_title)
                 ):
+                    if abs(float(prev["file_mtime"]) - file_mtime) > 0.5:
+                        self.primary_store.update_document_mtime(source_str, file_mtime)
                     self._maybe_backfill_front_metadata(
                         kb="primary",
                         project=proj_name,
@@ -1043,6 +1375,7 @@ class DualKnowledgeEngine:
                 dirty_items.append(
                     (
                         file_path,
+                        proj_dir,
                         source_str,
                         rel_path,
                         proj_name,
@@ -1067,6 +1400,7 @@ class DualKnowledgeEngine:
 
         for file_idx, (
             file_path,
+            item_proj_dir,
             source_str,
             rel_path,
             proj_name,
@@ -1096,14 +1430,33 @@ class DualKnowledgeEngine:
                     event_cb=event_cb,
                 )
                 if chunks and not model_checked:
-                    report.model_reset = self.primary_store.ensure_embedding_model(
-                        self.embedder.model_name,
-                        int(embeddings.shape[1]),
-                        force_reset=force_reindex,
-                    )
-                    model_checked = True
-                    if report.model_reset:
-                        existing = {}
+                    actual_dim = int(embeddings.shape[1])
+                    if pre_reset and not self.primary_store.get_meta("embedding_dim", ""):
+                        self.primary_store.set_meta("embedding_dim", str(actual_dim))
+                        model_checked = True
+                    else:
+                        did_reset = self.primary_store.ensure_embedding_model(
+                            self.embedder.model_name,
+                            actual_dim,
+                            force_reset=force_reindex,
+                        )
+                        model_checked = True
+                        if did_reset:
+                            report.model_reset = True
+                            existing = {}
+                            if project is not None:
+                                report.warnings.append(
+                                    {
+                                        "file": f"[{project}]",
+                                        "warnings": [
+                                            f"检测到全局 Embedding 维度变更（当前模型：{self.embedder.model_name}，dim={actual_dim}），"
+                                            "已对 primary 知识库执行库级重置；其他项目请随后执行同步以重建索引。"
+                                        ],
+                                    }
+                                )
+                            for saved_zero in zero_chunk_upserts:
+                                self.primary_store.upsert_document(**saved_zero)
+                            zero_chunk_upserts.clear()
 
                 if event_cb is not None:
                     event_cb(
@@ -1118,21 +1471,24 @@ class DualKnowledgeEngine:
                         }
                     )
 
-                self.primary_store.upsert_document(
-                    source_path=source_str,
-                    relative_path=rel_path,
-                    file_hash=file_hash,
-                    file_mtime=file_mtime,
-                    title=annotations.get((proj_name, rel_path), {}).get("title") or title,
-                    author=author,
-                    topic="",
-                    project=proj_name,
-                    sub_kb=sub_kb,
-                    page_count=page_count,
-                    warnings=warnings,
-                    chunks=chunks,
-                    embeddings=embeddings,
-                )
+                upsert_kwargs = {
+                    "source_path": source_str,
+                    "relative_path": rel_path,
+                    "file_hash": file_hash,
+                    "file_mtime": file_mtime,
+                    "title": annotations.get((proj_name, rel_path), {}).get("title") or title,
+                    "author": author,
+                    "topic": "",
+                    "project": proj_name,
+                    "sub_kb": sub_kb,
+                    "page_count": page_count,
+                    "warnings": warnings,
+                    "chunks": chunks,
+                    "embeddings": embeddings,
+                }
+                self.primary_store.upsert_document(**upsert_kwargs)
+                if not chunks and not model_checked:
+                    zero_chunk_upserts.append(upsert_kwargs)
                 if batch_meta is not None:
                     report.batched_files.append(batch_meta)
                 if warnings:
@@ -1145,6 +1501,15 @@ class DualKnowledgeEngine:
                 else:
                     report.updated.append(display_name)
 
+                self._clear_metadata_probed_on_change(
+                    kb="primary",
+                    project=proj_name,
+                    root_dir=item_proj_dir,
+                    file_path=file_path,
+                    rel_path=rel_path,
+                    prev=prev,
+                    file_hash=file_hash,
+                )
                 self._auto_fill_doc_annotation(
                     kb="primary",
                     project=proj_name,
@@ -1156,16 +1521,22 @@ class DualKnowledgeEngine:
                 self._propagate_derived_metadata(
                     kb="primary",
                     project=proj_name,
-                    root_dir=proj_dir,
+                    root_dir=item_proj_dir,
                     file_path=file_path,
                     rel_path=rel_path,
                     year=year,
                     author=author,
                 )
+            except RuntimeError as exc:
+                if "was indexed with model" in str(exc):
+                    raise
+                report.errors.append({"file": display_name, "error": str(exc)})
             except Exception as exc:
                 report.errors.append({"file": display_name, "error": str(exc)})
 
         for old_source, old_rec in existing.items():
+            if old_rec.get("project") in unavailable_projects:
+                continue
             if old_source not in seen_sources:
                 if self.primary_store.delete_document_by_source(old_source):
                     report.deleted.append(
@@ -1184,6 +1555,7 @@ class DualKnowledgeEngine:
         top_k: int,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> list[SearchHit]:
+        top_k = max(1, min(int(top_k), 50))
         if not hits or not query.strip():
             return hits[:top_k]
         total_docs = len(hits)
@@ -1281,6 +1653,9 @@ class DualKnowledgeEngine:
     ) -> list[SearchHit]:
         t_all = time.perf_counter()
         self.reload_config_if_changed()
+        top_k = max(1, min(int(top_k), 50))
+        topic = normalize_nfc(topic) if topic else topic
+        doc_filter = normalize_nfc(doc_filter) if doc_filter else doc_filter
         allowed_keys: set[tuple[str, str]] | None = None
         if tag:
             allowed_keys = _expand_pdf_derived_keys(
@@ -1355,6 +1730,10 @@ class DualKnowledgeEngine:
     ) -> list[SearchHit]:
         t_all = time.perf_counter()
         self.reload_config_if_changed()
+        top_k = max(1, min(int(top_k), 50))
+        project = normalize_nfc(project) if project else project
+        sub_kb = normalize_nfc(sub_kb) if sub_kb else sub_kb
+        doc_filter = normalize_nfc(doc_filter) if doc_filter else doc_filter
         allowed_keys: set[tuple[str, str]] | None = None
         if tag or clean_status:
             allowed_keys = _expand_pdf_derived_keys(
@@ -1428,6 +1807,8 @@ class DualKnowledgeEngine:
         records: list[dict[str, Any]] = []
         seen_sources: set[str] = set()
         pending_count = 0
+        norm_annotations = _normalize_annotations_map(annotations)
+        norm_project = normalize_nfc(project)
 
         if root_dir.exists():
             primary_items: list[tuple[Path, str, Any, dict[str, Any] | None, str]] = []
@@ -1457,12 +1838,12 @@ class DualKnowledgeEngine:
                     primary_items.append((file_path, src, stat, idx_rec, sync_status))
 
             for file_path, src, stat, idx_rec, sync_status in primary_items:
-                rel = file_path.relative_to(root_dir).as_posix()
+                rel = normalize_nfc(file_path.relative_to(root_dir).as_posix())
                 rel_parent = file_path.relative_to(root_dir).parent
-                sub_kb = "" if str(rel_parent) == "." else rel_parent.as_posix()
+                sub_kb = "" if str(rel_parent) == "." else normalize_nfc(rel_parent.as_posix())
 
-                ann = annotations.get(
-                    (project, rel),
+                ann = norm_annotations.get(
+                    (norm_project, rel),
                     {
                         "year_or_date": "",
                         "author_or_role": "",
@@ -1497,7 +1878,7 @@ class DualKnowledgeEngine:
                     chosen_comp = companions[0]
                     if derived_rel:
                         for comp in companions:
-                            if comp[0].relative_to(root_dir).as_posix() == derived_rel:
+                            if normalize_nfc(comp[0].relative_to(root_dir).as_posix()) == derived_rel:
                                 chosen_comp = comp
                                 break
                     if chosen_comp[2] is not None:
@@ -1759,15 +2140,20 @@ class DualKnowledgeEngine:
             )
         elif kb == "primary":
             projects = self.config.resolve_primary_projects()
-            if project not in projects:
+            norm_proj = normalize_nfc(project)
+            matched_key = next(
+                (k for k in projects if normalize_nfc(k) == norm_proj),
+                None,
+            )
+            if matched_key is None:
                 return []
-            root_dir = projects[project]
-            indexed = self.primary_store.get_indexed_documents(project=project)
-            anns = self.studio_store.list_annotations("primary", project=project)
+            root_dir = projects[matched_key]
+            indexed = self.primary_store.get_indexed_documents(project=norm_proj)
+            anns = self.studio_store.list_annotations("primary", project=norm_proj)
             files, _ = self._build_file_records(
                 kb="primary",
                 root_dir=root_dir,
-                project=project,
+                project=norm_proj,
                 indexed_by_source=indexed,
                 annotations=anns,
             )
@@ -1775,13 +2161,14 @@ class DualKnowledgeEngine:
             raise ValueError(f"Unknown kb: {kb}")
 
         if sub_kb is not None:
-            if sub_kb == "__root__":
+            norm_sub_kb = normalize_nfc(sub_kb)
+            if norm_sub_kb == "__root__":
                 files = [f for f in files if not f["sub_kb"]]
-            elif sub_kb != "":
+            elif norm_sub_kb != "":
                 files = [
                     f
                     for f in files
-                    if f["sub_kb"] == sub_kb or f["sub_kb"].startswith(f"{sub_kb}/")
+                    if f["sub_kb"] == norm_sub_kb or f["sub_kb"].startswith(f"{norm_sub_kb}/")
                 ]
         return files
 

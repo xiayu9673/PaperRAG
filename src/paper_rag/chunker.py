@@ -85,13 +85,39 @@ def _clean_theory_pdf_text(text: str) -> str:
     return cleaned.strip()
 
 
+def _split_sentences_lossless(text: str) -> list[str]:
+    """Split text at sentence boundaries while preserving all original whitespace."""
+    parts: list[str] = []
+    last = 0
+    for m in SENTENCE_SPLIT_RE.finditer(text):
+        end = m.end()
+        if end > last:
+            parts.append(text[last:end])
+            last = end
+    if last < len(text):
+        parts.append(text[last:])
+    return parts
+
+
+def _validate_chunk_params(chunk_size: int, chunk_overlap: int) -> tuple[int, int]:
+    """Validate chunking parameters: require positive chunk_size and 0 <= chunk_overlap < chunk_size."""
+    size = int(chunk_size)
+    if size <= 0:
+        raise ValueError(f"chunk_size 必须为正整数（> 0），当前值：{chunk_size!r}")
+    overlap = max(0, min(int(chunk_overlap), size - 1))
+    return size, overlap
+
+
 def _split_oversized_unit(unit: _AtomicUnit, max_len: int) -> list[_AtomicUnit]:
     """Split a single long unit along sentence boundaries without mutating characters."""
+    max_len = int(max_len)
+    if max_len <= 0:
+        raise ValueError(f"chunk_size 必须为正整数（> 0），当前值：{max_len!r}")
     text = unit.text
     if len(text) <= max_len:
         return [unit]
 
-    parts = [p for p in SENTENCE_SPLIT_RE.split(text) if p]
+    parts = [p for p in _split_sentences_lossless(text) if p]
     if len(parts) <= 1:
         # Hard split fallback for unbroken text (e.g., long raw transcript line)
         out: list[_AtomicUnit] = []
@@ -183,6 +209,7 @@ def _split_oversized_unit(unit: _AtomicUnit, max_len: int) -> list[_AtomicUnit]:
 def _pack_units(
     units: list[_AtomicUnit], chunk_size: int, chunk_overlap: int, joiner: str = "\n\n"
 ) -> list[TextChunk]:
+    chunk_size, chunk_overlap = _validate_chunk_params(chunk_size, chunk_overlap)
     if not units:
         return []
 
@@ -328,6 +355,7 @@ def chunk_theory_document(
     doc: ParsedDocument, chunk_size: int = 750, chunk_overlap: int = 120
 ) -> list[TextChunk]:
     """Chunk theoretical literature with page/section preservation."""
+    chunk_size, chunk_overlap = _validate_chunk_params(chunk_size, chunk_overlap)
     is_pdf = doc.source_path.suffix.lower() == ".pdf"
     units: list[_AtomicUnit] = []
     for block in doc.blocks:
@@ -339,6 +367,7 @@ def chunk_primary_document(
     doc: ParsedDocument, chunk_size: int = 550, chunk_overlap: int = 100
 ) -> list[TextChunk]:
     """Chunk primary fieldwork/archival materials with verbatim text preservation."""
+    chunk_size, chunk_overlap = _validate_chunk_params(chunk_size, chunk_overlap)
     units: list[_AtomicUnit] = []
     for block in doc.blocks:
         units.extend(_primary_block_to_units(block, max_len=chunk_size))

@@ -21,6 +21,11 @@ for arg in "$@"; do
       echo "用法: ./install.sh [--check-only] [--no-launch]"
       exit 0
       ;;
+    *)
+      echo "错误: 未知参数 '$arg'" >&2
+      echo "用法: ./install.sh [--check-only] [--no-launch]" >&2
+      exit 2
+      ;;
   esac
 done
 
@@ -113,13 +118,19 @@ install_chrome() {
   tmp_mnt="$(mktemp -d /tmp/chrome_mount_XXXXXX)"
   TEMP_FILES+=("$tmp_dmg" "$tmp_mnt")
 
-  curl -fL --progress-bar "https://dl.google.com/chrome/mac/universal/stable/GGRO/googlechrome.dmg" -o "$tmp_dmg"
-  /usr/bin/hdiutil attach "$tmp_dmg" -mountpoint "$tmp_mnt" -nobrowse -quiet
+  if ! curl -fL --progress-bar "https://dl.google.com/chrome/mac/universal/stable/GGRO/googlechrome.dmg" -o "$tmp_dmg"; then
+    warn "Google Chrome 安装包下载失败"
+    return 1
+  fi
+  if ! /usr/bin/hdiutil attach "$tmp_dmg" -mountpoint "$tmp_mnt" -nobrowse -quiet; then
+    warn "Google Chrome DMG 镜像挂载失败"
+    return 1
+  fi
   MOUNTED_VOLS+=("$tmp_mnt")
 
   app_src="$(find "$tmp_mnt" -maxdepth 2 -name "Google Chrome.app" -print -quit)"
   if [ -z "$app_src" ] || [ ! -d "$app_src" ]; then
-    err "挂载的 DMG 中未找到 Google Chrome.app"
+    warn "挂载的 DMG 中未找到 Google Chrome.app"
     return 1
   fi
 
@@ -129,7 +140,10 @@ install_chrome() {
     mkdir -p "$HOME/Applications"
     dest_app="$HOME/Applications/Google Chrome.app"
   fi
-  /usr/bin/ditto "$app_src" "$dest_app"
+  if ! /usr/bin/ditto "$app_src" "$dest_app"; then
+    warn "复制 Google Chrome.app 到 $dest_app 失败"
+    return 1
+  fi
   /usr/bin/xattr -dr com.apple.quarantine "$dest_app" >/dev/null 2>&1 || true
   /usr/bin/hdiutil detach "$tmp_mnt" -quiet >/dev/null 2>&1 || true
   ok "已安装 Google Chrome 至 $dest_app"
@@ -144,6 +158,10 @@ ensure_xcode_clt() {
   if [ "$CHECK_ONLY" -eq 1 ]; then
     return 1
   fi
+  if [ ! -t 0 ]; then
+    warn "当前为非交互终端，自动跳过等待 Xcode Command Line Tools 安装（核心检索不受影响；后续需要离线 OCR 时请手动运行 xcode-select --install）"
+    return 0
+  fi
   log "正在唤起系统 Xcode Command Line Tools 安装弹窗，请在弹出窗口中点击「安装」..."
   xcode-select --install >/dev/null 2>&1 || true
   log "等待安装完成中（若暂时不需要本地离线 OCR，可输入 s 并按回车跳过此步）..."
@@ -153,14 +171,10 @@ ensure_xcode_clt() {
       return 0
     fi
     local skip_key=""
-    if [ -t 0 ]; then
-      read -r -t 4 skip_key || true
-      if [ "$skip_key" = "s" ] || [ "$skip_key" = "S" ]; then
-        warn "已跳过 Xcode Command Line Tools（核心检索与云端解析不受影响，后续需要离线 OCR 时运行 xcode-select --install 即可）"
-        return 0
-      fi
-    else
-      sleep 4
+    read -r -t 4 skip_key || true
+    if [ "$skip_key" = "s" ] || [ "$skip_key" = "S" ]; then
+      warn "已跳过 Xcode Command Line Tools（核心检索与云端解析不受影响，后续需要离线 OCR 时运行 xcode-select --install 即可）"
+      return 0
     fi
   done
 }
@@ -196,7 +210,9 @@ if BROWSER_APP="$(find_chrome_or_edge)"; then
 else
   warn "未检测到 Google Chrome 或 Microsoft Edge"
   if [ "$CHECK_ONLY" -eq 0 ]; then
-    install_chrome
+    if ! install_chrome; then
+      warn "自动安装 Google Chrome 未成功，已降级继续安装（不影响核心后台，稍后可手动安装 Chrome/Edge 或直接用系统默认浏览器打开）"
+    fi
   fi
 fi
 
@@ -221,7 +237,13 @@ else
   warn "未检测到 Python 3.12+"
   if [ "$CHECK_ONLY" -eq 0 ]; then
     log "正在通过 uv 下载安装 Python 3.12..."
-    "$UV_BIN" python install 3.12
+    if ! "$UV_BIN" python install 3.12; then
+      warn "默认 Python 下载源连接异常，自动切换国内镜像重试..."
+      if ! UV_PYTHON_INSTALL_MIRROR="https://registry.npmmirror.com/-/binary/python-build-standalone" "$UV_BIN" python install 3.12; then
+        warn "主镜像重试失败，尝试备用高校镜像..."
+        UV_PYTHON_INSTALL_MIRROR="https://mirror.nju.edu.cn/github-release/astral-sh/python-build-standalone" "$UV_BIN" python install 3.12
+      fi
+    fi
     ok "Python 3.12 安装完成"
   fi
 fi
@@ -230,14 +252,31 @@ fi
 # Verify required model files and their byte sizes, so a truncated download is not
 # mistaken for a ready cache. Prints "<qwen> <bge>" as 0/1 flags.
 model_cache_status() {
-  local py=""
-  for cand in "$PROJECT_DIR/.venv/bin/python" python3.13 python3.12 python3; do
-    if command -v "$cand" >/dev/null 2>&1 && "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1; then
-      py="$cand"; break
+  local py="" uv_bin="${UV_BIN:-}" uv_py="" cfg_path="$PROJECT_DIR/config.toml"
+  if [ -x "$PROJECT_DIR/.venv/bin/python" ]; then
+    py="$PROJECT_DIR/.venv/bin/python"
+  fi
+  if [ -z "$py" ]; then
+    for cand in python3.13 python3.12 python3; do
+      if command -v "$cand" >/dev/null 2>&1 && "$cand" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1; then
+        py="$cand"; break
+      fi
+    done
+  fi
+  if [ -z "$py" ]; then
+    [ -n "$uv_bin" ] || uv_bin="$(find_uv 2>/dev/null || true)"
+    if [ -n "$uv_bin" ]; then
+      uv_py="$("$uv_bin" python find ">=3.12" 2>/dev/null || true)"
+      if [ -n "$uv_py" ] && [ -x "$uv_py" ]; then
+        py="$uv_py"
+      fi
     fi
-  done
+  fi
   if [ -z "$py" ]; then echo "0 0"; return; fi
-  "$py" "$PROJECT_DIR/src/paper_rag/model_cache.py" "$PROJECT_DIR/config.toml" 2>/dev/null \
+  if [ ! -f "$cfg_path" ] && [ -f "$PROJECT_DIR/config.example.toml" ]; then
+    cfg_path="$PROJECT_DIR/config.example.toml"
+  fi
+  "$py" "$PROJECT_DIR/src/paper_rag/model_cache.py" "$cfg_path" 2>/dev/null \
     | "$py" -c 'import json,sys; d=json.load(sys.stdin); print(int(d["qwen"]), int(d["bge"]))' 2>/dev/null \
     || echo "0 0"
 }
@@ -251,6 +290,11 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
   echo ""
   ok "环境预检结束（--check-only 未修改任何文件）。"
   exit 0
+fi
+
+if [ ! -f "$PROJECT_DIR/config.toml" ] && [ -f "$PROJECT_DIR/config.example.toml" ]; then
+  cp "$PROJECT_DIR/config.example.toml" "$PROJECT_DIR/config.toml"
+  ok "已从 config.example.toml 生成默认配置文件 config.toml"
 fi
 
 # ---- Step 4: uv sync virtual environment ----
@@ -268,6 +312,9 @@ read -r QWEN_OK BGE_OK <<<"$(model_cache_status)"
 if [ "$QWEN_OK" = "1" ] && [ "$BGE_OK" = "1" ]; then
   ok "检测到本地离线模型缓存已完整存在，跳过联网下载"
 else
+  export HF_HUB_DOWNLOAD_TIMEOUT=120
+  export HF_HUB_ETAG_TIMEOUT=30
+  export HF_HUB_DISABLE_XET=1
   if ! curl -fsI --max-time 3 https://huggingface.co >/dev/null 2>&1; then
     export HF_ENDPOINT="https://hf-mirror.com"
     warn "直连 Hugging Face 较慢/受限，已自动启用国内镜像: $HF_ENDPOINT"
@@ -284,6 +331,137 @@ log "6/6 初始化知识库模板、生成桌面 App 并启动本地后台服务
 "$PROJECT_DIR/.venv/bin/python" -m paper_rag.cli --config "$PROJECT_DIR/config.toml" seed-templates --project default
 "$PROJECT_DIR/.venv/bin/python" "$PROJECT_DIR/scripts/build_macos_app.py"
 
+VENV_PY="$PROJECT_DIR/.venv/bin/python"
+EXPECTED_VERSION="$("$VENV_PY" -c '
+import re, sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text(encoding="utf-8")
+m = re.search(r"__version__\s*=\s*\"([^\"]+)\"", text)
+print(m.group(1) if m else "")
+' "$PROJECT_DIR/src/paper_rag/__init__.py" 2>/dev/null || true)"
+
+stop_detached_project_backend() {
+  "$VENV_PY" - "$PROJECT_DIR" <<'PY'
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+roots = {
+    os.path.abspath(sys.argv[1]).rstrip("/"),
+    os.path.realpath(sys.argv[1]).rstrip("/"),
+}
+boundary_res = [
+    re.compile(rf'(^|[\s"\'=]){re.escape(r)}([/\\"\'\s]|$)')
+    for r in roots if r
+]
+my_pid = os.getpid()
+parent_pid = os.getppid()
+
+out = subprocess.check_output(["/bin/ps", "-eo", "pid=,command="], text=True, errors="replace")
+targets = []
+for line in out.splitlines():
+    line = line.strip()
+    if not line:
+        continue
+    parts = line.split(None, 1)
+    if len(parts) < 2:
+        continue
+    try:
+        pid = int(parts[0])
+    except ValueError:
+        continue
+    if pid in (my_pid, parent_pid):
+        continue
+    cmd = parts[1]
+    is_studio = ("paper_rag.web_server" in cmd) or ("paper-rag-studio" in cmd)
+    if is_studio and any(rx.search(cmd) for rx in boundary_res):
+        targets.append(pid)
+
+for pid in targets:
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
+
+if targets:
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        alive = []
+        for pid in targets:
+            try:
+                os.kill(pid, 0)
+                alive.append(pid)
+            except OSError:
+                pass
+        if not alive:
+            break
+        time.sleep(0.15)
+    for pid in targets:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    print(f"STOPPED:{','.join(str(p) for p in targets)}")
+PY
+}
+
+port_8765_in_use() {
+  "$VENV_PY" - <<'PY'
+import socket, sys
+for family, addr in ((socket.AF_INET, ("127.0.0.1", 8765)), (socket.AF_INET6, ("::1", 8765))):
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as s:
+            s.settimeout(0.3)
+            if s.connect_ex(addr) == 0:
+                sys.exit(0)
+    except OSError:
+        pass
+sys.exit(1)
+PY
+}
+
+probe_project_health() {
+  "$VENV_PY" - "$PROJECT_DIR/config.toml" "$EXPECTED_VERSION" <<'PY'
+import json
+import os
+import sys
+import urllib.request
+
+expected_cfg = os.path.realpath(sys.argv[1])
+expected_ver = sys.argv[2]
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+try:
+    with opener.open("http://127.0.0.1:8765/api/health", timeout=1.5) as resp:
+        if resp.status != 200:
+            print(f"HTTP_{resp.status}")
+            sys.exit(2)
+        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+except Exception:
+    print("UNREACHABLE")
+    sys.exit(1)
+
+if not isinstance(data, dict) or data.get("ok") is not True or data.get("app") != "Paper RAG Studio":
+    print(f"FOREIGN_HTTP:{json.dumps(data, ensure_ascii=False)}")
+    sys.exit(3)
+
+actual_cfg_raw = str(data.get("config_path", "") or "")
+actual_cfg = os.path.realpath(actual_cfg_raw) if actual_cfg_raw else ""
+actual_ver = str(data.get("version", "") or "")
+if actual_cfg != expected_cfg:
+    print(f"CONFIG_MISMATCH:expected={expected_cfg} actual={actual_cfg}")
+    sys.exit(4)
+if expected_ver and actual_ver != expected_ver:
+    print(f"VERSION_MISMATCH:expected={expected_ver} actual={actual_ver}")
+    sys.exit(5)
+
+print(f"OK:{actual_ver}")
+sys.exit(0)
+PY
+}
+
 SAFE_USER="$(/usr/bin/id -un | tr -c 'A-Za-z0-9_-' '-' | sed 's/^-*//;s/-*$//')"
 [ -n "$SAFE_USER" ] || SAFE_USER="user"
 LABEL="local.${SAFE_USER}.paper-rag-studio"
@@ -291,23 +469,53 @@ PLIST_PATH="$HOME/Library/LaunchAgents/${LABEL}.plist"
 UID_NUM="$(/usr/bin/id -u)"
 
 /bin/launchctl bootout "gui/$UID_NUM/$LABEL" >/dev/null 2>&1 || true
+DETACHED_STOPPED="$(stop_detached_project_backend || true)"
+if [ -n "$DETACHED_STOPPED" ]; then
+  warn "已清理脱离 launchd 的本项目旧后台进程 (${DETACHED_STOPPED#STOPPED:})"
+fi
+
+for _ in $(seq 1 15); do
+  if ! port_8765_in_use; then
+    break
+  fi
+  sleep 0.2
+done
+
+if port_8765_in_use; then
+  CONFLICT_DETAIL="$(probe_project_health || true)"
+  HOLDER_INFO="$(/usr/sbin/lsof -nP -iTCP:8765 -sTCP:LISTEN 2>/dev/null | tail -n +2 | head -n 3 || true)"
+  err "端口 8765 已被其他程序占用，无法启动当前目录的 Paper RAG Studio 后台服务。"
+  [ -n "$CONFLICT_DETAIL" ] && err "健康探测详情: $CONFLICT_DETAIL"
+  [ -n "$HOLDER_INFO" ] && err "占用进程: $HOLDER_INFO"
+  err "请先关闭占用 8765 端口的程序（或另一份 PaperRAG）后重新运行安装程序。"
+  exit 1
+fi
+
 /bin/launchctl bootstrap "gui/$UID_NUM" "$PLIST_PATH"
 /bin/launchctl kickstart -k "gui/$UID_NUM/$LABEL"
 
+HEALTH_STATUS="UNREACHABLE"
 for _ in $(seq 1 30); do
-  if /usr/bin/curl --noproxy '*' -fsS --max-time 1 "http://127.0.0.1:8765/api/health" >/dev/null 2>&1; then
+  if HEALTH_STATUS="$(probe_project_health)"; then
     break
   fi
   sleep 0.3
 done
 
-if /usr/bin/curl --noproxy '*' -fsS --max-time 2 "http://127.0.0.1:8765/api/health" >/dev/null 2>&1; then
-  ok "本地后台服务已启动 (http://127.0.0.1:8765)"
+if [[ "$HEALTH_STATUS" == OK:* ]]; then
+  ok "本地后台服务已启动 (http://127.0.0.1:8765, v${HEALTH_STATUS#OK:})"
+elif [[ "$HEALTH_STATUS" == CONFIG_MISMATCH:* || "$HEALTH_STATUS" == VERSION_MISMATCH:* || "$HEALTH_STATUS" == FOREIGN_HTTP:* ]]; then
+  err "端口 8765 响应的服务与当前项目或版本不匹配（${HEALTH_STATUS}），请关闭冲突进程后重试。"
+  exit 1
+elif port_8765_in_use; then
+  err "端口 8765 已被第三方程序占用且未响应当前项目的健康检查，请关闭冲突进程后重试。"
+  exit 1
 else
   warn "后台服务启动稍慢，请查看日志: $HOME/Library/Logs/paper-rag-studio.log"
 fi
 
 APP_BUNDLE="/Applications/个人rag知识库.app"
+[ -d "$HOME/Applications/个人rag知识库.app" ] && APP_BUNDLE="$HOME/Applications/个人rag知识库.app"
 [ -d "$HOME/Desktop/个人rag知识库.app" ] && APP_BUNDLE="$HOME/Desktop/个人rag知识库.app"
 
 echo ""

@@ -15,7 +15,13 @@ from typing import Any, Callable
 import httpx
 
 from paper_rag.config import LlmConfig
-from paper_rag.oxr_client import _build_httpx_verify, _sanitize_http_error_text
+from paper_rag.oxr_client import (
+    _build_httpx_verify,
+    _normalize_http_base_url,
+    _redact_secret,
+    _reject_control_chars,
+    _sanitize_http_error_text,
+)
 from paper_rag.studio_db import VALID_PRIORITIES
 
 PROVIDER_PRESETS: dict[str, dict[str, str]] = {
@@ -36,11 +42,7 @@ LlmTransportFn = Callable[..., str]
 
 def _build_chat_completions_url(base_url: str) -> str:
     """Normalize a provider base URL into an OpenAI-compatible `/chat/completions` endpoint."""
-    cleaned = (base_url or "").strip().rstrip("/")
-    if not cleaned:
-        raise ValueError("API Base URL 不能为空。")
-    if not (cleaned.startswith("http://") or cleaned.startswith("https://")):
-        cleaned = f"https://{cleaned}"
+    cleaned = _normalize_http_base_url(base_url, label="API Base URL")
 
     lower = cleaned.lower()
     if lower.endswith("/chat/completions"):
@@ -52,8 +54,20 @@ def _build_chat_completions_url(base_url: str) -> str:
 
 
 def _strip_thinking_tags(text: str) -> str:
-    """Strip inline `<think>...</think>` blocks emitted by reasoning models."""
-    cleaned = re.sub(r"<think\b[^>]*>.*?</think>", "", text or "", flags=re.IGNORECASE | re.DOTALL)
+    """Strip complete and unclosed `<think>` blocks emitted by reasoning models."""
+    cleaned = re.sub(
+        r"<think\b[^>]*>.*?</think>",
+        "",
+        text or "",
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    cleaned = re.sub(
+        r"<think\b[^>]*>.*$",
+        "",
+        cleaned,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    cleaned = re.sub(r"</think>", "", cleaned, flags=re.IGNORECASE)
     return cleaned.strip()
 
 
@@ -100,48 +114,77 @@ def _default_chat_transport(
     max_tokens: int = 1600,
     temperature: float | None = 0.3,
 ) -> str:
+    clean_url = _normalize_http_base_url(url, label="API Base URL")
+    clean_key = _reject_control_chars(api_key, "API Key")
+    clean_model = _reject_control_chars(model, "模型名称")
+    if not clean_key:
+        raise ValueError("API Key 不能为空。")
+    if not clean_model:
+        raise ValueError("模型名称不能为空。")
+
     verify = _build_httpx_verify()
     body: dict[str, Any] = {
-        "model": model,
+        "model": clean_model,
         "messages": messages,
         "max_tokens": max_tokens,
     }
-    if temperature is not None and "reasoner" not in model.lower():
+    if temperature is not None and "reasoner" not in clean_model.lower():
         body["temperature"] = temperature
 
-    with httpx.Client(
-        timeout=httpx.Timeout(timeout_seconds, connect=20.0),
-        verify=verify,
-    ) as client:
-        resp = client.post(
-            url,
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
-            json=body,
-        )
-        if resp.status_code in (401, 403):
-            raise RuntimeError(f"API Key 无效或无权访问该模型（HTTP {resp.status_code}）")
-        if resp.status_code == 404:
-            raise RuntimeError("接口地址或模型名称不存在（HTTP 404），请检查 Base URL 与模型名")
-        if resp.status_code == 429:
-            raise RuntimeError("接口触发限流或余额不足（HTTP 429），请稍后重试或检查账户额度")
-        if resp.status_code >= 400:
-            clean_msg = _sanitize_http_error_text(resp.text, resp.reason_phrase or "")
-            raise RuntimeError(
-                f"模型接口返回错误 HTTP {resp.status_code}: {clean_msg or resp.reason_phrase}"
+    try:
+        with httpx.Client(
+            timeout=httpx.Timeout(timeout_seconds, connect=20.0),
+            verify=verify,
+        ) as client:
+            resp = client.post(
+                clean_url,
+                headers={
+                    "Authorization": f"Bearer {clean_key}",
+                    "Content-Type": "application/json",
+                },
+                json=body,
             )
-        try:
-            data = resp.json()
-        except Exception as exc:
-            clean_msg = _sanitize_http_error_text(resp.text, "非 JSON 响应")
-            raise RuntimeError(f"模型接口返回非 JSON 响应：{clean_msg}") from exc
+    except httpx.ReadTimeout:
+        raise RuntimeError(
+            f"模型接口响应超时（超过 {timeout_seconds} 秒未返回完整结果），"
+            "请稍后重试、缩短输入篇幅或在配置中调大 timeout_seconds。"
+        ) from None
+    except httpx.TimeoutException:
+        raise RuntimeError(
+            f"连接或请求模型接口超时（超时阈值 {timeout_seconds} 秒），请检查网络连接或接口地址。"
+        ) from None
+    except Exception as exc:
+        raise RuntimeError(
+            f"调用模型接口失败：{_redact_secret(str(exc), clean_key)}"
+        ) from None
+
+    if resp.status_code in (401, 403):
+        raise RuntimeError(f"API Key 无效或无权访问该模型（HTTP {resp.status_code}）")
+    if resp.status_code == 404:
+        raise RuntimeError("接口地址或模型名称不存在（HTTP 404），请检查 Base URL 与模型名")
+    if resp.status_code == 429:
+        raise RuntimeError("接口触发限流或余额不足（HTTP 429），请稍后重试或检查账户额度")
+    if resp.status_code >= 400:
+        clean_msg = _redact_secret(
+            _sanitize_http_error_text(resp.text, resp.reason_phrase or ""),
+            clean_key,
+        )
+        raise RuntimeError(
+            f"模型接口返回错误 HTTP {resp.status_code}: {clean_msg or resp.reason_phrase}"
+        )
+    try:
+        data = resp.json()
+    except Exception as exc:
+        clean_msg = _redact_secret(
+            _sanitize_http_error_text(resp.text, "非 JSON 响应"),
+            clean_key,
+        )
+        raise RuntimeError(f"模型接口返回非 JSON 响应：{clean_msg}") from exc
 
     if isinstance(data, dict) and data.get("error"):
         err_obj = data["error"]
         err_msg = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
-        raise RuntimeError(f"模型接口报错：{str(err_msg)[:200]}")
+        raise RuntimeError(f"模型接口报错：{_redact_secret(str(err_msg), clean_key)[:200]}")
 
     reply = _extract_choice_text(data)
     if not reply:
@@ -150,21 +193,39 @@ def _default_chat_transport(
 
 
 def _sample_document_excerpt(text: str, max_chars: int = 12000) -> str:
-    """Select representative beginning, middle, and ending excerpts within token/char budget."""
+    """Select representative beginning, middle, and ending excerpts strictly within `max_chars`."""
+    budget = int(max_chars)
+    if budget <= 0:
+        return ""
     cleaned = re.sub(r"\n{3,}", "\n\n", (text or "").strip())
-    if len(cleaned) <= max_chars:
+    if len(cleaned) <= budget:
         return cleaned
 
-    head_len = int(max_chars * 0.60)
-    mid_len = int(max_chars * 0.20)
-    tail_len = max(200, max_chars - head_len - mid_len - 40)
+    sep = "\n\n[……中略……]\n\n"
+    content_budget = budget - 2 * len(sep)
+    if content_budget < 30:
+        if budget >= 2:
+            return cleaned[: budget - 1].rstrip() + "…"
+        return cleaned[:budget]
+
+    head_len = max(1, int(content_budget * 0.60))
+    mid_len = max(1, int(content_budget * 0.20))
+    tail_len = max(1, content_budget - head_len - mid_len)
+    if head_len + mid_len + tail_len > content_budget:
+        head_len = max(1, content_budget - mid_len - tail_len)
 
     head = cleaned[:head_len].rstrip()
     mid_center = len(cleaned) // 2
-    mid_start = max(head_len, mid_center - mid_len // 2)
+    mid_start = max(
+        head_len,
+        min(len(cleaned) - tail_len - mid_len, mid_center - mid_len // 2),
+    )
     mid = cleaned[mid_start : mid_start + mid_len].strip()
     tail = cleaned[-tail_len:].lstrip()
-    return f"{head}\n\n[……中略……]\n\n{mid}\n\n[……中略……]\n\n{tail}"
+    out = f"{head}{sep}{mid}{sep}{tail}"
+    if len(out) > budget:
+        out = out[:budget]
+    return out
 
 
 def _require_configured(cfg: LlmConfig) -> None:
@@ -172,6 +233,9 @@ def _require_configured(cfg: LlmConfig) -> None:
         raise ValueError(
             "尚未配置 AI 模型接口，请先在左下角「AI 模型接口」中填写 DeepSeek 或 OpenAI 兼容接口。"
         )
+    _reject_control_chars(cfg.base_url, "API Base URL")
+    _reject_control_chars(cfg.api_key, "API Key")
+    _reject_control_chars(cfg.model, "模型名称")
 
 
 def test_llm_connection(
@@ -273,28 +337,41 @@ def generate_document_summary(
 
 
 def _parse_json_object(raw_text: str) -> dict[str, Any] | None:
-    """Defensively parse a JSON object from raw text or ```json``` code fences."""
+    """Defensively parse a JSON object from raw text or multiple fenced blocks via raw_decode."""
     cleaned = _strip_thinking_tags(raw_text)
     if not cleaned:
         return None
-    fence_match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", cleaned, flags=re.DOTALL | re.IGNORECASE)
-    candidate = fence_match.group(1) if fence_match else cleaned
-    try:
-        parsed = json.loads(candidate)
-        if isinstance(parsed, dict):
-            return parsed
-    except Exception:
-        pass
-    first_brace = candidate.find("{")
-    last_brace = candidate.rfind("}")
-    if first_brace != -1 and last_brace > first_brace:
-        try:
-            parsed = json.loads(candidate[first_brace : last_brace + 1])
-            if isinstance(parsed, dict):
-                return parsed
-        except Exception:
-            return None
-    return None
+
+    decoder = json.JSONDecoder()
+    candidates: list[dict[str, Any]] = []
+
+    def _scan_text(segment: str) -> None:
+        pos = 0
+        while pos < len(segment):
+            brace = segment.find("{", pos)
+            if brace == -1:
+                break
+            try:
+                obj, end = decoder.raw_decode(segment, brace)
+                if isinstance(obj, dict):
+                    candidates.append(obj)
+                pos = end
+            except json.JSONDecodeError:
+                pos = brace + 1
+
+    for m in re.finditer(r"```(?:json)?\s*(.*?)```", cleaned, flags=re.DOTALL | re.IGNORECASE):
+        _scan_text(m.group(1).strip())
+
+    if not candidates:
+        _scan_text(cleaned)
+
+    if not candidates:
+        return None
+
+    for obj in candidates:
+        if "writing_advice" in obj or "gaps" in obj:
+            return obj
+    return candidates[0]
 
 
 def _normalize_gap_candidates(
@@ -307,16 +384,16 @@ def _normalize_gap_candidates(
     if not isinstance(raw_gaps, list):
         return []
     existing_titles = {
-        str(g.get("title", "")).strip().lower()
+        str(g.get("title") or "").strip().lower()
         for g in existing_gaps
-        if str(g.get("title", "")).strip()
+        if str(g.get("title") or "").strip()
     }
     seen_titles: set[str] = set()
     normalized: list[dict[str, str]] = []
     for item in raw_gaps:
         if not isinstance(item, dict):
             continue
-        title = str(item.get("title", "")).strip()
+        title = str(item.get("title") or "").strip()
         if not title:
             continue
         norm_title = title.lower()
@@ -324,14 +401,14 @@ def _normalize_gap_candidates(
             continue
         seen_titles.add(norm_title)
 
-        kb_val = str(item.get("kb", "")).strip().lower()
+        kb_val = str(item.get("kb") or "").strip().lower()
         if kb_val not in ("theory", "primary"):
             kb_val = "primary" if default_kb == "primary" else "theory"
-        sub_kb_val = str(item.get("sub_kb", "")).strip() or default_sub_kb
-        prio = str(item.get("priority", "medium")).strip().lower()
+        sub_kb_val = str(item.get("sub_kb") or "").strip() or default_sub_kb
+        prio = str(item.get("priority") or "medium").strip().lower()
         if prio not in VALID_PRIORITIES:
             prio = "medium"
-        note = str(item.get("note", "")).strip()
+        note = str(item.get("note") or "").strip()
         normalized.append(
             {
                 "kb": kb_val,
@@ -346,21 +423,58 @@ def _normalize_gap_candidates(
     return normalized
 
 
-def _format_inventory_lines(items: list[dict[str, Any]]) -> str:
+MAX_INVENTORY_ITEMS_PER_KB = 120
+MAX_INVENTORY_CHARS_PER_KB = 14000
+
+
+def _format_inventory_lines(
+    items: list[dict[str, Any]],
+    *,
+    max_items: int = MAX_INVENTORY_ITEMS_PER_KB,
+    max_chars: int = MAX_INVENTORY_CHARS_PER_KB,
+) -> str:
+    if not items:
+        return "（当前范围暂无条目）"
+    total = len(items)
     lines: list[str] = []
+    used_chars = 0
+    truncated = False
+    reserve = 80  # room for truncation notice line
+
     for idx, item in enumerate(items, 1):
-        parts = [f"{idx}. [{item.get('sub_kb') or '根目录'}] {item.get('title') or item.get('filename')}"]
+        if idx > max_items:
+            truncated = True
+            break
+        sub_kb = str(item.get("sub_kb") or "根目录")[:60]
+        title = str(item.get("title") or item.get("filename") or "")[:160]
+        parts = [f"{idx}. [{sub_kb}] {title}"]
         if item.get("year"):
-            parts.append(f"({item['year']})")
+            parts.append(f"({str(item['year'])[:20]})")
         if item.get("author"):
-            parts.append(f"- {item['author']}")
+            parts.append(f"- {str(item['author'])[:60]}")
         tags = item.get("tags") or []
         if tags:
-            parts.append(f"标签:{','.join(tags[:5])}")
+            parts.append(f"标签:{','.join(str(t)[:24] for t in tags[:5])}")
         snippet = str(item.get("snippet") or "").replace("\n", " ").strip()
         if snippet:
             parts.append(f"| 摘要/备忘: {snippet[:140]}")
-        lines.append(" ".join(parts))
+        line = " ".join(parts)
+        added = len(line) + (1 if lines else 0)
+        if max_chars > 0 and lines and (used_chars + added + reserve) > max_chars:
+            truncated = True
+            break
+        if max_chars > 0 and not lines and len(line) > max_chars:
+            line = line[: max(1, max_chars - 1)] + "…"
+            lines.append(line)
+            used_chars = len(line)
+            if total > 1:
+                truncated = True
+            break
+        lines.append(line)
+        used_chars += added
+
+    if truncated and len(lines) < total:
+        lines.append(f"……（共 {total} 条，因上下文篇幅限制已截断，仅展示前 {len(lines)} 条）")
     return "\n".join(lines) if lines else "（当前范围暂无条目）"
 
 
@@ -385,9 +499,10 @@ def generate_gaps_and_writing_advice(
     caller = transport_fn or _default_chat_transport
 
     existing_lines = [
-        f"- [{g.get('kb')}/{g.get('sub_kb') or '根'}] {g.get('title')}"
+        f"- [{str(g.get('kb') or '')[:16]}/{str(g.get('sub_kb') or '根')[:40]}] {str(g.get('title') or '')[:160]}"
         for g in existing_gaps[:30]
     ]
+    bounded_topic = research_topic.strip()[:2000]
     sys_prompt = (
         "你是资深中文社会科学期刊审稿人与论文写作顾问。"
         "你将收到用户知识库的题录清单（含子库分组、标题、年份、作者、标签与已有摘要，不含原文全文）。"
@@ -399,8 +514,8 @@ def generate_gaps_and_writing_advice(
     )
     user_prompt = "\n".join(
         [
-            f"诊断范围：{scope_label}",
-            f"用户论文选题/研究问题：{research_topic.strip() or '（未单独填写，请结合子库命名与文献主题自行推断）'}",
+            f"诊断范围：{scope_label[:120]}",
+            f"用户论文选题/研究问题：{bounded_topic or '（未单独填写，请结合子库命名与文献主题自行推断）'}",
             "",
             f"=== 理论文献清单（共提供 {len(theory_inventory)} 条样本） ===",
             _format_inventory_lines(theory_inventory),
@@ -428,7 +543,7 @@ def generate_gaps_and_writing_advice(
 
     parsed = _parse_json_object(raw_reply)
     if parsed is not None:
-        writing_advice = str(parsed.get("writing_advice", "")).strip() or raw_reply.strip()
+        writing_advice = str(parsed.get("writing_advice") or "").strip() or raw_reply.strip()
         gaps = _normalize_gap_candidates(
             parsed.get("gaps"),
             default_kb=default_kb,

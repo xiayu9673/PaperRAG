@@ -10,22 +10,27 @@ Design principles:
 
 from __future__ import annotations
 
+import html
+from html.parser import HTMLParser
 import os
 import re
 import ssl
+import time
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 import certifi
 import httpx
 import pymupdf
 
-from paper_rag.config import OxrConfig
+from paper_rag.config import OxrConfig, mask_api_key
 
 DEFAULT_MAX_BATCH_BYTES = 8 * 1024 * 1024  # 8 MB, safely under SoMark ~10 MB Nginx cap
+_CTRL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
 class OxrPayloadTooLargeError(RuntimeError):
@@ -105,16 +110,133 @@ def _extract_markdown_from_payload(payload: Any) -> str:
     return ""
 
 
+def _reject_control_chars(value: str, label: str) -> str:
+    """Reject CR/LF and other ASCII control characters to prevent header/request injection."""
+    if _CTRL_CHAR_RE.search(value or ""):
+        raise ValueError(f"{label} 不能包含换行或控制字符。")
+    return (value or "").strip()
+
+
+def _redact_secret(text: str, secret: str) -> str:
+    """Mask any occurrence of `secret` inside an error message."""
+    out = str(text or "")
+    raw = secret or ""
+    key = raw.strip()
+    if key and len(key) >= 4:
+        masked = mask_api_key(key)
+        out = out.replace(key, masked)
+        if raw != key:
+            out = out.replace(raw, masked)
+    return out
+
+
+def _normalize_http_base_url(base_url: str, *, label: str = "API Base URL") -> str:
+    """Strictly validate an http/https URL using urlparse (allows localhost/LAN)."""
+    cleaned = _reject_control_chars(base_url, label).rstrip("/")
+    if not cleaned:
+        raise ValueError(f"{label} 不能为空。")
+
+    if "://" in cleaned:
+        parsed = urlparse(cleaned)
+    elif cleaned.startswith("[") or re.match(r"^[A-Za-z0-9.\-]+:\d+(?:/|$)", cleaned):
+        parsed = urlparse(f"https://{cleaned}")
+    elif re.match(r"^[A-Za-z][A-Za-z0-9+.\-]*:", cleaned):
+        parsed = urlparse(cleaned)
+    else:
+        parsed = urlparse(f"https://{cleaned}")
+
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(f"{label} 仅支持 http:// 或 https:// 协议。")
+    if not parsed.netloc or not parsed.hostname:
+        raise ValueError(f"{label} 格式无效，缺少有效主机名。")
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"{label} 端口号格式无效。") from exc
+
+    return (
+        parsed._replace(scheme=scheme, params="", query="", fragment="")
+        .geturl()
+        .rstrip("/")
+    )
+
+
+def _build_oxr_endpoint(base_url: str) -> str:
+    """Build a deduplicated SoMark OXR `/api/v1/parse/sync` endpoint URL."""
+    normalized = _normalize_http_base_url(base_url, label="OXR Base URL")
+    lower = normalized.lower()
+    if lower.endswith("/api/v1/parse/sync"):
+        return normalized
+    if lower.endswith("/api/v1"):
+        return f"{normalized}/parse/sync"
+    return f"{normalized}/api/v1/parse/sync"
+
+
+OXR_MAX_5XX_RETRIES = 2
+OXR_RETRY_BASE_DELAY = 0.5
+
+
+class _ErrorHtmlTextExtractor(HTMLParser):
+    """Single-pass linear HTML text extractor skipping `<script>` and `<style>` blocks."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=False)
+        self._skip_depth = 0
+        self.parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() in {"script", "style"}:
+            self._skip_depth += 1
+        elif self._skip_depth == 0:
+            self.parts.append(" ")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() in {"script", "style"}:
+            if self._skip_depth > 0:
+                self._skip_depth -= 1
+        elif self._skip_depth == 0:
+            self.parts.append(" ")
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth == 0 and data:
+            self.parts.append(data)
+
+    def handle_entityref(self, name: str) -> None:
+        if self._skip_depth == 0:
+            self.parts.append(f"&{name};")
+
+    def handle_charref(self, name: str) -> None:
+        if self._skip_depth == 0:
+            self.parts.append(f"&#{name};")
+
+
 def _sanitize_http_error_text(raw_text: str, reason: str = "") -> str:
-    """Strip HTML tags/styles from gateway error pages so UI toasts stay concise."""
-    cleaned = re.sub(r"<(script|style)\b[^>]*>.*?</\1>", " ", raw_text or "", flags=re.IGNORECASE | re.DOTALL)
-    cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+    """Strip HTML tags/styles from gateway error pages in O(N) linear time."""
+    bounded = (raw_text or "")[:8192]
+    parser = _ErrorHtmlTextExtractor()
+    parser.feed(bounded)
+    parser.close()
+    cleaned = html.unescape("".join(parser.parts))
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     if not cleaned:
         cleaned = (reason or "").strip()
     if len(cleaned) > 180:
         cleaned = cleaned[:177].rstrip() + "…"
     return cleaned
+
+
+def _is_oxr_success_code(code: Any) -> bool:
+    """Return True if an OXR JSON `code` field represents success (None, 0, 200, '0', '200')."""
+    if code is None:
+        return True
+    if isinstance(code, bool):
+        return False
+    if isinstance(code, int):
+        return code in (0, 200)
+    if isinstance(code, str):
+        return code.strip() in ("", "0", "200")
+    return False
 
 
 def _is_payload_too_large_error(exc: Exception) -> bool:
@@ -139,39 +261,68 @@ def _default_transport_call(
     pdf_bytes: bytes,
     timeout_seconds: int,
 ) -> dict[str, Any]:
+    clean_url = _normalize_http_base_url(url, label="OXR 接口地址")
+    clean_key = _reject_control_chars(api_key, "OXR API Key")
     verify = _build_httpx_verify()
+    resp: httpx.Response | None = None
+    max_attempts = max(1, int(OXR_MAX_5XX_RETRIES) + 1)
+
     with httpx.Client(
         timeout=httpx.Timeout(timeout_seconds, connect=20.0),
         verify=verify,
     ) as client:
-        resp = client.post(
-            url,
-            files={"file": (filename, pdf_bytes, "application/pdf")},
-            data={
-                "api_key": api_key or "dummy",
-                "output_formats": "markdown",
-            },
+        for attempt in range(max_attempts):
+            try:
+                resp = client.post(
+                    clean_url,
+                    files={"file": (filename, pdf_bytes, "application/pdf")},
+                    data={
+                        "api_key": clean_key or "dummy",
+                        "output_formats": "markdown",
+                    },
+                )
+            except httpx.HTTPError as exc:
+                raise RuntimeError(
+                    f"连接 SoMark OXR 接口失败：{_redact_secret(str(exc), clean_key)}"
+                ) from None
+
+            if 500 <= resp.status_code < 600 and attempt + 1 < max_attempts:
+                delay = OXR_RETRY_BASE_DELAY * (2**attempt)
+                if delay > 0:
+                    time.sleep(delay)
+                continue
+            break
+
+    assert resp is not None
+    if resp.status_code == 413:
+        raise OxrPayloadTooLargeError("单批 PDF 体积超出云端 OXR 接口上传上限（HTTP 413）")
+    if resp.status_code >= 400:
+        clean_msg = _redact_secret(
+            _sanitize_http_error_text(resp.text, resp.reason_phrase or ""),
+            clean_key,
         )
-        if resp.status_code == 413:
-            raise OxrPayloadTooLargeError("单批 PDF 体积超出云端 OXR 接口上传上限（HTTP 413）")
-        if resp.status_code >= 400:
-            clean_msg = _sanitize_http_error_text(resp.text, resp.reason_phrase or "")
-            raise RuntimeError(
-                f"SoMark OXR 接口返回错误 HTTP {resp.status_code}: {clean_msg or resp.reason_phrase}"
-            )
-        try:
-            data = resp.json()
-        except Exception as exc:
-            clean_msg = _sanitize_http_error_text(resp.text, "非 JSON 响应")
-            raise RuntimeError(f"SoMark OXR 返回非 JSON 响应：{clean_msg}") from exc
-        if (
-            isinstance(data, dict)
-            and data.get("code") not in (None, 0, 200)
-            and not _extract_markdown_from_payload(data)
-        ):
-            msg = data.get("message") or data.get("msg") or data.get("error") or str(data)[:200]
-            raise RuntimeError(f"SoMark OXR 解析失败：{msg}")
-        return data
+        raise RuntimeError(
+            f"SoMark OXR 接口返回错误 HTTP {resp.status_code}: {clean_msg or resp.reason_phrase}"
+        )
+    try:
+        data = resp.json()
+    except Exception as exc:
+        clean_msg = _redact_secret(
+            _sanitize_http_error_text(resp.text, "非 JSON 响应"),
+            clean_key,
+        )
+        raise RuntimeError(f"SoMark OXR 返回非 JSON 响应：{clean_msg}") from exc
+    if (
+        isinstance(data, dict)
+        and not _is_oxr_success_code(data.get("code"))
+        and not _extract_markdown_from_payload(data)
+    ):
+        msg = _redact_secret(
+            str(data.get("message") or data.get("msg") or data.get("error") or str(data)[:200]),
+            clean_key,
+        )
+        raise RuntimeError(f"SoMark OXR 解析失败：{msg}")
+    return data
 
 
 def _format_oxr_page_label(
@@ -250,9 +401,16 @@ def parse_pdf_with_oxr(
     if every batch returns empty text. Automatically splits batches by byte size
     and halves any batch that still triggers HTTP 413.
     """
-    resolved_pdf = pdf_path.resolve()
-    if not resolved_pdf.exists() or resolved_pdf.suffix.lower() != ".pdf":
-        raise ValueError(f"仅支持对本地 PDF 文件执行 OXR 解析：{resolved_pdf}")
+    entry_pdf = Path(pdf_path)
+    entry_dir = entry_pdf.parent.resolve()
+    entry_path = entry_dir / entry_pdf.name
+    resolved_pdf = entry_pdf.resolve()
+    if (
+        not resolved_pdf.exists()
+        or not resolved_pdf.is_file()
+        or entry_pdf.suffix.lower() != ".pdf"
+    ):
+        raise ValueError(f"仅支持对本地 PDF 文件执行 OXR 解析：{entry_path}")
 
     if printed_page_start is not None and int(printed_page_start) < 1:
         printed_page_start = None
@@ -261,7 +419,8 @@ def parse_pdf_with_oxr(
 
     per_batch = max(1, min(int(batch_pages or cfg.batch_pages or 20), 50))
     byte_limit = DEFAULT_MAX_BATCH_BYTES if max_batch_bytes is None else max(0, int(max_batch_bytes))
-    endpoint = f"{cfg.base_url.rstrip('/')}/api/v1/parse/sync"
+    clean_api_key = _reject_control_chars(cfg.api_key, "OXR API Key")
+    endpoint = _build_oxr_endpoint(cfg.base_url)
     caller = transport_fn or _default_transport_call
 
     batch_sections: list[str] = []
@@ -269,6 +428,8 @@ def parse_pdf_with_oxr(
     total_chars = 0
 
     with pymupdf.open(str(resolved_pdf)) as doc:
+        if doc.needs_pass and not doc.authenticate(""):
+            raise ValueError("PDF 文件已加密（需要密码），无法执行 OXR 解析。")
         total_pages = len(doc)
         if total_pages == 0:
             raise ValueError("PDF 文件页数为 0，无法解析。")
@@ -290,7 +451,7 @@ def parse_pdf_with_oxr(
                     {
                         "stage": "oxr",
                         "substage": "submitting",
-                        "file": resolved_pdf.name,
+                        "file": entry_path.name,
                         "batch_index": batch_idx,
                         "total_batches": total_batches,
                         "page_start": page_start,
@@ -300,11 +461,11 @@ def parse_pdf_with_oxr(
                     }
                 )
 
-            batch_fname = f"{resolved_pdf.stem}_p{page_start}-{page_end}.pdf"
+            batch_fname = f"{entry_path.stem}_p{page_start}-{page_end}.pdf"
             try:
                 payload = caller(
                     url=endpoint,
-                    api_key=cfg.api_key,
+                    api_key=clean_api_key,
                     filename=batch_fname,
                     pdf_bytes=sub_bytes,
                     timeout_seconds=cfg.timeout_seconds,
@@ -341,7 +502,7 @@ def parse_pdf_with_oxr(
                     {
                         "stage": "oxr",
                         "substage": "batch_done",
-                        "file": resolved_pdf.name,
+                        "file": entry_path.name,
                         "batch_index": completed_batches,
                         "total_batches": completed_batches + len(pending),
                         "page_start": page_start,
@@ -365,19 +526,19 @@ def parse_pdf_with_oxr(
         printed_note = f"；原书印刷页码：`p.{printed_page_start}-{printed_end}`"
 
     header = (
-        f"# {resolved_pdf.stem}\n\n"
+        f"# {entry_path.stem}\n\n"
         f"> **OXR 深度解析派生稿**（原扫描 PDF 永久只读保留）\n"
-        f"> - 原文件：`{resolved_pdf.name}`（共 {total_pages} 页，分 {len(batch_sections)} 批解析{printed_note}）\n"
+        f"> - 原文件：`{entry_path.name}`（共 {total_pages} 页，分 {len(batch_sections)} 批解析{printed_note}）\n"
         f"> - 解析引擎：SoMark OXR (`{cfg.base_url}`)\n"
         f"> - 生成时间：{now_iso}\n\n---\n\n"
     )
     full_markdown = header + "\n\n".join(batch_sections).strip() + "\n"
 
-    output_md = resolved_pdf.with_name(f"{resolved_pdf.stem}.oxr.md")
+    output_md = entry_dir / f"{entry_path.stem}.oxr.md"
     output_md.write_text(full_markdown, encoding="utf-8")
 
     return OxrParseResult(
-        source_pdf=resolved_pdf,
+        source_pdf=entry_path,
         output_md=output_md,
         total_pages=total_pages,
         batches=len(batch_sections),

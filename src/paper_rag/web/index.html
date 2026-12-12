@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>个人rag知识库</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none'%3E%3Cpath d='M5.4 10.6C9.1 10.3 11.0 12.6 10.8 16.8C10.6 20.6 11.8 23.4 14.9 25.2C11.0 24.6 8.5 21.5 8.3 17.2C8.2 14.0 7.3 12.0 5.4 10.6Z' fill='%233b668c'/%3E%3Cpath d='M15.0 25.2C12.5 21.0 13.8 15.6 18.3 10.8C20.2 8.7 21.6 6.4 22.0 4.0C23.7 7.1 22.7 11.0 19.8 14.5C16.7 18.1 15.2 21.5 15.6 24.9Z' fill='%23b45309'/%3E%3Cpath d='M16.2 22.6C16.2 19.3 17.9 16.1 21.2 13.7C22.8 12.6 24.4 11.8 26.0 11.5C24.3 13.5 22.7 15.2 20.7 17.1C18.7 19.0 17.2 20.8 16.2 22.6Z' fill='%230f766e'/%3E%3Cg transform='translate(21.4 22.0) rotate(-38)'%3E%3Crect x='-5.2' y='-2.4' width='10.4' height='4.8' rx='2.4' fill='%23efece4' stroke='%23b45309' stroke-width='1.65'/%3E%3Cellipse cx='-3.0' cy='0' rx='1.6' ry='2.4' fill='%23fef3c7' stroke='%23b45309' stroke-width='1.5'/%3E%3Ccircle cx='-3.0' cy='0' r='0.7' fill='%23b45309'/%3E%3C/g%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/assets/styles.css" />
 </head>
 <body>
@@ -57,7 +58,7 @@
         </button>
         <button class="nav-pill" id="nav-search" data-view="search">
           <span class="nav-icon">⌕</span>
-          <span>混合检索测试台</span>
+          <span>文献与资料检索</span>
         </button>
       </div>
 
@@ -147,7 +148,7 @@
     <main class="main-canvas">
       <div id="pending-banner" class="alert-banner hidden">
         <span id="pending-banner-text">检测到本地文件有新增或变动，尚未更新向量索引。</span>
-        <button class="btn btn-sm btn-amber" id="btn-banner-sync">立即同步索引</button>
+        <button class="btn btn-sm btn-amber" id="btn-banner-sync" data-mode="sync">立即同步索引</button>
       </div>
 
       <!-- View 1: Global Overview Dashboard -->
@@ -294,7 +295,7 @@
             <span class="table-count" id="table-count-label">0 份资料</span>
           </div>
 
-          <div class="table-wrap">
+          <div class="table-wrap" id="browser-table-wrap">
             <table class="data-table">
               <thead>
                 <tr>
@@ -320,7 +321,7 @@
           <div class="card-header">
             <h2>
               <span>缺口待补清单</span>
-              <span class="badge badge-warn" id="browser-gap-count">0</span>
+              <span class="badge badge-neutral" id="browser-gap-count">0</span>
             </h2>
             <div class="gap-controls">
               <button type="button" class="btn btn-xs btn-secondary" id="btn-browser-ai-analyze">✦ AI 诊断本子库</button>
@@ -347,7 +348,7 @@
       <section id="view-search" class="view hidden">
         <header class="view-header">
           <div>
-            <h1>双库检索测试台</h1>
+            <h1>文献与资料检索</h1>
             <p class="subtitle">与各主流 MCP Agent 共享同一本地双库检索引擎，快速定位原文页码与原话片段</p>
           </div>
         </header>

@@ -5,15 +5,18 @@ from __future__ import annotations
 import argparse
 import re
 import zipfile
+from datetime import datetime
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 INCLUDE_TOP_FILES = (
     "README.md",
+    "LICENSE",
     "pyproject.toml",
     "uv.lock",
     "USAGE.md",
+    "config.example.toml",
     "install.sh",
     "双击安装.command",
     "安装与体验指南.md",
@@ -22,10 +25,22 @@ INCLUDE_TOP_FILES = (
 INCLUDE_DIRS = (
     "src",
     "scripts",
+    "browser_extension",
 )
 
-SKIP_NAMES = {".DS_Store", "__pycache__", ".pytest_cache", ".git", ".venv"}
-SKIP_SUFFIXES = {".pyc", ".pyo", ".pyd"}
+SKIP_NAMES = {
+    ".DS_Store",
+    "__pycache__",
+    ".pytest_cache",
+    ".git",
+    ".venv",
+    ".locks",
+    ".cache",
+    "blobs",
+    "chrome_app_profile",
+    "edge_chrome_app_profile",
+}
+SKIP_SUFFIXES = {".pyc", ".pyo", ".pyd", ".vbs", ".log", ".tmp", ".incomplete", ".lock"}
 
 # Only the two active models when bundling offline weights
 ACTIVE_MODEL_SUBPATHS = (
@@ -36,9 +51,8 @@ ACTIVE_MODEL_SUBPATHS = (
 
 
 def _sanitized_config_toml(src_config: Path) -> str:
-    """Return config.toml with any personal [primary_projects] mounts stripped."""
+    """Return config.toml with any personal [primary_projects] mounts and API keys stripped."""
     raw = src_config.read_text(encoding="utf-8")
-    # Remove non-comment lines inside [primary_projects] while keeping the comment example
     out_lines: list[str] = []
     in_primary_projects = False
     for line in raw.splitlines():
@@ -48,83 +62,110 @@ def _sanitized_config_toml(src_config: Path) -> str:
             out_lines.append(line)
             continue
         if in_primary_projects and stripped and not stripped.startswith("#"):
-            # Comment out or omit machine-specific user paths
             continue
         sanitized = re.sub(r'^(\s*api_key\s*=\s*)(["\']).*\2', r'\1""', line)
         out_lines.append(re.sub(r"/Users/[^/\s\"']+", "/Users/你的用户名", sanitized))
     return "\n".join(out_lines) + "\n"
 
 
-def _iter_clean_files(root: Path, rel_base: Path) -> list[tuple[Path, str]]:
+def _iter_clean_files(
+    root: Path,
+    rel_base: Path,
+    *,
+    project_root: Path = PROJECT_ROOT,
+    dereference_symlinks: bool = False,
+) -> list[tuple[Path, str]]:
     items: list[tuple[Path, str]] = []
     if not root.exists():
         return items
     if root.is_file():
-        items.append((root, rel_base.as_posix()))
+        real_path = root.resolve() if dereference_symlinks else root
+        if real_path.is_file():
+            items.append((real_path, rel_base.as_posix()))
         return items
     for path in sorted(root.rglob("*")):
         if not path.is_file():
             continue
-        parts = set(path.relative_to(PROJECT_ROOT).parts)
-        if parts & SKIP_NAMES:
+        rel_inside = path.relative_to(root)
+        if any(part in SKIP_NAMES or part.endswith(".egg-info") for part in rel_inside.parts):
             continue
-        if path.suffix.lower() in SKIP_SUFFIXES:
+        if path.name in SKIP_NAMES or path.suffix.lower() in SKIP_SUFFIXES:
             continue
-        # Skip hidden HuggingFace lock/tmp files inside .cache/fastembed
-        if ".locks" in path.parts:
+        real_path = path.resolve() if dereference_symlinks else path
+        if not real_path.is_file():
             continue
-        items.append((path, path.relative_to(PROJECT_ROOT).as_posix()))
+        items.append((real_path, path.relative_to(project_root).as_posix()))
     return items
 
 
-def build_package(*, mode: str, output_path: Path) -> tuple[int, int]:
+def _make_zip_info(arcname: str, *, mode: int = 0o644, date_time: tuple[int, ...] | None = None) -> zipfile.ZipInfo:
+    now = date_time if date_time is not None else datetime.now().timetuple()[:6]
+    info = zipfile.ZipInfo(arcname, date_time=now)
+    info.compress_type = zipfile.ZIP_DEFLATED
+    info.create_system = 3  # Unix, so macOS Archive Utility honours permission bits
+    info.external_attr = (0o100000 | mode) << 16
+    return info
+
+
+def build_package(*, mode: str, output_path: Path, project_root: Path = PROJECT_ROOT) -> tuple[int, int]:
     root_folder = "PaperRAG"
+    resolved_root = project_root.resolve()
     output_path.parent.mkdir(parents=True, exist_ok=True)
     added_count = 0
+    now_tuple = datetime.now().timetuple()[:6]
 
     with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        for fname in INCLUDE_TOP_FILES:
-            fp = PROJECT_ROOT / fname
-            if not fp.is_file():
-                continue
-            arcname = f"{root_folder}/{fname}"
-            info = zipfile.ZipInfo(arcname)
-            # Preserve executable permission bit on install.sh & 双击安装.command
-            if fp.suffix in {".sh", ".command"}:
-                info.external_attr = 0o755 << 16
-            else:
-                info.external_attr = 0o644 << 16
-            zf.writestr(info, fp.read_bytes())
+        def write_bytes(arc_rel: str, data: bytes, mode_bits: int = 0o644) -> None:
+            nonlocal added_count
+            zf.writestr(_make_zip_info(f"{root_folder}/{arc_rel}", mode=mode_bits, date_time=now_tuple), data)
             added_count += 1
 
-        # Sanitized config.toml
-        cfg_src = PROJECT_ROOT / "config.toml"
+        for fname in INCLUDE_TOP_FILES:
+            fp = resolved_root / fname
+            if not fp.is_file():
+                continue
+            if fp.suffix in {".sh", ".command"}:
+                data = fp.read_text(encoding="utf-8").replace("\r\n", "\n").encode("utf-8")
+                write_bytes(fname, data, mode_bits=0o755)
+            else:
+                write_bytes(fname, fp.read_bytes(), mode_bits=0o644)
+
+        # Sanitized config.toml (fall back to config.example.toml in clean checkouts)
+        cfg_src = resolved_root / "config.toml"
+        if not cfg_src.is_file():
+            cfg_src = resolved_root / "config.example.toml"
         if cfg_src.is_file():
-            zf.writestr(f"{root_folder}/config.toml", _sanitized_config_toml(cfg_src).encode("utf-8"))
-            added_count += 1
+            write_bytes("config.toml", _sanitized_config_toml(cfg_src).encode("utf-8"), mode_bits=0o644)
 
         # Include only top-level starter _README.md files inside knowledge_base (zero personal docs or DBs)
         for readme_rel in (
             Path("knowledge_base/theory/_README.md"),
             Path("knowledge_base/primary/_README.md"),
         ):
-            rp = PROJECT_ROOT / readme_rel
+            rp = resolved_root / readme_rel
             if rp.is_file():
-                zf.write(rp, f"{root_folder}/{readme_rel.as_posix()}")
-                added_count += 1
+                write_bytes(readme_rel.as_posix(), rp.read_bytes(), mode_bits=0o644)
 
         for dname in INCLUDE_DIRS:
-            for fp, rel_str in _iter_clean_files(PROJECT_ROOT / dname, Path(dname)):
-                zf.write(fp, f"{root_folder}/{rel_str}")
-                added_count += 1
+            for fp, rel_str in _iter_clean_files(resolved_root / dname, Path(dname), project_root=resolved_root):
+                mode_bits = 0o755 if fp.suffix in {".sh", ".command"} else 0o644
+                write_bytes(rel_str, fp.read_bytes(), mode_bits=mode_bits)
 
         if mode == "with-models":
             for sub in ACTIVE_MODEL_SUBPATHS:
-                full = PROJECT_ROOT / sub
+                full = resolved_root / sub
                 if not full.exists():
                     continue
-                for fp, rel_str in _iter_clean_files(full, sub):
-                    zf.write(fp, f"{root_folder}/{rel_str}")
+                for fp, rel_str in _iter_clean_files(
+                    full,
+                    sub,
+                    project_root=resolved_root,
+                    dereference_symlinks=True,
+                ):
+                    info = _make_zip_info(f"{root_folder}/{rel_str}", mode=0o644, date_time=now_tuple)
+                    with fp.open("rb") as sf, zf.open(info, "w") as df:
+                        while chunk := sf.read(1024 * 1024):
+                            df.write(chunk)
                     added_count += 1
 
     return added_count, output_path.stat().st_size

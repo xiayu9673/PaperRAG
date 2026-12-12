@@ -2,12 +2,38 @@
   const cleanText = (s) => String(s || "").replace(/\s+/g, " ").trim();
 
   const metaValues = (names) => {
+    const wanted = names.map((n) => String(n || "").trim().toLowerCase()).filter(Boolean);
+    if (!wanted.length) return [];
+    const allMetas = Array.from(document.querySelectorAll("meta") || []);
+    if (allMetas.length) {
+      const buckets = new Map(wanted.map((k) => [k, []]));
+      for (const el of allMetas) {
+        const attrName = String(el.getAttribute("name") || "").trim().toLowerCase();
+        const attrProp = String(el.getAttribute("property") || "").trim().toLowerCase();
+        const val = cleanText(el.getAttribute("content"));
+        if (!val) continue;
+        if (attrName && buckets.has(attrName)) {
+          buckets.get(attrName).push(val);
+        } else if (attrProp && buckets.has(attrProp)) {
+          buckets.get(attrProp).push(val);
+        }
+      }
+      const out = [];
+      for (const key of wanted) {
+        out.push(...buckets.get(key));
+      }
+      return out;
+    }
     const out = [];
     for (const name of names) {
-      document.querySelectorAll(`meta[name="${name}"], meta[property="${name}"]`).forEach((el) => {
-        const val = cleanText(el.getAttribute("content"));
-        if (val) out.push(val);
-      });
+      document
+        .querySelectorAll(
+          `meta[name="${name}" i], meta[property="${name}" i], meta[name="${name}"], meta[property="${name}"]`
+        )
+        .forEach((el) => {
+          const val = cleanText(el.getAttribute("content"));
+          if (val) out.push(val);
+        });
     }
     return out;
   };
@@ -36,6 +62,73 @@
       }
     }
     return out;
+  };
+
+  const SEO_KEYWORD_BLACKLIST = new Set([
+    "中国知网",
+    "cnki",
+    "知网",
+    "中国学术期刊网络出版总库",
+    "中国博士学位论文全文数据库",
+    "中国优秀硕士学位论文全文数据库",
+    "学术期刊",
+    "期刊",
+    "期刊网",
+    "论文",
+    "论文网",
+    "论文下载",
+    "全文下载",
+    "文献",
+    "学术文献",
+    "文献下载",
+    "免费下载",
+    "在线阅读",
+    "学位论文",
+    "博士论文",
+    "硕士论文",
+    "硕博论文",
+    "会议论文",
+    "万方",
+    "万方数据",
+    "维普",
+    "维普网",
+    "百度学术",
+    "谷歌学术",
+    "google scholar",
+    "学术搜索",
+    "知识服务平台",
+    "数字图书馆",
+    "数据库",
+    "首页",
+    "官网",
+    "pdf下载",
+    "caj下载",
+  ]);
+
+  const SEO_KEYWORD_PATTERNS = [
+    /^中国知网/i,
+    /^cnki\b/i,
+    /全文数据库$/,
+    /网络出版总库$/,
+    /^(?:论文|文献|期刊|全文)?(?:免费)?下载$/,
+  ];
+
+  const isGenericSeoKeyword = (kw) => {
+    const k = cleanText(kw);
+    if (!k || k.length > 60) return true;
+    const lower = k.toLowerCase();
+    if (SEO_KEYWORD_BLACKLIST.has(lower)) return true;
+    return SEO_KEYWORD_PATTERNS.some((re) => re.test(k));
+  };
+
+  const filterKeywords = (arr) => uniqueList(arr).filter((k) => !isGenericSeoKeyword(k));
+
+  const extractMetaKeywords = (includeCitation = true) => {
+    if (includeCitation) {
+      const citKw = filterKeywords(metaValues(["citation_keywords"]).flatMap(splitList));
+      if (citKw.length) return citKw;
+    }
+    return filterKeywords(metaValues(["keywords"]).flatMap(splitList));
   };
 
   const resolveAbsUrl = (raw) => {
@@ -80,14 +173,25 @@
       doi: "",
       url: location.href,
       pdf_url: location.href,
+      has_pdf_btn: true,
       has_caj_only: false,
     };
   }
 
+  const isCnkiVerifyPage =
+    /(?:^|\.)verify\.cnki\.net$/i.test(location.hostname) ||
+    (/(?:^|\.)cnki\.(?:net|com\.cn|cn)$/i.test(location.hostname) &&
+      /\/(?:verify|captcha|slider)(?:\/|$|\?)/i.test(location.pathname));
+
   const isCnki =
-    /cnki\.net/i.test(location.hostname) ||
-    /\/kcms2?\/(article\/abstract|detail)/i.test(location.pathname) ||
-    Boolean(document.querySelector(".wx-tit h1, .paperDetail .paperDetail_tt, #ChDivSummary, #pdfDown, .btn-dlpdf"));
+    !isCnkiVerifyPage &&
+    (/cnki\.net/i.test(location.hostname) ||
+      /\/kcms2?\/(article\/abstract|detail)/i.test(location.pathname) ||
+      Boolean(
+        document.querySelector(
+          ".wx-tit h1, .paperDetail .paperDetail_tt, #ChDivSummary, #pdfDown, .btn-dlpdf"
+        )
+      ));
 
   if (isCnki) {
     const journalPortal = document.querySelector(".paperDetail .paperDetail_tt");
@@ -118,8 +222,18 @@
       const t = cleanText(el.textContent);
       if (t) topTipParts.push(t);
     });
+    const TOP_TIP_NON_JOURNAL_RE =
+      /^(?:网络首发|优先出版|在线出版|知网首发|录用定稿|增强出版|数字优先|学术期刊|学位论文|博士论文|硕士论文|会议论文|报纸|年鉴|特色期刊|核心期刊|CSSCI|CSCD|北大核心|AMI|SCI|SSCI|EI|中文核心|来源|期刊|最新录用)$/i;
+    const isNonJournalTopTip = (text) => {
+      const s = cleanText(text).replace(/[·•|｜\[\]()（）【】]/g, "").trim();
+      if (!s) return true;
+      if (TOP_TIP_NON_JOURNAL_RE.test(s)) return true;
+      if (/^(?:1\d{3}|20\d{2})(?:[\s\-/.年(（]\d{1,2})?/.test(s)) return true;
+      return false;
+    };
+    const journalFromTopTip = topTipParts.find((t) => !isNonJournalTopTip(t)) || "";
     const journal =
-      topTipParts[0] ||
+      journalFromTopTip ||
       firstMeta(["citation_journal_title", "citation_dissertation_institution"]) ||
       (journalPortal ? cleanText(document.title) : "") ||
       "";
@@ -135,9 +249,10 @@
       if (t) keywords.push(t);
     });
     if (!keywords.length) {
-      keywords = splitList(firstMeta(["citation_keywords", "keywords"]));
+      keywords = extractMetaKeywords(true);
+    } else {
+      keywords = filterKeywords(keywords);
     }
-    keywords = uniqueList(keywords);
 
     const abstract =
       cleanText(document.querySelector("#ChDivSummary")?.textContent) ||
@@ -161,13 +276,19 @@
       document.querySelector('a[name="pdfDown"]'),
       document.querySelector(".btn-dlpdf a"),
       document.querySelector("a.btn-dlpdf"),
-      ...Array.from(document.querySelectorAll(".operate-btn a, .down-btn a, a")).filter((el) =>
+      document.querySelector(".btn-dlpdf"),
+      ...Array.from(document.querySelectorAll(".operate-btn a, .down-btn a, a, button")).filter((el) =>
         /PDF\s*下载|下载\s*PDF/i.test(el.textContent || "")
       ),
-    ];
+    ].filter(Boolean);
+    const hasPdfBtn = pdfCandidates.length > 0;
     for (const el of pdfCandidates) {
-      if (!el) continue;
-      const href = resolveAbsUrl(el.getAttribute("href") || "");
+      const rawHref =
+        el.getAttribute("href") ||
+        el.getAttribute("data-href") ||
+        el.getAttribute("data-url") ||
+        "";
+      const href = resolveAbsUrl(rawHref);
       if (href) {
         pdfUrl = href;
         break;
@@ -196,7 +317,8 @@
       doi,
       url: location.href,
       pdf_url: pdfUrl,
-      has_caj_only: !pdfUrl && hasCajBtn,
+      has_pdf_btn: hasPdfBtn || Boolean(pdfUrl),
+      has_caj_only: !pdfUrl && !hasPdfBtn && hasCajBtn,
     };
   }
 
@@ -212,7 +334,7 @@
       "citation_arxiv_id",
       "DC.publisher",
     ]);
-    const keywords = uniqueList(splitList(firstMeta(["citation_keywords", "keywords"])));
+    const keywords = extractMetaKeywords(true);
     const abstract = firstMeta(["citation_abstract", "description", "og:description"]);
     const doi = firstMeta(["citation_doi", "DC.identifier"]);
     const pdfUrl = resolveAbsUrl(firstMeta(["citation_pdf_url"]));
@@ -229,6 +351,7 @@
       doi,
       url: location.href,
       pdf_url: pdfUrl,
+      has_pdf_btn: Boolean(pdfUrl),
       has_caj_only: false,
     };
   }
@@ -240,11 +363,12 @@
     authors: uniqueList(splitList(firstMeta(["author"]))),
     year: extractYear(firstMeta(["article:published_time", "date"])),
     journal: location.hostname,
-    keywords: uniqueList(splitList(firstMeta(["keywords"]))),
+    keywords: extractMetaKeywords(false),
     abstract: firstMeta(["description", "og:description"]),
     doi: "",
     url: location.href,
     pdf_url: "",
+    has_pdf_btn: false,
     has_caj_only: false,
   };
 })();

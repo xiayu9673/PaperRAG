@@ -8,15 +8,27 @@ import os
 import sys
 from pathlib import Path
 
-from paper_rag.config import add_mounted_primary_project, load_config
+from paper_rag.config import add_mounted_primary_project, load_config, validate_project_name
 from paper_rag.indexer import DualKnowledgeEngine
 from paper_rag.platform_utils import ensure_utf8_console
+from paper_rag.store import normalize_nfc
+
+
+def _load_cli_config(config_arg: str | None):
+    """Load config for CLI commands, rejecting an explicitly specified missing `--config` path."""
+    if config_arg is not None:
+        cfg_path = Path(config_arg).expanduser()
+        if not cfg_path.exists() or not cfg_path.is_file():
+            raise FileNotFoundError(
+                f"指定的配置文件不存在：{cfg_path}（请检查 --config 路径是否正确）"
+            )
+    return load_config(config_arg)
 
 
 def _cmd_warmup(args: argparse.Namespace) -> int:
     if args.hf_mirror:
         os.environ["HF_ENDPOINT"] = args.hf_mirror
-    cfg = load_config(args.config)
+    cfg = _load_cli_config(args.config)
     cfg.ensure_directories()
     engine = DualKnowledgeEngine(cfg)
     try:
@@ -35,15 +47,28 @@ def _cmd_warmup(args: argparse.Namespace) -> int:
 
 
 def _cmd_sync(args: argparse.Namespace) -> int:
-    cfg = load_config(args.config)
+    cfg = _load_cli_config(args.config)
     engine = DualKnowledgeEngine(cfg)
     try:
+        resolved_project = args.project
+        if args.kb in {"all", "primary"} and args.project is not None:
+            all_projects = engine.config.resolve_primary_projects()
+            norm_proj = normalize_nfc(args.project.strip())
+            matched = next(
+                (k for k in all_projects if normalize_nfc(k) == norm_proj),
+                None,
+            )
+            if not norm_proj or matched is None:
+                raise ValueError(
+                    f"未找到一手资料项目 {args.project!r}，可用项目：{list(all_projects.keys())}"
+                )
+            resolved_project = matched
         output: dict = {}
         if args.kb in {"all", "theory"}:
             rep = engine.sync_theory(force_reindex=args.force)
             output["theory"] = rep.to_dict()
         if args.kb in {"all", "primary"}:
-            rep = engine.sync_primary(project=args.project, force_reindex=args.force)
+            rep = engine.sync_primary(project=resolved_project, force_reindex=args.force)
             output["primary"] = rep.to_dict()
         print(json.dumps(output, ensure_ascii=False, indent=2))
         return 0
@@ -52,13 +77,14 @@ def _cmd_sync(args: argparse.Namespace) -> int:
 
 
 def _cmd_search(args: argparse.Namespace) -> int:
-    cfg = load_config(args.config)
+    cfg = _load_cli_config(args.config)
     engine = DualKnowledgeEngine(cfg)
+    safe_top_k = max(1, min(int(args.top_k), 50))
     try:
         if args.kb == "theory":
             hits = engine.search_theory(
                 query=args.query,
-                top_k=args.top_k,
+                top_k=safe_top_k,
                 topic=args.topic,
                 doc_filter=args.doc_filter,
                 mode=args.mode,
@@ -69,7 +95,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
             hits = engine.search_primary(
                 query=args.query,
                 project=args.project,
-                top_k=args.top_k,
+                top_k=safe_top_k,
                 doc_filter=args.doc_filter,
                 mode=args.mode,
                 exact_phrase=args.exact,
@@ -93,7 +119,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
 
 
 def _cmd_status(args: argparse.Namespace) -> int:
-    cfg = load_config(args.config)
+    cfg = _load_cli_config(args.config)
     engine = DualKnowledgeEngine(cfg)
     try:
         print(json.dumps(engine.status(), ensure_ascii=False, indent=2))
@@ -103,14 +129,14 @@ def _cmd_status(args: argparse.Namespace) -> int:
 
 
 def _cmd_mount_primary(args: argparse.Namespace) -> int:
-    cfg = load_config(args.config)
+    cfg = _load_cli_config(args.config)
     target = add_mounted_primary_project(
         cfg.config_path, args.project_name, Path(args.directory)
     )
     print(f"已将一手资料项目 '{args.project_name}' 只读挂载至: {target}")
     print(f"配置文件已更新: {cfg.config_path}")
     if args.sync:
-        engine = DualKnowledgeEngine(load_config(args.config))
+        engine = DualKnowledgeEngine(_load_cli_config(args.config))
         try:
             rep = engine.sync_primary(project=args.project_name)
             print(json.dumps(rep.to_dict(), ensure_ascii=False, indent=2))
@@ -122,16 +148,17 @@ def _cmd_mount_primary(args: argparse.Namespace) -> int:
 
 
 def _cmd_seed_templates(args: argparse.Namespace) -> int:
-    cfg = load_config(args.config)
+    clean_project = validate_project_name(args.project)
+    cfg = _load_cli_config(args.config)
     engine = DualKnowledgeEngine(cfg)
     try:
         t_created = engine.seed_theory_templates()
-        p_created = engine.seed_primary_project_templates(args.project)
+        p_created = engine.seed_primary_project_templates(clean_project)
         print(
             json.dumps(
                 {
                     "theory_created": t_created,
-                    "primary_project": args.project,
+                    "primary_project": clean_project,
                     "primary_created": p_created,
                 },
                 ensure_ascii=False,
@@ -147,7 +174,7 @@ def _cmd_studio(args: argparse.Namespace) -> int:
     from paper_rag.web_server import create_app
     import uvicorn
 
-    cfg = load_config(args.config)
+    cfg = _load_cli_config(args.config)
     app = create_app(config=cfg)
     print(f"Paper RAG Studio 运行中：http://{args.host}:{args.port}")
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
@@ -227,7 +254,18 @@ def main(argv: list[str] | None = None) -> None:
     ensure_utf8_console()
     parser = build_parser()
     args = parser.parse_args(argv)
-    sys.exit(args.func(args))
+    try:
+        rc = args.func(args)
+    except KeyboardInterrupt:
+        print("操作已取消。", file=sys.stderr)
+        sys.exit(130)
+    except (ValueError, PermissionError, FileNotFoundError, RuntimeError, OSError) as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        sys.exit(1)
+    except Exception as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        sys.exit(1)
+    sys.exit(rc)
 
 
 if __name__ == "__main__":

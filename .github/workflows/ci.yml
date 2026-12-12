@@ -33,6 +33,93 @@ jobs:
       - name: Run full offline test suite
         run: uv run pytest -v
 
+      - name: Verify macOS & Windows packaging guardrails
+        shell: bash
+        run: |
+          uv run python - <<'PY'
+          import os
+          import re
+          import subprocess
+          import sys
+          import tempfile
+          import tomllib
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          changelogs = sorted(p.as_posix() for p in Path("docs").glob("CHANGELOG_*.md") if p.is_file())
+          assert changelogs, "No docs/CHANGELOG_*.md files found"
+          latest_changelog = changelogs[-1]
+
+          # Detect any non-placeholder macOS/Windows personal user paths (Chinese placeholders like 你的用户名 are allowed)
+          personal_path_rx = re.compile(r"/Users/([A-Za-z0-9._-]+)")
+          text_suffixes = {".toml", ".md", ".txt", ".sh", ".command", ".bat", ".ps1", ".py", ".js", ".html", ".css", ".json"}
+
+          def assert_common_guardrails(zf: ZipFile, root: str, label: str) -> None:
+              names = zf.namelist()
+              name_set = set(names)
+              for req in (f"{root}/config.toml", f"{root}/LICENSE", f"{root}/{latest_changelog}"):
+                  assert req in name_set, f"[{label}] Missing required entry: {req}"
+
+              forbidden_substrings = (".venv/", ".git/", "knowledge_base/.index/", "knowledge_base/.cache/")
+              allowed_kb_files = {
+                  f"{root}/knowledge_base/theory/_README.md",
+                  f"{root}/knowledge_base/primary/_README.md",
+              }
+              for entry in names:
+                  assert not any(bad in entry for bad in forbidden_substrings), f"[{label}] Forbidden entry: {entry}"
+                  assert not entry.lower().endswith(".vbs"), f"[{label}] Forbidden .vbs entry: {entry}"
+                  if entry.startswith((f"{root}/knowledge_base/theory/", f"{root}/knowledge_base/primary/")):
+                      assert entry in allowed_kb_files, f"[{label}] Leaked private KB file: {entry}"
+
+                  suffix = Path(entry).suffix.lower()
+                  if suffix in text_suffixes:
+                      text = zf.read(entry).decode("utf-8-sig", errors="replace")
+                      match = personal_path_rx.search(text)
+                      assert not match, f"[{label}] Personal path leaked in {entry}: {match.group(0)}"
+
+              cfg_text = zf.read(f"{root}/config.toml").decode("utf-8-sig")
+              cfg = tomllib.loads(cfg_text)
+              assert cfg.get("oxr", {}).get("api_key", "") == "", f"[{label}] oxr.api_key not sanitized"
+              assert cfg.get("llm", {}).get("api_key", "") == "", f"[{label}] llm.api_key not sanitized"
+              assert cfg.get("primary_projects", {}) == {}, f"[{label}] primary_projects not sanitized"
+
+          temp_parent = os.environ.get("RUNNER_TEMP") or None
+          with tempfile.TemporaryDirectory(dir=temp_parent) as tmpdir:
+              tmp = Path(tmpdir)
+              mac_zip = tmp / "PaperRAG_macOS_Lite.zip"
+              win_zip = tmp / "PaperRAG_Windows_Lite.zip"
+
+              subprocess.run(
+                  [sys.executable, "scripts/pack_macos_lite.py", "-o", str(mac_zip)],
+                  check=True,
+              )
+              subprocess.run(
+                  [sys.executable, "scripts/pack_windows_lite.py", "-o", str(win_zip)],
+                  check=True,
+              )
+
+              with ZipFile(mac_zip, "r") as zf:
+                  assert_common_guardrails(zf, "PaperRAG_macOS_Lite", "macOS")
+                  for script_name in ("PaperRAG_macOS_Lite/install.sh", "PaperRAG_macOS_Lite/双击安装.command"):
+                      info = zf.getinfo(script_name)
+                      assert info.create_system == 3, f"[macOS] Expected Unix create_system on {script_name}"
+                      mode = (info.external_attr >> 16) & 0o777
+                      assert mode == 0o755, f"[macOS] Expected 0o755 on {script_name}, got {oct(mode)}"
+                      raw = zf.read(script_name)
+                      assert b"\r\n" not in raw, f"[macOS] CRLF found in {script_name}"
+
+              with ZipFile(win_zip, "r") as zf:
+                  assert_common_guardrails(zf, "PaperRAG_Windows_Lite", "Windows")
+                  bat_raw = zf.read("PaperRAG_Windows_Lite/双击安装_Windows.bat")
+                  assert b"\r\n" in bat_raw, "[Windows] Expected CRLF in 双击安装_Windows.bat"
+                  assert b"\n" not in bat_raw.replace(b"\r\n", b""), "[Windows] Bare LF found in 双击安装_Windows.bat"
+                  ps1_raw = zf.read("PaperRAG_Windows_Lite/install.ps1")
+                  assert ps1_raw.startswith(b"\xef\xbb\xbf"), "[Windows] install.ps1 missing UTF-8 BOM"
+                  assert not ps1_raw.startswith(b"\xef\xbb\xbf\xef\xbb\xbf"), "[Windows] install.ps1 has duplicate UTF-8 BOM"
+
+          print(f"Packaging guardrails passed (latest changelog: {latest_changelog})")
+          PY
+
       - name: Verify Windows ICO generator & PowerShell script syntax (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

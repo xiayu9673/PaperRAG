@@ -26,10 +26,12 @@ const state = {
   },
   browserFiles: [],
   browserGaps: [],
+  browserReqSeq: 0,
   allOpenGaps: [],
   dashGapFilter: "all",
   searchKb: "theory",
   drawerDoc: null,
+  drawerReqSeq: 0,
   navHistory: [],
   navIndex: -1,
   isNavigatingHistory: false,
@@ -41,13 +43,18 @@ const state = {
     fulltextHits: null,
     fulltextQuery: "",
     loadingFulltext: false,
+    fulltextReqSeq: 0,
   },
   tasks: {
     active: [],
     recent: [],
     eventSource: null,
     reconnectTimer: null,
+    reconnectAttempt: 0,
     pollTimer: null,
+    pollAttempt: 0,
+    pollActive: false,
+    visibilityBound: false,
     collapsed: false,
     dismissed: new Set(),
     listeners: new Map(),
@@ -130,6 +137,9 @@ function setClientTaskState(taskId, patch) {
     steps: [],
   };
   const next = { ...prev, ...patch, task_id: taskId };
+  if (next.status === "running") {
+    state.tasks.dismissed.delete(taskId);
+  }
   state.tasks.clientUploads.set(taskId, next);
   const listeners = state.tasks.listeners.get(taskId);
   if (listeners) {
@@ -195,7 +205,7 @@ function renderTaskStepsHtml(steps) {
           : s.status === "error"
           ? "✕"
           : "○";
-      return `<span class="task-step-chip ${cls}" title="${esc(s.detail || s.label)}">${icon} ${esc(s.label)}</span>`;
+      return `<span class="task-step-chip ${esc(cls)}" title="${esc(s.detail || s.label)}">${icon} ${esc(s.label)}</span>`;
     })
     .join("")}</div>`;
 }
@@ -262,7 +272,7 @@ function renderTaskProgressHtml(task, { compact = false, showSteps = true, isQue
     </div>
     ${trackHtml}
     ${displayDetail ? `<div class="task-card-detail">${esc(displayDetail)}</div>` : ""}
-    ${timingParts.length ? `<div class="task-card-foot"><span>${esc(timingParts.join(" · "))}</span><span>${esc(queued ? "排队等待中" : task.status === "running" ? "实时推送" : isDone ? "已完成" : "出错")}</span></div>` : ""}
+    ${timingParts.length ? `<div class="task-card-foot"><span>${esc(timingParts.join(" · "))}</span><span>${esc(queued ? "排队等待中" : task.status === "running" ? "处理中" : isDone ? "已完成" : "出错")}</span></div>` : ""}
     ${showSteps ? renderTaskStepsHtml(task.steps) : ""}
   `;
 }
@@ -273,7 +283,9 @@ function renderUploadInlineProgress() {
   const isUploadTask = (t) => t && (t.kind === "upload" || t.kind === "file_upload");
   const activeUpload =
     state.tasks.active.find(isUploadTask) ||
-    Array.from(state.tasks.clientUploads.values()).find(isUploadTask);
+    Array.from(state.tasks.clientUploads.values()).find(
+      (t) => isUploadTask(t) && !state.tasks.dismissed.has(t.task_id)
+    );
   let target = activeUpload;
   if (!target && state.tasks.lastUploadTaskId) {
     target = state.tasks.recent.find((t) => t.task_id === state.tasks.lastUploadTaskId) || null;
@@ -399,7 +411,7 @@ function renderTaskDock() {
 
   const map = new Map();
   for (const t of state.tasks.clientUploads.values()) {
-    if (t.show_in_dock === false) continue;
+    if (t.show_in_dock === false || state.tasks.dismissed.has(t.task_id)) continue;
     if (t.status === "done" && scheduleDoneAutoDismiss(t)) continue;
     map.set(t.task_id, t);
   }
@@ -471,8 +483,17 @@ function renderTaskDock() {
     const qNote = queuedItems.length ? ` · ${queuedItems.length} 项排队` : "";
     headerLabel = `后台处理文献中（共 ${sumDocs} 篇${qNote}）`;
   } else {
-    const sumDocs = items.reduce((acc, t) => acc + extractTaskDocStats(t).effectiveTotal, 0);
-    headerLabel = `已完成（${sumDocs} 篇文献）`;
+    const errorItems = items.filter((t) => t.status === "error");
+    const doneItems = items.filter((t) => t.status === "done");
+    if (errorItems.length && !doneItems.length) {
+      headerLabel = `处理失败（${errorItems.length} 项）`;
+    } else if (errorItems.length && doneItems.length) {
+      const doneDocs = doneItems.reduce((acc, t) => acc + extractTaskDocStats(t).effectiveTotal, 0);
+      headerLabel = `已完成 ${doneDocs} 篇 · ${errorItems.length} 项失败`;
+    } else {
+      const sumDocs = items.reduce((acc, t) => acc + extractTaskDocStats(t).effectiveTotal, 0);
+      headerLabel = `已完成（${sumDocs} 篇文献）`;
+    }
   }
 
   dock.classList.remove("hidden");
@@ -509,6 +530,10 @@ function renderTaskDock() {
       .forEach((t) => {
         _clearTaskAutoDismiss(t.task_id);
         state.tasks.dismissed.add(t.task_id);
+        const clientTask = state.tasks.clientUploads.get(t.task_id);
+        if (clientTask && clientTask.status !== "running") {
+          state.tasks.clientUploads.delete(t.task_id);
+        }
       });
     renderTaskDock();
   });
@@ -550,7 +575,108 @@ function applyTaskSnapshot(snap) {
   renderTaskDock();
 }
 
+const TASK_RECONNECT_BASE_MS = 2000;
+const TASK_RECONNECT_MAX_MS = 30000;
+const TASK_POLL_BASE_MS = 2000;
+const TASK_POLL_MAX_MS = 30000;
+
+function calcTaskBackoffMs(attempt, baseMs = TASK_RECONNECT_BASE_MS, maxMs = TASK_RECONNECT_MAX_MS) {
+  const n = Math.max(0, Number(attempt) || 0);
+  return Math.min(maxMs, baseMs * Math.pow(2, n));
+}
+
+function stopFallbackPoll() {
+  state.tasks.pollActive = false;
+  if (state.tasks.pollTimer) {
+    clearTimeout(state.tasks.pollTimer);
+    state.tasks.pollTimer = null;
+  }
+}
+
+async function refreshTasksOnce() {
+  try {
+    const snap = await api("/api/tasks");
+    applyTaskSnapshot(snap);
+    return snap;
+  } catch {
+    return null;
+  }
+}
+
+function scheduleFallbackPoll() {
+  if (!state.tasks.pollActive || state.tasks.pollTimer || document.hidden) return;
+  const delay = calcTaskBackoffMs(state.tasks.pollAttempt, TASK_POLL_BASE_MS, TASK_POLL_MAX_MS);
+  state.tasks.pollTimer = setTimeout(async () => {
+    state.tasks.pollTimer = null;
+    if (!state.tasks.pollActive || document.hidden) return;
+    const snap = await refreshTasksOnce();
+    if (snap && Array.isArray(snap.active) && snap.active.length > 0) {
+      state.tasks.pollAttempt = 0;
+    } else {
+      state.tasks.pollAttempt += 1;
+    }
+    if (state.tasks.pollActive && !document.hidden) {
+      scheduleFallbackPoll();
+    }
+  }, delay);
+}
+
+function startFallbackPoll() {
+  state.tasks.pollActive = true;
+  scheduleFallbackPoll();
+}
+
+function scheduleTaskReconnect() {
+  if (state.tasks.reconnectTimer || document.hidden) return;
+  const delay = calcTaskBackoffMs(
+    state.tasks.reconnectAttempt,
+    TASK_RECONNECT_BASE_MS,
+    TASK_RECONNECT_MAX_MS
+  );
+  state.tasks.reconnectAttempt += 1;
+  state.tasks.reconnectTimer = setTimeout(() => {
+    state.tasks.reconnectTimer = null;
+    if (!document.hidden) {
+      initTaskStream();
+    }
+  }, delay);
+}
+
+function bindTaskVisibilityListener() {
+  if (state.tasks.visibilityBound) return;
+  state.tasks.visibilityBound = true;
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      if (state.tasks.pollTimer) {
+        clearTimeout(state.tasks.pollTimer);
+        state.tasks.pollTimer = null;
+      }
+      if (state.tasks.reconnectTimer) {
+        clearTimeout(state.tasks.reconnectTimer);
+        state.tasks.reconnectTimer = null;
+      }
+      return;
+    }
+    // Page became visible again: refresh once immediately & resume stream/polling
+    refreshTasksOnce();
+    if (typeof EventSource !== "undefined" && !state.tasks.eventSource) {
+      state.tasks.reconnectAttempt = 0;
+      initTaskStream();
+    } else if (state.tasks.pollActive) {
+      state.tasks.pollAttempt = 0;
+      scheduleFallbackPoll();
+    }
+  });
+}
+
 function initTaskStream() {
+  bindTaskVisibilityListener();
+
+  if (state.tasks.reconnectTimer) {
+    clearTimeout(state.tasks.reconnectTimer);
+    state.tasks.reconnectTimer = null;
+  }
+
   if (state.tasks.eventSource) {
     try {
       state.tasks.eventSource.close();
@@ -560,18 +686,6 @@ function initTaskStream() {
     state.tasks.eventSource = null;
   }
 
-  const startFallbackPoll = () => {
-    if (state.tasks.pollTimer) return;
-    state.tasks.pollTimer = setInterval(async () => {
-      try {
-        const snap = await api("/api/tasks");
-        applyTaskSnapshot(snap);
-      } catch {
-        // ignore transient poll error
-      }
-    }, 800);
-  };
-
   if (typeof EventSource === "undefined") {
     startFallbackPoll();
     return;
@@ -580,11 +694,16 @@ function initTaskStream() {
   const es = new EventSource("/api/tasks/stream");
   state.tasks.eventSource = es;
 
+  es.onopen = () => {
+    state.tasks.reconnectAttempt = 0;
+    state.tasks.pollAttempt = 0;
+    stopFallbackPoll();
+  };
+
   es.onmessage = (evt) => {
-    if (state.tasks.pollTimer) {
-      clearInterval(state.tasks.pollTimer);
-      state.tasks.pollTimer = null;
-    }
+    state.tasks.reconnectAttempt = 0;
+    state.tasks.pollAttempt = 0;
+    stopFallbackPoll();
     try {
       const snap = JSON.parse(evt.data);
       applyTaskSnapshot(snap);
@@ -599,14 +718,11 @@ function initTaskStream() {
     } catch {
       // ignore
     }
-    state.tasks.eventSource = null;
-    startFallbackPoll();
-    if (!state.tasks.reconnectTimer) {
-      state.tasks.reconnectTimer = setTimeout(() => {
-        state.tasks.reconnectTimer = null;
-        initTaskStream();
-      }, 2000);
+    if (state.tasks.eventSource === es) {
+      state.tasks.eventSource = null;
     }
+    startFallbackPoll();
+    scheduleTaskReconnect();
   };
 }
 
@@ -671,10 +787,50 @@ function attachModalTaskProgress(root, taskId, initialTitle, cancelBtn, initialD
   });
 }
 
-function getSelectedPrimaryProjectObj() {
+function invalidateFrontendSearchCache() {
+  state.allFilesCache = null;
+  state.gsearch.fulltextHits = null;
+  state.gsearch.fulltextQuery = "";
+  state.gsearch.fulltextReqSeq = (state.gsearch.fulltextReqSeq || 0) + 1;
+  state.gsearch.loadingFulltext = false;
+  const gbar = $("gsearch-progress-bar");
+  if (gbar) {
+    gbar.classList.add("hidden");
+    gbar.textContent = "";
+  }
+}
+
+function getPrimaryProjectObj(projectName = "") {
   if (!state.overview) return null;
-  const list = state.overview.primary.projects || [];
+  const list = state.overview.primary?.projects || [];
+  if (projectName) {
+    const exact = list.find((p) => p.project === projectName);
+    if (exact) return exact;
+  }
   return list.find((p) => p.project === state.selectedProject) || list[0] || null;
+}
+
+function getSelectedPrimaryProjectObj() {
+  return getPrimaryProjectObj(state.selectedProject);
+}
+
+function resetBrowserFilters({ status = "all" } = {}) {
+  const searchEl = $("filter-search");
+  const statusEl = $("filter-status");
+  const cleanEl = $("filter-clean-status");
+  if (searchEl) searchEl.value = "";
+  if (statusEl) statusEl.value = status;
+  if (cleanEl) cleanEl.value = "all";
+}
+
+function isModalOpen() {
+  const el = $("modal-backdrop");
+  return Boolean(el && !el.classList.contains("hidden"));
+}
+
+function isDocDrawerOpen() {
+  const el = $("doc-drawer");
+  return Boolean(el && !el.classList.contains("hidden"));
 }
 
 function formatProjectName(project) {
@@ -731,7 +887,7 @@ function selectPrimaryProject(projectName, opts = {}) {
    Bootstrap & Refresh
    ========================================================================= */
 async function refreshOverview() {
-  state.allFilesCache = null;
+  invalidateFrontendSearchCache();
   const [ov, gapResp] = await Promise.all([
     api("/api/overview"),
     api("/api/gaps?status=open"),
@@ -769,19 +925,68 @@ async function refreshOverview() {
   }
 }
 
+async function openWarningFilesView() {
+  const ov = state.overview;
+  if (!ov) return;
+  const projects = ov.primary?.projects || [];
+  let targetKb = "theory";
+  let targetProject = "";
+  let targetSubKb = "";
+
+  const curPrimary =
+    state.activeView === "browser" && state.browserScope.kb === "primary"
+      ? projects.find((p) => p.project === state.browserScope.project)
+      : null;
+
+  if (curPrimary && curPrimary.warning_count > 0) {
+    targetKb = "primary";
+    targetProject = curPrimary.project;
+  } else if ((ov.theory?.warning_count || 0) > 0) {
+    targetKb = "theory";
+    targetProject = "";
+  } else {
+    const selProj = getSelectedPrimaryProjectObj();
+    if (selProj && selProj.warning_count > 0) {
+      targetKb = "primary";
+      targetProject = selProj.project;
+    } else {
+      const warnProj = projects.find((p) => (p.warning_count || 0) > 0);
+      if (warnProj) {
+        targetKb = "primary";
+        targetProject = warnProj.project;
+      }
+    }
+  }
+
+  await openBrowserScope(targetKb, targetProject, targetSubKb, { statusFilter: "warning" });
+}
+
 function renderSyncBanner() {
   const s = state.overview.summary;
   const banner = $("pending-banner");
+  const bannerBtn = $("btn-banner-sync");
   let syncStatusText = "双库索引已是最新";
   if (s.pending_sync_count > 0) {
     syncStatusText = `${s.pending_sync_count} 项文件待同步`;
     $("pending-banner-text").textContent = `检测到 ${s.pending_sync_count} 处本地文件变动尚未更新索引，点击立即同步。`;
+    if (bannerBtn) {
+      bannerBtn.dataset.mode = "sync";
+      bannerBtn.textContent = "立即同步索引";
+    }
     banner.classList.remove("hidden");
   } else if (s.warning_count > 0) {
     syncStatusText = `${s.warning_count} 份扫描件待识别`;
     $("pending-banner-text").textContent = `有 ${s.warning_count} 份扫描件 PDF 尚未提取文字，可点开对应文献使用云端 OXR 或本地离线 OCR。`;
+    if (bannerBtn) {
+      bannerBtn.dataset.mode = "warning";
+      bannerBtn.textContent = "查看扫描件";
+    }
     banner.classList.remove("hidden");
   } else {
+    if (bannerBtn) {
+      bannerBtn.dataset.mode = "sync";
+      bannerBtn.textContent = "立即同步索引";
+    }
     banner.classList.add("hidden");
   }
 
@@ -965,7 +1170,7 @@ function describeNavSnapshot(snap) {
   if (snap.view === "dashboard") {
     return `全局盘点总览 · ${formatProjectName(snap.selectedProject)}`;
   }
-  if (snap.view === "search") return "双库检索测试台";
+  if (snap.view === "search") return "文献与资料检索";
   if (snap.view === "cleaning") return "一手资料清洗工作台";
   const sc = snap.browserScope || {};
   const rootLabel = sc.kb === "theory" ? "理论文献库" : formatProjectName(sc.project);
@@ -1033,6 +1238,138 @@ function pushNavHistory(snap = captureNavSnapshot()) {
   updateNavButtons();
 }
 
+function _compactNavHistory(entries, trackedIndex) {
+  const next = [];
+  let nextIdx = trackedIndex;
+  for (let i = 0; i < entries.length; i += 1) {
+    const item = entries[i];
+    if (next.length && sameNavSnapshot(next[next.length - 1], item)) {
+      if (i <= trackedIndex) nextIdx -= 1;
+      continue;
+    }
+    next.push(item);
+  }
+  state.navHistory = next;
+  if (!next.length) {
+    state.navIndex = -1;
+  } else {
+    state.navIndex = Math.min(Math.max(0, nextIdx), next.length - 1);
+  }
+  updateNavButtons();
+}
+
+function updateNavHistoryForProjectRename(oldProject, newProject) {
+  if (!oldProject || !newProject || oldProject === newProject) return;
+  const updated = state.navHistory.map((snap) => {
+    const nextSnap = {
+      ...snap,
+      browserScope: snap.browserScope ? { ...snap.browserScope } : snap.browserScope,
+    };
+    if (nextSnap.selectedProject === oldProject) {
+      nextSnap.selectedProject = newProject;
+    }
+    if (
+      nextSnap.browserScope &&
+      nextSnap.browserScope.kb === "primary" &&
+      nextSnap.browserScope.project === oldProject
+    ) {
+      nextSnap.browserScope.project = newProject;
+    }
+    return nextSnap;
+  });
+  _compactNavHistory(updated, state.navIndex);
+}
+
+function pruneNavHistoryForProjectDelete(deletedProject, fallbackProject = "") {
+  if (!deletedProject) return;
+  const origIdx = state.navIndex;
+  const kept = [];
+  let nextIdx = origIdx;
+  for (let i = 0; i < state.navHistory.length; i += 1) {
+    const snap = state.navHistory[i];
+    const isDeletedScope =
+      snap.view === "browser" &&
+      snap.browserScope &&
+      snap.browserScope.kb === "primary" &&
+      snap.browserScope.project === deletedProject;
+    if (isDeletedScope) {
+      if (i <= origIdx) nextIdx -= 1;
+      continue;
+    }
+    const nextSnap = {
+      ...snap,
+      browserScope: snap.browserScope ? { ...snap.browserScope } : snap.browserScope,
+    };
+    if (nextSnap.selectedProject === deletedProject) {
+      nextSnap.selectedProject = fallbackProject || "";
+    }
+    if (
+      nextSnap.browserScope &&
+      nextSnap.browserScope.kb === "primary" &&
+      nextSnap.browserScope.project === deletedProject
+    ) {
+      nextSnap.browserScope.project = fallbackProject || "";
+      nextSnap.browserScope.sub_kb = "";
+    }
+    kept.push(nextSnap);
+  }
+  _compactNavHistory(kept, nextIdx);
+}
+
+function _matchSubKbPrefix(subKb, targetSubKb) {
+  const s = String(subKb || "");
+  const t = String(targetSubKb || "");
+  if (!t) return false;
+  return s === t || s.startsWith(`${t}/`);
+}
+
+function updateNavHistoryForSubKbRename(kb, project, oldSubKb, newSubKb) {
+  if (!oldSubKb || !newSubKb || oldSubKb === newSubKb) return;
+  const updated = state.navHistory.map((snap) => {
+    const sc = snap.browserScope;
+    const sameKb =
+      snap.view === "browser" &&
+      sc &&
+      sc.kb === kb &&
+      (kb !== "primary" || (sc.project || "") === (project || ""));
+    if (!sameKb || !_matchSubKbPrefix(sc.sub_kb, oldSubKb)) {
+      return snap;
+    }
+    const nextSub =
+      sc.sub_kb === oldSubKb
+        ? newSubKb
+        : `${newSubKb}${sc.sub_kb.slice(oldSubKb.length)}`;
+    return {
+      ...snap,
+      browserScope: { ...sc, sub_kb: nextSub },
+    };
+  });
+  _compactNavHistory(updated, state.navIndex);
+}
+
+function pruneNavHistoryForSubKbDelete(kb, project, deletedSubKb) {
+  if (!deletedSubKb) return;
+  const origIdx = state.navIndex;
+  const kept = [];
+  let nextIdx = origIdx;
+  for (let i = 0; i < state.navHistory.length; i += 1) {
+    const snap = state.navHistory[i];
+    const sc = snap.browserScope;
+    const isDeleted =
+      snap.view === "browser" &&
+      sc &&
+      sc.kb === kb &&
+      (kb !== "primary" || (sc.project || "") === (project || "")) &&
+      _matchSubKbPrefix(sc.sub_kb, deletedSubKb);
+    if (isDeleted) {
+      if (i <= origIdx) nextIdx -= 1;
+      continue;
+    }
+    kept.push(snap);
+  }
+  _compactNavHistory(kept, nextIdx);
+}
+
 async function navigateHistory(delta) {
   const targetIdx = state.navIndex + delta;
   if (targetIdx < 0 || targetIdx >= state.navHistory.length) return;
@@ -1041,17 +1378,31 @@ async function navigateHistory(delta) {
   state.isNavigatingHistory = true;
   try {
     closeDocDrawer();
+    const projects = state.overview?.primary?.projects || [];
     if (snap.selectedProject) {
-      state.selectedProject = snap.selectedProject;
-      localStorage.setItem(SAVED_PROJECT_KEY, state.selectedProject);
+      if (!projects.length || projects.some((p) => p.project === snap.selectedProject)) {
+        state.selectedProject = snap.selectedProject;
+        localStorage.setItem(SAVED_PROJECT_KEY, state.selectedProject);
+      }
     }
     if (snap.browserScope) {
-      state.browserScope = { ...snap.browserScope };
+      const prev = state.browserScope || {};
+      const next = snap.browserScope;
+      const scopeChanged =
+        prev.kb !== next.kb ||
+        (prev.project || "") !== (next.project || "") ||
+        (prev.sub_kb || "") !== (next.sub_kb || "");
+      state.browserScope = { ...next };
+      if (scopeChanged) {
+        resetBrowserFilters();
+      }
     }
     switchView(snap.view, { recordHistory: false });
     if (snap.view === "browser") {
       await refreshBrowserView();
     }
+  } catch (err) {
+    toast(err.message, "error");
   } finally {
     state.isNavigatingHistory = false;
     updateNavButtons();
@@ -1060,6 +1411,9 @@ async function navigateHistory(delta) {
 
 function switchView(viewName, opts = {}) {
   state.activeView = viewName;
+  if (viewName !== "browser") {
+    state.browserReqSeq += 1;
+  }
   ["dashboard", "browser", "search", "cleaning"].forEach((v) => {
     $(`view-${v}`).classList.toggle("hidden", v !== viewName);
     $(`view-${v}`).classList.toggle("active", v === viewName);
@@ -1086,6 +1440,9 @@ async function openBrowserScope(kb, project, sub_kb, opts = {}) {
     state.selectedProject = project;
     localStorage.setItem(SAVED_PROJECT_KEY, state.selectedProject);
   }
+  if (opts.preserveFilters !== true) {
+    resetBrowserFilters({ status: opts.statusFilter || "all" });
+  }
   switchView("browser", { recordHistory: false });
   if (opts.recordHistory !== false) {
     pushNavHistory();
@@ -1108,7 +1465,7 @@ function renderCoverageCards(subKbs, kb, project) {
           ? formatSubKbName(s.name || String(s.sub_kb || "").split("/").pop())
           : formatSubKbName(s.name || s.sub_kb);
       return `
-        <div class="coverage-row depth-${depth}" data-kb="${kb}" data-project="${esc(project)}" data-sub="${esc(s.sub_kb)}" title="${esc(formatSubKbName(s.sub_kb))}">
+        <div class="coverage-row depth-${depth}" data-kb="${esc(kb)}" data-project="${esc(project)}" data-sub="${esc(s.sub_kb)}" title="${esc(formatSubKbName(s.sub_kb))}">
           <div class="coverage-top">
             <div class="coverage-name">
               <span>${esc(displayName)}</span>
@@ -1183,6 +1540,7 @@ function renderDashboardGaps() {
    Browser (KB / Sub-KB) View
    ========================================================================= */
 async function refreshBrowserView() {
+  const reqSeq = ++state.browserReqSeq;
   const { kb, project, sub_kb } = state.browserScope;
   const ov = state.overview;
   const curProj =
@@ -1227,6 +1585,12 @@ async function refreshBrowserView() {
   $("th-clean-col").classList.toggle("hidden", kb !== "primary");
   $("filter-clean-status").classList.toggle("hidden", kb !== "primary");
 
+  // Lightweight loading feedback while fetching files & scoped gaps
+  const tableWrap = $("browser-table-wrap");
+  tableWrap?.classList.add("is-loading");
+  const countLabel = $("table-count-label");
+  if (countLabel) countLabel.textContent = "加载中…";
+
   // Fetch files & scoped gaps
   const qsFiles = new URLSearchParams({ kb, project });
   if (sub_kb) qsFiles.set("sub_kb", sub_kb);
@@ -1235,15 +1599,22 @@ async function refreshBrowserView() {
   if (isSpecificSub) qsGaps.set("sub_kb", sub_kb);
   if (!$("chk-show-done-gaps").checked) qsGaps.set("status", "open");
 
-  const [filesResp, gapsResp] = await Promise.all([
-    api(`/api/files?${qsFiles}`),
-    api(`/api/gaps?${qsGaps}`),
-  ]);
-  state.browserFiles = filesResp.files || [];
-  state.browserGaps = gapsResp.gaps || [];
+  try {
+    const [filesResp, gapsResp] = await Promise.all([
+      api(`/api/files?${qsFiles}`),
+      api(`/api/gaps?${qsGaps}`),
+    ]);
+    if (reqSeq !== state.browserReqSeq) return;
+    state.browserFiles = filesResp.files || [];
+    state.browserGaps = gapsResp.gaps || [];
 
-  renderBrowserGaps();
-  renderFileTable();
+    renderBrowserGaps();
+    renderFileTable();
+  } finally {
+    if (reqSeq === state.browserReqSeq) {
+      tableWrap?.classList.remove("is-loading");
+    }
+  }
 }
 
 function renderGapItemHtml(g, showScope = false) {
@@ -1259,12 +1630,12 @@ function renderGapItemHtml(g, showScope = false) {
       : `<span class="badge badge-neutral">手动</span>`;
 
   return `
-    <div class="gap-item ${g.status === "done" ? "done" : ""}" data-gap-id="${g.id}">
+    <div class="gap-item ${g.status === "done" ? "done" : ""}" data-gap-id="${esc(g.id)}">
       <input type="checkbox" class="gap-toggle" ${g.status === "done" ? "checked" : ""} aria-label="标记已补齐" />
       <div class="gap-main">
         <div class="gap-title">${esc(g.title)}</div>
         <div class="gap-meta">
-          <span class="badge ${pCls}">${pLabel}</span>
+          <span class="badge ${esc(pCls)}">${esc(pLabel)}</span>
           ${srcTag}
           ${scopeTag}
           ${g.note ? `<span>${esc(g.note)}</span>` : ""}
@@ -1278,29 +1649,54 @@ function renderGapItemHtml(g, showScope = false) {
 function bindGapEvents(container) {
   container.querySelectorAll(".gap-toggle").forEach((chk) => {
     chk.addEventListener("change", async (e) => {
-      const id = Number(e.target.closest(".gap-item").dataset.gapId);
-      const status = e.target.checked ? "done" : "open";
-      await api(`/api/gaps/${id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status }),
-      });
-      await refreshOverview();
+      const target = e.currentTarget;
+      if (target.disabled) return;
+      const id = Number(target.closest(".gap-item").dataset.gapId);
+      const nextChecked = Boolean(target.checked);
+      const status = nextChecked ? "done" : "open";
+      target.disabled = true;
+      try {
+        await api(`/api/gaps/${id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status }),
+        });
+        await refreshOverview();
+      } catch (err) {
+        target.checked = !nextChecked;
+        toast(err.message, "error");
+      } finally {
+        if (target.isConnected) target.disabled = false;
+      }
     });
   });
 
   container.querySelectorAll(".gap-delete").forEach((btn) => {
     btn.addEventListener("click", async (e) => {
-      const id = Number(e.target.closest(".gap-item").dataset.gapId);
-      await api(`/api/gaps/${id}`, { method: "DELETE" });
-      await refreshOverview();
+      const target = e.currentTarget;
+      if (target.disabled) return;
+      const id = Number(target.closest(".gap-item").dataset.gapId);
+      target.disabled = true;
+      try {
+        await api(`/api/gaps/${id}`, { method: "DELETE" });
+        await refreshOverview();
+      } catch (err) {
+        toast(err.message, "error");
+      } finally {
+        if (target.isConnected) target.disabled = false;
+      }
     });
   });
 }
 
 function renderBrowserGaps() {
   const openCnt = state.browserGaps.filter((g) => g.status === "open").length;
-  $("browser-gap-count").textContent = String(openCnt);
+  const badge = $("browser-gap-count");
+  if (badge) {
+    badge.textContent = String(openCnt);
+    badge.classList.toggle("badge-warn", openCnt > 0);
+    badge.classList.toggle("badge-neutral", openCnt === 0);
+  }
   const box = $("browser-gap-list");
   const card = box.closest(".gap-card");
   if (!state.browserGaps.length) {
@@ -1330,7 +1726,7 @@ function renderFileTable() {
 
   const filtered = state.browserFiles.filter((f) => {
     if (q) {
-      const hay = `${f.title} ${f.filename} ${f.author} ${(f.tags || []).join(" ")} ${f.year_or_date} ${f.note}`.toLowerCase();
+      const hay = `${f.title} ${f.filename} ${f.author || ""} ${f.author_or_role || ""} ${(f.tags || []).join(" ")} ${f.year_or_date} ${f.note}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     if (statusF === "pending" && f.sync_status === "synced") return false;
@@ -1401,7 +1797,7 @@ function renderFileTable() {
           <td class="mono">${esc(f.year_or_date || "—")}</td>
           <td>${esc(f.author || "—")}</td>
           <td><div class="tag-list">${tagsHtml || '<span style="color:var(--ink-muted)">—</span>'}</div></td>
-          ${kb === "primary" ? `<td><span class="badge ${cCls}">${cLabel}</span></td>` : ""}
+          ${kb === "primary" ? `<td><span class="badge ${esc(cCls)}">${esc(cLabel)}</span></td>` : ""}
           <td>
             <div class="row-actions">
               <button class="icon-btn act-reveal" title="在 ${esc(getPlatformUi().file_manager)} 显示">📂</button>
@@ -1424,29 +1820,44 @@ function renderFileTable() {
       if (e.target.closest("button")) return;
       openDocDrawer(kb, project, rel);
     });
-    tr.querySelector(".act-reveal")?.addEventListener("click", async () => {
-      await api("/api/file/reveal", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kb, project, rel_path: rel, mode: "reveal" }),
-      });
+    tr.querySelector(".act-reveal")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      if (btn.disabled) return;
+      btn.disabled = true;
+      try {
+        await api("/api/file/reveal", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ kb, project, rel_path: rel, mode: "reveal" }),
+        });
+      } catch (err) {
+        toast(err.message, "error");
+      } finally {
+        if (btn.isConnected) btn.disabled = false;
+      }
     });
     tr.querySelector(".act-move")?.addEventListener("click", () => {
       openMoveFileModal(kb, project, rel);
     });
-    tr.querySelector(".act-trash")?.addEventListener("click", async () => {
+    tr.querySelector(".act-trash")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      if (btn.disabled) return;
       const trashName = getPlatformUi().trash_name;
       if (!confirm(`确定将「${rel}」移入系统${trashName}？（可随时在${trashName}还原）`)) return;
+      btn.disabled = true;
       try {
         const resp = await api("/api/file/trash", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ kb, project, rel_path: rel }),
         });
+        invalidateFrontendSearchCache();
         toast(resp.message || `已移入${trashName}`, "success");
         await refreshOverview();
       } catch (err) {
         toast(err.message, "error");
+      } finally {
+        if (btn.isConnected) btn.disabled = false;
       }
     });
   });
@@ -1456,9 +1867,38 @@ function renderFileTable() {
    Slide-Over Document Detail Drawer
    ========================================================================= */
 async function openDocDrawer(kb, project, rel_path, defaultTab = "preview") {
+  const reqSeq = ++state.drawerReqSeq;
+  // Immediately open drawer with filename & lightweight loading state to avoid blank delay or stale content
+  const fallbackName = String(rel_path || "").split("/").pop() || "文档详情";
+  state.drawerDoc = null;
+  $("drawer-title").textContent = fallbackName;
+  $("drawer-path").textContent = rel_path || "";
+  $("drawer-chunk-count").textContent = "…";
+  $("drawer-badges").innerHTML = `
+    <span class="badge ${kb === "theory" ? "badge-theory" : "badge-primary"}">${kb === "theory" ? "理论文献库" : `一手资料 · ${esc(formatProjectName(project))}`}</span>
+  `;
+  $("drawer-warning")?.classList.add("hidden");
+  const initOxrBar = $("drawer-oxr-bar");
+  if (initOxrBar) {
+    initOxrBar.classList.add("hidden");
+    initOxrBar.innerHTML = "";
+  }
+  const initAiSummary = $("drawer-ai-summary");
+  if (initAiSummary) initAiSummary.innerHTML = "";
+  $("drawer-tab-btn-ocr")?.classList.add("hidden");
+  const initOcrPane = $("drawer-tab-ocr");
+  if (initOcrPane) initOcrPane.innerHTML = "";
+  const loadingHtml = `<div class="empty-state drawer-loading-state">正在加载原文与切片…</div>`;
+  $("drawer-tab-preview").innerHTML = loadingHtml;
+  $("drawer-tab-chunks").innerHTML = loadingHtml;
+  setDrawerTab(defaultTab === "chunks" ? "chunks" : "preview");
+  $("drawer-backdrop").classList.remove("hidden");
+  $("doc-drawer").classList.remove("hidden");
+
   try {
     const qs = new URLSearchParams({ kb, project, rel_path });
     const doc = await api(`/api/file/preview?${qs}`);
+    if (reqSeq !== state.drawerReqSeq) return;
     state.drawerDoc = doc;
 
     $("drawer-title").textContent = doc.title;
@@ -1468,7 +1908,7 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview") {
     $("drawer-badges").innerHTML = `
       <span class="badge ${kb === "theory" ? "badge-theory" : "badge-primary"}">${kb === "theory" ? "理论文献库" : `一手资料 · ${esc(formatProjectName(project))}`}</span>
       <span class="badge badge-neutral">${esc(doc.extension.toUpperCase())}</span>
-      ${doc.page_count ? `<span class="badge badge-neutral">${doc.page_count} 页</span>` : ""}
+      ${doc.page_count ? `<span class="badge badge-neutral">${esc(doc.page_count)} 页</span>` : ""}
       ${doc.read_only ? `<span class="badge badge-warn">外部只读</span>` : ""}
     `;
 
@@ -1480,13 +1920,17 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview") {
       warnEl.classList.add("hidden");
     }
 
-    // On-demand SoMark OXR & Offline Vision OCR bar for PDFs
+    // On-demand SoMark OXR & Local Offline OCR bar for PDFs
     const oxrBar = $("drawer-oxr-bar");
     if (doc.extension === ".pdf") {
       const hasWarn = Boolean(doc.warnings && doc.warnings.length);
       const derivedRel =
         doc.derived_text_rel_path || doc.oxr_derived_rel_path || doc.ocr_derived_rel_path;
       const derivedName = derivedRel ? derivedRel.split("/").pop() : "";
+      const localOcrEngine = String(doc.local_ocr_engine || "").trim();
+      const localOcrLabel = localOcrEngine
+        ? `纯本地离线 OCR（${localOcrEngine}）`
+        : "纯本地离线 OCR";
       const actionsHtml = `
         <div class="drawer-oxr-actions">
           ${
@@ -1505,10 +1949,10 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview") {
       oxrBar.classList.toggle("highlight", hasWarn && !derivedRel);
       if (hasWarn || derivedRel) {
         oxrBar.innerHTML = `
-          <span>${
+          <span${derivedRel && derivedName ? ` title="派生文本：${esc(derivedName)}"` : ""}>${
             derivedRel
-              ? `✦ 已生成文本派生稿 <code>${esc(derivedName)}</code>（原扫描 PDF 保持只读）`
-              : "疑似扫描件 / 复杂村志版面：可选云端 SoMark OXR 或纯本地离线 Vision OCR 提取文本"
+              ? `✦ 已完成文字识别（原扫描 PDF 保持只读）`
+              : `疑似扫描件 / 复杂村志版面：可选云端 SoMark OXR 或${esc(localOcrLabel)}提取文本`
           }</span>
           ${actionsHtml}
         `;
@@ -1548,7 +1992,7 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview") {
     // Preview Pane
     const prevPane = $("drawer-tab-preview");
     if (doc.preview_kind === "pdf") {
-      prevPane.innerHTML = `<iframe class="pdf-frame" src="${doc.raw_url}" title="PDF 预览"></iframe>`;
+      prevPane.innerHTML = `<iframe class="pdf-frame" src="${esc(doc.raw_url)}" title="PDF 预览"></iframe>`;
     } else {
       prevPane.innerHTML = `
         ${doc.preview_truncated ? '<div class="readonly-banner">文档较长，预览区展示前 12 万字；完整内容可点击「系统打开」查看。</div>' : ""}
@@ -1585,9 +2029,15 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview") {
           <button class="btn btn-primary btn-sm" id="btn-drawer-sync-now">立即同步并查看切片</button>
         </div>
       `;
-      $("btn-drawer-sync-now")?.addEventListener("click", async () => {
-        await runSync(kb, project);
-        await openDocDrawer(kb, project, rel_path, "chunks");
+      $("btn-drawer-sync-now")?.addEventListener("click", async (e) => {
+        const btn = e.currentTarget;
+        if (!btn || btn.disabled) return;
+        try {
+          await runSync(kb, project, { triggerBtn: btn });
+          await openDocDrawer(kb, project, rel_path, "chunks");
+        } catch (err) {
+          toast(err.message, "error");
+        }
       });
     } else {
       const limitBanner =
@@ -1601,7 +2051,7 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview") {
             (ch) => `
           <div class="chunk-card">
             <div class="chunk-card-head">
-              <strong>Chunk #${ch.chunk_index}${ch.location ? ` · ${esc(ch.location)}` : ""}</strong>
+              <strong>片段 #${Number(ch.chunk_index || 0) + 1}${ch.location ? ` · ${esc(ch.location)}` : ""}</strong>
               <span>${esc(ch.section || "")} (${ch.content.length} 字)</span>
             </div>
             <pre class="chunk-card-body">${esc(ch.content)}</pre>
@@ -1619,11 +2069,16 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview") {
     $("drawer-backdrop").classList.remove("hidden");
     $("doc-drawer").classList.remove("hidden");
   } catch (err) {
+    if (reqSeq !== state.drawerReqSeq) return;
+    const errHtml = `<div class="empty-state">加载失败：${esc(err.message)}</div>`;
+    $("drawer-tab-preview").innerHTML = errHtml;
+    $("drawer-tab-chunks").innerHTML = errHtml;
     toast(err.message, "error");
   }
 }
 
 function closeDocDrawer() {
+  state.drawerReqSeq += 1;
   $("drawer-backdrop").classList.add("hidden");
   $("doc-drawer").classList.add("hidden");
   state.drawerDoc = null;
@@ -1692,6 +2147,7 @@ async function runSearch(e) {
   }
 
   const btn = $("btn-run-search");
+  if (btn.disabled) return;
   const bar = $("search-progress-bar");
   const taskId = genTaskId("search");
   btn.disabled = true;
@@ -1796,7 +2252,7 @@ async function runSearch(e) {
                 <span class="badge ${h.kb === "theory" ? "badge-theory" : "badge-primary"}">${h.kb === "theory" ? `理论 · ${esc(formatSubKbName(h.topic) || "根目录")}` : `一手 · ${esc(formatProjectName(h.project))}${h.sub_kb ? ` / ${esc(formatSubKbName(h.sub_kb))}` : ""}`}</span>
                 ${h.section ? `<span class="badge badge-neutral">${esc(h.section)}</span>` : ""}
                 ${h.location ? `<span class="badge badge-neutral">${esc(h.location)}</span>` : ""}
-                <span class="badge badge-success" title="${esc(scoreTitle)}">${scoreLabel}</span>
+                <span class="badge badge-success" title="${esc(scoreTitle)}">${esc(scoreLabel)}</span>
               </div>
             </div>
             <button class="btn btn-xs btn-ghost hit-open-btn" data-kb="${esc(h.kb)}" data-project="${esc(h.project)}" data-rel="${esc(h.relative_path)}">查看原文</button>
@@ -1936,7 +2392,7 @@ function openOxrConfirmModal(doc) {
       </div>
       <label>
         <span>每批提交页数（大部头村志建议 10–20 页，避免免费接口排队超时）</span>
-        <input name="batch_pages" type="number" min="1" max="50" value="${defaultBatch}" />
+        <input name="batch_pages" type="number" min="1" max="50" value="${esc(defaultBatch)}" />
       </label>
       <label>
         <span>原书起始印刷页码（可选；若为分卷切分稿如原书 p.201–250，可填 201 便于引用溯源）</span>
@@ -1958,6 +2414,7 @@ function openOxrConfirmModal(doc) {
         e.preventDefault();
         const fd = new FormData(e.target);
         const submitBtn = root.querySelector("#btn-oxr-submit");
+        if (submitBtn.disabled) return;
         const cancelBtn = root.querySelector("#btn-oxr-cancel");
         const taskId = genTaskId("oxr");
         submitBtn.disabled = true;
@@ -2009,9 +2466,15 @@ function openOxrConfirmModal(doc) {
 }
 
 function openLocalOcrModal(doc) {
-  const ocrEngine = doc.local_ocr_engine || "macOS Vision";
+  const ocrEngine =
+    String(doc.local_ocr_engine || "").trim() ||
+    (getPlatformUi().os === "macos" ? "macOS Vision" : "本地离线 OCR");
+  const modalTitle =
+    ocrEngine === "本地离线 OCR"
+      ? "本地离线 OCR（隐私安全引擎）"
+      : `本地离线 OCR（${ocrEngine} 隐私安全引擎）`;
   openModal(
-    `本地离线 OCR（${ocrEngine} 隐私安全引擎）`,
+    modalTitle,
     `
     <form class="modal-form" id="modal-local-ocr-form">
       <div class="readonly-banner" style="margin:0">
@@ -2048,6 +2511,7 @@ function openLocalOcrModal(doc) {
         e.preventDefault();
         const fd = new FormData(e.target);
         const submitBtn = root.querySelector("#btn-local-ocr-submit");
+        if (submitBtn.disabled) return;
         const cancelBtn = root.querySelector("#btn-local-ocr-cancel");
         const taskId = genTaskId("ocr");
         submitBtn.disabled = true;
@@ -2101,13 +2565,14 @@ function openLocalOcrModal(doc) {
 
 function openPdfSliceModal() {
   const { kb, project, sub_kb } = state.browserScope;
+  const kbLabel = kb === "theory" ? "理论文献库" : kb === "primary" ? "一手资料库" : kb;
   openModal(
     "切分长 PDF / 地方志章节导入",
     `
     <form class="modal-form" id="modal-slice-form">
       <div style="font-size:12.5px;color:var(--ink-secondary)">
         从整本大 PDF（如数百页地方志、专著）无损提取指定页码范围，保留重映射书签并直接导入当前子库：
-        <code>${esc(kb)}${project ? ` / ${esc(formatProjectName(project))}` : ""}${sub_kb && sub_kb !== "__root__" ? ` / ${esc(formatSubKbName(sub_kb))}` : ""}</code>
+        <code>${esc(kbLabel)}${project ? ` / ${esc(formatProjectName(project))}` : ""}${sub_kb && sub_kb !== "__root__" ? ` / ${esc(formatSubKbName(sub_kb))}` : ""}</code>
       </div>
       <label>
         <span>方式一：输入本地 PDF 绝对路径（推荐，免重复传输大文件）</span>
@@ -2121,7 +2586,7 @@ function openPdfSliceModal() {
         <button type="button" class="btn btn-xs btn-secondary" id="btn-inspect-toc">读取目录书签与页数</button>
         <span id="slice-toc-status" style="margin-left:8px;font-size:12px;color:var(--ink-muted)"></span>
       </div>
-      <div id="slice-toc-box" class="hidden" style="max-height:170px;overflow:auto;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;background:var(--surface-alt)"></div>
+      <div id="slice-toc-box" class="hidden" style="max-height:170px;overflow:auto;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;background:var(--bg-subtle)"></div>
       <div class="modal-grid-3">
         <label>
           <span>起始 PDF 页码</span>
@@ -2167,9 +2632,12 @@ function openPdfSliceModal() {
         throw new Error("请先填写本地 PDF 路径或选择一个 PDF 文件。");
       };
 
-      root.querySelector("#btn-inspect-toc").addEventListener("click", async () => {
+      root.querySelector("#btn-inspect-toc").addEventListener("click", async (e) => {
+        const inspectBtn = e.currentTarget;
+        if (inspectBtn.disabled) return;
         const statusEl = root.querySelector("#slice-toc-status");
         const box = root.querySelector("#slice-toc-box");
+        inspectBtn.disabled = true;
         try {
           const src = buildSourcePayload();
           statusEl.textContent = "正在读取目录…";
@@ -2184,7 +2652,7 @@ function openPdfSliceModal() {
           const chapters = resp.suggested_chapters || [];
           box.classList.remove("hidden");
           box.innerHTML =
-            `<div style="color:var(--amber);margin-bottom:6px">${esc(resp.bookmark_tip || "")}</div>` +
+            `<div style="color:var(--warn);margin-bottom:6px">${esc(resp.bookmark_tip || "")}</div>` +
             (chapters.length
               ? chapters
                   .map(
@@ -2208,6 +2676,8 @@ function openPdfSliceModal() {
           });
         } catch (err) {
           statusEl.textContent = err.message;
+        } finally {
+          if (inspectBtn.isConnected) inspectBtn.disabled = false;
         }
       });
 
@@ -2215,6 +2685,7 @@ function openPdfSliceModal() {
         e.preventDefault();
         const fd = new FormData(e.target);
         const submitBtn = root.querySelector("#btn-slice-submit");
+        if (submitBtn.disabled) return;
         const cancelBtn = root.querySelector("#btn-slice-cancel");
         const taskId = genTaskId("slice");
         const outName = String(fd.get("output_name") || "切分 PDF");
@@ -2598,12 +3069,12 @@ function openRisImportModal(preloaded = null) {
             }
             return `
               <label class="ris-item-row">
-                <input type="checkbox" class="ris-item-check" value="${rec.index}" checked />
+                <input type="checkbox" class="ris-item-check" value="${esc(rec.index)}" checked />
                 <div class="ris-item-body">
                   <div class="ris-item-title">${esc(rec.title)}</div>
                   <div class="ris-item-meta">${esc(metaParts.join(" · ") || "无作者/出处信息")}${rec.attachment_name ? ` · 📎 ${esc(rec.attachment_name)}` : ""}</div>
                 </div>
-                <span class="ris-status-pill ${pillClass}" title="${esc(pillTitle)}">${pillText}</span>
+                <span class="ris-status-pill ${esc(pillClass)}" title="${esc(pillTitle)}">${esc(pillText)}</span>
               </label>
             `;
           })
@@ -2696,20 +3167,24 @@ function openRisImportModal(preloaded = null) {
       pickerZone.addEventListener("drop", async (e) => {
         e.preventDefault();
         pickerZone.classList.remove("dragover");
-        const dropped = await extractDroppedFiles(e.dataTransfer);
-        const bundle = buildRisFolderBundle(dropped);
-        if (bundle && bundle.availableRelPaths.length > 0) {
-          activeSource = bundle;
-        } else {
-          const ris = dropped.find((f) => /\.(ris|txt)$/i.test(f.name));
-          if (!ris) {
-            toast("未检测到 .ris 文件或 Zotero 导出文件夹", "error");
-            return;
+        try {
+          const dropped = await extractDroppedFiles(e.dataTransfer);
+          const bundle = buildRisFolderBundle(dropped);
+          if (bundle && bundle.availableRelPaths.length > 0) {
+            activeSource = bundle;
+          } else {
+            const ris = dropped.find((f) => /\.(ris|txt)$/i.test(f.name));
+            if (!ris) {
+              toast("未检测到 .ris 文件或 Zotero 导出文件夹", "error");
+              return;
+            }
+            activeSource = { type: "file", file: ris };
           }
-          activeSource = { type: "file", file: ris };
+          updatePreloadedBanner();
+          runPreview();
+        } catch (err) {
+          toast(`读取拖拽文件失败：${err.message}`, "error");
         }
-        updatePreloadedBanner();
-        runPreview();
       });
 
       root.querySelector("#btn-ris-preview-path").addEventListener("click", () => {
@@ -2740,7 +3215,7 @@ function openRisImportModal(preloaded = null) {
 
       root.querySelector("#modal-ris-form").addEventListener("submit", async (e) => {
         e.preventDefault();
-        if (!activeSource) return;
+        if (!activeSource || submitBtn.disabled) return;
         const selected = Array.from(listEl.querySelectorAll(".ris-item-check:checked")).map((c) =>
           Number(c.value)
         );
@@ -2750,15 +3225,10 @@ function openRisImportModal(preloaded = null) {
         const createCards = createCardsEl.checked;
         const baseDirVal = baseDirEl.value.trim();
         const cancelBtn = root.querySelector("#btn-ris-cancel");
-        const syncBtn = $("btn-sync-all");
         const taskId = genTaskId("ris");
 
         submitBtn.disabled = true;
         submitBtn.textContent = doAutoSync ? "导入并同步中…" : "正在导入…";
-        if (doAutoSync && syncBtn) {
-          syncBtn.disabled = true;
-          syncBtn.textContent = "RIS 导入同步中…";
-        }
         const unsub = attachModalTaskProgress(
           root,
           taskId,
@@ -2850,6 +3320,7 @@ function openRisImportModal(preloaded = null) {
             parts.push(`跳过无附件 ${resp.skipped_no_file.length} 条`);
           }
           const batchNote = formatBatchedSummary(resp.sync_report);
+          invalidateFrontendSearchCache();
           toast(
             `Zotero/RIS 导入完成：${parts.join("，") || "无新增变更"}${batchNote}`,
             resp.saved?.length ? "success" : "info"
@@ -2867,10 +3338,6 @@ function openRisImportModal(preloaded = null) {
         } finally {
           clearClientTaskState(taskId);
           unsub();
-          if (doAutoSync && syncBtn) {
-            syncBtn.disabled = false;
-            syncBtn.textContent = "立即增量同步双库";
-          }
         }
       });
 
@@ -2882,14 +3349,26 @@ function openRisImportModal(preloaded = null) {
 }
 
 function openCreateSubKbModal(kb, project = "") {
+  const scopedProject =
+    kb === "primary"
+      ? project ||
+        (state.activeView === "browser" && state.browserScope.kb === "primary"
+          ? state.browserScope.project
+          : "") ||
+        state.selectedProject
+      : "";
+  const projObj = kb === "primary" ? getPrimaryProjectObj(scopedProject) : null;
+  const targetProject = kb === "primary" ? projObj?.project || scopedProject : "";
   const subs =
     kb === "theory"
-      ? state.overview.theory.sub_kbs
-      : (getSelectedPrimaryProjectObj()?.sub_kbs || []);
+      ? state.overview?.theory?.sub_kbs || []
+      : projObj?.sub_kbs || [];
   const topSubs = subs.filter((s) => s.depth === 1);
 
   openModal(
-    kb === "theory" ? "新建理论子知识库" : `在「${project}」下新建一手子库`,
+    kb === "theory"
+      ? "新建理论子知识库"
+      : `在「${formatProjectName(targetProject)}」下新建一手子库`,
     `
     <form class="modal-form" id="modal-subkb-form">
       <label>
@@ -2909,34 +3388,45 @@ function openCreateSubKbModal(kb, project = "") {
       </label>
       <div class="modal-footer">
         <button type="button" class="btn btn-ghost" onclick="closeModal()">取消</button>
-        <button type="submit" class="btn btn-primary">创建子库</button>
+        <button type="submit" class="btn btn-primary" id="btn-create-subkb-submit">创建子库</button>
       </div>
     </form>
     `,
     (root) => {
       root.querySelector("#modal-subkb-form").addEventListener("submit", async (e) => {
         e.preventDefault();
+        const submitBtn = root.querySelector("#btn-create-subkb-submit");
+        if (submitBtn?.disabled) return;
         const fd = new FormData(e.target);
         const parent = String(fd.get("parent") || "").trim();
         const name = String(fd.get("name") || "").trim();
         const fullSub = parent ? `${parent}/${name}` : name;
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = "创建中…";
+        }
         try {
           await api("/api/subkb/create", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               kb,
-              project,
+              project: targetProject,
               sub_kb: fullSub,
               description: String(fd.get("description") || ""),
             }),
           });
+          invalidateFrontendSearchCache();
           closeModal();
           toast(`已创建子库：${fullSub}`, "success");
           await refreshOverview();
-          await openBrowserScope(kb, project, fullSub);
+          await openBrowserScope(kb, targetProject, fullSub);
         } catch (err) {
           toast(err.message, "error");
+          if (submitBtn && submitBtn.isConnected) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = "创建子库";
+          }
         }
       });
     }
@@ -2958,16 +3448,22 @@ function openCreateProjectModal() {
       </label>
       <div class="modal-footer">
         <button type="button" class="btn btn-ghost" onclick="closeModal()">取消</button>
-        <button type="submit" class="btn btn-primary">创建项目</button>
+        <button type="submit" class="btn btn-primary" id="btn-create-project-submit">创建项目</button>
       </div>
     </form>
     `,
     (root) => {
       root.querySelector("#modal-proj-form").addEventListener("submit", async (e) => {
         e.preventDefault();
+        const submitBtn = root.querySelector("#btn-create-project-submit");
+        if (submitBtn?.disabled) return;
         const fd = new FormData(e.target);
         const project = String(fd.get("project") || "").trim();
         const apply_template = fd.get("apply_template") === "on";
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = "创建中…";
+        }
         try {
           await api("/api/project/create", {
             method: "POST",
@@ -2975,12 +3471,17 @@ function openCreateProjectModal() {
             body: JSON.stringify({ project, apply_template }),
           });
           state.selectedProject = project;
+          invalidateFrontendSearchCache();
           closeModal();
           toast(`已创建一手项目：${project}`, "success");
           await refreshOverview();
           await openBrowserScope("primary", project, "");
         } catch (err) {
           toast(err.message, "error");
+          if (submitBtn && submitBtn.isConnected) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = "创建项目";
+          }
         }
       });
     }
@@ -3006,7 +3507,7 @@ function openMountProjectModal() {
       </label>
       <div class="modal-footer">
         <button type="button" class="btn btn-ghost" onclick="closeModal()">取消</button>
-        <button type="submit" class="btn btn-primary">确认挂载</button>
+        <button type="submit" class="btn btn-primary" id="btn-mount-project-submit">确认挂载</button>
       </div>
     </form>
     `,
@@ -3017,6 +3518,7 @@ function openMountProjectModal() {
       const pickBtn = form.querySelector("#btn-pick-mount-dir");
 
       pickBtn.addEventListener("click", async () => {
+        if (pickBtn.disabled) return;
         pickBtn.disabled = true;
         pickBtn.textContent = "正在选择…";
         try {
@@ -3037,16 +3539,24 @@ function openMountProjectModal() {
         } catch (err) {
           toast(err.message, "error");
         } finally {
-          pickBtn.disabled = false;
-          pickBtn.textContent = "选择文件夹…";
+          if (pickBtn.isConnected) {
+            pickBtn.disabled = false;
+            pickBtn.textContent = "选择文件夹…";
+          }
         }
       });
 
       form.addEventListener("submit", async (e) => {
         e.preventDefault();
+        const submitBtn = form.querySelector("#btn-mount-project-submit");
+        if (submitBtn?.disabled) return;
         const fd = new FormData(e.target);
         const project = String(fd.get("project") || "").trim();
         const directory = String(fd.get("directory") || "").trim();
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = "挂载中…";
+        }
         try {
           await api("/api/project/mount", {
             method: "POST",
@@ -3054,12 +3564,17 @@ function openMountProjectModal() {
             body: JSON.stringify({ project, directory }),
           });
           state.selectedProject = project;
+          invalidateFrontendSearchCache();
           closeModal();
           toast(`已只读挂载项目：${project}，点击同步即可入库`, "success");
           await refreshOverview();
           await openBrowserScope("primary", project, "");
         } catch (err) {
           toast(err.message, "error");
+          if (submitBtn && submitBtn.isConnected) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = "确认挂载";
+          }
         }
       });
     }
@@ -3080,7 +3595,7 @@ function openRenameProjectModal(targetProject = state.selectedProject) {
   const prefill = proj.project === "default" ? "" : proj.project;
 
   openModal(
-    `重命名一手资料项目（${esc(displayName)}）`,
+    `重命名一手资料项目（${displayName}）`,
     `
     <form class="modal-form" id="modal-rename-project-form">
       <div class="readonly-banner" style="margin:0">${noteHtml}</div>
@@ -3104,12 +3619,13 @@ function openRenameProjectModal(targetProject = state.selectedProject) {
       inp?.select();
       root.querySelector("#modal-rename-project-form").addEventListener("submit", async (e) => {
         e.preventDefault();
+        const btn = root.querySelector("#btn-rename-project-submit");
+        if (btn?.disabled) return;
         const new_project = String(new FormData(e.target).get("new_project") || "").trim();
         if (!new_project || new_project === proj.project) {
           toast("请输入与原项目不同的新名称", "error");
           return;
         }
-        const btn = root.querySelector("#btn-rename-project-submit");
         btn.disabled = true;
         btn.textContent = "迁移中…";
         try {
@@ -3123,6 +3639,8 @@ function openRenameProjectModal(targetProject = state.selectedProject) {
           if (state.browserScope.kb === "primary" && state.browserScope.project === proj.project) {
             state.browserScope.project = resp.new_project;
           }
+          updateNavHistoryForProjectRename(proj.project, resp.new_project);
+          invalidateFrontendSearchCache();
           closeModal();
           toast(
             `已重命名为「${formatProjectName(resp.new_project)}」（无损迁移 ${resp.updated_documents} 篇索引文档）`,
@@ -3131,8 +3649,10 @@ function openRenameProjectModal(targetProject = state.selectedProject) {
           await refreshOverview();
         } catch (err) {
           toast(err.message, "error");
-          btn.disabled = false;
-          btn.textContent = "确认重命名";
+          if (btn.isConnected) {
+            btn.disabled = false;
+            btn.textContent = "确认重命名";
+          }
         }
       });
     }
@@ -3149,8 +3669,8 @@ function openDeleteProjectModal(targetProject = state.selectedProject) {
   const displayName = formatProjectName(proj.project);
   const isExternal = Boolean(proj.is_external_mount);
   const titleText = isExternal
-    ? `移除外部挂载项目（${esc(displayName)}）`
-    : `删除一手资料项目（${esc(displayName)}）`;
+    ? `移除外部挂载项目（${displayName}）`
+    : `删除一手资料项目（${displayName}）`;
   const noteHtml = isExternal
     ? `仅在本软件中移除该外部挂载项目的<strong>显示与检索索引</strong>（共 ${proj.file_count} 份记录），<strong>绝不会删除或修改</strong>你电脑上的原文件夹 <code>${esc(proj.directory)}</code> 及其中任何本地文件。`
     : `将会把内部项目目录 <code>${esc(proj.directory)}</code>（含 ${proj.file_count} 份文件）<strong>安全移入系统${esc(getPlatformUi().trash_name)}</strong>（随时可还原），并同步清理该项目的检索索引、标注与待补缺口记录。`;
@@ -3163,7 +3683,7 @@ function openDeleteProjectModal(targetProject = state.selectedProject) {
       <p style="margin:0;font-size:12.5px;line-height:1.65;color:var(--ink-secondary)">${noteHtml}</p>
       <div class="modal-footer">
         <button type="button" class="btn btn-ghost" onclick="closeModal()">取消</button>
-        <button type="submit" class="btn btn-danger" id="btn-delete-project-submit">${confirmLabel}</button>
+        <button type="submit" class="btn btn-danger" id="btn-delete-project-submit">${esc(confirmLabel)}</button>
       </div>
     </form>
     `,
@@ -3171,6 +3691,7 @@ function openDeleteProjectModal(targetProject = state.selectedProject) {
       root.querySelector("#modal-delete-project-form").addEventListener("submit", async (e) => {
         e.preventDefault();
         const btn = root.querySelector("#btn-delete-project-submit");
+        if (btn?.disabled) return;
         btn.disabled = true;
         btn.textContent = isExternal ? "正在移除…" : "正在处理…";
         const wasViewingDeleted =
@@ -3186,9 +3707,11 @@ function openDeleteProjectModal(targetProject = state.selectedProject) {
           if (localStorage.getItem(SAVED_PROJECT_KEY) === proj.project) {
             localStorage.removeItem(SAVED_PROJECT_KEY);
           }
+          invalidateFrontendSearchCache();
           closeModal();
           toast(resp.message || "已删除一手资料项目", "success");
           await refreshOverview();
+          pruneNavHistoryForProjectDelete(proj.project, state.selectedProject);
           if (wasViewingDeleted) {
             if (state.selectedProject) {
               await openBrowserScope("primary", state.selectedProject, "");
@@ -3198,8 +3721,10 @@ function openDeleteProjectModal(targetProject = state.selectedProject) {
           }
         } catch (err) {
           toast(err.message, "error");
-          btn.disabled = false;
-          btn.textContent = confirmLabel;
+          if (btn.isConnected) {
+            btn.disabled = false;
+            btn.textContent = confirmLabel;
+          }
         }
       });
     }
@@ -3300,6 +3825,8 @@ function renderDrawerAiSummary(doc) {
   });
 
   $("btn-doc-ai-summary")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    if (btn.disabled) return;
     if (!state.overview?.llm?.configured) {
       toast("请先配置 DeepSeek 或 OpenAI 兼容接口", "info");
       openLlmSettingsModal();
@@ -3313,7 +3840,6 @@ function renderDrawerAiSummary(doc) {
     ) {
       return;
     }
-    const btn = e.currentTarget;
     const origText = btn.textContent;
     btn.disabled = true;
     btn.textContent = "生成中…";
@@ -3530,6 +4056,7 @@ async function openSettingsModal(initialTab = "clipper") {
       // Tab 1: Clipper actions
       const revealBtn = root.querySelector("#btn-clipper-reveal-dir");
       revealBtn?.addEventListener("click", async () => {
+        if (revealBtn.disabled) return;
         revealBtn.disabled = true;
         try {
           await api("/api/clipper/reveal-extension", { method: "POST" });
@@ -3586,6 +4113,7 @@ async function openSettingsModal(initialTab = "clipper") {
       });
 
       testBtn.addEventListener("click", async () => {
+        if (testBtn.disabled) return;
         testBox.className = "llm-test-banner hidden";
         testBtn.disabled = true;
         testBtn.textContent = "测试中…";
@@ -3613,6 +4141,7 @@ async function openSettingsModal(initialTab = "clipper") {
 
       form.addEventListener("submit", async (e) => {
         e.preventDefault();
+        if (saveBtn.disabled) return;
         saveBtn.disabled = true;
         saveBtn.textContent = "保存中…";
         try {
@@ -3786,6 +4315,7 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
 
         reportArea.querySelector("#btn-ai-import-gaps")?.addEventListener("click", async (ev) => {
           const importBtn = ev.currentTarget;
+          if (importBtn.disabled) return;
           const chosen = [];
           reportArea.querySelectorAll(".ai-gap-chk").forEach((chk) => {
             if (chk.checked) {
@@ -3835,6 +4365,7 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
 
       form.addEventListener("submit", async (e) => {
         e.preventDefault();
+        if (runBtn.disabled) return;
         const topic = topicInput.value.trim();
         localStorage.setItem(RESEARCH_TOPIC_KEY, topic);
         runBtn.disabled = true;
@@ -3868,15 +4399,28 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
 }
 
 function openMoveFileModal(kb, project, rel_path) {
+  const scopedProject =
+    kb === "primary"
+      ? project ||
+        (state.browserScope.kb === "primary" ? state.browserScope.project : "") ||
+        state.selectedProject
+      : "";
+  const projObj = kb === "primary" ? getPrimaryProjectObj(scopedProject) : null;
+  const targetProject = kb === "primary" ? projObj?.project || scopedProject : "";
   const subList =
     kb === "theory"
-      ? state.overview.theory.sub_kbs
-      : (getSelectedPrimaryProjectObj()?.sub_kbs || []);
+      ? state.overview?.theory?.sub_kbs || []
+      : projObj?.sub_kbs || [];
   openModal(
-    "移动归类到其他子库",
+    kb === "primary"
+      ? `移动归类到「${formatProjectName(targetProject)}」其他子库`
+      : "移动归类到其他子库",
     `
     <form class="modal-form" id="modal-move-form">
-      <div style="font-size:12.5px;color:var(--ink-secondary)">文件：<code>${esc(rel_path)}</code></div>
+      <div style="font-size:12.5px;color:var(--ink-secondary)">
+        文件：<code>${esc(rel_path)}</code>
+        ${kb === "primary" ? `<div style="margin-top:4px">所属项目：<strong>${esc(formatProjectName(targetProject))}</strong></div>` : ""}
+      </div>
       <label>
         <span>选择目标子库</span>
         <select name="target_sub_kb">
@@ -3886,25 +4430,36 @@ function openMoveFileModal(kb, project, rel_path) {
       </label>
       <div class="modal-footer">
         <button type="button" class="btn btn-ghost" onclick="closeModal()">取消</button>
-        <button type="submit" class="btn btn-primary">确认移动</button>
+        <button type="submit" class="btn btn-primary" id="btn-move-file-submit">确认移动</button>
       </div>
     </form>
     `,
     (root) => {
       root.querySelector("#modal-move-form").addEventListener("submit", async (e) => {
         e.preventDefault();
+        const submitBtn = root.querySelector("#btn-move-file-submit");
+        if (submitBtn?.disabled) return;
         const target_sub_kb = String(new FormData(e.target).get("target_sub_kb") || "");
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = "移动中…";
+        }
         try {
           await api("/api/file/move", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ kb, project, rel_path, target_sub_kb }),
+            body: JSON.stringify({ kb, project: targetProject, rel_path, target_sub_kb }),
           });
+          invalidateFrontendSearchCache();
           closeModal();
           toast("已移动归类（点击同步即可更新检索索引）", "success");
           await refreshOverview();
         } catch (err) {
           toast(err.message, "error");
+          if (submitBtn && submitBtn.isConnected) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = "确认移动";
+          }
         }
       });
     }
@@ -3914,7 +4469,7 @@ function openMoveFileModal(kb, project, rel_path) {
 function openAddGlobalGapModal() {
   const projects = state.overview.primary.projects || [];
   openModal(
-    "记录资料缺口（Gap Checklist）",
+    "记录待补资料缺口",
     `
     <form class="modal-form" id="modal-gap-form">
       <label>
@@ -3952,7 +4507,7 @@ function openAddGlobalGapModal() {
       </label>
       <div class="modal-footer">
         <button type="button" class="btn btn-ghost" onclick="closeModal()">取消</button>
-        <button type="submit" class="btn btn-primary">加入待补清单</button>
+        <button type="submit" class="btn btn-primary" id="btn-add-gap-submit">加入待补清单</button>
       </div>
     </form>
     `,
@@ -3977,23 +4532,37 @@ function openAddGlobalGapModal() {
 
       root.querySelector("#modal-gap-form").addEventListener("submit", async (e) => {
         e.preventDefault();
+        const submitBtn = root.querySelector("#btn-add-gap-submit");
+        if (submitBtn?.disabled) return;
         const fd = new FormData(e.target);
         const kb = String(fd.get("kb"));
-        await api("/api/gaps", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            kb,
-            project: kb === "primary" ? String(fd.get("project") || "") : "",
-            sub_kb: String(fd.get("sub_kb") || ""),
-            title: String(fd.get("title") || ""),
-            priority: String(fd.get("priority") || "medium"),
-            note: String(fd.get("note") || ""),
-          }),
-        });
-        closeModal();
-        toast("已添加至待补缺口清单", "success");
-        await refreshOverview();
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = "保存中…";
+        }
+        try {
+          await api("/api/gaps", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              kb,
+              project: kb === "primary" ? String(fd.get("project") || "") : "",
+              sub_kb: String(fd.get("sub_kb") || ""),
+              title: String(fd.get("title") || ""),
+              priority: String(fd.get("priority") || "medium"),
+              note: String(fd.get("note") || ""),
+            }),
+          });
+          closeModal();
+          toast("已添加至待补缺口清单", "success");
+          await refreshOverview();
+        } catch (err) {
+          toast(err.message, "error");
+          if (submitBtn && submitBtn.isConnected) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = "加入待补清单";
+          }
+        }
       });
     }
   );
@@ -4002,13 +4571,23 @@ function openAddGlobalGapModal() {
 /* =========================================================================
    Sync & Upload Actions
    ========================================================================= */
-async function runSync(kb = "all", project = null) {
-  const btn = $("btn-sync-all");
+const _syncBtnBusyDepth = new WeakMap();
+
+async function runSync(kb = "all", project = null, { triggerBtn = null } = {}) {
+  const btn = triggerBtn || null;
+  if (btn && btn.disabled) return;
+
   const taskId = genTaskId("sync");
-  btn.disabled = true;
-  btn.textContent = "正在增量同步…";
+  const origText = btn ? btn.textContent : "";
+  if (btn) {
+    const nextDepth = (_syncBtnBusyDepth.get(btn) || 0) + 1;
+    _syncBtnBusyDepth.set(btn, nextDepth);
+    btn.disabled = true;
+    btn.textContent = "正在增量同步…";
+  }
+
   const unsub = subscribeTask(taskId, (task) => {
-    if (task.status === "running") {
+    if (btn && btn.isConnected && task.status === "running") {
       const pctStr =
         typeof task.percent === "number" && Number.isFinite(task.percent)
           ? ` ${Math.round(task.percent)}%`
@@ -4016,12 +4595,14 @@ async function runSync(kb = "all", project = null) {
       btn.textContent = `${task.stage_label || "同步中"}${pctStr}…`;
     }
   });
+
   try {
     const resp = await api("/api/sync", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Task-Id": taskId },
       body: JSON.stringify({ kb, project }),
     });
+    invalidateFrontendSearchCache();
     const rep = resp.report || {};
     const added = (rep.theory?.added_count || 0) + (rep.primary?.added_count || 0);
     const updated = (rep.theory?.updated_count || 0) + (rep.primary?.updated_count || 0);
@@ -4037,8 +4618,22 @@ async function runSync(kb = "all", project = null) {
     toast(`同步失败：${err.message}`, "error");
   } finally {
     unsub();
-    btn.disabled = false;
-    btn.textContent = "立即增量同步双库";
+    if (btn) {
+      const rem = Math.max(0, (_syncBtnBusyDepth.get(btn) || 1) - 1);
+      if (rem === 0) {
+        _syncBtnBusyDepth.delete(btn);
+        if (btn.isConnected) {
+          btn.disabled = false;
+          if (btn === $("btn-banner-sync") && state.overview) {
+            renderSyncBanner();
+          } else {
+            btn.textContent = origText;
+          }
+        }
+      } else {
+        _syncBtnBusyDepth.set(btn, rem);
+      }
+    }
   }
 }
 
@@ -4064,7 +4659,6 @@ async function uploadFiles(fileList) {
 
     const taskId = genTaskId("upload");
     state.tasks.lastUploadTaskId = taskId;
-    const btn = $("btn-sync-all");
     const uploadMaxPct = autoSync ? 25 : 85;
     const baseSteps = [
       { id: "upload", label: "上传文件", status: "active" },
@@ -4084,20 +4678,6 @@ async function uploadFiles(fileList) {
       detail: `准备上传 ${docFiles.length} 个文件（${formatBytes(totalBytes)}）`,
       steps: baseSteps,
       show_in_dock: true,
-    });
-
-    if (autoSync) {
-      btn.disabled = true;
-      btn.textContent = "导入并同步中…";
-    }
-    const unsub = subscribeTask(taskId, (task) => {
-      if (autoSync && task.status === "running") {
-        const pctStr =
-          typeof task.percent === "number" && Number.isFinite(task.percent)
-            ? ` ${Math.round(task.percent)}%`
-            : "";
-        btn.textContent = `${task.stage_label || "导入同步"}${pctStr}…`;
-      }
     });
 
     try {
@@ -4123,6 +4703,7 @@ async function uploadFiles(fileList) {
           });
         }
       });
+      invalidateFrontendSearchCache();
       const batchNote = formatBatchedSummary(resp.sync_report);
       const msg =
         `成功导入 ${resp.saved.length} 个文件` +
@@ -4140,12 +4721,6 @@ async function uploadFiles(fileList) {
         show_in_dock: true,
       });
       toast(err.message, "error");
-    } finally {
-      unsub();
-      if (autoSync) {
-        btn.disabled = false;
-        btn.textContent = "立即增量同步双库";
-      }
     }
   }
 
@@ -4171,6 +4746,13 @@ async function ensureAllFilesLoaded() {
 
 function closeGlobalSearchPalette() {
   state.gsearch.open = false;
+  state.gsearch.fulltextReqSeq = (state.gsearch.fulltextReqSeq || 0) + 1;
+  state.gsearch.loadingFulltext = false;
+  const gbar = $("gsearch-progress-bar");
+  if (gbar) {
+    gbar.classList.add("hidden");
+    gbar.textContent = "";
+  }
   $("global-search-backdrop")?.classList.add("hidden");
 }
 
@@ -4270,7 +4852,7 @@ function _buildGlobalSearchItems(rawQuery) {
     }
     actionRows.push({
       kind: "workbench",
-      title: `在「混合检索测试台」中检索「${q}」`,
+      title: `在「文献与资料检索」中检索「${q}」`,
       meta: "打开完整双库检索视图，支持按项目、标签与精确原话子串筛选",
       badge: "工作台",
       badgeClass: "badge-neutral",
@@ -4284,7 +4866,7 @@ function _buildGlobalSearchItems(rawQuery) {
   const fileMatches = files
     .filter((f) =>
       matchesTokens(
-        `${f.title} ${f.filename} ${f.relative_path || ""} ${f.author_or_role} ${f.year_or_date} ${(f.tags || []).join(" ")} ${f.note} ${f.project}`
+        `${f.title} ${f.filename} ${f.relative_path || ""} ${f.author || ""} ${f.author_or_role || ""} ${f.year_or_date} ${(f.tags || []).join(" ")} ${f.note} ${f.project}`
       )
     )
     .slice(0, q ? 12 : 8)
@@ -4293,7 +4875,7 @@ function _buildGlobalSearchItems(rawQuery) {
         f.kb === "theory"
           ? `理论 · ${formatSubKbName(f.sub_kb) || "根目录"}`
           : `一手 · ${formatProjectName(f.project)}${f.sub_kb ? ` / ${formatSubKbName(f.sub_kb)}` : ""}`;
-      const extra = [f.author_or_role, f.year_or_date, (f.tags || []).slice(0, 3).join("、")]
+      const extra = [f.author || f.author_or_role, f.year_or_date, (f.tags || []).slice(0, 3).join("、")]
         .filter(Boolean)
         .join(" · ");
       return {
@@ -4433,6 +5015,7 @@ async function runGlobalFulltextSearch() {
     toast("请输入要检索的关键词或问题", "error");
     return;
   }
+  const reqSeq = ++state.gsearch.fulltextReqSeq;
   const gbar = $("gsearch-progress-bar");
   const taskId = genTaskId("gsearch");
   state.gsearch.loadingFulltext = true;
@@ -4444,7 +5027,7 @@ async function runGlobalFulltextSearch() {
     gbar.textContent = "● 正在执行跨双库混合检索…";
   }
   const unsub = subscribeTask(taskId, (task) => {
-    if (!gbar || !state.gsearch.open) return;
+    if (!gbar || !state.gsearch.open || reqSeq !== state.gsearch.fulltextReqSeq) return;
     if (task.status === "running") {
       gbar.classList.remove("hidden");
       gbar.textContent = `● ${task.stage_label || "检索中"}${task.detail ? `：${task.detail}` : ""}`;
@@ -4463,21 +5046,33 @@ async function runGlobalFulltextSearch() {
         rerank: Boolean(state.overview?.reranker?.enabled ?? true),
       }),
     });
+    if (reqSeq !== state.gsearch.fulltextReqSeq) return;
     state.gsearch.fulltextQuery = q;
     state.gsearch.fulltextHits = resp.hits || [];
     state.gsearch.activeIdx = 0;
-    if (gbar && resp.timing_ms) {
-      const tm = resp.timing_ms;
-      gbar.classList.remove("hidden");
-      gbar.textContent = `✓ 全文检索完成：总耗时 ${formatDuration(tm.total_ms)}（向量化 ${formatDuration(tm.embed_ms)} · 召回 ${formatDuration(tm.recall_ms)}${tm.rerank_ms > 0 ? ` · 重排 ${formatDuration(tm.rerank_ms)}` : ""}）· 命中 ${resp.count} 条`;
+    if (gbar) {
+      if (resp.timing_ms) {
+        const tm = resp.timing_ms;
+        gbar.classList.remove("hidden");
+        gbar.textContent = `✓ 全文检索完成：总耗时 ${formatDuration(tm.total_ms)}（向量化 ${formatDuration(tm.embed_ms)} · 召回 ${formatDuration(tm.recall_ms)}${tm.rerank_ms > 0 ? ` · 重排 ${formatDuration(tm.rerank_ms)}` : ""}）· 命中 ${resp.count ?? (resp.hits || []).length} 条`;
+      } else {
+        gbar.classList.add("hidden");
+        gbar.textContent = "";
+      }
     }
   } catch (err) {
-    if (gbar) gbar.classList.add("hidden");
+    if (reqSeq !== state.gsearch.fulltextReqSeq) return;
+    if (gbar) {
+      gbar.classList.add("hidden");
+      gbar.textContent = "";
+    }
     toast(`全文检索失败：${err.message}`, "error");
   } finally {
     unsub();
-    state.gsearch.loadingFulltext = false;
-    if (state.gsearch.open) renderGlobalSearchResults();
+    if (reqSeq === state.gsearch.fulltextReqSeq) {
+      state.gsearch.loadingFulltext = false;
+      if (state.gsearch.open) renderGlobalSearchResults();
+    }
   }
 }
 
@@ -4535,9 +5130,26 @@ function wireEvents() {
   $("nav-search").addEventListener("click", () => switchView("search"));
   $("nav-cleaning")?.addEventListener("click", () => switchView("cleaning"));
 
-  $("btn-sync-all").addEventListener("click", () => runSync("all", null));
+  $("btn-sync-all").addEventListener("click", () =>
+    runSync("all", null, { triggerBtn: $("btn-sync-all") })
+  );
   $("btn-open-settings")?.addEventListener("click", () => openSettingsModal("clipper"));
-  $("btn-banner-sync").addEventListener("click", () => runSync("all", null));
+  $("btn-banner-sync").addEventListener("click", async () => {
+    const btn = $("btn-banner-sync");
+    const s = state.overview?.summary || {};
+    const isWarningOnly =
+      btn?.dataset?.mode === "warning" ||
+      ((s.pending_sync_count || 0) === 0 && (s.warning_count || 0) > 0);
+    if (isWarningOnly) {
+      try {
+        await openWarningFilesView();
+      } catch (err) {
+        toast(err.message, "error");
+      }
+      return;
+    }
+    await runSync("all", null, { triggerBtn: btn });
+  });
   $("btn-refresh-all").addEventListener("click", async (e) => {
     const btn = e.currentTarget;
     if (!btn || btn.disabled) return;
@@ -4616,9 +5228,13 @@ function wireEvents() {
     closeProjectMenu();
     openDeleteProjectModal();
   });
-  $("btn-new-primary-subkb").addEventListener("click", () =>
-    openCreateSubKbModal("primary", state.selectedProject)
-  );
+  $("btn-new-primary-subkb").addEventListener("click", () => {
+    const activeProject =
+      state.activeView === "browser" && state.browserScope.kb === "primary" && state.browserScope.project
+        ? state.browserScope.project
+        : state.selectedProject;
+    openCreateSubKbModal("primary", activeProject);
+  });
 
   $("primary-project-select").addEventListener("change", (e) => {
     selectPrimaryProject(e.target.value);
@@ -4634,71 +5250,111 @@ function wireEvents() {
   });
 
   // Browser view actions
-  $("btn-rename-subkb").addEventListener("click", async () => {
+  $("btn-rename-subkb").addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    if (btn.disabled) return;
     const { kb, project, sub_kb } = state.browserScope;
     const next = prompt("请输入新的子知识库名称（支持一级或二级路径）：", sub_kb);
-    if (!next || next.trim() === sub_kb) return;
+    const trimmed = next ? next.trim() : "";
+    if (!trimmed || trimmed === sub_kb) return;
+    btn.disabled = true;
     try {
       await api("/api/subkb/rename", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kb, project, old_sub_kb: sub_kb, new_sub_kb: next.trim() }),
+        body: JSON.stringify({ kb, project, old_sub_kb: sub_kb, new_sub_kb: trimmed }),
       });
-      toast(`已重命名为：${next.trim()}`, "success");
+      updateNavHistoryForSubKbRename(kb, project, sub_kb, trimmed);
+      invalidateFrontendSearchCache();
+      toast(`已重命名为：${trimmed}`, "success");
       await refreshOverview();
-      await openBrowserScope(kb, project, next.trim());
+      await openBrowserScope(kb, project, trimmed);
     } catch (err) {
       toast(err.message, "error");
+    } finally {
+      btn.disabled = false;
     }
   });
-  $("btn-delete-subkb").addEventListener("click", async () => {
+  $("btn-delete-subkb").addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    if (btn.disabled) return;
     const { kb, project, sub_kb } = state.browserScope;
     const subLabel = formatSubKbName(sub_kb);
     if (!confirm(`确定删除子库「${subLabel}」？`)) return;
+    btn.disabled = true;
     try {
       await api("/api/subkb/delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ kb, project, sub_kb }),
       });
+      pruneNavHistoryForSubKbDelete(kb, project, sub_kb);
+      invalidateFrontendSearchCache();
       toast(`已删除子库：${subLabel}`, "success");
       await refreshOverview();
       await openBrowserScope(kb, project, "");
     } catch (err) {
       toast(err.message, "error");
+    } finally {
+      btn.disabled = false;
     }
   });
-  $("btn-open-finder").addEventListener("click", async () => {
+  $("btn-open-finder").addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    if (btn.disabled) return;
     const { kb, project, sub_kb } = state.browserScope;
-    await api("/api/file/reveal", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ kb, project, sub_kb: sub_kb === "__root__" ? "" : sub_kb, mode: "open" }),
-    });
+    btn.disabled = true;
+    try {
+      await api("/api/file/reveal", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kb, project, sub_kb: sub_kb === "__root__" ? "" : sub_kb, mode: "open" }),
+      });
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   // Quick gap form in browser view
   $("form-quick-gap").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const form = e.currentTarget;
+    const submitBtn = form.querySelector('button[type="submit"]');
+    if (submitBtn?.disabled) return;
     const title = $("input-quick-gap-title").value.trim();
     if (!title) return;
     const { kb, project, sub_kb } = state.browserScope;
-    await api("/api/gaps", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        kb,
-        project: kb === "primary" ? project : "",
-        sub_kb: sub_kb === "__root__" ? "" : sub_kb,
-        title,
-        priority: $("input-quick-gap-priority").value,
-      }),
-    });
-    $("input-quick-gap-title").value = "";
-    toast("已记录缺口条目", "success");
-    await refreshOverview();
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      await api("/api/gaps", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kb,
+          project: kb === "primary" ? project : "",
+          sub_kb: sub_kb === "__root__" ? "" : sub_kb,
+          title,
+          priority: $("input-quick-gap-priority").value,
+        }),
+      });
+      $("input-quick-gap-title").value = "";
+      toast("已记录缺口条目", "success");
+      await refreshOverview();
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
   });
-  $("chk-show-done-gaps").addEventListener("change", () => refreshBrowserView());
+  $("chk-show-done-gaps").addEventListener("change", async () => {
+    try {
+      await refreshBrowserView();
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
 
   // Upload dropzone
   const dz = $("upload-dropzone");
@@ -4726,13 +5382,17 @@ function wireEvents() {
   dz.addEventListener("drop", async (e) => {
     e.preventDefault();
     dz.classList.remove("dragover");
-    const dropped = await extractDroppedFiles(e.dataTransfer);
-    const bundle = buildRisFolderBundle(dropped);
-    if (bundle && bundle.availableRelPaths.length > 0) {
-      openRisImportModal(bundle);
-      return;
+    try {
+      const dropped = await extractDroppedFiles(e.dataTransfer);
+      const bundle = buildRisFolderBundle(dropped);
+      if (bundle && bundle.availableRelPaths.length > 0) {
+        openRisImportModal(bundle);
+        return;
+      }
+      await uploadFiles(dropped);
+    } catch (err) {
+      toast(`处理拖拽文件失败：${err.message}`, "error");
     }
-    uploadFiles(dropped);
   });
 
   // Table filters
@@ -4752,11 +5412,15 @@ function wireEvents() {
   $("form-search").addEventListener("submit", runSearch);
 
   // Cleaning project selector
-  $("cleaning-project-select").addEventListener("change", () => {
+  $("cleaning-project-select").addEventListener("change", async () => {
     if ($("cleaning-project-select").value) {
       state.selectedProject = $("cleaning-project-select").value;
     }
-    refreshCleaningView();
+    try {
+      await refreshCleaningView();
+    } catch (err) {
+      toast(err.message, "error");
+    }
   });
 
   // Drawer events
@@ -4767,58 +5431,90 @@ function wireEvents() {
     d.classList.toggle("expanded");
     $("btn-drawer-expand").textContent = d.classList.contains("expanded") ? "收窄" : "宽屏";
   });
-  $("btn-drawer-reveal").addEventListener("click", async () => {
-    if (!state.drawerDoc) return;
-    await api("/api/file/reveal", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        kb: state.drawerDoc.kb,
-        project: state.drawerDoc.project,
-        rel_path: state.drawerDoc.relative_path,
-        mode: "reveal",
-      }),
-    });
+  $("btn-drawer-reveal").addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    if (!state.drawerDoc || btn.disabled) return;
+    btn.disabled = true;
+    try {
+      await api("/api/file/reveal", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kb: state.drawerDoc.kb,
+          project: state.drawerDoc.project,
+          rel_path: state.drawerDoc.relative_path,
+          mode: "reveal",
+        }),
+      });
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+    }
   });
-  $("btn-drawer-open").addEventListener("click", async () => {
-    if (!state.drawerDoc) return;
-    await api("/api/file/reveal", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        kb: state.drawerDoc.kb,
-        project: state.drawerDoc.project,
-        rel_path: state.drawerDoc.relative_path,
-        mode: "open",
-      }),
-    });
+  $("btn-drawer-open").addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    if (!state.drawerDoc || btn.disabled) return;
+    btn.disabled = true;
+    try {
+      await api("/api/file/reveal", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kb: state.drawerDoc.kb,
+          project: state.drawerDoc.project,
+          rel_path: state.drawerDoc.relative_path,
+          mode: "open",
+        }),
+      });
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+    }
   });
   document.querySelectorAll(".drawer-tab").forEach((b) => {
     b.addEventListener("click", () => setDrawerTab(b.dataset.tab));
   });
   $("form-annotation").addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (!state.drawerDoc) return;
+    const saveBtn = $("btn-save-annotation");
+    if (!state.drawerDoc || saveBtn?.disabled) return;
+    const origText = saveBtn ? saveBtn.textContent : "";
     const tags = $("ann-tags")
       .value.split(/[,，]/)
       .map((s) => s.trim())
       .filter(Boolean);
-    await api("/api/annotations", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        kb: state.drawerDoc.kb,
-        project: state.drawerDoc.project,
-        relative_path: state.drawerDoc.relative_path,
-        year_or_date: $("ann-year").value,
-        author_or_role: $("ann-author").value,
-        tags,
-        clean_status: $("ann-clean-status").value,
-        note: $("ann-note").value,
-      }),
-    });
-    toast("标注已保存（AI 检索已同步可见）", "success");
-    await refreshOverview();
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = "保存中…";
+    }
+    try {
+      await api("/api/annotations", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kb: state.drawerDoc.kb,
+          project: state.drawerDoc.project,
+          relative_path: state.drawerDoc.relative_path,
+          year_or_date: $("ann-year").value,
+          author_or_role: $("ann-author").value,
+          tags,
+          clean_status: $("ann-clean-status").value,
+          note: $("ann-note").value,
+        }),
+      });
+      invalidateFrontendSearchCache();
+      toast("标注已保存（AI 检索已同步可见）", "success");
+      await refreshOverview();
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = origText;
+      }
+    }
   });
 
   // Modal events
@@ -4854,6 +5550,16 @@ function wireEvents() {
   $("btn-gsearch-fulltext")?.addEventListener("click", runGlobalFulltextSearch);
   $("global-search-input")?.addEventListener("input", () => {
     state.gsearch.activeIdx = 0;
+    const q = $("global-search-input").value.trim();
+    if (q !== state.gsearch.fulltextQuery) {
+      state.gsearch.fulltextReqSeq = (state.gsearch.fulltextReqSeq || 0) + 1;
+      state.gsearch.loadingFulltext = false;
+      const gbar = $("gsearch-progress-bar");
+      if (gbar) {
+        gbar.classList.add("hidden");
+        gbar.textContent = "";
+      }
+    }
     renderGlobalSearchResults();
   });
   $("global-search-input")?.addEventListener("keydown", (e) => {
@@ -4905,8 +5611,9 @@ function wireEvents() {
       closeProjectMenu();
       if (state.gsearch.open) {
         closeGlobalSearchPalette();
-      } else {
+      } else if (isModalOpen()) {
         closeModal();
+      } else if (isDocDrawerOpen()) {
         closeDocDrawer();
       }
     }

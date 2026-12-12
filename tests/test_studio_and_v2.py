@@ -216,6 +216,10 @@ def test_studio_web_api_subkb_upload_preview_move_trash_and_security(tmp_path: P
             assert "反例" in moved_ann["tags"]
             assert moved_ann["clean_status"] == "needs_review"
 
+            # Verify cleaning overview reflects needs_review before trashing
+            clean_ov_before = client.get("/api/cleaning/overview", params={"project": "default"}).json()
+            assert clean_ov_before["summary"]["status_breakdown"]["needs_review"] == 1
+
             tr = client.post(
                 "/api/file/trash",
                 json={
@@ -280,12 +284,12 @@ def test_studio_web_api_subkb_upload_preview_move_trash_and_security(tmp_path: P
             gaps_after = client.get("/api/gaps", params={"kb": "theory"}).json()["gaps"]
             assert any(g["id"] == gid for g in gaps_after)
 
-            # 11. Reserved v2 Cleaning Workbench endpoint reflects real clean_status breakdown
+            # 11. Reserved v2 Cleaning Workbench endpoint reflects clean_status breakdown (orphan annotation cleaned after trash)
             clean_ov = client.get("/api/cleaning/overview", params={"project": "default"}).json()
             assert clean_ov["status"] == "reserved_ready"
             assert clean_ov["boundary"]["never_modify_raw_source"] is True
             assert len(clean_ov["planned_modules"]) == 3
-            assert clean_ov["summary"]["status_breakdown"]["needs_review"] == 1
+            assert clean_ov["summary"]["status_breakdown"]["needs_review"] == 0
     finally:
         engine.close()
 
@@ -2099,8 +2103,19 @@ def test_llm_settings_doc_summary_and_gap_analysis(tmp_path: Path) -> None:
             assert put1.json()["llm"]["api_key_masked"] == "sk-d***1234"
             assert "secret" not in json.dumps(put1.json())
 
-            # Partial update (switching to OpenAI-compatible relay without resending key) keeps existing key
-            put2 = client.put(
+            # Same base_url partial update keeps existing key; switching base_url without a new key is rejected (400)
+            put_same = client.put(
+                "/api/settings/llm",
+                json={
+                    "provider": "deepseek",
+                    "base_url": "https://api.deepseek.com/v1/",
+                    "model": "deepseek-reasoner",
+                },
+            )
+            assert put_same.status_code == 200, put_same.text
+            assert put_same.json()["llm"]["api_key_masked"] == "sk-d***1234"
+
+            put_switch_no_key = client.put(
                 "/api/settings/llm",
                 json={
                     "provider": "openai_compatible",
@@ -2108,9 +2123,22 @@ def test_llm_settings_doc_summary_and_gap_analysis(tmp_path: Path) -> None:
                     "model": "gpt-4o-mini",
                 },
             )
+            assert put_switch_no_key.status_code == 400
+            assert "API Key" in put_switch_no_key.json()["error"]
+
+            # Switching base_url WITH a new key succeeds cleanly
+            put2 = client.put(
+                "/api/settings/llm",
+                json={
+                    "provider": "openai_compatible",
+                    "base_url": "https://relay.example.com/v1",
+                    "api_key": "sk-relay-secret-5678",
+                    "model": "gpt-4o-mini",
+                },
+            )
             assert put2.status_code == 200, put2.text
             assert put2.json()["llm"]["provider"] == "openai_compatible"
-            assert put2.json()["llm"]["api_key_masked"] == "sk-d***1234"
+            assert put2.json()["llm"]["api_key_masked"] == "sk-r***5678"
 
             # Overview exposes masked LLM info only
             ov = client.get("/api/overview").json()
@@ -2632,3 +2660,176 @@ def test_remount_keeps_backslashes_valid_toml(tmp_path: Path) -> None:
     add_mounted_primary_project(cfg_path, "外部项目", target)  # re-mount replaces in place
     cfg = load_config(cfg_path)
     assert cfg.mounted_primary_projects["外部项目"] == target.resolve()
+
+
+def test_p0_security_integrity_and_scale_fixes(tmp_path: Path, monkeypatch) -> None:
+    """Regression suite covering P0-01..P0-07 from the 2026-12-11 swarm QA audit."""
+    import shutil
+    import sqlite3
+    import subprocess
+    import sys
+
+    from paper_rag.config import set_llm_config, set_reranker_enabled
+    from paper_rag.indexer import find_valid_derived_text
+    from paper_rag.platform_utils import move_to_trash
+
+    # --- P0-01: Symlink .oxr.md escape must never leak outside files ---
+    cfg_path = _write_test_config(tmp_path)
+    cfg = load_config(cfg_path)
+    cfg.ensure_directories()
+    outside_secret = tmp_path / "outside_secret.txt"
+    outside_secret.write_text("TOP_SECRET_OUTSIDE_CONTENT", encoding="utf-8")
+    sym_pdf = cfg.theory_dir / "sym.pdf"
+    sym_pdf.write_bytes(_make_pdf_bytes("Normal inside PDF body."))
+    sym_oxr = cfg.theory_dir / "sym.oxr.md"
+    symlink_supported = True
+    try:
+        sym_oxr.symlink_to(outside_secret)
+    except OSError:
+        symlink_supported = False
+    if symlink_supported:
+        assert find_valid_derived_text(sym_pdf, cfg.theory_dir) is None
+        engine_sym = DualKnowledgeEngine(
+            cfg,
+            embedder=DeterministicTestEmbedder(),
+            reranker=DeterministicTestReranker(),
+        )
+        try:
+            with TestClient(create_app(engine=engine_sym)) as client:
+                prev = client.get(
+                    "/api/file/preview",
+                    params={"kb": "theory", "project": "", "rel_path": "sym.pdf"},
+                )
+                assert prev.status_code == 200
+                body = prev.json()
+                assert body["oxr_derived_rel_path"] is None
+                assert body["derived_text_rel_path"] is None
+                assert "TOP_SECRET_OUTSIDE_CONTENT" not in body["derived_preview_text"]
+        finally:
+            engine_sym.close()
+
+    # --- P0-02: config.toml escapes newlines and preserves commented/indented sections ---
+    cfg_p02 = tmp_path / "p02_config.toml"
+    cfg_p02.write_text(
+        '[reranker] # keep comment\n  enabled = true\n\n'
+        '[llm] # llm section\nprovider = "deepseek"\nbase_url = "https://api.deepseek.com/v1"\n'
+        'api_key = ""\nmodel = "deepseek-chat"\n\n'
+        '[oxr] # keep oxr\nbase_url = "https://example.oxr"\napi_key = "oxr-keep"\n',
+        encoding="utf-8",
+    )
+    set_reranker_enabled(cfg_p02, False)
+    set_llm_config(
+        cfg_p02,
+        provider="deepseek",
+        base_url="https://api.deepseek.com/v1",
+        api_key="sk-line1\nline2",
+        model="deepseek-chat",
+    )
+    reloaded_p02 = load_config(cfg_p02)
+    assert reloaded_p02.reranker.enabled is False
+    assert reloaded_p02.llm.api_key == "sk-line1\nline2"
+    assert reloaded_p02.oxr.api_key == "oxr-keep"
+    assert reloaded_p02.oxr.base_url == "https://example.oxr"
+
+    # --- P0-03: rename_sub_kb_references must not match sibling via SQL LIKE `_` wildcard ---
+    engine = DualKnowledgeEngine(
+        cfg,
+        embedder=DeterministicTestEmbedder(),
+        reranker=DeterministicTestReranker(),
+    )
+    try:
+        engine.studio_store.upsert_annotation(
+            kb="theory", relative_path="01_A/docA.md", author_or_role="作者A"
+        )
+        engine.studio_store.upsert_annotation(
+            kb="theory", relative_path="01XA/docX.md", author_or_role="作者X"
+        )
+        engine.studio_store.rename_sub_kb_references("theory", "01_A", "01_B")
+        assert (
+            engine.studio_store.get_annotation("theory", "01_B/docA.md")["author_or_role"]
+            == "作者A"
+        )
+        assert (
+            engine.studio_store.get_annotation("theory", "01XA/docX.md")["author_or_role"]
+            == "作者X"
+        )
+        assert (
+            engine.studio_store.get_annotation("theory", "01_B/docX.md")["author_or_role"]
+            == ""
+        )
+
+        # --- P0-05: failed store write rolls back cleanly without poisoning connection ---
+        p_dir = cfg.primary_dir / "p1"
+        p_dir.mkdir(parents=True, exist_ok=True)
+        f1 = p_dir / "doc1.md"
+        f1.write_text("访谈A内容", encoding="utf-8")
+        p2_dir = cfg.primary_dir / "p2"
+        p2_dir.mkdir(parents=True, exist_ok=True)
+        f2 = p2_dir / "doc1.md"
+        f2.write_text("访谈B内容", encoding="utf-8")
+        engine.sync_primary()
+        try:
+            engine.primary_store.rename_project_references(
+                "p1", "p2", old_root=p_dir, new_root=p2_dir
+            )
+            raise AssertionError("Expected IntegrityError on colliding source_path")
+        except sqlite3.IntegrityError:
+            pass
+        assert engine.primary_store._conn.in_transaction is False
+        # Subsequent writes succeed cleanly
+        f3 = p_dir / "doc3.md"
+        f3.write_text("访谈C新增内容", encoding="utf-8")
+        rep_after = engine.sync_primary(project="p1")
+        assert len(rep_after.added) == 1
+
+        # --- P0-06: allowed_doc_keys with >1000 keys must not hit SQLite expression depth limit ---
+        large_keys = {("p1", f"fake_{i}.pdf") for i in range(1200)}
+        large_keys.add(("p1", "doc1.md"))
+        hits = engine.primary_store.search(
+            "访谈A内容",
+            embedder=engine.embedder,
+            project="p1",
+            allowed_doc_keys=large_keys,
+        )
+        assert len(hits) == 1 and hits[0].relative_path == "doc1.md"
+
+        # --- P0-07: temporarily offline mounted external project preserves existing index ---
+        ext_mount = tmp_path / "ext_usb_drive"
+        ext_mount.mkdir()
+        (ext_mount / "field_note.md").write_text("移动硬盘里的田野笔记", encoding="utf-8")
+        add_mounted_primary_project(cfg_path, "ExtOffline", ext_mount)
+        engine.sync_primary(project="ExtOffline")
+        assert len(engine.primary_store.get_indexed_documents(project="ExtOffline")) == 1
+        # Simulate external drive disconnect
+        shutil.rmtree(ext_mount)
+        rep_offline = engine.sync_primary()
+        assert len(engine.primary_store.get_indexed_documents(project="ExtOffline")) == 1
+        assert any("ExtOffline" in str(w.get("file", "")) for w in rep_offline.warnings)
+    finally:
+        engine.close()
+
+    # --- P0-04: same-second move_to_trash collisions never overwrite earlier trashed files ---
+    trash_dir = tmp_path / "trash_p04"
+    src_root = tmp_path / "src_p04"
+    src_root.mkdir()
+    for idx, content in enumerate(("C1", "C2", "C3"), start=1):
+        d = src_root / f"d{idx}"
+        d.mkdir()
+        fp = d / "dup.txt"
+        fp.write_text(content, encoding="utf-8")
+        move_to_trash(fp, trash_dir_override=trash_dir)
+    trashed_contents = sorted(p.read_text(encoding="utf-8") for p in trash_dir.iterdir())
+    assert trashed_contents == ["C1", "C2", "C3"]
+
+    if sys.platform == "darwin":
+        def _timeout_run(*_a, **_kw):
+            raise subprocess.TimeoutExpired(cmd="osascript", timeout=10)
+
+        monkeypatch.setattr(subprocess, "run", _timeout_run)
+        fake_home = tmp_path / "fake_home"
+        fake_home.mkdir()
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+        tfile = tmp_path / "timeout_trash.txt"
+        tfile.write_text("fallback_ok", encoding="utf-8")
+        dest_fb = move_to_trash(tfile)
+        assert dest_fb.is_file() and dest_fb.read_text(encoding="utf-8") == "fallback_ok"

@@ -167,6 +167,19 @@ def _windows_recycle_bin(resolved: Path) -> None:
         )
 
 
+def _unique_trash_dest(trash_dir: Path, resolved: Path) -> Path:
+    """Choose a collision-free destination inside `trash_dir` so existing trashed files are never overwritten."""
+    dest = trash_dir / resolved.name
+    if not dest.exists() and not dest.is_symlink():
+        return dest
+    ts = int(time.time())
+    for i in range(1, 10_000):
+        cand = trash_dir / f"{resolved.stem}_{ts}_{i}{resolved.suffix}"
+        if not cand.exists() and not cand.is_symlink():
+            return cand
+    return trash_dir / f"{resolved.stem}_{ts}_{time.time_ns()}{resolved.suffix}"
+
+
 def move_to_trash(path: Path, trash_dir_override: Path | None = None) -> Path:
     """Safely move a file or directory to the system Trash / Recycle Bin."""
     resolved = path.resolve()
@@ -175,34 +188,30 @@ def move_to_trash(path: Path, trash_dir_override: Path | None = None) -> Path:
 
     if trash_dir_override is not None:
         trash_dir_override.mkdir(parents=True, exist_ok=True)
-        dest = trash_dir_override / resolved.name
-        if dest.exists():
-            dest = (
-                trash_dir_override
-                / f"{resolved.stem}_{int(time.time())}{resolved.suffix}"
-            )
+        dest = _unique_trash_dest(trash_dir_override, resolved)
         return safe_move(resolved, dest)
 
     if sys.platform == "darwin":
         escaped = str(resolved).replace("\\", "\\\\").replace('"', '\\"')
-        res = subprocess.run(
-            [
-                "osascript",
-                "-e",
-                f'tell application "Finder" to delete POSIX file "{escaped}"',
-            ],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        if res.returncode == 0 and not resolved.exists():
-            return Path.home() / ".Trash" / resolved.name
+        try:
+            res = subprocess.run(
+                [
+                    "osascript",
+                    "-e",
+                    f'tell application "Finder" to delete POSIX file "{escaped}"',
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if res.returncode == 0 and not resolved.exists():
+                return Path.home() / ".Trash" / resolved.name
+        except (subprocess.TimeoutExpired, OSError):
+            pass
 
         trash_dir = Path.home() / ".Trash"
         trash_dir.mkdir(parents=True, exist_ok=True)
-        dest = trash_dir / resolved.name
-        if dest.exists():
-            dest = trash_dir / f"{resolved.stem}_{int(time.time())}{resolved.suffix}"
+        dest = _unique_trash_dest(trash_dir, resolved)
         return safe_move(resolved, dest)
 
     if sys.platform.startswith("win"):
@@ -212,9 +221,7 @@ def move_to_trash(path: Path, trash_dir_override: Path | None = None) -> Path:
     # Linux / FreeDesktop fallback
     xdg_trash = Path.home() / ".local" / "share" / "Trash" / "files"
     xdg_trash.mkdir(parents=True, exist_ok=True)
-    dest = xdg_trash / resolved.name
-    if dest.exists():
-        dest = xdg_trash / f"{resolved.stem}_{int(time.time())}{resolved.suffix}"
+    dest = _unique_trash_dest(xdg_trash, resolved)
     return safe_move(resolved, dest)
 
 
@@ -232,8 +239,12 @@ def reveal_in_file_manager(target: Path, mode: str = "reveal") -> None:
 
     if sys.platform.startswith("win"):
         if mode == "reveal" and resolved.is_file():
+            # Pass a raw command line string (without shell=True) so Win32
+            # CreateProcessW preserves literal quotes around paths containing
+            # commas/spaces without list2cmdline escaping quotes to `\"`.
+            quoted_target = str(resolved).replace('"', "")
             subprocess.Popen(
-                ["explorer", f"/select,{resolved}"],
+                f'explorer /select,"{quoted_target}"',
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -263,26 +274,32 @@ def _pick_directory_windows(prompt: str, default_dir: str) -> Path | None:
         "{ Write-Output ([Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($dlg.SelectedPath))) }"
     )
     encoded_script = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
-    res = subprocess.run(
-        ["powershell", "-NoProfile", "-STA", "-EncodedCommand", encoded_script],
-        capture_output=True,
-        text=True,
-        encoding="ascii",
-        errors="replace",
-        timeout=300,
-        creationflags=creation_flags,
-    )
-    if res.returncode == 0:
-        chosen_b64 = res.stdout.strip()
-        if not chosen_b64:
-            return None
-        chosen_raw = base64.b64decode(chosen_b64).decode("utf-8").strip()
-        if not chosen_raw:
-            return None
-        chosen = Path(chosen_raw).resolve()
-        if not chosen.is_dir():
-            raise RuntimeError(f"所选路径不是有效文件夹：{chosen}")
-        return chosen
+    ps_err = ""
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-STA", "-EncodedCommand", encoded_script],
+            capture_output=True,
+            text=True,
+            encoding="ascii",
+            errors="replace",
+            timeout=300,
+            creationflags=creation_flags,
+        )
+    except (FileNotFoundError, OSError) as exc:
+        ps_err = str(exc)
+    else:
+        if res.returncode == 0:
+            chosen_b64 = res.stdout.strip()
+            if not chosen_b64:
+                return None
+            chosen_raw = base64.b64decode(chosen_b64).decode("utf-8").strip()
+            if not chosen_raw:
+                return None
+            chosen = Path(chosen_raw).resolve()
+            if not chosen.is_dir():
+                raise RuntimeError(f"所选路径不是有效文件夹：{chosen}")
+            return chosen
+        ps_err = (res.stderr or "").strip()
 
     # Fallback to Tkinter if available
     try:
@@ -292,11 +309,13 @@ def _pick_directory_windows(prompt: str, default_dir: str) -> Path | None:
         root = tk.Tk()
         root.withdraw()
         root.attributes("-topmost", True)
-        picked = filedialog.askdirectory(
-            title=prompt,
-            initialdir=default_dir or str(Path.home()),
-        )
-        root.destroy()
+        try:
+            picked = filedialog.askdirectory(
+                title=prompt,
+                initialdir=default_dir or str(Path.home()),
+            )
+        finally:
+            root.destroy()
         if not picked:
             return None
         chosen = Path(picked).resolve()
@@ -304,9 +323,8 @@ def _pick_directory_windows(prompt: str, default_dir: str) -> Path | None:
             raise RuntimeError(f"所选路径不是有效文件夹：{chosen}")
         return chosen
     except Exception as exc:
-        err_text = (res.stderr or "").strip()
         raise RuntimeError(
-            f"无法打开系统文件夹选择器：{err_text or exc}，请直接粘贴本地文件夹路径。"
+            f"无法打开系统文件夹选择器：{ps_err or exc}，请直接粘贴本地文件夹路径。"
         ) from exc
 
 

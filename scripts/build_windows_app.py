@@ -111,6 +111,7 @@ profileDir = "{str(profile_dir)}"
 Function IsServerHealthy()
   On Error Resume Next
   Set http = CreateObject("MSXML2.ServerXMLHTTP.6.0")
+  http.setProxy 1
   http.setTimeouts 400, 400, 400, 600
   http.open "GET", healthUrl, False
   http.send
@@ -245,6 +246,58 @@ def _create_windows_shortcut(
     tmp_lnk.replace(shortcut_path)
 
 
+def resolve_windows_desktop_dir() -> Path:
+    """Resolve the real Windows Desktop path via SHGetKnownFolderPath(FOLDERID_Desktop).
+
+    Handles OneDrive-redirected Desktop folders cleanly and falls back to `Path.home() / 'Desktop'`.
+    """
+    fallback = Path.home() / "Desktop"
+    if not sys.platform.startswith("win"):
+        return fallback
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _GUID(ctypes.Structure):
+            _fields_ = [
+                ("Data1", ctypes.c_uint32),
+                ("Data2", ctypes.c_uint16),
+                ("Data3", ctypes.c_uint16),
+                ("Data4", ctypes.c_ubyte * 8),
+            ]
+
+        # FOLDERID_Desktop: {B4BFCC3A-DB2C-424C-B029-7FE99A87C641}
+        folder_id_desktop = _GUID(
+            0xB4BFCC3A,
+            0xDB2C,
+            0x424C,
+            (ctypes.c_ubyte * 8)(0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41),
+        )
+        path_ptr = ctypes.c_void_p()
+        sh_get = ctypes.windll.shell32.SHGetKnownFolderPath
+        sh_get.argtypes = [
+            ctypes.POINTER(_GUID),
+            wintypes.DWORD,
+            wintypes.HANDLE,
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        sh_get.restype = ctypes.c_long
+        hr = sh_get(ctypes.byref(folder_id_desktop), 0, None, ctypes.byref(path_ptr))
+        try:
+            if hr == 0 and path_ptr.value:
+                resolved = ctypes.wstring_at(path_ptr.value)
+                if resolved:
+                    return Path(resolved)
+        finally:
+            if path_ptr.value:
+                co_free = ctypes.windll.ole32.CoTaskMemFree
+                co_free.argtypes = [ctypes.c_void_p]
+                co_free(path_ptr.value)
+    except Exception:
+        pass
+    return fallback
+
+
 def install_windows_shortcuts(project_root: Path = PROJECT_ROOT) -> dict[str, Path]:
     """Generate icon, silent VBS launchers, Desktop/Start Menu/Startup shortcuts on Windows."""
     ico_path = generate_ico(project_root / "knowledge_base" / ".cache" / "win_app" / "AppIcon.ico")
@@ -252,7 +305,7 @@ def install_windows_shortcuts(project_root: Path = PROJECT_ROOT) -> dict[str, Pa
     if not sys.platform.startswith("win"):
         return {"ico": ico_path, "backend_vbs": backend_vbs, "launcher_vbs": launcher_vbs}
 
-    desktop_lnk = Path.home() / "Desktop" / f"{APP_TITLE}.lnk"
+    desktop_lnk = resolve_windows_desktop_dir() / f"{APP_TITLE}.lnk"
     appdata = Path(os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming")))
     start_menu_lnk = (
         appdata / "Microsoft" / "Windows" / "Start Menu" / "Programs" / f"{APP_TITLE}.lnk"

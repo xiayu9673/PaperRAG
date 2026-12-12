@@ -10,15 +10,16 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sys
 from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
-from paper_rag.config import load_config
+from paper_rag.config import load_config, validate_project_name
 from paper_rag.indexer import DualKnowledgeEngine
-from paper_rag.store import SearchHit
+from paper_rag.store import SearchHit, normalize_nfc
 
 # Strictly route all logging to stderr so stdout remains pure JSON-RPC
 logging.basicConfig(
@@ -52,6 +53,23 @@ def get_engine() -> DualKnowledgeEngine:
         cfg = load_config()
         _engine = DualKnowledgeEngine(cfg)
     return _engine
+
+
+_BACKTICK_RUN_RE = re.compile(r"`+")
+
+
+def _markdown_fence(content: str) -> str:
+    """Return a backtick fence strictly longer than any backtick run in `content` (min 3)."""
+    max_run = 0
+    for match in _BACKTICK_RUN_RE.finditer(content or ""):
+        run_len = match.end() - match.start()
+        if run_len > max_run:
+            max_run = run_len
+    return "`" * max(3, max_run + 1)
+
+
+def _json_error(message: str) -> str:
+    return json.dumps({"ok": False, "error": message}, ensure_ascii=False, indent=2)
 
 
 def _format_hits(hits: list[SearchHit], kb: str) -> str:
@@ -94,9 +112,10 @@ def _format_hits(hits: list[SearchHit], kb: str) -> str:
         lines.append(f"### [{i}] {h.title} (`{h.relative_path}`)")
         lines.append(f"- 元数据: {' | '.join(meta_parts)} | 相关性: {score_info}")
         lines.append(f"- 原文件路径: `{h.source_path}`")
-        lines.append("```text")
+        fence = _markdown_fence(h.content)
+        lines.append(f"{fence}text")
         lines.append(h.content)
-        lines.append("```")
+        lines.append(fence)
         lines.append("")
 
     lines.append(
@@ -139,17 +158,21 @@ def create_server() -> MCPServer:
             exact_phrase: 可选，强制要求片段中包含该精确子串（不区分大小写）。
             rerank: 可选，是否启用本地 Cross-Encoder 重排精排（默认 None 跟随 config.toml 全局开关，传 True/False 可单次覆盖）。
         """
-        hits = get_engine().search_theory(
-            query=query,
-            top_k=top_k,
-            topic=topic,
-            doc_filter=doc_filter,
-            tag=tag,
-            mode=mode,
-            exact_phrase=exact_phrase,
-            rerank=rerank,
-        )
-        return _format_hits(hits, kb="theory")
+        try:
+            safe_top_k = max(1, min(int(top_k), 50))
+            hits = get_engine().search_theory(
+                query=query,
+                top_k=safe_top_k,
+                topic=topic,
+                doc_filter=doc_filter,
+                tag=tag,
+                mode=mode,
+                exact_phrase=exact_phrase,
+                rerank=rerank,
+            )
+            return _format_hits(hits, kb="theory")
+        except Exception as exc:
+            return f"检索理论文献库失败：{exc}"
 
     @mcp.tool(annotations=read_only)
     def search_primary(
@@ -178,19 +201,23 @@ def create_server() -> MCPServer:
             exact_phrase: 可选，强制精确匹配原话片段或特定代号。
             rerank: 可选，是否启用本地 Cross-Encoder 重排精排（默认 None 跟随 config.toml 全局开关，传 True/False 可单次覆盖）。
         """
-        hits = get_engine().search_primary(
-            query=query,
-            project=project,
-            sub_kb=sub_kb,
-            top_k=top_k,
-            doc_filter=doc_filter,
-            tag=tag,
-            clean_status=clean_status,
-            mode=mode,
-            exact_phrase=exact_phrase,
-            rerank=rerank,
-        )
-        return _format_hits(hits, kb="primary")
+        try:
+            safe_top_k = max(1, min(int(top_k), 50))
+            hits = get_engine().search_primary(
+                query=query,
+                project=project,
+                sub_kb=sub_kb,
+                top_k=safe_top_k,
+                doc_filter=doc_filter,
+                tag=tag,
+                clean_status=clean_status,
+                mode=mode,
+                exact_phrase=exact_phrase,
+                rerank=rerank,
+            )
+            return _format_hits(hits, kb="primary")
+        except Exception as exc:
+            return f"检索一手资料库失败：{exc}"
 
     @mcp.tool(annotations=read_only)
     def get_chunk_context(
@@ -200,10 +227,27 @@ def create_server() -> MCPServer:
         window: int = 2,
     ) -> str:
         """展开某个检索命中片段的前后相邻切片，还原完整语境，防止引用断章取义。"""
-        store = get_engine().get_store(kb)
-        ctx = store.get_chunk_context(doc_id=doc_id, chunk_index=chunk_index, window=window)
+        if doc_id <= 0:
+            return f"参数无效：doc_id 必须为正整数（收到 {doc_id}）。"
+        if chunk_index < 0:
+            return f"参数无效：chunk_index 不能为负数（收到 {chunk_index}）。"
+        if window < 0 or window > 10:
+            return f"参数无效：window 必须在 0 到 10 之间（收到 {window}）。"
+        try:
+            store = get_engine().get_store(kb)
+            ctx = store.get_chunk_context(doc_id=doc_id, chunk_index=chunk_index, window=window)
+        except Exception as exc:
+            return f"读取上下文失败：{exc}"
         if ctx is None:
             return f"未在 `{kb}` 知识库中找到 doc_id={doc_id}。"
+        total_chunks = int(ctx["total_chunks"])
+        if total_chunks == 0:
+            return f"文档 doc_id={doc_id}（{ctx['title']}）暂无已索引切片（共 0 片）。"
+        if chunk_index >= total_chunks:
+            return (
+                f"参数越界：chunk_index={chunk_index} 超出文档范围，"
+                f"文档 doc_id={doc_id}（{ctx['title']}）共有 {total_chunks} 个切片（合法范围 0..{total_chunks - 1}）。"
+            )
 
         lines = [
             f"# 上下文展开：{ctx['title']} (`{ctx['relative_path']}`)",
@@ -220,9 +264,10 @@ def create_server() -> MCPServer:
             loc = f" | {ch['location']}" if ch["location"] else ""
             sec = f" | {ch['section']}" if ch["section"] else ""
             lines.append(f"## Chunk #{ch['chunk_index']}{loc}{sec}{marker}")
-            lines.append("```text")
+            fence = _markdown_fence(ch["content"])
+            lines.append(f"{fence}text")
             lines.append(ch["content"])
-            lines.append("```")
+            lines.append(fence)
             lines.append("")
         return "\n".join(lines)
 
@@ -234,12 +279,29 @@ def create_server() -> MCPServer:
         limit: int = 10,
     ) -> str:
         """按顺序分页读取指定文献或一手文档的连续区段全文。"""
-        store = get_engine().get_store(kb)
-        data = store.read_document_excerpt(
-            doc_id=doc_id, start_chunk=start_chunk, limit=limit
-        )
+        if doc_id <= 0:
+            return f"参数无效：doc_id 必须为正整数（收到 {doc_id}）。"
+        if start_chunk < 0:
+            return f"参数无效：start_chunk 不能为负数（收到 {start_chunk}）。"
+        if limit < 1 or limit > 30:
+            return f"参数无效：limit 必须在 1 到 30 之间（收到 {limit}）。"
+        try:
+            store = get_engine().get_store(kb)
+            data = store.read_document_excerpt(
+                doc_id=doc_id, start_chunk=start_chunk, limit=limit
+            )
+        except Exception as exc:
+            return f"读取文档片段失败：{exc}"
         if data is None:
             return f"未在 `{kb}` 知识库中找到 doc_id={doc_id}。"
+        total_chunks = int(data["total_chunks"])
+        if total_chunks == 0:
+            return f"文档 doc_id={doc_id}（{data['title']}）暂无已索引切片（共 0 片）。"
+        if start_chunk >= total_chunks:
+            return (
+                f"参数越界：start_chunk={start_chunk} 超出文档范围，"
+                f"文档 doc_id={doc_id}（{data['title']}）共有 {total_chunks} 个切片（合法范围 0..{total_chunks - 1}）。"
+            )
 
         lines = [
             f"# 文档顺序阅读：{data['title']} (`{data['relative_path']}`)",
@@ -251,9 +313,10 @@ def create_server() -> MCPServer:
             loc = f" | {ch['location']}" if ch["location"] else ""
             sec = f" | {ch['section']}" if ch["section"] else ""
             lines.append(f"## Chunk #{ch['chunk_index']}{loc}{sec}")
-            lines.append("```text")
+            fence = _markdown_fence(ch["content"])
+            lines.append(f"{fence}text")
             lines.append(ch["content"])
-            lines.append("```")
+            lines.append(fence)
             lines.append("")
 
         if data["next_start_chunk"] is not None:
@@ -266,69 +329,157 @@ def create_server() -> MCPServer:
     def list_theory_sources(
         topic: str | None = None,
         keyword: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
     ) -> str:
-        """列出全局【理论文献库】中已入库的文献清单（含所属理论子库、页数、扫描预警与标注）。"""
-        eng = get_engine()
-        docs = eng.theory_store.list_documents(topic=topic, keyword=keyword)
-        anns = eng.studio_store.list_annotations("theory", project="")
-        for d in docs:
-            ann = anns.get(("", d["relative_path"]))
-            if ann:
-                d["tags"] = ann["tags"]
-                d["year_or_date"] = ann["year_or_date"]
-        return json.dumps(
-            {"kb": "theory", "count": len(docs), "documents": docs},
-            ensure_ascii=False,
-            indent=2,
-        )
+        """列出全局【理论文献库】中已入库的文献清单（支持 limit/offset 分页，含所属理论子库、页数、扫描预警与标注）。"""
+        if offset < 0:
+            return _json_error(f"参数无效：offset 不能为负数（收到 {offset}）。")
+        if limit < 1:
+            return _json_error(f"参数无效：limit 必须为正整数（收到 {limit}）。")
+        safe_limit = min(int(limit), 500)
+        safe_offset = int(offset)
+        try:
+            eng = get_engine()
+            docs = eng.theory_store.list_documents(topic=topic, keyword=keyword)
+            total_count = len(docs)
+            page_docs = docs[safe_offset : safe_offset + safe_limit]
+            anns = {
+                (normalize_nfc(p), normalize_nfc(r)): v
+                for (p, r), v in eng.studio_store.list_annotations("theory", project="").items()
+            }
+            for d in page_docs:
+                ann = anns.get(("", normalize_nfc(d["relative_path"])))
+                if ann:
+                    d["tags"] = ann["tags"]
+                    d["year_or_date"] = ann["year_or_date"]
+            returned_count = len(page_docs)
+            range_start = safe_offset + 1 if returned_count > 0 else 0
+            range_end = safe_offset + returned_count
+            has_more = (safe_offset + returned_count) < total_count
+            next_offset = (safe_offset + returned_count) if has_more else None
+            range_str = (
+                f"{range_start}-{range_end}/{total_count}"
+                if returned_count > 0
+                else f"0-0/{total_count}"
+            )
+            range_note = (
+                f"当前返回第 {range_start}-{range_end} 条，共 {total_count} 条"
+                if returned_count > 0
+                else f"当前范围无记录（offset={safe_offset}），共 {total_count} 条"
+            )
+            return json.dumps(
+                {
+                    "kb": "theory",
+                    "count": returned_count,
+                    "total_count": total_count,
+                    "offset": safe_offset,
+                    "limit": safe_limit,
+                    "returned_count": returned_count,
+                    "has_more": has_more,
+                    "next_offset": next_offset,
+                    "range": range_str,
+                    "range_note": range_note,
+                    "documents": page_docs,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        except Exception as exc:
+            return _json_error(f"列出理论文献失败：{exc}")
 
     @mcp.tool(annotations=read_only)
     def list_primary_projects() -> str:
         """列出【一手资料库】中所有论文项目分区、对应一手子库列表、磁盘路径及文档统计。"""
-        projects = get_engine().list_primary_projects()
-        return json.dumps(
-            {"kb": "primary", "project_count": len(projects), "projects": projects},
-            ensure_ascii=False,
-            indent=2,
-        )
+        try:
+            projects = get_engine().list_primary_projects()
+            return json.dumps(
+                {"kb": "primary", "project_count": len(projects), "projects": projects},
+                ensure_ascii=False,
+                indent=2,
+            )
+        except Exception as exc:
+            return _json_error(f"列出项目分区失败：{exc}")
 
     @mcp.tool(annotations=read_only)
     def list_primary_sources(
         project: str | None = None,
         sub_kb: str | None = None,
         keyword: str | None = None,
+        limit: int = 100,
+        offset: int = 0,
     ) -> str:
-        """列出【一手资料库】指定论文项目/子库下的全部一手文件清单（含清洗状态、标签与扫描警告）。"""
-        eng = get_engine()
-        docs = eng.primary_store.list_documents(
-            project=project, sub_kb=sub_kb, keyword=keyword
-        )
-        anns = eng.studio_store.list_annotations("primary", project=project)
-        for d in docs:
-            ann = anns.get((d["project"], d["relative_path"]))
-            if ann:
-                d["tags"] = ann["tags"]
-                d["clean_status"] = ann["clean_status"]
-                d["author_or_role"] = ann["author_or_role"]
-                d["year_or_date"] = ann["year_or_date"]
-        return json.dumps(
-            {
-                "kb": "primary",
-                "project": project,
-                "sub_kb": sub_kb,
-                "count": len(docs),
-                "documents": docs,
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
+        """列出【一手资料库】指定论文项目/子库下的全部一手文件清单（支持 limit/offset 分页，含清洗状态、标签与扫描警告）。"""
+        if offset < 0:
+            return _json_error(f"参数无效：offset 不能为负数（收到 {offset}）。")
+        if limit < 1:
+            return _json_error(f"参数无效：limit 必须为正整数（收到 {limit}）。")
+        safe_limit = min(int(limit), 500)
+        safe_offset = int(offset)
+        try:
+            eng = get_engine()
+            docs = eng.primary_store.list_documents(
+                project=project, sub_kb=sub_kb, keyword=keyword
+            )
+            total_count = len(docs)
+            page_docs = docs[safe_offset : safe_offset + safe_limit]
+            anns = {
+                (normalize_nfc(p), normalize_nfc(r)): v
+                for (p, r), v in eng.studio_store.list_annotations("primary", project=project).items()
+            }
+            for d in page_docs:
+                ann = anns.get((normalize_nfc(d["project"]), normalize_nfc(d["relative_path"])))
+                if ann:
+                    d["tags"] = ann["tags"]
+                    d["clean_status"] = ann["clean_status"]
+                    d["author_or_role"] = ann["author_or_role"]
+                    d["year_or_date"] = ann["year_or_date"]
+            returned_count = len(page_docs)
+            range_start = safe_offset + 1 if returned_count > 0 else 0
+            range_end = safe_offset + returned_count
+            has_more = (safe_offset + returned_count) < total_count
+            next_offset = (safe_offset + returned_count) if has_more else None
+            range_str = (
+                f"{range_start}-{range_end}/{total_count}"
+                if returned_count > 0
+                else f"0-0/{total_count}"
+            )
+            range_note = (
+                f"当前返回第 {range_start}-{range_end} 条，共 {total_count} 条"
+                if returned_count > 0
+                else f"当前范围无记录（offset={safe_offset}），共 {total_count} 条"
+            )
+            return json.dumps(
+                {
+                    "kb": "primary",
+                    "project": project,
+                    "sub_kb": sub_kb,
+                    "count": returned_count,
+                    "total_count": total_count,
+                    "offset": safe_offset,
+                    "limit": safe_limit,
+                    "returned_count": returned_count,
+                    "has_more": has_more,
+                    "next_offset": next_offset,
+                    "range": range_str,
+                    "range_note": range_note,
+                    "documents": page_docs,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        except Exception as exc:
+            return _json_error(f"列出一手资料失败：{exc}")
 
     @mcp.tool(annotations=read_only)
     def list_kb_overview() -> str:
         """查看双库及所有子知识库的覆盖度全景（含当前文件数、空子库、待同步数与缺口统计）。"""
-        return json.dumps(
-            get_engine().get_studio_overview(), ensure_ascii=False, indent=2
-        )
+        try:
+            return json.dumps(
+                get_engine().get_studio_overview(), ensure_ascii=False, indent=2
+            )
+        except Exception as exc:
+            return _json_error(f"获取知识库全景失败：{exc}")
 
     @mcp.tool(annotations=read_only)
     def list_kb_gaps(
@@ -338,13 +489,16 @@ def create_server() -> MCPServer:
         status: Literal["open", "done", "all"] = "open",
     ) -> str:
         """读取桌面工作台中的【缺口待补清单（Gap Checklist）】，了解当前还缺哪些文献或一手资料。"""
-        st_filter = None if status == "all" else status
-        gaps = get_engine().studio_store.list_gaps(
-            kb=kb, project=project, sub_kb=sub_kb, status=st_filter
-        )
-        return json.dumps(
-            {"count": len(gaps), "gaps": gaps}, ensure_ascii=False, indent=2
-        )
+        try:
+            st_filter = None if status == "all" else status
+            gaps = get_engine().studio_store.list_gaps(
+                kb=kb, project=project, sub_kb=sub_kb, status=st_filter
+            )
+            return json.dumps(
+                {"count": len(gaps), "gaps": gaps}, ensure_ascii=False, indent=2
+            )
+        except Exception as exc:
+            return _json_error(f"读取缺口清单失败：{exc}")
 
     @mcp.tool(annotations=write_ann)
     def add_kb_gap(
@@ -359,20 +513,48 @@ def create_server() -> MCPServer:
 
         适用场景：写作或审稿时发现理论对话缺少某领域综述/经典文献，或实证论证缺少反例/关键受访者访谈。
         """
-        item = get_engine().studio_store.add_gap(
-            kb=kb,
-            title=title,
-            project=project if kb == "primary" else "",
-            sub_kb=sub_kb,
-            note=note,
-            priority=priority,
-            source="ai",
-        )
-        return json.dumps(
-            {"message": "已将缺口建议同步至桌面工作台待补清单（来源标记：AI 建议）", "item": item},
-            ensure_ascii=False,
-            indent=2,
-        )
+        try:
+            engine = get_engine()
+            if kb == "theory":
+                clean_project = ""
+            elif kb == "primary":
+                if not (project or "").strip():
+                    return _json_error(
+                        "当 kb='primary' 时必须指定已存在的 project 项目名（可先调用 list_primary_projects 查看）。"
+                    )
+                validated = validate_project_name(project)
+                engine.reload_config_if_changed()
+                all_projects = engine.config.resolve_primary_projects()
+                norm_proj = normalize_nfc(validated)
+                matched = next(
+                    (k for k in all_projects if normalize_nfc(k) == norm_proj),
+                    None,
+                )
+                if matched is None:
+                    return _json_error(
+                        f"一手资料项目 {project!r} 不存在，无法添加缺口。"
+                        f"当前可用项目：{list(all_projects.keys())}"
+                    )
+                clean_project = normalize_nfc(matched)
+            else:
+                return _json_error(f"无效的知识库类型：{kb!r}，仅支持 'theory' 或 'primary'。")
+
+            item = engine.studio_store.add_gap(
+                kb=kb,
+                title=title,
+                project=clean_project,
+                sub_kb=sub_kb,
+                note=note,
+                priority=priority,
+                source="ai",
+            )
+            return json.dumps(
+                {"message": "已将缺口建议同步至桌面工作台待补清单（来源标记：AI 建议）", "item": item},
+                ensure_ascii=False,
+                indent=2,
+            )
+        except Exception as exc:
+            return _json_error(f"添加缺口建议失败：{exc}")
 
     @mcp.tool(annotations=sync_ann)
     def sync_knowledge_base(
@@ -381,20 +563,42 @@ def create_server() -> MCPServer:
         force_reindex: bool = False,
     ) -> str:
         """增量扫描磁盘目录并同步更新本地知识库索引（绝不修改原文件）。"""
-        engine = get_engine()
-        results: dict = {}
-        if kb in {"all", "theory"}:
-            results["theory"] = engine.sync_theory(force_reindex=force_reindex).to_dict()
-        if kb in {"all", "primary"}:
-            results["primary"] = engine.sync_primary(
-                project=project, force_reindex=force_reindex
-            ).to_dict()
-        return json.dumps(results, ensure_ascii=False, indent=2)
+        try:
+            engine = get_engine()
+            resolved_project = project
+            if kb in {"all", "primary"} and project is not None:
+                engine.reload_config_if_changed()
+                all_projects = engine.config.resolve_primary_projects()
+                clean_proj = normalize_nfc(project.strip())
+                matched = next(
+                    (k for k in all_projects if normalize_nfc(k) == clean_proj),
+                    None,
+                )
+                if not clean_proj or matched is None:
+                    return _json_error(
+                        f"未找到一手资料项目 {project!r}，已取消同步以避免部分同步。"
+                        f"当前可用项目：{list(all_projects.keys())}"
+                    )
+                resolved_project = matched
+
+            results: dict = {}
+            if kb in {"all", "theory"}:
+                results["theory"] = engine.sync_theory(force_reindex=force_reindex).to_dict()
+            if kb in {"all", "primary"}:
+                results["primary"] = engine.sync_primary(
+                    project=resolved_project, force_reindex=force_reindex
+                ).to_dict()
+            return json.dumps(results, ensure_ascii=False, indent=2)
+        except Exception as exc:
+            return _json_error(f"同步知识库失败：{exc}")
 
     @mcp.tool(annotations=read_only)
     def kb_status() -> str:
         """查看双库整体运行状态：文档/切片统计、向量模型内存状态、缺口数与清洗扩展状态。"""
-        return json.dumps(get_engine().status(), ensure_ascii=False, indent=2)
+        try:
+            return json.dumps(get_engine().status(), ensure_ascii=False, indent=2)
+        except Exception as exc:
+            return _json_error(f"获取运行状态失败：{exc}")
 
     return mcp
 

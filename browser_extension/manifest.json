@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
   "name": "个人rag知识库 Clipper",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "从知网详情页（含高校 WebVPN）、PDF 标签页及学术网页一键保存文献与题录至本地「个人rag知识库」。",
   "permissions": [
     "activeTab",
     "scripting",
     "storage",
-    "downloads"
+    "downloads",
+    "alarms"
   ],
   "host_permissions": [
     "http://127.0.0.1:8765/*"

@@ -10,12 +10,12 @@ permissions:
 
 jobs:
   release:
-    name: Build & Publish macOS / Windows Packages
+    name: Build & Publish macOS / Windows Packages (Full + Lite)
     runs-on: ubuntu-latest
     env:
       PYTHONUTF8: "1"
-      HF_HUB_OFFLINE: "1"
       HF_HUB_DISABLE_PROGRESS_BARS: "1"
+      HF_HUB_DISABLE_XET: "1"
 
     steps:
       - name: Checkout tag
@@ -27,15 +27,77 @@ jobs:
       - name: Set up Python 3.12 and sync dependencies
         run: uv sync --python 3.12
 
-      - name: Run full offline test suite before publishing
-        run: uv run pytest -v
+      - name: Verify tag version matches package manifests
+        run: |
+          uv run python - "${GITHUB_REF_NAME}" <<'PY'
+          import json
+          import re
+          import sys
+          import tomllib
+          from pathlib import Path
 
-      - name: Build macOS and Windows lightweight release ZIPs
+          tag = sys.argv[1].strip()
+          expected = tag[1:] if tag.startswith("v") else tag
+          pyproject_ver = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+          init_text = Path("src/paper_rag/__init__.py").read_text(encoding="utf-8")
+          m = re.search(r'^__version__\s*=\s*"([^"]+)"', init_text, re.MULTILINE)
+          init_ver = m.group(1) if m else ""
+          manifest_ver = json.loads(Path("browser_extension/manifest.json").read_text(encoding="utf-8"))["version"]
+
+          versions = {
+              "tag": expected,
+              "pyproject.toml": pyproject_ver,
+              "src/paper_rag/__init__.py": init_ver,
+              "browser_extension/manifest.json": manifest_ver,
+          }
+          print("Version check:", versions)
+          assert expected and len(set(versions.values())) == 1, f"Version mismatch: {versions}"
+          PY
+
+      - name: Run full offline test suite and script checks before publishing
+        env:
+          HF_HUB_OFFLINE: "1"
+        run: |
+          bash -n install.sh
+          uv run python -c '
+          from pathlib import Path
+          head = Path("install.ps1").read_bytes()[:6]
+          assert head.startswith(b"\xef\xbb\xbf") and not head.startswith(b"\xef\xbb\xbf\xef\xbb\xbf"), f"Bad BOM: {head!r}"
+          '
+          uv run pytest -v
+
+      - name: Build macOS and Windows Lite release ZIPs
         run: |
           mkdir -p dist
           TAG="${GITHUB_REF_NAME}"
-          uv run python scripts/pack_macos_lite.py -o "dist/PaperRAG_${TAG}_macOS.zip"
-          uv run python scripts/pack_windows_lite.py -o "dist/PaperRAG_${TAG}_Windows.zip"
+          uv run python scripts/pack_macos_lite.py -o "dist/PaperRAG_${TAG}_macOS_Lite.zip"
+          uv run python scripts/pack_windows_lite.py -o "dist/PaperRAG_${TAG}_Windows_Lite.zip"
+          ls -lh dist/
+
+      - name: Download and verify offline AI models for Full packages
+        env:
+          HF_HUB_OFFLINE: "0"
+          HF_HUB_DOWNLOAD_TIMEOUT: "120"
+          HF_HUB_ETAG_TIMEOUT: "30"
+          HF_HUB_DISABLE_XET: "1"
+        run: |
+          if [ ! -f config.toml ] && [ -f config.example.toml ]; then
+            cp config.example.toml config.toml
+          fi
+          uv run python -m paper_rag.cli --config config.toml warmup
+          uv run python -c '
+          import json, subprocess, sys
+          out = subprocess.check_output([sys.executable, "src/paper_rag/model_cache.py", "config.toml"], text=True)
+          status = json.loads(out)
+          print("Model cache verification:", status)
+          assert status.get("qwen") is True and status.get("bge") is True, f"Incomplete model cache: {status}"
+          '
+
+      - name: Build macOS and Windows Full release ZIPs (with offline models)
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          uv run python scripts/pack_macos_lite.py --include-models -o "dist/PaperRAG_${TAG}_macOS_Full.zip"
+          uv run python scripts/pack_windows_lite.py --include-models -o "dist/PaperRAG_${TAG}_Windows_Full.zip"
           ls -lh dist/
 
       - name: Publish GitHub Release
@@ -49,24 +111,38 @@ jobs:
 
           写论文、做调研专用的纯本地双知识库：理论文献库 + 按课题分区的一手资料库，句句有出处，可通过 MCP 接入各类 AI 助手。
 
-          ### 下载与安装
+          ### 一、完整离线版 Full（推荐新手，含约 1.1 GB 双离线模型，解压安装 1~2 分钟）
+          已内置经校验完整的 Qwen3-Embedding-0.6B INT8 向量模型与 BGE-Reranker-v2-m3 INT8 重排模型，首次安装自动跳过大模型下载，避免国内网络下载慢或超时。
+
           | 系统 | 文件 | 安装方式 |
           | --- | --- | --- |
-          | macOS | \`PaperRAG_${TAG}_macOS.zip\` | 解压到常驻目录（如「文稿」），右键 \`双击安装.command\` →「打开」 |
-          | Windows 10 / 11 | \`PaperRAG_${TAG}_Windows.zip\` | 解压到常驻目录（如 \`D:\\PaperRAG\`），双击 \`双击安装_Windows.bat\`（SmartScreen 选「更多信息 → 仍要运行」） |
+          | macOS | \`PaperRAG_${TAG}_macOS_Full.zip\` | 解压到常驻目录（如「文稿」），右键 \`双击安装.command\` →「打开」 |
+          | Windows 10 / 11 | \`PaperRAG_${TAG}_Windows_Full.zip\` | 解压到常驻目录（如 \`D:\\PaperRAG_Windows_Full\`），双击 \`双击安装_Windows.bat\`（SmartScreen 选「更多信息 → 仍要运行」） |
 
-          首次安装需联网，会自动准备 Python 3.12、依赖与约 1.1 GB 本地离线模型（国内网络自动切换镜像）；装完后基础检索可完全离线使用。
+          ### 二、轻量版 Lite（约 380 KB，老用户升级专用）
+          仅含程序源码与安装向导，不含预置模型（首次在全新目录安装时会自动联网下载约 1.1 GB 模型，支持国内镜像自动切换与 3 次断点续传重试）。
 
-          完整更新记录见 [${LATEST_CHANGELOG}](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/${LATEST_CHANGELOG})。本项目以 MIT 许可证开源。
+          | 系统 | 文件 | 安装方式 |
+          | --- | --- | --- |
+          | macOS | \`PaperRAG_${TAG}_macOS_Lite.zip\` | 解压后运行 \`双击安装.command\`（或覆盖老目录源码并复用已有模型缓存） |
+          | Windows 10 / 11 | \`PaperRAG_${TAG}_Windows_Lite.zip\` | 解压后运行 \`双击安装_Windows.bat\`（SmartScreen 选「更多信息 → 仍要运行」） |
+
+          装完后基础检索与本地管理可完全离线使用。完整更新记录见 [${LATEST_CHANGELOG}](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/${LATEST_CHANGELOG})。本项目以 MIT 许可证开源。
           EOF
 
+          ASSETS=(
+            "dist/PaperRAG_${TAG}_macOS_Full.zip"
+            "dist/PaperRAG_${TAG}_Windows_Full.zip"
+            "dist/PaperRAG_${TAG}_macOS_Lite.zip"
+            "dist/PaperRAG_${TAG}_Windows_Lite.zip"
+          )
+
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "dist/PaperRAG_${TAG}_macOS.zip" "dist/PaperRAG_${TAG}_Windows.zip" --clobber
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
             gh release edit "$TAG" --notes-file release_notes.md
           else
             gh release create "$TAG" \
-              "dist/PaperRAG_${TAG}_macOS.zip" \
-              "dist/PaperRAG_${TAG}_Windows.zip" \
+              "${ASSETS[@]}" \
               --title "${TAG}" \
               --notes-file release_notes.md
           fi

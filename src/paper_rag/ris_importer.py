@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import json
 import re
 import shutil
 import unicodedata
@@ -13,11 +14,16 @@ from typing import Any, Callable
 from urllib.parse import unquote, urlparse
 
 from paper_rag.parsers import SUPPORTED_EXTENSIONS
+from paper_rag.platform_utils import is_path_within
 from paper_rag.studio_db import StudioStore
 
 RIS_TAG_RE = re.compile(r"^([A-Z0-9]{2})\s{0,2}-\s?(.*)$")
-YEAR_RE = re.compile(r"\b(1\d{3}|20\d{2})\b")
-HTML_TAG_RE = re.compile(r"<[^>]+>")
+YEAR_RE = re.compile(r"(?<!\d)(1\d{3}|20\d{2})(?!\d)")
+HTML_TAG_RE = re.compile(
+    r"<!--[\s\S]*?-->"
+    r"|</[a-zA-Z][a-zA-Z0-9:_-]*\s*>"
+    r"|<[a-zA-Z][a-zA-Z0-9:_-]*(?:\s+[^>]*?)?/?>"
+)
 GENERIC_STEM_RE = re.compile(
     r"^(\d+|[0-9a-f]{8,}|fulltext|download|document|attachment|index|paper|file|article)$",
     re.IGNORECASE,
@@ -47,8 +53,23 @@ def normalize_rel_key(raw: str) -> str:
 
 
 def decode_ris_bytes(raw: bytes) -> str:
-    """Decode RIS file bytes supporting UTF-8 BOM, UTF-8, GB18030, and Latin-1."""
-    for enc in ("utf-8-sig", "gb18030", "latin-1"):
+    """Decode RIS file bytes supporting UTF-16 (BOM/BOM-less), UTF-8 BOM, UTF-8, GB18030, and Latin-1."""
+    encodings: list[str] = []
+    if raw.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        encodings.append("utf-32")
+    elif raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        encodings.append("utf-16")
+    elif b"\x00" in raw[:256] and len(raw) >= 2 and len(raw) % 2 == 0:
+        sample = raw[:256]
+        even_nulls = sum(1 for i in range(0, len(sample), 2) if sample[i] == 0)
+        odd_nulls = sum(1 for i in range(1, len(sample), 2) if sample[i] == 0)
+        if odd_nulls > even_nulls:
+            encodings.append("utf-16-le")
+        elif even_nulls > odd_nulls:
+            encodings.append("utf-16-be")
+    encodings.extend(["utf-8-sig", "gb18030", "latin-1"])
+
+    for enc in encodings:
         try:
             return raw.decode(enc)
         except UnicodeDecodeError:
@@ -99,7 +120,9 @@ def resolve_attachment_path(
 
     is_relative = False
     if lower.startswith("file://"):
-        parsed = urlparse(raw)
+        # Normalize backslashes and escape '#' / '?' before urlparse so filenames with '#' aren't truncated
+        uri_safe = raw.replace("\\", "/").replace("#", "%23").replace("?", "%3F")
+        parsed = urlparse(uri_safe)
         netloc = unquote(parsed.netloc or "")
         url_path = unquote(parsed.path or "")
         if netloc and netloc.lower() != "localhost":
@@ -113,26 +136,33 @@ def resolve_attachment_path(
             url_path = url_path[1:]
         cand = Path(url_path)
     elif raw.startswith("~"):
-        cand = Path(raw).expanduser()
+        cand = Path(raw.replace("\\", "/")).expanduser()
     else:
-        cand = Path(raw)
-        if not cand.is_absolute():
-            is_relative = True
-            if base_dir is None:
-                return None, True
-            cand = base_dir / cand
+        is_win_abs = bool(re.match(r"^[A-Za-z]:[/\\]", raw) or raw.startswith("\\\\"))
+        if is_win_abs:
+            cand = Path(raw)
+        else:
+            norm_raw = raw.replace("\\", "/")
+            cand = Path(norm_raw)
+            if not cand.is_absolute():
+                is_relative = True
+                if base_dir is None:
+                    return None, True
+                cand = base_dir / cand
 
     try:
         resolved = cand.resolve()
-    except OSError:
+        if is_relative and base_dir is not None:
+            if not is_path_within(resolved, base_dir):
+                return None, True
+        if (
+            resolved.exists()
+            and resolved.is_file()
+            and resolved.suffix.lower() in SUPPORTED_EXTENSIONS
+        ):
+            return resolved, is_relative
+    except (OSError, ValueError):
         return None, is_relative
-
-    if (
-        resolved.exists()
-        and resolved.is_file()
-        and resolved.suffix.lower() in SUPPORTED_EXTENSIONS
-    ):
-        return resolved, is_relative
     return None, is_relative
 
 
@@ -262,16 +292,22 @@ def _match_uploaded_candidate(
 
     if norm in lk.exact_paths:
         p = lk.exact_paths[norm]
-        if p.exists() and p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS:
-            return p, lk.exact_keys.get(norm, norm)
+        try:
+            if p.exists() and p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS:
+                return p, lk.exact_keys.get(norm, norm)
+        except (OSError, ValueError):
+            pass
     if norm in lk.exact_keys and Path(norm).suffix.lower() in SUPPORTED_EXTENSIONS:
         return None, lk.exact_keys[norm]
 
     base = normalize_rel_key(Path(norm).name)
     if base in lk.base_paths and lk.base_paths[base] is not None:
         p = lk.base_paths[base]
-        if p is not None and p.exists() and p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS:
-            return p, lk.base_keys.get(base) or base
+        try:
+            if p is not None and p.exists() and p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS:
+                return p, lk.base_keys.get(base) or base
+        except (OSError, ValueError):
+            pass
     if base in lk.base_keys and lk.base_keys[base] is not None:
         matched_key = lk.base_keys[base] or ""
         if Path(matched_key).suffix.lower() in SUPPORTED_EXTENSIONS:
@@ -326,13 +362,13 @@ def _build_ris_record(
     keywords = _dedupe_preserve_order(kw_raw)
 
     raw_attachments: list[str] = []
-    for key in ("L1", "L2"):
+    for key in ("L1", "L2", "L4"):
         for val in tags.get(key, []):
             stripped = val.strip()
             if not stripped:
                 continue
             low = stripped.lower()
-            if key == "L2" and (low.startswith("http://") or low.startswith("https://")):
+            if key in ("L2", "L4") and (low.startswith("http://") or low.startswith("https://")):
                 continue
             raw_attachments.append(stripped)
 
@@ -470,9 +506,47 @@ def choose_attachment_filename(record: RisRecord, src_path: Path) -> str:
     return f"{stem}{ext}"
 
 
+def _untitled_record_fingerprint(record: RisRecord) -> str:
+    """Compute a stable short content fingerprint for an untitled RIS record, or '' if empty."""
+    payload: dict[str, Any] = {}
+    if record.entry_type and record.entry_type != "GEN":
+        payload["entry_type"] = record.entry_type
+    for field_name in (
+        "authors",
+        "year",
+        "publication",
+        "volume",
+        "issue",
+        "pages",
+        "doi",
+        "url",
+        "abstract",
+        "notes",
+        "keywords",
+        "raw_attachments",
+    ):
+        val = getattr(record, field_name)
+        if val:
+            payload[field_name] = val
+    if not payload:
+        return ""
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:8]
+
+
+def _fallback_record_title(record: RisRecord, *, label: str = "未命名文献") -> str:
+    """Return record title, or a content-fingerprinted / index-based fallback for untitled items."""
+    if record.title.strip():
+        return record.title.strip()
+    fp = _untitled_record_fingerprint(record)
+    if fp:
+        return f"{label} [{fp}]"
+    return f"{label} #{record.index + 1}"
+
+
 def render_ris_markdown_card(record: RisRecord) -> str:
     """Render a clean Markdown bibliographic card for entries without a local attachment."""
-    title = record.title.strip() or f"未命名文献 #{record.index + 1}"
+    title = _fallback_record_title(record, label="未命名文献")
     lines: list[str] = [f"# {title}", ""]
     if record.authors:
         lines.append(f"- 作者：{'、'.join(record.authors)}")
@@ -605,11 +679,11 @@ def import_ris_records(
 
     existing_hashes: dict[str, str] = {}
     for p in dest_dir.iterdir():
-        if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in SUPPORTED_EXTENSIONS:
-            try:
+        try:
+            if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in SUPPORTED_EXTENSIONS:
                 existing_hashes[_sha256_file(p)] = p.resolve().relative_to(resolved_root).as_posix()
-            except OSError:
-                continue
+        except (OSError, ValueError):
+            continue
 
     imported_attachments: list[str] = []
     imported_cards: list[str] = []
@@ -625,7 +699,7 @@ def import_ris_records(
     total_target = len(target_records)
 
     for idx_pos, rec in enumerate(target_records, 1):
-        display_title = rec.title.strip() or f"未命名条目 #{rec.index + 1}"
+        display_title = _fallback_record_title(rec, label="未命名条目")
         if progress_cb is not None:
             progress_cb(
                 {

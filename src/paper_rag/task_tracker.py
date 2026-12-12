@@ -133,27 +133,36 @@ class TaskTracker:
         show_in_dock: bool = True,
         meta: dict[str, Any] | None = None,
     ) -> TrackedTask:
-        tid = _sanitize_task_id(task_id)
+        base_tid = _sanitize_task_id(task_id)
         now_m = time.monotonic()
         step_objs = [TaskStep(id=sid, label=lbl) for sid, lbl in steps]
         if step_objs:
             step_objs[0].status = "running"
             step_objs[0]._started_mono = now_m
 
-        task = TrackedTask(
-            task_id=tid,
-            kind=kind,
-            title=title,
-            status="running",
-            stage=step_objs[0].id if step_objs else kind,
-            stage_label=step_objs[0].label if step_objs else title,
-            percent=0.0 if step_objs else None,
-            show_in_dock=show_in_dock,
-            steps=step_objs,
-            meta=dict(meta or {}),
-            _started_mono=now_m,
-        )
         with self._lock:
+            tid = base_tid
+            if tid in self._active:
+                prefix = base_tid[:55]
+                while True:
+                    cand = f"{prefix}_{uuid.uuid4().hex[:8]}"
+                    if cand not in self._active:
+                        tid = cand
+                        break
+
+            task = TrackedTask(
+                task_id=tid,
+                kind=kind,
+                title=title,
+                status="running",
+                stage=step_objs[0].id if step_objs else kind,
+                stage_label=step_objs[0].label if step_objs else title,
+                percent=0.0 if step_objs else None,
+                show_in_dock=show_in_dock,
+                steps=step_objs,
+                meta=dict(meta or {}),
+                _started_mono=now_m,
+            )
             self._active[tid] = task
         self._notify(force=True)
         return task

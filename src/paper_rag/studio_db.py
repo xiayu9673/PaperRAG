@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,16 @@ PRIMARY_STARTER_SUBKBS = [
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def normalize_relative_path(raw: str) -> str:
+    """Normalize a relative path: unify separators to '/', drop leading/redundant '.', apply NFC."""
+    s = unicodedata.normalize("NFC", str(raw or "").strip().replace("\\", "/"))
+    while s.startswith("./"):
+        s = s[2:]
+    s = s.lstrip("/")
+    parts = [p for p in s.split("/") if p and p != "."]
+    return "/".join(parts)
 
 
 class StudioStore:
@@ -100,6 +111,7 @@ class StudioStore:
                     ai_summary TEXT NOT NULL DEFAULT '',
                     ai_summary_model TEXT NOT NULL DEFAULT '',
                     ai_summary_updated_at TEXT NOT NULL DEFAULT '',
+                    metadata_probed INTEGER NOT NULL DEFAULT 0,
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (kb, project, relative_path)
                 );
@@ -170,6 +182,10 @@ class StudioStore:
                         self._conn.execute(
                             f"ALTER TABLE doc_annotations ADD COLUMN {col_name} TEXT NOT NULL DEFAULT ''"
                         )
+                if "metadata_probed" not in cols:
+                    self._conn.execute(
+                        "ALTER TABLE doc_annotations ADD COLUMN metadata_probed INTEGER NOT NULL DEFAULT 0"
+                    )
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
@@ -266,45 +282,208 @@ class StudioStore:
     def rename_sub_kb_references(
         self, kb: str, old_sub_kb: str, new_sub_kb: str, project: str = ""
     ) -> None:
-        """Keep settings, gaps, and doc annotations intact when a sub-KB folder is renamed."""
+        """Keep settings, gaps, reports, and doc annotations intact when a sub-KB folder is renamed."""
         with self._lock:
             now = _utc_now()
-            self._conn.execute(
-                """
-                UPDATE OR REPLACE sub_kb_settings
-                SET sub_kb = ?, updated_at = ?
-                WHERE kb = ? AND project = ? AND sub_kb = ?
-                """,
-                (new_sub_kb, now, kb, project, old_sub_kb),
-            )
-            self._conn.execute(
-                """
-                UPDATE gap_items SET sub_kb = ?, updated_at = ?
-                WHERE kb = ? AND project = ? AND sub_kb = ?
-                """,
-                (new_sub_kb, now, kb, project, old_sub_kb),
-            )
-            # Update relative_path prefixes in doc_annotations
             prefix = f"{old_sub_kb}/"
-            rows = self._conn.execute(
-                """
-                SELECT relative_path FROM doc_annotations
-                WHERE kb = ? AND project = ? AND relative_path LIKE ?
-                """,
-                (kb, project, f"{prefix}%"),
-            ).fetchall()
-            for r in rows:
-                old_rel = str(r["relative_path"])
-                new_rel = f"{new_sub_kb}/{old_rel[len(prefix):]}"
+            prefix_len = len(prefix)
+            try:
+                # 1. sub_kb_settings: exact match AND nested child sub-KBs (`old_sub_kb/...`)
                 self._conn.execute(
                     """
-                    UPDATE OR REPLACE doc_annotations
-                    SET relative_path = ?, updated_at = ?
-                    WHERE kb = ? AND project = ? AND relative_path = ?
+                    UPDATE OR REPLACE sub_kb_settings
+                    SET sub_kb = ?, updated_at = ?
+                    WHERE kb = ? AND project = ? AND sub_kb = ?
                     """,
-                    (new_rel, now, kb, project, old_rel),
+                    (new_sub_kb, now, kb, project, old_sub_kb),
                 )
-            self._conn.commit()
+                child_settings = self._conn.execute(
+                    """
+                    SELECT sub_kb FROM sub_kb_settings
+                    WHERE kb = ? AND project = ? AND substr(sub_kb, 1, ?) = ?
+                    """,
+                    (kb, project, prefix_len, prefix),
+                ).fetchall()
+                for r in child_settings:
+                    old_child = str(r["sub_kb"])
+                    new_child = f"{new_sub_kb}/{old_child[prefix_len:]}"
+                    self._conn.execute(
+                        """
+                        UPDATE OR REPLACE sub_kb_settings
+                        SET sub_kb = ?, updated_at = ?
+                        WHERE kb = ? AND project = ? AND sub_kb = ?
+                        """,
+                        (new_child, now, kb, project, old_child),
+                    )
+
+                # 2. gap_items: exact match AND nested child sub-KBs (`old_sub_kb/...`)
+                self._conn.execute(
+                    """
+                    UPDATE gap_items SET sub_kb = ?, updated_at = ?
+                    WHERE kb = ? AND project = ? AND sub_kb = ?
+                    """,
+                    (new_sub_kb, now, kb, project, old_sub_kb),
+                )
+                child_gaps = self._conn.execute(
+                    """
+                    SELECT id, sub_kb FROM gap_items
+                    WHERE kb = ? AND project = ? AND substr(sub_kb, 1, ?) = ?
+                    """,
+                    (kb, project, prefix_len, prefix),
+                ).fetchall()
+                for r in child_gaps:
+                    old_child = str(r["sub_kb"])
+                    new_child = f"{new_sub_kb}/{old_child[prefix_len:]}"
+                    self._conn.execute(
+                        """
+                        UPDATE gap_items SET sub_kb = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (new_child, now, int(r["id"])),
+                    )
+
+                # 3. ai_reports: exact match AND nested child sub-KBs
+                self._conn.execute(
+                    """
+                    UPDATE ai_reports SET sub_kb = ?
+                    WHERE kb = ? AND project = ? AND sub_kb = ?
+                    """,
+                    (new_sub_kb, kb, project, old_sub_kb),
+                )
+                child_reports = self._conn.execute(
+                    """
+                    SELECT id, sub_kb FROM ai_reports
+                    WHERE kb = ? AND project = ? AND substr(sub_kb, 1, ?) = ?
+                    """,
+                    (kb, project, prefix_len, prefix),
+                ).fetchall()
+                for r in child_reports:
+                    old_child = str(r["sub_kb"])
+                    new_child = f"{new_sub_kb}/{old_child[prefix_len:]}"
+                    self._conn.execute(
+                        """
+                        UPDATE ai_reports SET sub_kb = ?
+                        WHERE id = ?
+                        """,
+                        (new_child, int(r["id"])),
+                    )
+
+                # 4. Update relative_path prefixes in doc_annotations (exact prefix match; avoids LIKE `_`/`%` wildcards)
+                rows = self._conn.execute(
+                    """
+                    SELECT relative_path FROM doc_annotations
+                    WHERE kb = ? AND project = ? AND substr(relative_path, 1, ?) = ?
+                    """,
+                    (kb, project, prefix_len, prefix),
+                ).fetchall()
+                for r in rows:
+                    old_rel = str(r["relative_path"])
+                    new_rel = f"{new_sub_kb}/{old_rel[prefix_len:]}"
+                    self._conn.execute(
+                        """
+                        UPDATE OR REPLACE doc_annotations
+                        SET relative_path = ?, updated_at = ?
+                        WHERE kb = ? AND project = ? AND relative_path = ?
+                        """,
+                        (new_rel, now, kb, project, old_rel),
+                    )
+
+                # 5. Update cleaning_proposals for primary KB
+                if kb == "primary" and project:
+                    prop_rows = self._conn.execute(
+                        """
+                        SELECT id, relative_path FROM cleaning_proposals
+                        WHERE project = ? AND substr(relative_path, 1, ?) = ?
+                        """,
+                        (project, prefix_len, prefix),
+                    ).fetchall()
+                    for r in prop_rows:
+                        old_rel = str(r["relative_path"])
+                        new_rel = f"{new_sub_kb}/{old_rel[prefix_len:]}"
+                        self._conn.execute(
+                            """
+                            UPDATE cleaning_proposals SET relative_path = ?
+                            WHERE id = ?
+                            """,
+                            (new_rel, int(r["id"])),
+                        )
+
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+
+    def delete_sub_kb_references(
+        self, kb: str, sub_kb: str, project: str = ""
+    ) -> dict[str, int]:
+        """Remove settings, gaps, annotations, reports, and cleaning proposals for a deleted sub-KB."""
+        eff_project = "" if kb == "theory" else str(project or "").strip()
+        clean_sub = normalize_relative_path(sub_kb)
+        if not clean_sub:
+            return {
+                "sub_kb_settings": 0,
+                "gap_items": 0,
+                "doc_annotations": 0,
+                "ai_reports": 0,
+                "cleaning_proposals": 0,
+            }
+        prefix = f"{clean_sub}/"
+        prefix_len = len(prefix)
+        with self._lock:
+            try:
+                cur_settings = self._conn.execute(
+                    """
+                    DELETE FROM sub_kb_settings
+                    WHERE kb = ? AND project = ?
+                      AND (sub_kb = ? OR substr(sub_kb, 1, ?) = ?)
+                    """,
+                    (kb, eff_project, clean_sub, prefix_len, prefix),
+                )
+                cur_gaps = self._conn.execute(
+                    """
+                    DELETE FROM gap_items
+                    WHERE kb = ? AND project = ?
+                      AND (sub_kb = ? OR substr(sub_kb, 1, ?) = ?)
+                    """,
+                    (kb, eff_project, clean_sub, prefix_len, prefix),
+                )
+                cur_anns = self._conn.execute(
+                    """
+                    DELETE FROM doc_annotations
+                    WHERE kb = ? AND project = ?
+                      AND substr(relative_path, 1, ?) = ?
+                    """,
+                    (kb, eff_project, prefix_len, prefix),
+                )
+                cur_reports = self._conn.execute(
+                    """
+                    DELETE FROM ai_reports
+                    WHERE kb = ? AND project = ?
+                      AND (sub_kb = ? OR substr(sub_kb, 1, ?) = ?)
+                    """,
+                    (kb, eff_project, clean_sub, prefix_len, prefix),
+                )
+                deleted_props = 0
+                if kb == "primary" and eff_project:
+                    cur_props = self._conn.execute(
+                        """
+                        DELETE FROM cleaning_proposals
+                        WHERE project = ? AND substr(relative_path, 1, ?) = ?
+                        """,
+                        (eff_project, prefix_len, prefix),
+                    )
+                    deleted_props = int(cur_props.rowcount or 0)
+                self._conn.commit()
+                return {
+                    "sub_kb_settings": int(cur_settings.rowcount or 0),
+                    "gap_items": int(cur_gaps.rowcount or 0),
+                    "doc_annotations": int(cur_anns.rowcount or 0),
+                    "ai_reports": int(cur_reports.rowcount or 0),
+                    "cleaning_proposals": deleted_props,
+                }
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def rename_project_references(self, old_project: str, new_project: str) -> None:
         """Migrate sub-KB settings, gaps, annotations, and cleaning records to a renamed project."""
@@ -442,6 +621,8 @@ class StudioStore:
         clean_title = title.strip()
         if not clean_title:
             raise ValueError("Gap title cannot be empty")
+        clean_project = "" if kb == "theory" else str(project or "").strip()
+        clean_sub = normalize_relative_path(sub_kb) if str(sub_kb or "").strip() else ""
         prio = priority if priority in VALID_PRIORITIES else "medium"
         src = source if source in VALID_GAP_SOURCES else "human"
         now = _utc_now()
@@ -451,7 +632,7 @@ class StudioStore:
                 INSERT INTO gap_items(kb, project, sub_kb, title, note, priority, status, source, created_at, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)
                 """,
-                (kb, project, sub_kb, clean_title, note.strip(), prio, src, now, now),
+                (kb, clean_project, clean_sub, clean_title, note.strip(), prio, src, now, now),
             )
             self._conn.commit()
             row = self._conn.execute(
@@ -526,25 +707,28 @@ class StudioStore:
             "ai_summary": str(row["ai_summary"]) if "ai_summary" in keys else "",
             "ai_summary_model": str(row["ai_summary_model"]) if "ai_summary_model" in keys else "",
             "ai_summary_updated_at": str(row["ai_summary_updated_at"]) if "ai_summary_updated_at" in keys else "",
+            "metadata_probed": bool(int(row["metadata_probed"])) if "metadata_probed" in keys else False,
             "updated_at": str(row["updated_at"]),
         }
 
     def get_annotation(
         self, kb: str, relative_path: str, project: str = ""
     ) -> dict[str, Any]:
+        eff_project = "" if kb == "theory" else str(project or "").strip()
+        norm_rel = normalize_relative_path(relative_path)
         with self._lock:
             row = self._conn.execute(
                 """
                 SELECT * FROM doc_annotations
                 WHERE kb = ? AND project = ? AND relative_path = ?
                 """,
-                (kb, project, relative_path),
+                (kb, eff_project, norm_rel),
             ).fetchone()
             if not row:
                 return {
                     "kb": kb,
-                    "project": project,
-                    "relative_path": relative_path,
+                    "project": eff_project,
+                    "relative_path": norm_rel,
                     "title": "",
                     "year_or_date": "",
                     "author_or_role": "",
@@ -555,6 +739,7 @@ class StudioStore:
                     "ai_summary": "",
                     "ai_summary_model": "",
                     "ai_summary_updated_at": "",
+                    "metadata_probed": False,
                     "updated_at": "",
                 }
             return self._decode_annotation(row)
@@ -594,9 +779,28 @@ class StudioStore:
         ai_summary: str | None = None,
         ai_summary_model: str | None = None,
         ai_summary_updated_at: str | None = None,
+        metadata_probed: bool | None = None,
     ) -> dict[str, Any]:
+        if kb not in {"theory", "primary"}:
+            raise ValueError("kb must be 'theory' or 'primary'")
+        eff_project = "" if kb == "theory" else str(project or "").strip()
+        norm_rel = normalize_relative_path(relative_path)
+        if not norm_rel:
+            raise ValueError("relative_path cannot be empty")
+        for field_name, val in (
+            ("title", title),
+            ("year_or_date", year_or_date),
+            ("author_or_role", author_or_role),
+            ("note", note),
+        ):
+            if val is not None and not isinstance(val, str):
+                raise ValueError(f"{field_name} must be a string")
+        if tags is not None:
+            if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
+                raise ValueError("tags must be a list of strings")
+
         with self._lock:
-            cur_val = self.get_annotation(kb, relative_path, project)
+            cur_val = self.get_annotation(kb, norm_rel, eff_project)
             new_title = title.strip() if title is not None else cur_val["title"]
             new_year = year_or_date.strip() if year_or_date is not None else cur_val["year_or_date"]
             new_author = (
@@ -608,7 +812,7 @@ class StudioStore:
                 clean_tags = []
                 seen: set[str] = set()
                 for t in tags:
-                    ts = str(t).strip()
+                    ts = t.strip()
                     if ts and ts not in seen:
                         seen.add(ts)
                         clean_tags.append(ts)
@@ -635,14 +839,20 @@ class StudioStore:
                 if ai_summary_updated_at is not None
                 else cur_val["ai_summary_updated_at"]
             )
+            new_probed = (
+                int(bool(metadata_probed))
+                if metadata_probed is not None
+                else int(bool(cur_val.get("metadata_probed", False)))
+            )
             now = _utc_now()
             self._conn.execute(
                 """
                 INSERT INTO doc_annotations(
                     kb, project, relative_path, title, year_or_date, author_or_role,
                     tags_json, read_status, clean_status, note,
-                    ai_summary, ai_summary_model, ai_summary_updated_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ai_summary, ai_summary_model, ai_summary_updated_at,
+                    metadata_probed, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(kb, project, relative_path) DO UPDATE SET
                     title = excluded.title,
                     year_or_date = excluded.year_or_date,
@@ -654,12 +864,13 @@ class StudioStore:
                     ai_summary = excluded.ai_summary,
                     ai_summary_model = excluded.ai_summary_model,
                     ai_summary_updated_at = excluded.ai_summary_updated_at,
+                    metadata_probed = excluded.metadata_probed,
                     updated_at = excluded.updated_at
                 """,
                 (
                     kb,
-                    project,
-                    relative_path,
+                    eff_project,
+                    norm_rel,
                     new_title,
                     new_year,
                     new_author,
@@ -670,15 +881,52 @@ class StudioStore:
                     new_ai_summary,
                     new_ai_model,
                     new_ai_updated,
+                    new_probed,
                     now,
                 ),
             )
             self._conn.commit()
-            return self.get_annotation(kb, relative_path, project)
+            return self.get_annotation(kb, norm_rel, eff_project)
+
+    def set_metadata_probed(
+        self, kb: str, relative_path: str, project: str = "", probed: bool = True
+    ) -> None:
+        """Record or clear whether front-page metadata has been probed for a document."""
+        if kb not in {"theory", "primary"}:
+            raise ValueError("kb must be 'theory' or 'primary'")
+        eff_project = "" if kb == "theory" else str(project or "").strip()
+        norm_rel = normalize_relative_path(relative_path)
+        if not norm_rel:
+            return
+        with self._lock:
+            if probed:
+                self._conn.execute(
+                    """
+                    INSERT INTO doc_annotations(
+                        kb, project, relative_path, metadata_probed, updated_at
+                    ) VALUES (?, ?, ?, 1, '')
+                    ON CONFLICT(kb, project, relative_path) DO UPDATE SET
+                        metadata_probed = 1
+                    """,
+                    (kb, eff_project, norm_rel),
+                )
+            else:
+                self._conn.execute(
+                    """
+                    UPDATE doc_annotations
+                    SET metadata_probed = 0
+                    WHERE kb = ? AND project = ? AND relative_path = ?
+                    """,
+                    (kb, eff_project, norm_rel),
+                )
+            self._conn.commit()
 
     def move_annotation(
         self, kb: str, project: str, old_rel: str, new_rel: str
     ) -> None:
+        eff_project = "" if kb == "theory" else str(project or "").strip()
+        norm_old = normalize_relative_path(old_rel)
+        norm_new = normalize_relative_path(new_rel)
         with self._lock:
             now = _utc_now()
             self._conn.execute(
@@ -687,17 +935,48 @@ class StudioStore:
                 SET relative_path = ?, updated_at = ?
                 WHERE kb = ? AND project = ? AND relative_path = ?
                 """,
-                (new_rel, now, kb, project, old_rel),
+                (norm_new, now, kb, eff_project, norm_old),
             )
-            self._conn.execute(
-                """
-                UPDATE cleaning_proposals
-                SET relative_path = ?
-                WHERE project = ? AND relative_path = ?
-                """,
-                (new_rel, project, old_rel),
-            )
+            if kb == "primary" and eff_project:
+                self._conn.execute(
+                    """
+                    UPDATE cleaning_proposals
+                    SET relative_path = ?
+                    WHERE project = ? AND relative_path = ?
+                    """,
+                    (norm_new, eff_project, norm_old),
+                )
             self._conn.commit()
+
+    def delete_annotation(
+        self, kb: str, relative_path: str, project: str = ""
+    ) -> bool:
+        """Delete document annotation (and primary cleaning proposals) for a trashed/removed file."""
+        eff_project = "" if kb == "theory" else str(project or "").strip()
+        norm_rel = normalize_relative_path(relative_path)
+        with self._lock:
+            try:
+                cur = self._conn.execute(
+                    """
+                    DELETE FROM doc_annotations
+                    WHERE kb = ? AND project = ? AND relative_path = ?
+                    """,
+                    (kb, eff_project, norm_rel),
+                )
+                deleted = int(cur.rowcount or 0)
+                if kb == "primary" and eff_project:
+                    self._conn.execute(
+                        """
+                        DELETE FROM cleaning_proposals
+                        WHERE project = ? AND relative_path = ?
+                        """,
+                        (eff_project, norm_rel),
+                    )
+                self._conn.commit()
+                return deleted > 0
+            except Exception:
+                self._conn.rollback()
+                raise
 
     def filter_matching_paths(
         self,
@@ -752,7 +1031,7 @@ class StudioStore:
             params.append(project)
         if relative_path:
             clauses.append("relative_path = ?")
-            params.append(relative_path)
+            params.append(normalize_relative_path(relative_path))
         if status:
             clauses.append("status = ?")
             params.append(status)

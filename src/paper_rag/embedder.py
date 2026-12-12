@@ -49,15 +49,28 @@ class EmbedderProtocol(Protocol):
     def embed_query(self, query: str) -> np.ndarray: ...
 
 
+_STDOUT_REDIRECT_LOCK = threading.Lock()
+_STDOUT_REDIRECT_COUNT = 0
+_STDOUT_ORIG: Any = None
+
+
 @contextlib.contextmanager
 def _redirect_stdout_to_stderr():
-    """Prevent any third-party library output from polluting MCP stdio JSON-RPC."""
-    old_stdout = sys.stdout
-    sys.stdout = sys.stderr
+    """Thread-safe refcounted stdout->stderr redirection for MCP stdio safety."""
+    global _STDOUT_REDIRECT_COUNT, _STDOUT_ORIG
+    with _STDOUT_REDIRECT_LOCK:
+        if _STDOUT_REDIRECT_COUNT == 0:
+            _STDOUT_ORIG = sys.stdout
+            sys.stdout = sys.stderr
+        _STDOUT_REDIRECT_COUNT += 1
     try:
         yield
     finally:
-        sys.stdout = old_stdout
+        with _STDOUT_REDIRECT_LOCK:
+            _STDOUT_REDIRECT_COUNT = max(0, _STDOUT_REDIRECT_COUNT - 1)
+            if _STDOUT_REDIRECT_COUNT == 0 and _STDOUT_ORIG is not None:
+                sys.stdout = _STDOUT_ORIG
+                _STDOUT_ORIG = None
 
 
 def _normalize_rows(mat: np.ndarray) -> np.ndarray:
@@ -243,19 +256,30 @@ class LocalEmbedder:
 
     def _maybe_unload(self) -> None:
         with self._lock:
-            if self._model is None:
+            if self._model is None or self._idle_unload_seconds <= 0:
                 return
             elapsed = time.monotonic() - self._last_used_at
-            if elapsed >= self._idle_unload_seconds - 1:
+            threshold = max(0.0, self._idle_unload_seconds - 0.05)
+            if elapsed >= threshold:
                 self._model = None
                 self._timer = None
                 gc.collect()
             else:
-                remaining = max(1.0, self._idle_unload_seconds - elapsed)
+                remaining = max(0.05, self._idle_unload_seconds - elapsed)
                 timer = threading.Timer(remaining, self._maybe_unload)
                 timer.daemon = True
                 timer.start()
                 self._timer = timer
+
+    def update_idle_unload_seconds(self, seconds: int) -> None:
+        """Update idle unload timeout and reschedule/cancel timer safely."""
+        with self._lock:
+            self._idle_unload_seconds = max(0, int(seconds))
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+            if self._model is not None and self._idle_unload_seconds > 0:
+                self._schedule_idle_check()
 
     def unload(self) -> None:
         """Manually release the ONNX model from memory."""

@@ -7,7 +7,10 @@ manually downloaded PDFs (such as CNKI CAPTCHA / WebVPN downloads).
 
 from __future__ import annotations
 
+import logging
+import os
 import shutil
+import threading
 from pathlib import Path
 from typing import Any, Callable
 
@@ -23,6 +26,38 @@ from paper_rag.ris_importer import (
     sanitize_stem,
 )
 from paper_rag.studio_db import StudioStore
+
+logger = logging.getLogger("paper_rag.clipper")
+
+_DEST_LOCKS_GUARD = threading.Lock()
+_DEST_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _get_dest_lock(dest_dir: Path) -> threading.Lock:
+    """Return a per-destination-directory lock to serialize concurrent clipper dedup/writes."""
+    key = os.path.normcase(str(dest_dir.resolve()))
+    with _DEST_LOCKS_GUARD:
+        lock = _DEST_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _DEST_LOCKS[key] = lock
+        return lock
+
+
+def _try_trash_source(
+    src: Path,
+    trash_downloaded_source: bool,
+    trash_fn: Callable[[Path], Path] | None,
+) -> tuple[str, str]:
+    """Best-effort Trash cleanup for handover source PDF; never aborts an already-imported item."""
+    if not trash_downloaded_source or trash_fn is None:
+        return "", ""
+    try:
+        return str(trash_fn(src)), ""
+    except Exception as exc:
+        warning_msg = f"原下载文件移入废纸篓失败（文献已成功入库，可手动清理下载目录）：{exc}"
+        logger.warning("Failed to trash downloaded PDF %s after import: %s", src, exc)
+        return "", warning_msg
 
 
 def build_clipper_filename(
@@ -91,11 +126,12 @@ def _scan_dest_hashes(dest_dir: Path, resolved_root: Path) -> dict[str, str]:
     if not dest_dir.exists():
         return hashes
     for p in dest_dir.iterdir():
-        if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in SUPPORTED_EXTENSIONS:
-            try:
-                hashes[_sha256_file(p)] = p.resolve().relative_to(resolved_root).as_posix()
-            except OSError:
+        try:
+            if not p.is_file() or p.name.startswith(".") or p.suffix.lower() not in SUPPORTED_EXTENSIONS:
                 continue
+            hashes[_sha256_file(p)] = p.resolve().relative_to(resolved_root).as_posix()
+        except (OSError, ValueError):
+            continue
     return hashes
 
 
@@ -144,85 +180,136 @@ def import_clipped_item(
         keywords=clean_keywords,
     )
 
-    existing_hashes = _scan_dest_hashes(dest_dir, resolved_root)
-    trashed_download = ""
+    with _get_dest_lock(dest_dir):
+        existing_hashes = _scan_dest_hashes(dest_dir, resolved_root)
+        trashed_download = ""
+        trash_warning = ""
 
-    if downloaded_pdf_path is not None:
-        src = downloaded_pdf_path.resolve()
-        with src.open("rb") as f:
-            _assert_pdf_magic(f.read(64))
-        file_hash = _sha256_file(src)
-        if file_hash in existing_hashes:
-            rel_path = existing_hashes[file_hash]
+        if downloaded_pdf_path is not None:
+            src = downloaded_pdf_path.resolve()
+            with src.open("rb") as f:
+                _assert_pdf_magic(f.read(64))
+            file_hash = _sha256_file(src)
+            if file_hash in existing_hashes:
+                rel_path = existing_hashes[file_hash]
+                _upsert_ris_annotation_non_destructive(
+                    studio_store, kb=kb, project=project, rel_path=rel_path, record=rec
+                )
+                trashed_download, trash_warning = _try_trash_source(
+                    src, trash_downloaded_source, trash_fn
+                )
+                out: dict[str, Any] = {
+                    "ok": True,
+                    "duplicate": True,
+                    "kind": "pdf",
+                    "relative_path": rel_path,
+                    "filename": Path(rel_path).name,
+                    "title": rec.title,
+                    "trashed_download": trashed_download,
+                }
+                if trash_warning:
+                    out["trash_warning"] = trash_warning
+                return out
+
+            target_name = build_clipper_filename(
+                title=clean_title,
+                authors=clean_authors,
+                year=rec.year,
+                ext=".pdf",
+                fallback_name=src.name,
+            )
+            dest_path = _unique_dest_path(dest_dir, target_name)
+            shutil.copy2(src, dest_path)
+            if not dest_path.exists() or dest_path.stat().st_size != src.stat().st_size:
+                raise OSError("拷贝 PDF 到知识库校验失败，已保留下载目录原文件。")
+            rel_path = dest_path.resolve().relative_to(resolved_root).as_posix()
             _upsert_ris_annotation_non_destructive(
                 studio_store, kb=kb, project=project, rel_path=rel_path, record=rec
             )
-            if trash_downloaded_source and trash_fn is not None:
-                trashed_download = str(trash_fn(src))
-            return {
+            trashed_download, trash_warning = _try_trash_source(
+                src, trash_downloaded_source, trash_fn
+            )
+            out = {
                 "ok": True,
-                "duplicate": True,
+                "duplicate": False,
                 "kind": "pdf",
                 "relative_path": rel_path,
-                "filename": Path(rel_path).name,
+                "filename": dest_path.name,
                 "title": rec.title,
                 "trashed_download": trashed_download,
             }
+            if trash_warning:
+                out["trash_warning"] = trash_warning
+            return out
 
-        target_name = build_clipper_filename(
-            title=clean_title,
-            authors=clean_authors,
-            year=rec.year,
-            ext=".pdf",
-            fallback_name=src.name,
-        )
-        dest_path = _unique_dest_path(dest_dir, target_name)
-        shutil.copy2(src, dest_path)
-        if not dest_path.exists() or dest_path.stat().st_size != src.stat().st_size:
-            raise OSError("拷贝 PDF 到知识库校验失败，已保留下载目录原文件。")
-        rel_path = dest_path.resolve().relative_to(resolved_root).as_posix()
-        _upsert_ris_annotation_non_destructive(
-            studio_store, kb=kb, project=project, rel_path=rel_path, record=rec
-        )
-        if trash_downloaded_source and trash_fn is not None:
-            trashed_download = str(trash_fn(src))
-        return {
-            "ok": True,
-            "duplicate": False,
-            "kind": "pdf",
-            "relative_path": rel_path,
-            "filename": dest_path.name,
-            "title": rec.title,
-            "trashed_download": trashed_download,
-        }
+        if pdf_bytes is not None:
+            _assert_pdf_magic(pdf_bytes[:64])
+            file_hash = _sha256_bytes(pdf_bytes)
+            if file_hash in existing_hashes:
+                rel_path = existing_hashes[file_hash]
+                _upsert_ris_annotation_non_destructive(
+                    studio_store, kb=kb, project=project, rel_path=rel_path, record=rec
+                )
+                return {
+                    "ok": True,
+                    "duplicate": True,
+                    "kind": "pdf",
+                    "relative_path": rel_path,
+                    "filename": Path(rel_path).name,
+                    "title": rec.title,
+                    "trashed_download": "",
+                }
 
-    if pdf_bytes is not None:
-        _assert_pdf_magic(pdf_bytes[:64])
-        file_hash = _sha256_bytes(pdf_bytes)
-        if file_hash in existing_hashes:
-            rel_path = existing_hashes[file_hash]
+            target_name = build_clipper_filename(
+                title=clean_title,
+                authors=clean_authors,
+                year=rec.year,
+                ext=".pdf",
+                fallback_name=fallback_filename,
+            )
+            dest_path = _unique_dest_path(dest_dir, target_name)
+            dest_path.write_bytes(pdf_bytes)
+            rel_path = dest_path.resolve().relative_to(resolved_root).as_posix()
+            _upsert_ris_annotation_non_destructive(
+                studio_store, kb=kb, project=project, rel_path=rel_path, record=rec
+            )
+            return {
+                "ok": True,
+                "duplicate": False,
+                "kind": "pdf",
+                "relative_path": rel_path,
+                "filename": dest_path.name,
+                "title": rec.title,
+                "trashed_download": "",
+            }
+
+        # Metadata-only Markdown bibliographic card
+        md_bytes = render_ris_markdown_card(rec).encode("utf-8")
+        md_hash = _sha256_bytes(md_bytes)
+        if md_hash in existing_hashes:
+            rel_path = existing_hashes[md_hash]
             _upsert_ris_annotation_non_destructive(
                 studio_store, kb=kb, project=project, rel_path=rel_path, record=rec
             )
             return {
                 "ok": True,
                 "duplicate": True,
-                "kind": "pdf",
+                "kind": "card",
                 "relative_path": rel_path,
                 "filename": Path(rel_path).name,
                 "title": rec.title,
                 "trashed_download": "",
             }
 
-        target_name = build_clipper_filename(
+        card_name = build_clipper_filename(
             title=clean_title,
             authors=clean_authors,
             year=rec.year,
-            ext=".pdf",
+            ext=".md",
             fallback_name=fallback_filename,
         )
-        dest_path = _unique_dest_path(dest_dir, target_name)
-        dest_path.write_bytes(pdf_bytes)
+        dest_path = _unique_dest_path(dest_dir, card_name)
+        dest_path.write_bytes(md_bytes)
         rel_path = dest_path.resolve().relative_to(resolved_root).as_posix()
         _upsert_ris_annotation_non_destructive(
             studio_store, kb=kb, project=project, rel_path=rel_path, record=rec
@@ -230,50 +317,9 @@ def import_clipped_item(
         return {
             "ok": True,
             "duplicate": False,
-            "kind": "pdf",
+            "kind": "card",
             "relative_path": rel_path,
             "filename": dest_path.name,
             "title": rec.title,
             "trashed_download": "",
         }
-
-    # Metadata-only Markdown bibliographic card
-    md_bytes = render_ris_markdown_card(rec).encode("utf-8")
-    md_hash = _sha256_bytes(md_bytes)
-    if md_hash in existing_hashes:
-        rel_path = existing_hashes[md_hash]
-        _upsert_ris_annotation_non_destructive(
-            studio_store, kb=kb, project=project, rel_path=rel_path, record=rec
-        )
-        return {
-            "ok": True,
-            "duplicate": True,
-            "kind": "card",
-            "relative_path": rel_path,
-            "filename": Path(rel_path).name,
-            "title": rec.title,
-            "trashed_download": "",
-        }
-
-    card_name = build_clipper_filename(
-        title=clean_title,
-        authors=clean_authors,
-        year=rec.year,
-        ext=".md",
-        fallback_name=fallback_filename,
-    )
-    dest_path = _unique_dest_path(dest_dir, card_name)
-    dest_path.write_bytes(md_bytes)
-    rel_path = dest_path.resolve().relative_to(resolved_root).as_posix()
-    _upsert_ris_annotation_non_destructive(
-        studio_store, kb=kb, project=project, rel_path=rel_path, record=rec
-    )
-    return {
-        "ok": True,
-        "duplicate": False,
-        "kind": "card",
-        "relative_path": rel_path,
-        "filename": dest_path.name,
-        "title": rec.title,
-        "trashed_download": "",
-    }

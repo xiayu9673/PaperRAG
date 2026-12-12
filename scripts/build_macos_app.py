@@ -6,9 +6,11 @@ import getpass
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -73,6 +75,26 @@ def _generate_icns(dest_icns: Path) -> None:
         )
 
 
+def _get_app_version() -> str:
+    """Read the real package version from `paper_rag.__version__` (with source fallback)."""
+    src_dir = PROJECT_ROOT / "src"
+    if str(src_dir) not in sys.path:
+        sys.path.insert(0, str(src_dir))
+    try:
+        from paper_rag import __version__ as pkg_version
+
+        if isinstance(pkg_version, str) and pkg_version.strip():
+            return pkg_version.strip()
+    except Exception:
+        pass
+    init_py = src_dir / "paper_rag" / "__init__.py"
+    if init_py.is_file():
+        m = re.search(r'^__version__\s*=\s*"([^"]+)"', init_py.read_text(encoding="utf-8"), re.MULTILINE)
+        if m:
+            return m.group(1).strip()
+    return "0.0.0"
+
+
 def build_bundle(target_app_dir: Path) -> None:
     if target_app_dir.exists():
         shutil.rmtree(target_app_dir)
@@ -82,40 +104,26 @@ def build_bundle(target_app_dir: Path) -> None:
     macos_dir.mkdir(parents=True, exist_ok=True)
     res_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. Info.plist
-    info_plist = f"""<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleName</key>
-  <string>个人rag知识库</string>
-  <key>CFBundleDisplayName</key>
-  <string>个人rag知识库</string>
-  <key>CFBundleIdentifier</key>
-  <string>{LAUNCH_AGENT_LABEL}</string>
-  <key>CFBundleVersion</key>
-  <string>0.2.0</string>
-  <key>CFBundleShortVersionString</key>
-  <string>0.2.0</string>
-  <key>CFBundleExecutable</key>
-  <string>PaperRAGStudio</string>
-  <key>CFBundleIconFile</key>
-  <string>AppIcon</string>
-  <key>CFBundlePackageType</key>
-  <string>APPL</string>
-  <key>LSUIElement</key>
-  <true/>
-  <key>NSHighResolutionCapable</key>
-  <true/>
-</dict>
-</plist>
-"""
-    (target_app_dir / "Contents" / "Info.plist").write_text(info_plist, encoding="utf-8")
+    # 1. Info.plist (generated via plistlib with real version from paper_rag.__version__)
+    app_version = _get_app_version()
+    info_plist_data = {
+        "CFBundleName": "个人rag知识库",
+        "CFBundleDisplayName": "个人rag知识库",
+        "CFBundleIdentifier": LAUNCH_AGENT_LABEL,
+        "CFBundleVersion": app_version,
+        "CFBundleShortVersionString": app_version,
+        "CFBundleExecutable": "PaperRAGStudio",
+        "CFBundleIconFile": "AppIcon",
+        "CFBundlePackageType": "APPL",
+        "LSUIElement": True,
+        "NSHighResolutionCapable": True,
+    }
+    (target_app_dir / "Contents" / "Info.plist").write_bytes(plistlib.dumps(info_plist_data))
 
     # 2. Custom Retina .icns icon
     _generate_icns(res_dir / "AppIcon.icns")
 
-    # 3. Launcher script
+    # 3. Launcher script (shlex.quote prevents $VAR / backtick expansion in paths)
     studio_bin = PROJECT_ROOT / ".venv" / "bin" / "paper-rag-studio"
     config_file = PROJECT_ROOT / "config.toml"
     log_file = PROJECT_ROOT / "knowledge_base" / ".index" / "studio.log"
@@ -126,10 +134,10 @@ set -euo pipefail
 
 URL="http://127.0.0.1:{PORT}"
 HEALTH_URL="$URL/api/health"
-STUDIO_BIN="{studio_bin}"
-CONFIG_PATH="{config_file}"
-LOG_FILE="{log_file}"
-LABEL="{LAUNCH_AGENT_LABEL}"
+STUDIO_BIN={shlex.quote(str(studio_bin))}
+CONFIG_PATH={shlex.quote(str(config_file))}
+LOG_FILE={shlex.quote(str(log_file))}
+LABEL={shlex.quote(LAUNCH_AGENT_LABEL)}
 UID_NUM="$(/usr/bin/id -u)"
 
 mkdir -p "$(dirname "$LOG_FILE")"
@@ -174,7 +182,7 @@ for cand in "/Applications/Microsoft Edge.app" "$HOME/Applications/Microsoft Edg
     break
   fi
 done
-APP_PROFILE_DIR="{chrome_profile_dir}"
+APP_PROFILE_DIR={shlex.quote(str(chrome_profile_dir))}
 mkdir -p "$APP_PROFILE_DIR"
 touch "$APP_PROFILE_DIR/First Run"
 
@@ -243,7 +251,7 @@ def install_launch_agent() -> Path:
             "HF_HUB_OFFLINE": "1",
             "HF_HUB_DISABLE_PROGRESS_BARS": "1",
             "HF_HUB_DISABLE_XET": "1",
-            "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
         },
         "RunAtLoad": True,
         "KeepAlive": True,
@@ -257,15 +265,58 @@ def install_launch_agent() -> Path:
     return plist_path
 
 
+def resolve_applications_target(
+    system_apps_dir: Path = Path("/Applications"),
+    user_apps_dir: Path | None = None,
+) -> Path:
+    """Prefer `/Applications` when writable, otherwise fall back to `~/Applications`."""
+    fallback_dir = user_apps_dir if user_apps_dir is not None else (Path.home() / "Applications")
+    system_target = system_apps_dir / APP_NAME
+    can_write_system = (
+        system_apps_dir.is_dir()
+        and os.access(system_apps_dir, os.W_OK | os.X_OK)
+        and (not system_target.exists() or os.access(system_target, os.W_OK))
+    )
+    if can_write_system:
+        return system_target
+    fallback_dir.mkdir(parents=True, exist_ok=True)
+    return fallback_dir / APP_NAME
+
+
+def install_app_bundles(
+    system_apps_dir: Path = Path("/Applications"),
+    user_apps_dir: Path | None = None,
+    desktop_dir: Path | None = None,
+) -> list[Path]:
+    """Build `.app` bundles in Applications (or ~/Applications on permission fallback) and Desktop."""
+    fallback_dir = user_apps_dir if user_apps_dir is not None else (Path.home() / "Applications")
+    resolved_desktop = desktop_dir if desktop_dir is not None else (Path.home() / "Desktop")
+    installed: list[Path] = []
+
+    apps_target = resolve_applications_target(system_apps_dir=system_apps_dir, user_apps_dir=fallback_dir)
+    try:
+        build_bundle(apps_target)
+        installed.append(apps_target)
+    except PermissionError:
+        if apps_target.parent == system_apps_dir:
+            fallback_dir.mkdir(parents=True, exist_ok=True)
+            fallback_target = fallback_dir / APP_NAME
+            print(f"No write permission for {apps_target}, falling back to {fallback_target}")
+            build_bundle(fallback_target)
+            installed.append(fallback_target)
+        else:
+            raise
+
+    desktop_target = resolved_desktop / APP_NAME
+    build_bundle(desktop_target)
+    installed.append(desktop_target)
+    return installed
+
+
 def main() -> None:
     plist_path = install_launch_agent()
     print(f"Installed LaunchAgent: {plist_path}")
-    targets = [
-        Path("/Applications") / APP_NAME,
-        Path.home() / "Desktop" / APP_NAME,
-    ]
-    for target in targets:
-        build_bundle(target)
+    for target in install_app_bundles():
         print(f"Installed: {target}")
 
 

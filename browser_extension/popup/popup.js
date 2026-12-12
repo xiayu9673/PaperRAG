@@ -1,5 +1,37 @@
 const TARGET_PREF_KEY = "paperRagLastClipperTarget";
+const OFFLINE_BANNER_MSG =
+  "未连接到本地「个人rag知识库」（127.0.0.1:8765），请先打开桌面软件后再保存。";
 const $ = (id) => document.getElementById(id);
+
+let currentTabId = null;
+let currentTabUrl = "";
+let backendOffline = false;
+
+function getTrashLabel() {
+  try {
+    const platform = String(
+      (typeof navigator !== "undefined" &&
+        (navigator.userAgentData?.platform || navigator.platform || navigator.userAgent)) ||
+        ""
+    );
+    if (/(?:^|\b)(?:mac|darwin|macintel|macos)(?:\b|$)/i.test(platform)) {
+      return "废纸篓";
+    }
+    if (/(?:^|\b)(?:win|windows|win32|win64)(?:\b|$)/i.test(platform)) {
+      return "回收站";
+    }
+  } catch {
+    // fallback to cross-platform label
+  }
+  return "回收站 / 废纸篓";
+}
+
+function updateHandoverSubText() {
+  const subEl = $("handover-sub");
+  if (subEl) {
+    subEl.textContent = `请在页面点「PDF下载」并完成验证码；下载完成后会自动导入子库并将下载目录副本移入${getTrashLabel()}。`;
+  }
+}
 
 let currentExtracted = {
   page_kind: "web_page",
@@ -13,6 +45,7 @@ let currentExtracted = {
   doi: "",
   url: "",
   pdf_url: "",
+  has_pdf_btn: false,
   has_caj_only: false,
 };
 
@@ -28,15 +61,18 @@ function sendMessage(msg) {
   });
 }
 
-function showBanner(text, kind = "ok") {
+function showBanner(text, kind = "ok", { force = false } = {}) {
+  if (backendOffline && !force) return;
   const el = $("status-banner");
+  if (!el) return;
   el.className = `banner banner-${kind}`;
   el.textContent = text;
   el.classList.remove("hidden");
 }
 
-function hideBanner() {
-  $("status-banner").classList.add("hidden");
+function hideBanner({ force = false } = {}) {
+  if (backendOffline && !force) return;
+  $("status-banner")?.classList.add("hidden");
 }
 
 function formatSubKbDisplay(raw) {
@@ -46,10 +82,144 @@ function formatSubKbDisplay(raw) {
     .join(" / ");
 }
 
+function encodeTargetValue(kb, project = "", sub_kb = "") {
+  return JSON.stringify({
+    kb: String(kb || "theory"),
+    project: String(project || ""),
+    sub_kb: String(sub_kb || ""),
+  });
+}
+
 function parseTargetValue(val) {
   if (!val) return { kb: "theory", project: "", sub_kb: "" };
-  const [kb, project, sub_kb] = String(val).split("|");
-  return { kb: kb || "theory", project: project || "", sub_kb: sub_kb || "" };
+  const raw = String(val);
+  if (raw.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") {
+        const kb = String(parsed.kb || "theory");
+        const project = String(parsed.project || "");
+        const sub_kb = String(parsed.sub_kb || "");
+        if (kb === "primary" && !project) {
+          return { kb: "theory", project: "", sub_kb: "" };
+        }
+        return { kb, project, sub_kb };
+      }
+    } catch {
+      // fall through to legacy format
+    }
+  }
+  const firstPipe = raw.indexOf("|");
+  if (firstPipe < 0) {
+    return { kb: raw || "theory", project: "", sub_kb: "" };
+  }
+  const secondPipe = raw.indexOf("|", firstPipe + 1);
+  if (secondPipe < 0) {
+    const kb = raw.slice(0, firstPipe) || "theory";
+    const project = raw.slice(firstPipe + 1);
+    if (kb === "primary" && !project) return { kb: "theory", project: "", sub_kb: "" };
+    return { kb, project, sub_kb: "" };
+  }
+  const kb = raw.slice(0, firstPipe) || "theory";
+  const project = raw.slice(firstPipe + 1, secondPipe);
+  const sub_kb = raw.slice(secondPipe + 1);
+  if (kb === "primary" && !project) return { kb: "theory", project: "", sub_kb: "" };
+  return { kb, project, sub_kb };
+}
+
+function isLikelyPdfUrl(rawUrl) {
+  const s = String(rawUrl || "").trim();
+  if (!s) return false;
+  if (/\.pdf(?:$|[?#])/i.test(s)) return true;
+  try {
+    const u = new URL(s);
+    if (/(?:^|\/)pdf(?:\/|$)/i.test(u.pathname)) return true;
+    if (/[?&](?:format|type|file)=pdf(?:&|$)/i.test(u.search)) return true;
+  } catch {
+    // ignore malformed url
+  }
+  return false;
+}
+
+async function probePdfContentType(rawUrl) {
+  const s = String(rawUrl || "").trim();
+  if (!/^https?:\/\//i.test(s)) return false;
+  try {
+    const res = await sendMessage({
+      type: "CLIPPER_PROBE_PDF_URL",
+      payload: { url: s },
+    });
+    return Boolean(res && res.is_pdf);
+  } catch {
+    return false;
+  }
+}
+
+function buildPdfTabFallbackMeta(tab) {
+  const tabUrl = String(tab?.url || "");
+  let titleFromUrl = "";
+  try {
+    const u = new URL(tabUrl);
+    titleFromUrl = decodeURIComponent(u.pathname.split("/").pop() || "")
+      .replace(/\.pdf$/i, "")
+      .trim();
+  } catch {
+    titleFromUrl = "";
+  }
+  const rawTitle = (tab?.title || "").replace(/\.pdf$/i, "").trim() || titleFromUrl || "PDF 文献";
+  const yearMatch = rawTitle.match(/\b(1\d{3}|20\d{2})\b/);
+  return {
+    page_kind: "pdf_tab",
+    page_label: "PDF 标签页",
+    title: rawTitle,
+    authors: [],
+    year: yearMatch ? yearMatch[1] : "",
+    journal: "",
+    keywords: [],
+    abstract: "",
+    doi: "",
+    url: tabUrl,
+    pdf_url: tabUrl,
+    has_pdf_btn: true,
+    has_caj_only: false,
+  };
+}
+
+function applyExtractedMeta(meta) {
+  if (!meta) return;
+  currentExtracted = meta;
+  $("page-kind-pill").textContent = meta.page_label || "当前网页";
+
+  const pdfPill = $("pdf-detected-pill");
+  if (meta.pdf_url) {
+    pdfPill.textContent = "已检测到 PDF 链接";
+    pdfPill.classList.remove("hidden");
+  } else if (meta.has_pdf_btn) {
+    pdfPill.textContent = "页面含 PDF 下载按钮";
+    pdfPill.classList.remove("hidden");
+  } else {
+    pdfPill.classList.add("hidden");
+  }
+
+  $("caj-only-pill").classList.toggle("hidden", !meta.has_caj_only);
+
+  $("field-title").value = meta.title || "";
+  $("field-authors").value = (meta.authors || []).join(", ");
+  $("field-year").value = meta.year || "";
+  $("field-journal").value = meta.journal || "";
+  $("field-keywords").value = (meta.keywords || []).join(", ");
+
+  if (meta.pdf_url) {
+    $("btn-save-direct").textContent = "保存到知识库（含 PDF）";
+  } else {
+    $("btn-save-direct").textContent = "保存题录摘要卡 (.md)";
+    if (meta.has_pdf_btn && !backendOffline) {
+      showBanner(
+        "检测到页面有「PDF下载」按钮（动态脚本触发），请点下方「等待页面下载并自动入库（过验证码）」后再点击页面下载。",
+        "warn"
+      );
+    }
+  }
 }
 
 function getMetadataFromForm() {
@@ -78,9 +248,10 @@ function getSelectedTarget() {
 }
 
 function setBusy(busy, label = "") {
-  $("btn-save-direct").disabled = busy;
-  $("btn-arm-handover").disabled = busy;
-  $("btn-save-card").disabled = busy;
+  const effectiveDisabled = Boolean(busy || backendOffline);
+  $("btn-save-direct").disabled = effectiveDisabled;
+  $("btn-arm-handover").disabled = effectiveDisabled;
+  $("btn-save-card").disabled = effectiveDisabled;
   if (busy && label) {
     $("btn-save-direct").dataset.orig = $("btn-save-direct").textContent;
     $("btn-save-direct").textContent = label;
@@ -90,6 +261,7 @@ function setBusy(busy, label = "") {
 }
 
 async function refreshHandoverBanner() {
+  updateHandoverSubText();
   try {
     const st = await sendMessage({ type: "CLIPPER_GET_HANDOVER_STATUS" });
     const box = $("handover-box");
@@ -104,12 +276,17 @@ async function refreshHandoverBanner() {
       box.classList.add("hidden");
     }
 
-    if (st && st.lastResult && Date.now() - Number(st.lastResult.finishedAt || 0) < 30000) {
+    if (
+      !backendOffline &&
+      st &&
+      st.lastResult &&
+      Date.now() - Number(st.lastResult.finishedAt || 0) < 30000
+    ) {
       if (st.lastResult.ok) {
         const r = st.lastResult.result || {};
         showBanner(
           r.duplicate
-            ? `上次自动接管：库中已存在相同文件（${r.filename}），下载目录副本已移入废纸篓。`
+            ? `上次自动接管：库中已存在相同文件（${r.filename}），下载目录副本已移入${getTrashLabel()}。`
             : `自动接管成功：已保存「${r.filename}」并清理下载目录副本。`,
           "ok"
         );
@@ -130,61 +307,103 @@ async function loadTargets() {
     if (!data || !data.ok) {
       throw new Error(data?.error || "连接失败");
     }
+    const wasOffline = backendOffline;
+    backendOffline = false;
+    if (wasOffline) hideBanner({ force: true });
     pill.className = "conn-pill online";
     connText.textContent = "已连接";
 
     const sel = $("field-target");
+    sel.innerHTML = "";
     const options = [];
     const thGroup = document.createElement("optgroup");
     thGroup.label = "理论文献库";
     for (const s of data.theory_sub_kbs || []) {
       const opt = document.createElement("option");
-      opt.value = `theory||${s.sub_kb}`;
+      opt.value = encodeTargetValue("theory", "", s.sub_kb);
       opt.textContent = `理论库 · ${formatSubKbDisplay(s.sub_kb)}`;
       thGroup.appendChild(opt);
       options.push(opt.value);
     }
     const rootOpt = document.createElement("option");
-    rootOpt.value = "theory||";
+    rootOpt.value = encodeTargetValue("theory", "", "");
     rootOpt.textContent = "理论库 · 根目录";
     thGroup.appendChild(rootOpt);
     options.push(rootOpt.value);
     sel.appendChild(thGroup);
 
-    for (const p of data.primary_projects || []) {
-      const pg = document.createElement("optgroup");
-      pg.label = `一手资料 · ${p.project === "default" ? "默认项目" : p.project}`;
-      for (const s of p.sub_kbs || []) {
-        const opt = document.createElement("option");
-        opt.value = `primary|${p.project}|${s.sub_kb}`;
-        opt.textContent = `${p.project === "default" ? "默认项目" : p.project} · ${formatSubKbDisplay(s.sub_kb)}`;
-        pg.appendChild(opt);
-        options.push(opt.value);
+    const primaryProjects = Array.isArray(data.primary_projects) ? data.primary_projects : [];
+    if (primaryProjects.length) {
+      for (const p of primaryProjects) {
+        const projName = String(p.project || "").trim();
+        if (!projName) continue;
+        const projDisplay = projName === "default" ? "默认项目" : projName;
+        const pg = document.createElement("optgroup");
+        pg.label = `一手资料 · ${projDisplay}`;
+        for (const s of p.sub_kbs || []) {
+          const opt = document.createElement("option");
+          opt.value = encodeTargetValue("primary", projName, s.sub_kb);
+          opt.textContent = `${projDisplay} · ${formatSubKbDisplay(s.sub_kb)}`;
+          pg.appendChild(opt);
+          options.push(opt.value);
+        }
+        const pRootOpt = document.createElement("option");
+        pRootOpt.value = encodeTargetValue("primary", projName, "");
+        pRootOpt.textContent = `${projDisplay} · 根目录`;
+        pg.appendChild(pRootOpt);
+        options.push(pRootOpt.value);
+        sel.appendChild(pg);
       }
-      sel.appendChild(pg);
+    } else {
+      const emptyPg = document.createElement("optgroup");
+      emptyPg.label = "一手资料库（暂无可写项目）";
+      const hintOpt = document.createElement("option");
+      hintOpt.value = "";
+      hintOpt.disabled = true;
+      hintOpt.textContent = "暂无可写一手项目，请在工作台新建后刷新";
+      emptyPg.appendChild(hintOpt);
+      sel.appendChild(emptyPg);
     }
 
     const saved = await chrome.storage.local.get([TARGET_PREF_KEY]);
     const savedVal = saved[TARGET_PREF_KEY];
-    if (savedVal && options.includes(savedVal)) {
-      sel.value = savedVal;
+    let normalizedSaved = savedVal;
+    if (savedVal && !options.includes(savedVal)) {
+      const legacyParsed = parseTargetValue(savedVal);
+      const encoded = encodeTargetValue(legacyParsed.kb, legacyParsed.project, legacyParsed.sub_kb);
+      if (options.includes(encoded)) {
+        normalizedSaved = encoded;
+      }
+    }
+    if (normalizedSaved && options.includes(normalizedSaved)) {
+      sel.value = normalizedSaved;
     } else if (options.length) {
       sel.value = options[0];
     }
+    setBusy(false);
   } catch {
+    backendOffline = true;
     pill.className = "conn-pill offline";
     connText.textContent = "未启动";
-    showBanner("未连接到本地「个人rag知识库」（127.0.0.1:8765），请先打开桌面软件后再保存。", "err");
+    showBanner(OFFLINE_BANNER_MSG, "err", { force: true });
     setBusy(true);
   }
 }
 
 async function extractCurrentTab() {
+  let tab = null;
+  let tabUrl = "";
   try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    tab = tabs && tabs[0];
     if (!tab || !tab.id) return;
-    if (/^(chrome|edge|about|chrome-extension):/i.test(tab.url || "")) {
-      showBanner("当前是浏览器内置页面，无法提取文献信息。", "warn");
+    currentTabId = tab.id;
+    tabUrl = String(tab.url || "");
+    currentTabUrl = tabUrl;
+    if (/^(chrome|edge|about|chrome-extension):/i.test(tabUrl)) {
+      if (!backendOffline) {
+        showBanner("当前是浏览器内置页面，无法提取文献信息。", "warn");
+      }
       return;
     }
 
@@ -193,66 +412,86 @@ async function extractCurrentTab() {
       files: ["content/extractor.js"],
     });
     let meta = res && res[0] && res[0].result;
-    if (!meta && /\.pdf(?:$|[?#])/i.test(tab.url || "")) {
-      meta = {
-        page_kind: "pdf_tab",
-        page_label: "PDF 标签页",
-        title: (tab.title || "").replace(/\.pdf$/i, "").trim() || "PDF 文献",
-        authors: [],
-        year: "",
-        journal: "",
-        keywords: [],
-        abstract: "",
-        doi: "",
-        url: tab.url,
-        pdf_url: tab.url,
-        has_caj_only: false,
-      };
+    if (!meta && (isLikelyPdfUrl(tabUrl) || (await probePdfContentType(tabUrl)))) {
+      meta = buildPdfTabFallbackMeta(tab);
     }
     if (!meta) return;
-
-    currentExtracted = meta;
-    $("page-kind-pill").textContent = meta.page_label || "当前网页";
-    $("pdf-detected-pill").classList.toggle("hidden", !meta.pdf_url);
-    $("caj-only-pill").classList.toggle("hidden", !meta.has_caj_only);
-
-    $("field-title").value = meta.title || "";
-    $("field-authors").value = (meta.authors || []).join(", ");
-    $("field-year").value = meta.year || "";
-    $("field-journal").value = meta.journal || "";
-    $("field-keywords").value = (meta.keywords || []).join(", ");
-
-    if (!meta.pdf_url) {
-      $("btn-save-direct").textContent = "保存题录摘要卡 (.md)";
-    }
+    applyExtractedMeta(meta);
   } catch (err) {
-    showBanner(`读取当前页面失败：${err.message}`, "warn");
+    if (tab && (isLikelyPdfUrl(tabUrl) || (await probePdfContentType(tabUrl)))) {
+      applyExtractedMeta(buildPdfTabFallbackMeta(tab));
+      if (/^file:/i.test(tabUrl) && !backendOffline) {
+        showBanner(
+          "检测到本地 PDF 文件标签页：如需扩展直接读取，请在扩展管理页开启「允许访问文件网址」，或直接拖入工作台。",
+          "warn"
+        );
+      }
+      return;
+    }
+    if (!backendOffline) {
+      showBanner(`读取当前页面失败：${err?.message || String(err)}`, "warn");
+    }
   }
 }
 
-document.addEventListener("DOMContentLoaded", async () => {
-  await Promise.all([loadTargets(), extractCurrentTab(), refreshHandoverBanner()]);
+if (typeof document !== "undefined") {
+  document.addEventListener("DOMContentLoaded", async () => {
+    updateHandoverSubText();
+    await Promise.all([loadTargets(), extractCurrentTab(), refreshHandoverBanner()]);
 
-  $("field-target").addEventListener("change", () => {
-    chrome.storage.local.set({ [TARGET_PREF_KEY]: $("field-target").value });
-  });
+    $("field-target").addEventListener("change", () => {
+      chrome.storage.local.set({ [TARGET_PREF_KEY]: $("field-target").value });
+    });
 
-  $("clipper-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    hideBanner();
-    const metadata = getMetadataFromForm();
-    const target = getSelectedTarget();
-    chrome.storage.local.set({ [TARGET_PREF_KEY]: $("field-target").value });
+    $("clipper-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (backendOffline || $("btn-save-direct").disabled) return;
+      hideBanner();
+      const metadata = getMetadataFromForm();
+      const target = getSelectedTarget();
+      chrome.storage.local.set({ [TARGET_PREF_KEY]: $("field-target").value });
 
-    if (!metadata.pdf_url) {
-      setBusy(true, "保存摘要卡中…");
+      if (!metadata.pdf_url) {
+        setBusy(true, "保存摘要卡中…");
+        try {
+          const res = await sendMessage({ type: "CLIPPER_SAVE_CARD", payload: { target, metadata } });
+          if (!res || !res.ok) throw new Error(res?.error || "保存失败");
+          showBanner(
+            res.duplicate
+              ? `库中已存在相同摘要卡（${res.filename}）`
+              : `已保存摘要卡：${res.filename}`,
+            "ok"
+          );
+        } catch (err) {
+          showBanner(err.message, "err");
+        } finally {
+          setBusy(false);
+        }
+        return;
+      }
+
+      setBusy(true, "正在抓取 PDF…");
       try {
-        const res = await sendMessage({ type: "CLIPPER_SAVE_CARD", payload: { target, metadata } });
-        if (!res.ok) throw new Error(res.error || "保存失败");
+        const res = await sendMessage({
+          type: "CLIPPER_DIRECT_SAVE",
+          payload: {
+            target,
+            metadata,
+            tabId: currentTabId,
+            pageUrl: currentTabUrl,
+          },
+        });
+        if (res && res.needs_manual_download) {
+          showBanner(res.message, "warn");
+          return;
+        }
+        if (!res || !res.ok) {
+          throw new Error(res?.error || "保存失败");
+        }
         showBanner(
           res.duplicate
-            ? `库中已存在相同摘要卡（${res.filename}）`
-            : `已保存摘要卡：${res.filename}`,
+            ? `库中已存在相同 PDF（${res.filename}），已合并更新题录标注。`
+            : `已保存「${res.filename}」${res.sync_queued ? "，正在后台向量化入库。" : "。"}`,
           "ok"
         );
       } catch (err) {
@@ -260,72 +499,55 @@ document.addEventListener("DOMContentLoaded", async () => {
       } finally {
         setBusy(false);
       }
-      return;
-    }
+    });
 
-    setBusy(true, "正在抓取 PDF…");
-    try {
-      const res = await sendMessage({
-        type: "CLIPPER_DIRECT_SAVE",
-        payload: { target, metadata },
-      });
-      if (res && res.needs_manual_download) {
-        showBanner(res.message, "warn");
-        return;
+    $("btn-arm-handover").addEventListener("click", async () => {
+      if (backendOffline || $("btn-arm-handover").disabled) return;
+      hideBanner();
+      const metadata = getMetadataFromForm();
+      const target = getSelectedTarget();
+      chrome.storage.local.set({ [TARGET_PREF_KEY]: $("field-target").value });
+      try {
+        await sendMessage({
+          type: "CLIPPER_ARM_HANDOVER",
+          payload: { target, metadata, pageUrl: currentTabUrl },
+        });
+        await refreshHandoverBanner();
+      } catch (err) {
+        showBanner(err.message, "err");
       }
-      if (!res || !res.ok) {
-        throw new Error(res?.error || "保存失败");
+    });
+
+    $("btn-cancel-handover").addEventListener("click", async () => {
+      try {
+        await sendMessage({ type: "CLIPPER_CANCEL_HANDOVER" });
+        await refreshHandoverBanner();
+      } catch (err) {
+        showBanner(err.message, "err");
       }
-      showBanner(
-        res.duplicate
-          ? `库中已存在相同 PDF（${res.filename}），已合并更新题录标注。`
-          : `已保存「${res.filename}」${res.sync_queued ? "，正在后台向量化入库。" : "。"}`,
-        "ok"
-      );
-    } catch (err) {
-      showBanner(err.message, "err");
-    } finally {
-      setBusy(false);
-    }
-  });
+    });
 
-  $("btn-arm-handover").addEventListener("click", async () => {
-    hideBanner();
-    const metadata = getMetadataFromForm();
-    const target = getSelectedTarget();
-    chrome.storage.local.set({ [TARGET_PREF_KEY]: $("field-target").value });
-    try {
-      await sendMessage({ type: "CLIPPER_ARM_HANDOVER", payload: { target, metadata } });
-      await refreshHandoverBanner();
-    } catch (err) {
-      showBanner(err.message, "err");
-    }
+    $("btn-save-card").addEventListener("click", async () => {
+      if (backendOffline || $("btn-save-card").disabled) return;
+      hideBanner();
+      const metadata = getMetadataFromForm();
+      const target = getSelectedTarget();
+      chrome.storage.local.set({ [TARGET_PREF_KEY]: $("field-target").value });
+      setBusy(true, "保存摘要卡中…");
+      try {
+        const res = await sendMessage({ type: "CLIPPER_SAVE_CARD", payload: { target, metadata } });
+        if (!res || !res.ok) throw new Error(res?.error || "保存失败");
+        showBanner(
+          res.duplicate
+            ? `库中已存在相同摘要卡（${res.filename}）。`
+            : `已保存摘要卡「${res.filename}」${res.sync_queued ? "，正在后台向量化入库。" : "。"}`,
+          "ok"
+        );
+      } catch (err) {
+        showBanner(err.message, "err");
+      } finally {
+        setBusy(false);
+      }
+    });
   });
-
-  $("btn-cancel-handover").addEventListener("click", async () => {
-    await sendMessage({ type: "CLIPPER_CANCEL_HANDOVER" });
-    await refreshHandoverBanner();
-  });
-
-  $("btn-save-card").addEventListener("click", async () => {
-    hideBanner();
-    const metadata = getMetadataFromForm();
-    const target = getSelectedTarget();
-    chrome.storage.local.set({ [TARGET_PREF_KEY]: $("field-target").value });
-    setBusy(true, "保存摘要卡中…");
-    try {
-      const res = await sendMessage({ type: "CLIPPER_SAVE_CARD", payload: { target, metadata } });
-      if (!res || !res.ok) throw new Error(res?.error || "保存失败");
-      showBanner(
-        res.duplicate
-          ? `库中已存在相同摘要卡（${res.filename}）。`
-          : `已保存摘要卡「${res.filename}」${res.sync_queued ? "，正在后台向量化入库。" : "。"}`,
-        "ok"
-      );
-    } catch (err) {
-      showBanner(err.message, "err");
-    } finally {
-      setBusy(false);
-    }
-  });
-});
+}

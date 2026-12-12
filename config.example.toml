@@ -1,0 +1,60 @@
+# paper-rag 全局配置模板（干净脱敏默认配置）
+# 相对路径均以本配置文件所在目录为基准；也可填写任意绝对路径（支持 ~）。
+
+[paths]
+theory_dir = "knowledge_base/theory"
+primary_dir = "knowledge_base/primary"
+index_dir = "knowledge_base/.index"
+model_cache_dir = "knowledge_base/.cache"
+
+[embedding]
+# 默认中英双语长上下文向量模型：Qwen3-Embedding-0.6B（INT8 ONNX，1024 维，32K 上下文，Apache 2.0，纯本地离线运行）
+# 也可按需切换为 FastEmbed 内置模型（如 "jinaai/jina-embeddings-v2-base-zh" 或 "BAAI/bge-small-zh-v1.5"）并执行 paper-rag sync --force
+model_name = "Qwen/Qwen3-Embedding-0.6B"
+# 闲置超过 15 分钟自动释放内存中的 ONNX Session，降低多客户端常驻内存占用
+idle_unload_seconds = 900
+
+[chunking.theory]
+chunk_size = 750
+chunk_overlap = 120
+
+[chunking.primary]
+chunk_size = 550
+chunk_overlap = 100
+
+[retrieval]
+vector_weight = 0.65
+bm25_weight = 0.35
+rrf_k = 60
+
+[reranker]
+# 可开关的本地离线多语言重排器（BAAI/bge-reranker-v2-m3-int8，约 570MB，8K 上下文，Apache 2.0）
+enabled = true
+model_name = "BAAI/bge-reranker-v2-m3-int8"
+candidate_multiplier = 3
+idle_unload_seconds = 900
+
+[parsing]
+# 超过阈值页数的长 PDF 自动按批切割解析、分批向量化再无损合并（绝不改动原文件）
+long_pdf_threshold_pages = 50
+pdf_batch_pages = 30
+
+[oxr]
+# 按需扫描件/复杂版面（村志、古籍、复杂表格）深度解析接口（仅在界面手动触发，绝不自动上传）
+base_url = "https://free-oxr.somark.cn"
+api_key = ""
+batch_pages = 20
+timeout_seconds = 180
+
+[llm]
+# 可选：用于 AI 辅助总结/整理的大模型接口（默认留空，不影响纯本地检索）
+provider = "deepseek"
+base_url = "https://api.deepseek.com/v1"
+api_key = ""
+model = "deepseek-chat"
+timeout_seconds = 120
+
+[primary_projects]
+# 可在此挂载外部论文工作区的一手资料目录（只读索引，不复制也不修改原文件）。
+# 示例：
+# village_2026 = "/Users/你的用户名/Documents/paper-village/02_fieldwork"

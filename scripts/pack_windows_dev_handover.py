@@ -44,13 +44,14 @@ README_TXT = """================================================================
 三、安装与启动
   cd D:\\PaperRAG
   powershell -NoProfile -ExecutionPolicy Bypass -File .\\install.ps1
-  → 第 5 步应提示「检测到本地离线模型缓存已完整存在，跳过联网下载」。
+  → 第 4 步应提示「检测到本地离线模型缓存已完整存在，跳过联网下载」。
+  后台运行日志位于：          D:\\PaperRAG\\knowledge_base\\.index\\studio.log
   开发调试时可前台启动后端：  .\\.venv\\Scripts\\paper-rag-studio.exe
   运行测试：                  uv sync --python 3.12 ; .\\.venv\\Scripts\\python -m pytest -q
 
 四、让新电脑上的 AI 助手接续上下文
   新对话开头引用：@docs/PROJECT_CONTEXT.md
-  并让其先读：docs/DESIGN_PRINCIPLES.md、docs/WINDOWS_TEST_GUIDE.md、docs/CHANGELOG_2026-12-08.md
+  并让其先读：docs/DESIGN_PRINCIPLES.md、docs/WINDOWS_TEST_GUIDE.md、docs/CHANGELOG_2026-12-12.md（以及 docs/CHANGELOG_*.md 最新更新日志）
 
 五、（可选）Antigravity 全局写作规则
   若该电脑也用 Antigravity 借知识库写论文，把「{rules}」里的 paper-rag-writing.md
@@ -116,7 +117,8 @@ def build_handover_zip(output_zip: Path, project_root: Path = PROJECT_ROOT) -> d
             count += 1
 
         put("必读_Windows开发移交说明.txt", _crlf_bom(README_TXT.format(date=date, into=INTO_REPO, rules=RULES_DIR)))
-        put(f"{INTO_REPO}/config.toml", _sanitize_config(root / "config.toml").encode("utf-8"))
+        cfg_src = root / "config.toml" if (root / "config.toml").is_file() else root / "config.example.toml"
+        put(f"{INTO_REPO}/config.toml", _sanitize_config(cfg_src).encode("utf-8"))
         if GLOBAL_RULE.is_file():
             put(f"{RULES_DIR}/paper-rag-writing.md", GLOBAL_RULE.read_bytes())
         for real, arc in _model_files(root):

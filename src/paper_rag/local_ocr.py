@@ -12,6 +12,8 @@ import gc
 import hashlib
 import importlib.util
 import json
+import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -154,21 +156,26 @@ def _ensure_vision_binary(
             return bin_path
         if progress_cb is not None:
             progress_cb({"stage": "ocr", "substage": "compiling_vision"})
-        src_path = ocr_cache / f"vision_ocr_{src_hash}.swift"
-        src_path.write_text(_VISION_SWIFT_SOURCE, encoding="utf-8")
-        tmp_bin = ocr_cache / f"vision_ocr_{src_hash}.tmp"
-        res = subprocess.run(
-            [swiftc, "-O", str(src_path), "-o", str(tmp_bin)],
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-        if res.returncode != 0:
-            raise RuntimeError(
-                f"macOS Vision OCR 工具编译失败：{(res.stderr or res.stdout)[:300]}"
+        unique_tag = f"{os.getpid()}_{secrets.token_hex(4)}"
+        src_path = ocr_cache / f"vision_ocr_{src_hash}_{unique_tag}.swift"
+        tmp_bin = ocr_cache / f"vision_ocr_{src_hash}_{unique_tag}.tmp"
+        try:
+            src_path.write_text(_VISION_SWIFT_SOURCE, encoding="utf-8")
+            res = subprocess.run(
+                [swiftc, "-O", str(src_path), "-o", str(tmp_bin)],
+                capture_output=True,
+                text=True,
+                timeout=120,
             )
-        tmp_bin.replace(bin_path)
-        return bin_path
+            if res.returncode != 0:
+                raise RuntimeError(
+                    f"macOS Vision OCR 工具编译失败：{(res.stderr or res.stdout)[:300]}"
+                )
+            tmp_bin.replace(bin_path)
+            return bin_path
+        finally:
+            src_path.unlink(missing_ok=True)
+            tmp_bin.unlink(missing_ok=True)
 
 
 def _run_vision_ocr_on_images(
@@ -299,10 +306,21 @@ $results | ConvertTo-Json -Compress
             f"Windows 本地离线 OCR 执行失败：{(proc.stderr or proc.stdout)[:300]}"
         )
     raw = proc.stdout.strip() or "[]"
-    parsed = json.loads(raw)
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            f"Windows 本地离线 OCR 返回非 JSON 输出：{raw[:200]}"
+        ) from exc
     if isinstance(parsed, dict):
         parsed = [parsed]
-    by_file = {str(it.get("file", "")): str(it.get("text", "")).strip() for it in parsed}
+    elif not isinstance(parsed, list):
+        raise RuntimeError(f"Windows 本地离线 OCR 返回异常格式：{raw[:200]}")
+    by_file = {
+        str(it.get("file", "")): str(it.get("text", "")).strip()
+        for it in parsed
+        if isinstance(it, dict)
+    }
     return [by_file.get(str(p), "") for p in image_paths]
 
 
@@ -344,9 +362,16 @@ def parse_pdf_with_local_ocr(
 
     Never modifies or deletes `pdf_path`.
     """
-    resolved_pdf = pdf_path.resolve()
-    if not resolved_pdf.exists() or resolved_pdf.suffix.lower() != ".pdf":
-        raise ValueError(f"仅支持对本地 PDF 文件执行本地 OCR：{resolved_pdf}")
+    entry_pdf = Path(pdf_path)
+    entry_dir = entry_pdf.parent.resolve()
+    entry_path = entry_dir / entry_pdf.name
+    resolved_pdf = entry_pdf.resolve()
+    if (
+        not resolved_pdf.exists()
+        or not resolved_pdf.is_file()
+        or entry_pdf.suffix.lower() != ".pdf"
+    ):
+        raise ValueError(f"仅支持对本地 PDF 文件执行本地 OCR：{entry_path}")
 
     if ocr_images_fn is None and not is_local_ocr_available():
         raise RuntimeError("当前运行环境暂无可用的本地离线 OCR 引擎。")
@@ -366,6 +391,8 @@ def parse_pdf_with_local_ocr(
     total_chars = 0
 
     with pymupdf.open(str(resolved_pdf)) as doc:
+        if doc.needs_pass and not doc.authenticate(""):
+            raise ValueError("PDF 文件已加密（需要密码），无法执行本地 OCR。")
         total_pages = len(doc)
         if total_pages == 0:
             raise ValueError("PDF 文件页数为 0，无法执行本地 OCR。")
@@ -383,7 +410,7 @@ def parse_pdf_with_local_ocr(
                     {
                         "stage": "ocr",
                         "substage": "rendering",
-                        "file": resolved_pdf.name,
+                        "file": entry_path.name,
                         "batch_index": batch_idx,
                         "total_batches": total_batches,
                         "page_start": page_start,
@@ -411,7 +438,7 @@ def parse_pdf_with_local_ocr(
                         {
                             "stage": "ocr",
                             "substage": "recognizing",
-                            "file": resolved_pdf.name,
+                            "file": entry_path.name,
                             "batch_index": batch_idx,
                             "total_batches": total_batches,
                             "page_start": page_start,
@@ -427,7 +454,7 @@ def parse_pdf_with_local_ocr(
                         progress_cb(
                             {
                                 **evt,
-                                "file": resolved_pdf.name,
+                                "file": entry_path.name,
                                 "batch_index": batch_idx,
                                 "total_batches": total_batches,
                                 "page_start": page_start,
@@ -467,7 +494,7 @@ def parse_pdf_with_local_ocr(
                     {
                         "stage": "ocr",
                         "substage": "batch_done",
-                        "file": resolved_pdf.name,
+                        "file": entry_path.name,
                         "batch_index": batch_idx,
                         "total_batches": total_batches,
                         "page_start": page_start,
@@ -490,19 +517,19 @@ def parse_pdf_with_local_ocr(
         printed_note = f"；原书印刷页码：`p.{printed_page_start}-{printed_end}`"
 
     header = (
-        f"# {resolved_pdf.stem}\n\n"
+        f"# {entry_path.stem}\n\n"
         f"> **本地离线 OCR 派生稿**（纯本地运行，原扫描 PDF 永久只读保留）\n"
-        f"> - 原文件：`{resolved_pdf.name}`（共 {total_pages} 页，识别 {recognized_pages} 页{printed_note}）\n"
+        f"> - 原文件：`{entry_path.name}`（共 {total_pages} 页，识别 {recognized_pages} 页{printed_note}）\n"
         f"> - 解析引擎：{detected_engine} @ {render_dpi} DPI\n"
         f"> - 生成时间：{now_iso}\n\n---\n\n"
     )
     full_markdown = header + "\n\n".join(page_sections).strip() + "\n"
 
-    output_md = resolved_pdf.with_name(f"{resolved_pdf.stem}.ocr.md")
+    output_md = entry_dir / f"{entry_path.stem}.ocr.md"
     output_md.write_text(full_markdown, encoding="utf-8")
 
     return LocalOcrResult(
-        source_pdf=resolved_pdf,
+        source_pdf=entry_path,
         output_md=output_md,
         total_pages=total_pages,
         recognized_pages=recognized_pages,
