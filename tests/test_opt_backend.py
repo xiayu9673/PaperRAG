@@ -768,10 +768,12 @@ def test_opt03_reload_config_fingerprint_mtime_ns_and_size(tmp_path: Path) -> No
         orig_st = cfg_path.stat()
 
         # Case 1: Same exact mtime_ns, different st_size (simulates coarse-mtime same-second edit)
+        # Write exact UTF-8 LF bytes so st_size matches len(bytes) identically on Windows and POSIX.
         raw = cfg_path.read_text(encoding="utf-8")
         updated = raw.replace("enabled = false", "enabled = true  # extra_size_bytes")
-        assert len(updated.encode("utf-8")) != orig_st.st_size
-        cfg_path.write_text(updated, encoding="utf-8")
+        updated_bytes = updated.encode("utf-8")
+        cfg_path.write_bytes(updated_bytes)
+        assert cfg_path.stat().st_size != orig_st.st_size
         os.utime(cfg_path, ns=(orig_st.st_atime_ns, orig_st.st_mtime_ns))
 
         engine.reload_config_if_changed()
@@ -780,8 +782,9 @@ def test_opt03_reload_config_fingerprint_mtime_ns_and_size(tmp_path: Path) -> No
         # Case 2: Same st_size, sub-second mtime_ns bump (same integer second)
         st2 = cfg_path.stat()
         same_size = updated.replace("enabled = true  ", "enabled = false ")
-        assert len(same_size.encode("utf-8")) == st2.st_size
-        cfg_path.write_text(same_size, encoding="utf-8")
+        same_size_bytes = same_size.encode("utf-8")
+        assert len(same_size_bytes) == st2.st_size
+        cfg_path.write_bytes(same_size_bytes)
         subsec_ns = (st2.st_mtime_ns // 1_000_000_000) * 1_000_000_000 + (
             (st2.st_mtime_ns % 1_000_000_000) + 123_456
         ) % 999_999_999

@@ -216,6 +216,11 @@ def _sanitize_http_error_text(raw_text: str, reason: str = "") -> str:
     bounded = (raw_text or "")[:8192]
     parser = _ErrorHtmlTextExtractor()
     parser.feed(bounded)
+    # Older Python 3.12.x (< 3.12.12) flushes unclosed HTML tags/comments from
+    # parser.rawdata into handle_data() on close(); discard incomplete tag tails
+    # explicitly while preserving plain-text inequalities such as "a < b".
+    if parser.rawdata and re.match(r"^<[A-Za-z/!?]", parser.rawdata):
+        parser.rawdata = ""
     parser.close()
     cleaned = html.unescape("".join(parser.parts))
     cleaned = re.sub(r"\s+", " ", cleaned).strip()

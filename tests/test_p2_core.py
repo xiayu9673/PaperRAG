@@ -616,6 +616,12 @@ def test_p2_08_oxr_sanitize_http_error_linear_no_redos() -> None:
         assert elapsed < 0.5
         assert out == "Gateway Error"
 
+    assert (
+        oxr_client._sanitize_http_error_text("502 Bad Gateway <div class='unclosed", "Fallback")
+        == "502 Bad Gateway"
+    )
+    assert oxr_client._sanitize_http_error_text("Error: a < b", "Fallback") == "Error: a < b"
+
 
 # ---------------------------------------------------------------------------
 # P2-09: MCP param validation, add_kb_gap project validation, CLI config & errors
