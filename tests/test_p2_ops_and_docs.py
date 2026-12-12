@@ -196,6 +196,9 @@ def test_p2_22_install_ps1_single_bom_uac_arm64_and_cleanup() -> None:
     assert not raw.startswith(b"\xef\xbb\xbf\xef\xbb\xbf"), "install.ps1 must not have duplicate BOM"
 
     text = raw.decode("utf-8-sig")
+    # PowerShell treats Unicode curly quotes (“ ” ‘ ’) as string delimiters!
+    for ch in ("\u201c", "\u201d", "\u2018", "\u2019", "\u201e", "\u201f"):
+        assert ch not in text, f"install.ps1 contains PowerShell-breaking curly quote {ch!r}"
     vc_block = text.split("Step 1:")[1].split("Step 2:")[0]
     assert "PROCESSOR_ARCHITECTURE" in vc_block
     assert "[System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture" in vc_block

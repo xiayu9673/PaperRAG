@@ -184,7 +184,7 @@ if ((Test-Path $vcDll) -and (Test-Path $msvcpDll)) {
 } else {
     Write-Warn "系统缺少 Microsoft Visual C++ 运行库 (vcruntime140_1.dll)，ONNX 本地向量引擎需要该组件"
     if (-not $CheckOnly) {
-        Write-Log "正在自动下载并安装微软官方 Visual C++ 2015-2022 运行库 (约 24MB，弹出权限提示请点“是”)..."
+        Write-Log "正在自动下载并安装微软官方 Visual C++ 2015-2022 运行库 (约 24MB，弹出权限提示请点「是」)..."
         $isArm64 = ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") -or ($env:PROCESSOR_ARCHITEW6432 -eq "ARM64")
         try {
             $osArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
@@ -207,7 +207,7 @@ if ((Test-Path $vcDll) -and (Test-Path $msvcpDll)) {
             } catch [System.ComponentModel.Win32Exception] {
                 if ($_.Exception.NativeErrorCode -eq 1223) {
                     Write-Warn "已取消管理员权限授权（UAC），Visual C++ 运行库未能自动安装。"
-                    throw "您取消了管理员权限提示（UAC）。请重新运行安装程序并在弹窗中点击“是”，或手动下载安装：$vcUrl"
+                    throw "您取消了管理员权限提示（UAC）。请重新运行安装程序并在弹窗中点击「是」，或手动下载安装：$vcUrl"
                 }
                 throw "启动 Visual C++ 运行库安装程序失败：$($_.Exception.Message)。请手动下载安装：$vcUrl"
             }
