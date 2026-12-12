@@ -132,18 +132,20 @@ def _run_js_harness(
             "const fs = require('fs');\n"
             "const __readText = (p) => fs.readFileSync(p, 'utf8');\n"
             "const __out = (obj) => console.log(JSON.stringify(obj));\n"
+            "const __setGlobal = (k, v) => Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true });\n"
             f"{_WEB_POLYFILL_JS}\n"
             f"{setup_js}\n"
             f"{preloaded}\n"
             "(async () => {\n"
             f"{script}\n"
-            "})().catch((err) => { console.error(err && err.stack ? err.stack : String(err)); process.exit(1); });\n"
+            "})().then(() => process.exit(0)).catch((err) => { console.error(err && err.stack ? err.stack : String(err)); process.exit(1); });\n"
         )
     else:
         # JavaScriptCore provides readFile/print/drainMicrotasks; throwing exits non-zero.
         wrapper = (
             "const __readText = (p) => readFile(p);\n"
             "const __out = (obj) => print(JSON.stringify(obj));\n"
+            "const __setGlobal = (k, v) => Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true });\n"
             f"{_WEB_POLYFILL_JS}\n"
             f"{setup_js}\n"
             f"{preloaded}\n"
@@ -944,15 +946,16 @@ def _app_js_sandbox_prelude() -> str:
           return _els.get(id);
         }
 
-        globalThis.localStorage = {
+        __setGlobal('localStorage', {
           _m: {},
           getItem(k) { return k in this._m ? this._m[k] : null; },
           setItem(k, v) { this._m[k] = String(v); },
-        };
+        });
         globalThis.setTimeout = () => 1;
         globalThis.clearTimeout = () => {};
         globalThis.setInterval = () => 1;
         globalThis.clearInterval = () => {};
+        globalThis.addEventListener = () => {};
         globalThis.window = globalThis;
         globalThis.document = {
           getElementById: (id) => getEl(id),

@@ -31,10 +31,21 @@ if str(PROJECT_ROOT) not in sys.path:
 
 def test_p2_21_install_sh_syntax_unknown_arg_and_fallbacks(tmp_path: Path) -> None:
     sh_path = PROJECT_ROOT / "install.sh"
+    sh_text = sh_path.read_text(encoding="utf-8")
+
+    # 1. Static checks for non-blocking Chrome install & uv python mirror fallback (all OSes)
+    assert "if ! install_chrome; then" in sh_text
+    assert "UV_PYTHON_INSTALL_MIRROR=" in sh_text
+    assert 'python find ">=3.12"' in sh_text
+    assert "[ ! -t 0 ]" in sh_text
+
+    if sys.platform == "win32":
+        return
+
     res = subprocess.run(["bash", "-n", str(sh_path)], capture_output=True, text=True)
     assert res.returncode == 0, res.stderr
 
-    # 1. Unknown argument must fail fast instead of silently running full installation
+    # 2. Unknown argument must fail fast instead of silently running full installation
     bad_arg = subprocess.run(
         ["bash", str(sh_path), "--definitely-unknown-flag"],
         cwd=str(tmp_path),
@@ -44,13 +55,6 @@ def test_p2_21_install_sh_syntax_unknown_arg_and_fallbacks(tmp_path: Path) -> No
     )
     assert bad_arg.returncode != 0
     assert "未知参数" in bad_arg.stderr
-
-    # 2. Static checks for non-blocking Chrome install & uv python mirror fallback
-    sh_text = sh_path.read_text(encoding="utf-8")
-    assert "if ! install_chrome; then" in sh_text
-    assert "UV_PYTHON_INSTALL_MIRROR=" in sh_text
-    assert 'python find ">=3.12"' in sh_text
-    assert "[ ! -t 0 ]" in sh_text
 
     # 3. Dynamic check: ensure_xcode_clt skips immediately in non-interactive terminal (no infinite loop)
     fake_bin = tmp_path / "fake_bin"
@@ -159,31 +163,30 @@ def test_p2_22_build_macos_app_shlex_quote_and_plistlib_version(tmp_path: Path, 
     assert plist_data["CFBundleShortVersionString"] == paper_rag.__version__
     assert plist_data["CFBundleVersion"] != "0.2.0"
 
-    # 2. Launcher script passes bash -n and preserves literal $HOME & backticks without expansion
+    # 2. Launcher script exists and preserves literal $HOME & backticks without expansion
     launcher = app_dir / "Contents" / "MacOS" / "PaperRAGStudio"
     assert launcher.is_file()
-    assert launcher.stat().st_mode & stat.S_IXUSR
-    syntax = real_run(["bash", "-n", str(launcher)], capture_output=True, text=True)
-    assert syntax.returncode == 0, syntax.stderr
-
     script_text = launcher.read_text(encoding="utf-8")
-    # Evaluate just the variable assignment lines in bash and verify exact literal paths
     assign_lines = [
         line
         for line in script_text.splitlines()
         if line.startswith(("STUDIO_BIN=", "CONFIG_PATH=", "LOG_FILE=", "APP_PROFILE_DIR="))
     ]
     assert len(assign_lines) == 4
-    probe_cmd = "\n".join(assign_lines) + '\nprintf "%s\\n%s\\n%s\\n%s\\n" "$STUDIO_BIN" "$CONFIG_PATH" "$LOG_FILE" "$APP_PROFILE_DIR"\n'
-    eval_res = real_run(["bash", "-c", probe_cmd], capture_output=True, text=True)
-    assert eval_res.returncode == 0, eval_res.stderr
-    evaluated = eval_res.stdout.splitlines()
-    assert evaluated == [
-        str(tricky_root / ".venv" / "bin" / "paper-rag-studio"),
-        str(tricky_root / "config.toml"),
-        str(tricky_root / "knowledge_base" / ".index" / "studio.log"),
-        str(tricky_root / "knowledge_base" / ".cache" / "chrome_app_profile"),
-    ]
+    if sys.platform != "win32":
+        assert launcher.stat().st_mode & stat.S_IXUSR
+        syntax = real_run(["bash", "-n", str(launcher)], capture_output=True, text=True)
+        assert syntax.returncode == 0, syntax.stderr
+        probe_cmd = "\n".join(assign_lines) + '\nprintf "%s\\n%s\\n%s\\n%s\\n" "$STUDIO_BIN" "$CONFIG_PATH" "$LOG_FILE" "$APP_PROFILE_DIR"\n'
+        eval_res = real_run(["bash", "-c", probe_cmd], capture_output=True, text=True)
+        assert eval_res.returncode == 0, eval_res.stderr
+        evaluated = eval_res.stdout.splitlines()
+        assert evaluated == [
+            str(tricky_root / ".venv" / "bin" / "paper-rag-studio"),
+            str(tricky_root / "config.toml"),
+            str(tricky_root / "knowledge_base" / ".index" / "studio.log"),
+            str(tricky_root / "knowledge_base" / ".cache" / "chrome_app_profile"),
+        ]
 
 
 def test_p2_22_install_ps1_single_bom_uac_arm64_and_cleanup() -> None:

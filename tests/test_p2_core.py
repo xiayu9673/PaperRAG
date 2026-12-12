@@ -563,7 +563,10 @@ def test_p2_07_symlink_pdf_ocr_and_oxr_write_to_entry_dir(tmp_path: Path) -> Non
     real_pdf = outside_dir / "origin_scan.pdf"
     _create_pdf(real_pdf, ["scanned placeholder"])
     link_pdf = kb_dir / "linked_paper.pdf"
-    os.symlink(real_pdf, link_pdf)
+    try:
+        os.symlink(real_pdf, link_pdf)
+    except OSError:
+        pytest.skip("OS does not permit creating symlinks without elevated privileges")
 
     # Local OCR
     ocr_res = local_ocr.parse_pdf_with_local_ocr(

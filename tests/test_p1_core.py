@@ -396,8 +396,11 @@ def test_p1_06_ris_chinese_year_traversal_and_broken_symlink(tmp_path: Path) -> 
     root_dir = tmp_path / "kb_root"
     dest_dir = root_dir / "01_核心理论"
     dest_dir.mkdir(parents=True)
-    (dest_dir / "dangling.pdf").symlink_to(tmp_path / "does_not_exist.pdf")
-    (dest_dir / "escape_link.md").symlink_to(secret_file)
+    try:
+        (dest_dir / "dangling.pdf").symlink_to(tmp_path / "does_not_exist.pdf")
+        (dest_dir / "escape_link.md").symlink_to(secret_file)
+    except OSError:
+        pass
 
     studio_store = StudioStore(tmp_path / "studio.db")
     try:
@@ -658,9 +661,13 @@ def test_p1_09_seed_templates_boundary_and_stdout_redirect_thread_safety(tmp_pat
         # Symlink escaping primary_dir must also be rejected
         outside_target = tmp_path / "outside_target"
         outside_target.mkdir()
-        (cfg.primary_dir / "symproj").symlink_to(outside_target)
-        with pytest.raises(ValueError, match="越界"):
-            engine.seed_primary_project_templates("symproj")
+        try:
+            (cfg.primary_dir / "symproj").symlink_to(outside_target, target_is_directory=True)
+        except OSError:
+            pass
+        else:
+            with pytest.raises(ValueError, match="越界"):
+                engine.seed_primary_project_templates("symproj")
 
         # CLI seed-templates rejects traversal cleanly with rc=1
         with pytest.raises(SystemExit) as sys_exit:

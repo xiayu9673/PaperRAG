@@ -108,7 +108,10 @@ def _seed_mock_models_and_private_junk(root: Path, monkeypatch) -> tuple[dict[st
         snap_file = snap_dir / rel
         snap_file.parent.mkdir(parents=True, exist_ok=True)
         rel_target = os.path.relpath(blob_file, snap_file.parent)
-        os.symlink(rel_target, snap_file)
+        try:
+            os.symlink(rel_target, snap_file)
+        except OSError:
+            snap_file.write_bytes(blob_file.read_bytes())
         meta[f"snapshots/{rev}/{rel}"] = {"size": size, "blob_id": f"blob_{idx}"}
     (bge_repo / "files_metadata.json").write_text(json.dumps(meta), encoding="utf-8")
     (cache_dir / "fastembed" / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n", encoding="ascii")
@@ -355,8 +358,9 @@ def test_build_macos_app_permission_fallback(tmp_path: Path, monkeypatch) -> Non
 
 def test_install_sh_syntax_health_check_and_orphan_boundary(tmp_path: Path) -> None:
     sh_path = PROJECT_ROOT / "install.sh"
-    res = subprocess.run(["bash", "-n", str(sh_path)], capture_output=True, text=True)
-    assert res.returncode == 0, res.stderr
+    if sys.platform != "win32":
+        res = subprocess.run(["bash", "-n", str(sh_path)], capture_output=True, text=True)
+        assert res.returncode == 0, res.stderr
 
     sh_text = sh_path.read_text(encoding="utf-8")
     assert "stop_detached_project_backend" in sh_text
@@ -373,17 +377,18 @@ def test_install_sh_syntax_health_check_and_orphan_boundary(tmp_path: Path) -> N
     assert rx.search('"/Users/a/PaperRAG/.venv/bin/paper-rag-studio" --config "/Users/a/PaperRAG/config.toml"')
     assert not rx.search('"/Users/a/PaperRAG2/.venv/bin/paper-rag-studio" --config "/Users/a/PaperRAG2/config.toml"')
 
-    # Dry-run --check-only in an isolated clean temp copy (must not create config.toml)
-    clean_root = _create_clean_checkout(tmp_path)
-    check_res = subprocess.run(
-        ["bash", str(clean_root / "install.sh"), "--check-only"],
-        cwd=str(clean_root),
-        capture_output=True,
-        text=True,
-        timeout=20,
-    )
-    assert check_res.returncode == 0, check_res.stderr + check_res.stdout
-    assert not (clean_root / "config.toml").exists()
+    # Dry-run --check-only in an isolated clean temp copy on macOS (install.sh exits 1 on non-Darwin)
+    if sys.platform == "darwin":
+        clean_root = _create_clean_checkout(tmp_path)
+        check_res = subprocess.run(
+            ["bash", str(clean_root / "install.sh"), "--check-only"],
+            cwd=str(clean_root),
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        assert check_res.returncode == 0, check_res.stderr + check_res.stdout
+        assert not (clean_root / "config.toml").exists()
 
 
 def test_install_ps1_bom_retry_tls_noproxy_and_process_boundary() -> None:

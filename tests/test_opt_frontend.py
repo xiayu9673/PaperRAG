@@ -134,11 +134,11 @@ def _make_dom_setup_js() -> str:
       const ensureNode = (id) => domMap[id] || makeNode(id);
 
       const storageMap = {};
-      globalThis.localStorage = {
+      __setGlobal('localStorage', {
         getItem: (k) => (k in storageMap ? storageMap[k] : null),
         setItem: (k, v) => { storageMap[k] = String(v); },
         removeItem: (k) => { delete storageMap[k]; },
-      };
+      });
       globalThis.setTimeout = () => 1;
       globalThis.clearTimeout = () => {};
       globalThis.setInterval = () => 1;
@@ -187,13 +187,15 @@ def _run_js(script: str, tmp_path: Path, *, setup_js: str = "", preload_app: boo
             "const fs = require('fs');\n"
             "const __readText = (p) => fs.readFileSync(p, 'utf8');\n"
             "const __out = (obj) => console.log(JSON.stringify(obj));\n"
+            "const __setGlobal = (k, v) => Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true });\n"
             f"{_WEB_POLYFILL_JS}\n{setup_js}\n{preloaded}\n"
-            f"(async () => {{\n{script}\n}})().catch((e) => {{ console.error(e); process.exit(1); }});\n"
+            f"(async () => {{\n{script}\n}})().then(() => process.exit(0)).catch((e) => {{ console.error(e); process.exit(1); }});\n"
         )
     else:
         wrapper = (
             "const __readText = (p) => readFile(p);\n"
             "const __out = (obj) => print(JSON.stringify(obj));\n"
+            "const __setGlobal = (k, v) => Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true });\n"
             f"{_WEB_POLYFILL_JS}\n{setup_js}\n{preloaded}\n"
             "var __done = false; var __err = null;\n"
             f"(async () => {{\n{script}\n}})().then(() => {{ __done = true; }}).catch((e) => {{ __err = e; __done = true; }});\n"

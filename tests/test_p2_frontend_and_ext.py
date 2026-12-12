@@ -118,17 +118,19 @@ def _run_js_harness(
             "const fs = require('fs');\n"
             "const __readText = (p) => fs.readFileSync(p, 'utf8');\n"
             "const __out = (obj) => console.log(JSON.stringify(obj));\n"
+            "const __setGlobal = (k, v) => Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true });\n"
             f"{_WEB_POLYFILL_JS}\n"
             f"{setup_js}\n"
             f"{preloaded}\n"
             "(async () => {\n"
             f"{script}\n"
-            "})().catch((err) => { console.error(err && err.stack ? err.stack : String(err)); process.exit(1); });\n"
+            "})().then(() => process.exit(0)).catch((err) => { console.error(err && err.stack ? err.stack : String(err)); process.exit(1); });\n"
         )
     else:
         wrapper = (
             "const __readText = (p) => readFile(p);\n"
             "const __out = (obj) => print(JSON.stringify(obj));\n"
+            "const __setGlobal = (k, v) => Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true });\n"
             f"{_WEB_POLYFILL_JS}\n"
             f"{setup_js}\n"
             f"{preloaded}\n"
@@ -245,11 +247,11 @@ def _make_app_dom_setup_js() -> str:
       const ensureNode = (id) => domMap[id] || makeNode(id);
 
       const storageMap = {};
-      globalThis.localStorage = {
+      __setGlobal('localStorage', {
         getItem: (k) => (k in storageMap ? storageMap[k] : null),
         setItem: (k, v) => { storageMap[k] = String(v); },
         removeItem: (k) => { delete storageMap[k]; },
-      };
+      });
       globalThis.setTimeout = (fn) => 1;
       globalThis.clearTimeout = () => {};
       globalThis.setInterval = () => 1;
@@ -1216,18 +1218,18 @@ def test_p2_20_dynamic_local_ocr_engine_and_cross_platform_trash_label(tmp_path:
     """
     ext_trash_res = _run_js_harness(
         """
-        globalThis.navigator = { platform: 'Win32' };
+        __setGlobal('navigator', { platform: 'Win32' });
         const winLabel = getTrashLabel();
         await refreshHandoverBanner();
         const winSub = $('handover-sub').textContent;
         const winDupBanner = $('status-banner').textContent;
 
-        globalThis.navigator = { userAgentData: { platform: 'macOS' }, platform: 'MacIntel' };
+        __setGlobal('navigator', { userAgentData: { platform: 'macOS' }, platform: 'MacIntel' });
         const macLabel = getTrashLabel();
         await refreshHandoverBanner();
         const macDupBanner = $('status-banner').textContent;
 
-        globalThis.navigator = { platform: 'Linux x86_64' };
+        __setGlobal('navigator', { platform: 'Linux x86_64' });
         const linuxLabel = getTrashLabel();
 
         __out({ winLabel, winSub, winDupBanner, macLabel, macDupBanner, linuxLabel });
