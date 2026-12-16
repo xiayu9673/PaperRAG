@@ -19,11 +19,13 @@ def _align(source, text):
     """Map the indexer's added paragraph breaks back to the actual source."""
     start = source.find(text)
     if start >= 0:
-        return start, start + len(text)
+        # Repeated text within one long split line is ambiguous. Use the actual
+        # indexed neighbours instead of pretending the first occurrence was hit.
+        return (start, start + len(text)) if source.find(text, start + 1) < 0 else None
     needle = "".join(text.split())
     dense = "".join(source.split())
     i = dense.find(needle)
-    if not needle or i < 0:
+    if not needle or i < 0 or dense.find(needle, i + 1) >= 0:
         return None
     offsets = [pos for pos, c in enumerate(source) if not c.isspace()]
     return offsets[i], offsets[i + len(needle) - 1] + 1
@@ -49,6 +51,11 @@ def _text_window(path, hit, offset):
     if not bounds:
         return None
     start, end = bounds
+    if hit["line_start"]:
+        line = first + region.count("\n", 0, start)
+        end_line = line + region.count("\n", start, end)
+        label = f"L{line}" + (f"-L{end_line}" if line != end_line else "")
+        hit["location"] = re.sub(r"L\d+(?:-L\d+)?$", label, hit["location"])
     before = join.join(lines[:first-1]) + (join if first > 1 else "") + region[:start]
     after = region[end:] + (join if last < len(lines) else "") + join.join(lines[last:])
     left, right = max(0, -offset) * WINDOW, max(0, offset) * WINDOW
@@ -95,7 +102,7 @@ def focused_reading(store, path: Path, record, params):
     if not hit:
         raise InputProblem(STALE)
     stamp = source_stamp(path.stat())
-    if (stamp != record["source_stamp"] or path.suffix.lower() != ".pdf") and (
+    if (stamp != record["source_stamp"] or path.suffix.lower() != ".pdf" or "offset" in params) and (
         compute_file_sha256(path) != record["file_hash"]
     ):
         raise InputProblem(STALE)

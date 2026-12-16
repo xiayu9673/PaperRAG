@@ -293,3 +293,14 @@ def test_cross_page_pdf(studio):
     focus = doc["focus"]
     assert "verification" in focus["text"] and focus["end_page"] == 2
     assert any(p["page"] == 2 and "verification" in p["text"] for p in focus["page_spans"])
+
+
+def test_repeated_match_near_end_of_long_split_block(studio):
+    engine, client, _ = studio
+    src = engine.config.theory_dir / "重复.txt"
+    src.write_text("共同短语。第一处。\n" + "长材料。\n"*800 + "共同短语。后来补记。", encoding="utf-8")
+    assert not engine.sync_theory().errors
+    params = hit_params(client, "后来补记")
+    focus = client.get("/api/file/preview", params=params).json()["focus"]
+    assert "后来补记" in focus["text"] and "第一处" not in focus["before"]
+    assert "L802" in focus["location"] and focus["earlier"]

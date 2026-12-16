@@ -332,7 +332,17 @@ def exercise_diagnosis_and_citations(page, engine, requests):
     expect(loc(".reading-pdf mark")).to_have_text("sample-page-two")
     assert loc(".pdf-frame").get_attribute("src").endswith("#page=2")
     page.keyboard.press("Escape")
-    print("PASS: long transcript, exact highlight, both search entries, citation, stale copy and cross-page PDF")
+    loc("#search-exact").fill("")
+    loc("#search-query-input").fill("测试：不在原文中的同义表达")
+    loc("#search-mode").select_option("semantic")
+    loc('#search-kb-toggle [data-kb="theory"]').click()
+    loc("#btn-run-search").click()
+    expect(loc("#btn-run-search")).to_be_enabled()
+    loc(".hit-card").filter(has_text="模拟理论文献").first.get_by_text("查看原文", exact=True).click()
+    expect(loc(".matched-passage")).to_be_visible()
+    expect(loc(".matched-passage mark")).to_have_count(0)
+    page.keyboard.press("Escape")
+    print("PASS: long transcript, exact/semantic highlight, both search entries, citation, stale copy and cross-page PDF")
 
     for i in range(100):
         name = f"题录{i:03}.txt"
@@ -388,7 +398,7 @@ def main(checks=exercise):
     with tempfile.TemporaryDirectory(prefix="pr-ai-") as temp, socket.socket() as sock:
         cfg = load_config(_write_test_config(Path(temp).resolve()))
         cfg.ensure_directories()
-        engine = DualKnowledgeEngine(cfg, embedder=DeterministicTestEmbedder(),
+        engine = DualKnowledgeEngine(cfg, embedder=DeterministicTestEmbedder(dim=1024),
                                      reranker=DeterministicTestReranker())
         engine.seed_theory_templates()
         (cfg.primary_dir / "default").mkdir(parents=True, exist_ok=True)

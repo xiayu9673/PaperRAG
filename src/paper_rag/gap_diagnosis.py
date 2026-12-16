@@ -109,7 +109,6 @@ class Diagnosis:
     scope: dict
     options: dict
     config: LlmConfig
-    projects: dict
     roots: dict
     inventory: list[list[tuple[str, str]]]
     counts: dict
@@ -166,7 +165,9 @@ class Diagnosis:
             gap = dict(item)
             if gap["kb"] == "primary":
                 code = gap.pop("project", "")
-                gap["project"] = self.scope["project"] or self.projects.get(code, "")
+                gap["project"] = self.scope["project"] or self.counts["project_codes"].get(code, "")
+            if gap["sub_kb"] in ("未归类", "__root__"):
+                gap["sub_kb"] = ""
             identity = (gap["kb"], gap.get("project", ""), gap["title"].casefold())
             if identity not in seen:
                 gaps.append(gap)
@@ -237,7 +238,8 @@ def plan_diagnosis(engine, scope, body):
     chosen = [json.loads(line) for batch in batches for _, line in batch]
     stats.update(
         selected_primary=sum("project" in row for row in chosen),
-        selected_projects=len({row.get("project") for row in chosen if "project" in row}),
+        project_codes={row["project"]: projects[row["project"]] for row in chosen if "project" in row},
+        selected_projects=len({row["project"] for row in chosen if "project" in row}),
         total_projects=sum(bool(k) for k in grouped),
         summary_count=sum("已有摘要" in row for row in chosen),
         note_count=sum("手写备注" in row for row in chosen),
@@ -249,7 +251,7 @@ def plan_diagnosis(engine, scope, body):
         if not progress or progress["id"] != retry or progress["coverage"].get("fingerprint") != stamp:
             raise InputProblem("资料、设置或进度已变化。已完成的结果保留，请核对后重新诊断。")
         results = progress["coverage"]["parts"]
-    return Diagnosis(scope, opts, cfg, projects, roots, batches, stats, existing, stamp,
+    return Diagnosis(scope, opts, cfg, roots, batches, stats, existing, stamp,
                      results, list(_merges(len(batches))))
 
 
@@ -275,7 +277,7 @@ class GapJobs:
             self.tickets.pop(next(iter(self.tickets)))
         self.tickets[ticket] = (plan.fingerprint, plan.config, retry_id)
         return {**plan.coverage(), "ticket": ticket, "model": plan.config.model,
-                "base_url": plan.config.base_url, "projects": list(plan.projects.values())}
+                "base_url": plan.config.base_url, "projects": list(plan.counts["project_codes"].values())}
 
     def start(self, plan, body):
         if self.task and not self.task.done():

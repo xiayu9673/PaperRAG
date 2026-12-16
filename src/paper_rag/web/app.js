@@ -2128,7 +2128,7 @@ function renderFocus(pane, doc, hit) {
     }
   };
   section.querySelector(".copy-passage").onclick = () => read(0, async () => {
-    const source = [hit.title || doc.title, doc.filename, f.location].filter(Boolean);
+    const source = [doc.title || hit.title, doc.filename, f.location].filter(Boolean);
     await copyPlainText(f.text + "\n\n出处　" + [...new Set(source)].join(" · "), "已复制原文及出处");
   });
   const scan = section.querySelector(".check-scan");
@@ -5011,6 +5011,7 @@ function confirmDiagnosis(scope, p, retry) {
   const text = [
     scope,
     p.topic ? `选题　${p.topic}` : "",
+    p.projects?.length ? "一手项目　" + p.projects.join("、") : "",
     `理论文献 ${p.theory} 份，一手资料 ${p.primary} 份` +
       (p.total_projects ? `，涉及 ${p.selected_projects}/${p.total_projects} 个项目` : ""),
     p.mode === "full" ? `全面诊断覆盖全部 ${total} 份题录。` :
@@ -5128,7 +5129,10 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
               <span>写作与论证建议 ${rep.model ? `<span class="badge badge-neutral">${esc(rep.model)}</span>` : ""}</span>
               <button type="button" class="btn btn-xs btn-ghost" id="btn-ai-copy-advice">复制建议</button>
             </div>
-            <div class="gap-coverage">${esc(coverageLabel(rep.coverage))}</div>
+            <div class="gap-coverage">${esc(coverageLabel(rep.coverage))}
+              ${rep.coverage?.project_codes ? `<div>${esc(Object.entries(rep.coverage.project_codes)
+                .map(([code, name]) => code + " · " + name).join("　"))}</div>` : ""}
+            </div>
             ${renderMarkdownLite(rep.writing_advice || "（无写作建议内容）")}
             ${
               gaps.length
@@ -5250,6 +5254,7 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
         if (!saved) return;
         pending.innerHTML = `<div class="gap-coverage">
           <strong>上次诊断尚未完成</strong><div>${esc(coverageLabel(saved.coverage))}</div>
+          <div>重试会沿用上次的选题和发送范围。重新诊断会从头开始，可能重复计费。</div>
           <details><summary>查看已完成的分析</summary>
             ${saved.analyses.map(a => `<p>${esc(a)}</p>`).join("")}
           </details>
@@ -5295,6 +5300,9 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
         busy(true);
         try {
           if (existingTask) return await monitor(existingTask);
+          if (retry?.coverage.summaries && !summaries.checked && retry.coverage.remaining_batches) {
+            throw new StudioProblem("上次附上了已有摘要。如需继续，请勾选「附上已有 AI 摘要」，或重新发起诊断。");
+          }
           if (retry?.coverage.notes && !notes.checked && retry.coverage.remaining_batches) {
             throw new StudioProblem("上次附上了手写备注。如需继续，请先勾选「附上手写备注」，或重新发起诊断。");
           }
@@ -5707,6 +5715,13 @@ async function openGlobalSearchPalette() {
   }
 }
 
+function globalSearchExcerpt(text, query) {
+  const value = String(text || "").replace(/\s+/g, " ");
+  const position = value.toLowerCase().indexOf(query.toLowerCase());
+  const start = Math.max(0, position - 44);
+  return (start ? "…" : "") + value.slice(start, start + 140);
+}
+
 function _buildGlobalSearchItems(rawQuery) {
   const q = rawQuery.trim();
   const tokens = q ? q.toLowerCase().split(/\s+/).filter(Boolean) : [];
@@ -5738,7 +5753,7 @@ function _buildGlobalSearchItems(rawQuery) {
         kind: "hit",
         title: h.title || h.relative_path,
         meta: `${scope}${h.location ? ` · ${h.location}` : ""}`,
-        excerpt: String(h.content || "").replace(/\s+/g, " ").slice(0, 140),
+        excerpt: globalSearchExcerpt(h.content, q),
         badge: pct ? `相关 ${pct}` : "全文命中",
         badgeClass: "badge-success",
         payload: {...h, phrase: q},
