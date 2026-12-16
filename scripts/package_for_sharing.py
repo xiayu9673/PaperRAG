@@ -16,7 +16,6 @@ INCLUDE_TOP_FILES = (
     "pyproject.toml",
     "uv.lock",
     "USAGE.md",
-    "config.example.toml",
     "install.sh",
     "双击安装.command",
     "安装与体验指南.md",
@@ -51,7 +50,7 @@ ACTIVE_MODEL_SUBPATHS = (
 
 
 def _sanitized_config_toml(src_config: Path) -> str:
-    """Return config.toml with any personal [primary_projects] mounts and API keys stripped."""
+    """Strip personal mounts and API keys from the distribution template."""
     raw = src_config.read_text(encoding="utf-8")
     out_lines: list[str] = []
     in_primary_projects = False
@@ -110,6 +109,7 @@ def _make_zip_info(arcname: str, *, mode: int = 0o644, date_time: tuple[int, ...
 def build_package(*, mode: str, output_path: Path, project_root: Path = PROJECT_ROOT) -> tuple[int, int]:
     root_folder = "PaperRAG"
     resolved_root = project_root.resolve()
+    template = _sanitized_config_toml(resolved_root / "config.example.toml")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     added_count = 0
     now_tuple = datetime.now().timetuple()[:6]
@@ -130,12 +130,8 @@ def build_package(*, mode: str, output_path: Path, project_root: Path = PROJECT_
             else:
                 write_bytes(fname, fp.read_bytes(), mode_bits=0o644)
 
-        # Sanitized config.toml (fall back to config.example.toml in clean checkouts)
-        cfg_src = resolved_root / "config.toml"
-        if not cfg_src.is_file():
-            cfg_src = resolved_root / "config.example.toml"
-        if cfg_src.is_file():
-            write_bytes("config.toml", _sanitized_config_toml(cfg_src).encode("utf-8"), mode_bits=0o644)
+        # Never overwrite an existing user's config.toml when extracting an upgrade.
+        write_bytes("config.example.toml", template.encode("utf-8"))
 
         # Include only top-level starter _README.md files inside knowledge_base (zero personal docs or DBs)
         for readme_rel in (

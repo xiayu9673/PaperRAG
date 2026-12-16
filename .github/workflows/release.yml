@@ -100,6 +100,22 @@ jobs:
           uv run python scripts/pack_windows_lite.py --include-models -o "dist/PaperRAG_${TAG}_Windows_Full.zip"
           ls -lh dist/
 
+      - name: Check all four upgrade archives before publishing
+        run: |
+          uv run python - <<'PY'
+          import os
+          from pathlib import PurePosixPath
+          from zipfile import ZipFile
+
+          for platform in ("macOS", "Windows"):
+              for edition in ("Lite", "Full"):
+                  name = f"PaperRAG_{platform}_{edition}"
+                  path = f"dist/PaperRAG_{os.environ['GITHUB_REF_NAME']}_{platform}_{edition}.zip"
+                  with ZipFile(path) as zf:
+                      assert zf.namelist().count(f"{name}/config.example.toml") == 1, path
+                      assert not any(PurePosixPath(n).name.casefold() == "config.toml" for n in zf.namelist()), path
+          PY
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -121,6 +137,8 @@ jobs:
 
           ### 二、轻量版 Lite（约 380 KB，老用户升级专用）
           仅含程序源码与安装向导，不含预置模型（首次在全新目录安装时会自动联网下载约 1.1 GB 模型，支持国内镜像自动切换与 3 次断点续传重试）。
+
+          升级请合并目录内容，保留原有的 \`config.toml\` 和 \`knowledge_base\`。请勿整夹替换。首次安装由安装脚本从 \`config.example.toml\` 生成本机配置。
 
           | 系统 | 文件 | 安装方式 |
           | --- | --- | --- |

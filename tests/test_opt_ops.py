@@ -144,7 +144,6 @@ def test_opt07_pack_macos_lite_clean_fallback_permissions_and_privacy(tmp_path: 
         names = zf.namelist()
         name_set = set(names)
         for req in (
-            "PaperRAG_macOS_Lite/config.toml",
             "PaperRAG_macOS_Lite/config.example.toml",
             "PaperRAG_macOS_Lite/LICENSE",
             "PaperRAG_macOS_Lite/docs/CHANGELOG_2026-12-11.md",
@@ -164,7 +163,8 @@ def test_opt07_pack_macos_lite_clean_fallback_permissions_and_privacy(tmp_path: 
             assert b"\r\n" not in zf.read(exe)
 
         # Regular file permission bit (0o644)
-        cfg_info = zf.getinfo("PaperRAG_macOS_Lite/config.toml")
+        assert "PaperRAG_macOS_Lite/config.toml" not in name_set
+        cfg_info = zf.getinfo("PaperRAG_macOS_Lite/config.example.toml")
         assert cfg_info.create_system == 3
         assert (cfg_info.external_attr >> 16) == (0o100000 | 0o644)
 
@@ -180,19 +180,20 @@ def test_opt07_pack_macos_lite_clean_fallback_permissions_and_privacy(tmp_path: 
             if entry.startswith(("PaperRAG_macOS_Lite/knowledge_base/theory/", "PaperRAG_macOS_Lite/knowledge_base/primary/")):
                 assert entry in allowed_kb, f"Leaked KB document: {entry}"
 
-        cfg_text = zf.read("PaperRAG_macOS_Lite/config.toml").decode("utf-8")
+        cfg_text = zf.read("PaperRAG_macOS_Lite/config.example.toml").decode("utf-8")
         assert not personal_rx.search(cfg_text)
         parsed_cfg = tomllib.loads(cfg_text)
         assert parsed_cfg["oxr"]["api_key"] == ""
         assert parsed_cfg["llm"]["api_key"] == ""
         assert parsed_cfg["primary_projects"] == {}
 
-    # 2. Fallback & sanitization when config.example.toml is absent but dirty local config.toml exists
+    # 2. A missing template must never cause user config to become a release default.
     repo2 = _make_clean_repo(tmp_path / "case2", with_example=False, with_local_cfg=True)
     zip2 = tmp_path / "mac_lite_dirty_cfg.zip"
     build_macos_lite_zip(zip2, project_root=repo2)
     with ZipFile(zip2, "r") as zf:
-        cfg_text2 = zf.read("PaperRAG_macOS_Lite/config.toml").decode("utf-8")
+        assert "PaperRAG_macOS_Lite/config.toml" not in zf.namelist()
+        cfg_text2 = zf.read("PaperRAG_macOS_Lite/config.example.toml").decode("utf-8")
         assert "oxr-secret-key" not in cfg_text2
         assert "sk-secret-key" not in cfg_text2
         assert "/Users/alice" not in cfg_text2
@@ -207,7 +208,8 @@ def test_opt07_pack_macos_lite_clean_fallback_permissions_and_privacy(tmp_path: 
     zip3 = tmp_path / "mac_lite_default_cfg.zip"
     build_macos_lite_zip(zip3, project_root=repo3)
     with ZipFile(zip3, "r") as zf:
-        cfg_text3 = zf.read("PaperRAG_macOS_Lite/config.toml").decode("utf-8")
+        cfg_text3 = zf.read("PaperRAG_macOS_Lite/config.example.toml").decode("utf-8")
+        assert cfg_text3 == cfg_text2
         parsed3 = tomllib.loads(cfg_text3)
         assert parsed3["embedding"]["model_name"] == "Qwen/Qwen3-Embedding-0.6B"
         assert parsed3["primary_projects"] == {}
@@ -258,6 +260,7 @@ def test_opt08_ci_workflow_yaml_and_packaging_guardrails(tmp_path: Path) -> None
     for marker in (
         "scripts/pack_macos_lite.py",
         "scripts/pack_windows_lite.py",
+        "config.example.toml",
         "config.toml",
         "LICENSE",
         "CHANGELOG_",
@@ -286,7 +289,8 @@ def test_opt08_ci_workflow_yaml_and_packaging_guardrails(tmp_path: Path) -> None
         with ZipFile(zpath, "r") as zf:
             names = zf.namelist()
             name_set = set(names)
-            assert f"{root}/config.toml" in name_set
+            assert f"{root}/config.toml" not in name_set
+            assert f"{root}/config.example.toml" in name_set
             assert f"{root}/LICENSE" in name_set
             assert f"{root}/{latest_changelog}" in name_set
             allowed_kb = {

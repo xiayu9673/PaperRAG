@@ -132,7 +132,8 @@ API 密钥或本地缓存），适合已有离线模型缓存的老用户覆盖�
 四、常见问题排查与升级卸载
 - 安装失败或中断：请保留安装命令行窗口中的报错信息以便排查；
 - 软件打不开或提示无法连接：请查看目录内 knowledge_base\\.index\\studio.log 日志文件；
-- 无损升级：下载新版压缩包覆盖解压到原目录，重新双击【双击安装_Windows.bat】即可自动重启新后台；
+- 升级时请合并新旧目录的内容，保留原目录的 config.toml 和 knowledge_base，切勿整夹替换。
+  在原目录双击【双击安装_Windows.bat】。安装器仅在缺少 config.toml 时从 config.example.toml 创建配置。
 - 完全卸载：在任务管理器结束本目录对应的后台进程，删除桌面与开机启动文件夹中的「个人rag知识库」快捷方式，
   备份个人资料后再删除整个目录（其中 knowledge_base 存放着你导入的文献与资料）。
 """
@@ -174,7 +175,8 @@ README_WIN_FULL_TXT = """=======================================================
 四、常见问题排查与升级卸载
 - 安装失败或中断：请保留安装命令行窗口中的报错信息以便排查；
 - 软件打不开或提示无法连接：请查看目录内 knowledge_base\\.index\\studio.log 日志文件；
-- 无损升级：下载新版压缩包覆盖解压到原目录，重新双击【双击安装_Windows.bat】即可自动重启新后台；
+- 升级时请合并新旧目录的内容，保留原目录的 config.toml 和 knowledge_base，切勿整夹替换。
+  在原目录双击【双击安装_Windows.bat】。安装器仅在缺少 config.toml 时从 config.example.toml 创建配置。
 - 完全卸载：在任务管理器结束本目录对应的后台进程，删除桌面与开机启动文件夹中的「个人rag知识库」快捷方式，
   备份个人资料后再删除整个目录（其中 knowledge_base 存放着你导入的文献与资料）。
 """
@@ -221,13 +223,10 @@ def _sanitize_config_text(raw: str) -> str:
 
 
 def _resolve_clean_config_toml(root: Path) -> str:
-    """Return a clean, sanitized config.toml even in a fresh CI checkout without local config.toml."""
+    """Build the example template without ever reading the user's live configuration."""
     example_cfg = root / "config.example.toml"
     if example_cfg.is_file():
         return _sanitize_config_text(example_cfg.read_text(encoding="utf-8"))
-    local_cfg = root / "config.toml"
-    if local_cfg.is_file():
-        return _sanitize_config_text(local_cfg.read_text(encoding="utf-8"))
     return DEFAULT_CONFIG_TOML
 
 
@@ -294,9 +293,8 @@ def build_windows_lite_zip(
 ) -> dict[str, Any]:
     """Package clean Windows distribution files (Lite or Full with offline models) into `output_zip`.
 
-    `include_starter_files` defaults to `False` to preserve backward compatibility with existing
-    lite-archive assertions, while `include_models=True` and CLI runs automatically include
-    sanitized `config.toml` and starter `knowledge_base/*/_README.md` files.
+    All editions ship only config.example.toml. Full and CLI builds also include
+    the starter knowledge_base/*/_README.md files by default.
     """
     resolved_root = project_root.resolve()
     resolved_out = output_zip.resolve()
@@ -352,11 +350,10 @@ def build_windows_lite_zip(
             b"\xef\xbb\xbf" + _to_crlf_bytes(readme_txt),
         )
 
-        # 3. Clean sanitized config template (and config.toml + starter _README.md for starter/Full zips)
+        # 3. Extraction happens before the installer can protect an existing config.toml.
         clean_cfg_bytes = _to_crlf_bytes(_resolve_clean_config_toml(resolved_root))
         write_entry("config.example.toml", clean_cfg_bytes)
         if bundle_starter:
-            write_entry("config.toml", clean_cfg_bytes)
             for rel, fallback_text in _KB_STARTER_READMES:
                 f = resolved_root / rel
                 data = f.read_bytes() if f.is_file() else fallback_text.encode("utf-8")
@@ -420,7 +417,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--no-starter-files",
         action="store_true",
-        help="Omit config.toml and knowledge_base/*/_README.md from Lite archive.",
+        help="Omit knowledge_base/*/_README.md from Lite archive.",
     )
     args = parser.parse_args(argv)
     edition = "Full" if args.include_models else "Lite"
@@ -442,10 +439,10 @@ def main(argv: list[str] | None = None) -> None:
     if args.include_models:
         print(
             "Privacy check: bundled only validated qwen3-onnx & bge-reranker-v2-m3-ONNX; "
-            "excluded user KB docs, .venv/, .git/, edge_chrome_app_profile, *.log, *.vbs; config.toml sanitized"
+            "excluded user KB docs, .venv/, .git/, edge_chrome_app_profile, *.log, *.vbs and config.toml"
         )
     else:
-        print("Privacy check: excluded private KB data, .venv/, .git/, *.log, *.vbs; config.toml sanitized")
+        print("Privacy check: excluded private KB data, .venv/, .git/, *.log, *.vbs and config.toml")
 
 
 if __name__ == "__main__":

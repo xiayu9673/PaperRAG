@@ -1,5 +1,6 @@
 ﻿param(
     [switch]$CheckOnly,
+    [switch]$InitConfigOnly,
     [switch]$NoLaunch,
     [switch]$RestartBackend
 )
@@ -12,7 +13,7 @@ $env:PYTHONUTF8 = "1"
 $env:HF_HUB_DISABLE_SYMLINKS_WARNING = "1"
 
 $ProjectDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-Set-Location $ProjectDir
+Set-Location -LiteralPath $ProjectDir
 $cfgToml = Join-Path $ProjectDir "config.toml"
 $cfgExample = Join-Path $ProjectDir "config.example.toml"
 $backendUrl = "http://127.0.0.1:8765"
@@ -22,10 +23,29 @@ function Write-Ok([string]$Msg)   { Write-Host "  [OK] $Msg" -ForegroundColor Gr
 function Write-Warn([string]$Msg) { Write-Host "  [!] $Msg" -ForegroundColor Yellow }
 function Write-Err([string]$Msg)  { Write-Host "  [X] $Msg" -ForegroundColor Red }
 
+function Initialize-UserConfig {
+    if (Test-Path -LiteralPath $cfgToml -PathType Leaf) {
+        Write-Ok "保留已有配置 config.toml"
+        return
+    }
+    if (-not (Test-Path -LiteralPath $cfgExample -PathType Leaf)) {
+        throw "缺少 config.example.toml，请重新解压完整安装包。"
+    }
+    [System.IO.File]::Copy($cfgExample, $cfgToml, $false)
+    Write-Ok "已从 config.example.toml 生成默认配置文件 config.toml"
+}
+
+if ($InitConfigOnly) {
+    if ($CheckOnly) { throw "-CheckOnly 与 -InitConfigOnly 不能同时使用。" }
+    Initialize-UserConfig
+    exit 0
+}
+
 function Get-ModelCacheStatus([string]$PythonExe) {
     if ($PythonExe) {
         try {
-            $result = & $PythonExe (Join-Path $ProjectDir "src\paper_rag\model_cache.py") $cfgToml
+            $configPath = if (Test-Path -LiteralPath $cfgToml -PathType Leaf) { $cfgToml } else { $cfgExample }
+            $result = & $PythonExe (Join-Path $ProjectDir "src\paper_rag\model_cache.py") $configPath
             if ($LASTEXITCODE -eq 0) {
                 return ($result | ConvertFrom-Json)
             }
@@ -282,10 +302,7 @@ if ($CheckOnly) {
     exit 0
 }
 
-if (-not (Test-Path $cfgToml) -and (Test-Path $cfgExample)) {
-    Copy-Item -Path $cfgExample -Destination $cfgToml
-    Write-Ok "已从 config.example.toml 生成默认配置文件 config.toml"
-}
+Initialize-UserConfig
 
 # ---- Step 3: uv sync ----
 Write-Host ""

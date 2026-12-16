@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
@@ -154,6 +155,95 @@ def test_config_example_toml_clean_and_valid() -> None:
     assert cfg.mounted_primary_projects == {}
 
 
+@pytest.mark.parametrize("platform", ["macOS", "Windows"])
+@pytest.mark.parametrize("edition", ["Lite", "Full"])
+def test_upgrade_preserves_user_config(tmp_path: Path, monkeypatch, platform: str, edition: str) -> None:
+    """Exercise a real overlay, then run the packaged installer's config step on its native OS."""
+    from paper_rag.config import load_config
+    from scripts.pack_macos_lite import build_macos_lite_zip
+    from scripts.pack_windows_lite import build_windows_lite_zip
+
+    repo = _create_clean_checkout(tmp_path)
+    full = edition == "Full"
+    if full:
+        _seed_mock_models_and_private_junk(repo, monkeypatch)
+    archive = tmp_path / "update.zip"
+    if platform == "macOS":
+        build_macos_lite_zip(archive, project_root=repo, include_models=full)
+    else:
+        build_windows_lite_zip(archive, project_root=repo, include_models=full, include_starter_files=True)
+
+    # Keep even the deepest model snapshot below the Windows PowerShell 5.1 path limit.
+    with tempfile.TemporaryDirectory(prefix="pr-") as temp:
+        target = Path(temp) / "旧 安装"
+        installed = target / f"PaperRAG_{platform}_{edition}"
+        installed.mkdir(parents=True)
+        cfg = installed / "config.toml"
+        custom = (
+            "# 保留注释及换行\r\n[paths]\r\ntheory_dir = '个人 文献'\r\n"
+            "[primary_projects]\r\nfield = '../田野 记录'\r\n"
+            "[llm]\r\napi_key = 'test-llm'\r\n[oxr]\r\napi_key = 'test-oxr'\r\n"
+            "[reranker]\r\nenabled = false\r\n"
+        ).encode("utf-8")
+        cfg.write_bytes(custom)
+        sample = installed / "knowledge_base" / "theory" / "old.md"
+        sample.parent.mkdir(parents=True)
+        sample.write_bytes(b"old document")
+        template = installed / "config.example.toml"
+        template.write_bytes(b"old template")
+        native_mac = platform == "macOS" and sys.platform == "darwin"
+        native_win = platform == "Windows" and sys.platform == "win32"
+        if native_mac:
+            subprocess.run(["ditto", "-x", "-k", archive, target], check=True, timeout=45)
+        elif native_win:
+            subprocess.run(
+                [
+                    "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                    "$ErrorActionPreference='Stop'; Expand-Archive -LiteralPath $env:PR_ZIP "
+                    "-DestinationPath $env:PR_TARGET -Force",
+                ],
+                env={**os.environ, "PR_ZIP": str(archive), "PR_TARGET": str(target)},
+                check=True, timeout=60,
+            )
+        else:
+            with ZipFile(archive) as zf:
+                zf.extractall(target)
+        assert cfg.read_bytes() == custom
+        assert sample.read_bytes() == b"old document"
+        assert tomllib.loads(template.read_text(encoding="utf-8"))["primary_projects"] == {}
+        loaded = load_config(cfg)
+        assert loaded.mounted_primary_projects == {"field": (target / "田野 记录").resolve()}
+        assert loaded.theory_dir == (installed / "个人 文献").resolve()
+        assert (loaded.llm.api_key, loaded.oxr.api_key) == ("test-llm", "test-oxr")
+        assert not loaded.reranker.enabled
+
+        if native_mac or native_win:
+            if native_mac:
+                cmd = ["bash", "install.sh", "--init-config-only"]
+            else:
+                cmd = [
+                    "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                    "-File", "install.ps1", "-InitConfigOnly",
+                ]
+            subprocess.run(cmd, cwd=installed, check=True, timeout=20)
+            assert cfg.read_bytes() == custom
+            # Fresh install and repeated install must work without any network or desktop changes.
+            cfg.unlink()
+            subprocess.run(cmd, cwd=installed, check=True, timeout=20)
+            assert cfg.read_bytes() == template.read_bytes()
+            fresh = load_config(cfg)
+            assert fresh.mounted_primary_projects == {}
+            assert not fresh.llm.api_key and not fresh.oxr.api_key
+            cfg.write_bytes(custom)
+            template.unlink()
+            subprocess.run(cmd, cwd=installed, check=True, timeout=20)
+            assert cfg.read_bytes() == custom
+            cfg.unlink()
+            assert subprocess.run(cmd, cwd=installed, timeout=20).returncode != 0
+            assert not cfg.exists()
+            assert not (installed / ".venv").exists()
+
+
 def test_pack_macos_lite_and_full_in_clean_checkout(tmp_path: Path, monkeypatch) -> None:
     from paper_rag.model_cache import default_cache_status
     from scripts.pack_macos_lite import build_macos_lite_zip
@@ -162,14 +252,15 @@ def test_pack_macos_lite_and_full_in_clean_checkout(tmp_path: Path, monkeypatch)
     assert not (clean_root / "config.toml").exists()
     assert not (clean_root / "knowledge_base").exists()
 
-    # 1. Clean CI checkout -> Lite zip still includes config.toml & starter _README.md
+    # 1. A clean checkout must ship the template and starter guides only.
     lite_zip = tmp_path / "mac_lite.zip"
     res_lite = build_macos_lite_zip(lite_zip, project_root=clean_root)
     assert res_lite["mode"] == "lite"
     assert res_lite["archive_root"] == "PaperRAG_macOS_Lite"
     with ZipFile(lite_zip, "r") as zf:
         names = set(zf.namelist())
-        assert "PaperRAG_macOS_Lite/config.toml" in names
+        assert "PaperRAG_macOS_Lite/config.toml" not in names
+        assert "PaperRAG_macOS_Lite/config.example.toml" in names
         assert "PaperRAG_macOS_Lite/knowledge_base/theory/_README.md" in names
         assert "PaperRAG_macOS_Lite/knowledge_base/primary/_README.md" in names
         assert "PaperRAG_macOS_Lite/install.sh" in names
@@ -178,7 +269,7 @@ def test_pack_macos_lite_and_full_in_clean_checkout(tmp_path: Path, monkeypatch)
         sh_info = zf.getinfo("PaperRAG_macOS_Lite/install.sh")
         assert (sh_info.external_attr >> 16) & 0o777 == 0o755
         assert b"\r\n" not in zf.read("PaperRAG_macOS_Lite/install.sh")
-        cfg_text = zf.read("PaperRAG_macOS_Lite/config.toml").decode("utf-8")
+        cfg_text = zf.read("PaperRAG_macOS_Lite/config.example.toml").decode("utf-8")
         assert re.search(r"/Users/[A-Za-z0-9._-]+/", cfg_text) is None
         assert tomllib.loads(cfg_text)["embedding"]["model_name"] == "Qwen/Qwen3-Embedding-0.6B"
 
@@ -196,6 +287,8 @@ def test_pack_macos_lite_and_full_in_clean_checkout(tmp_path: Path, monkeypatch)
     extract_dir = tmp_path / "extracted_mac_full"
     with ZipFile(full_zip, "r") as zf:
         names = zf.namelist()
+        assert "PaperRAG_macOS_Full/config.toml" not in names
+        assert "PaperRAG_macOS_Full/config.example.toml" in names
         assert any(n.endswith("knowledge_base/.cache/qwen3-onnx/onnx/model_int8.onnx") for n in names)
         assert any(
             "knowledge_base/.cache/fastembed/models--onnx-community--bge-reranker-v2-m3-ONNX/snapshots/" in n
@@ -231,14 +324,14 @@ def test_pack_windows_lite_starter_and_full_with_mock_models(tmp_path: Path, mon
 
     clean_root = _create_clean_checkout(tmp_path)
 
-    # 1. CI Lite with starter files includes clean config.toml & starter _README.md even without local KB
+    # 1. CI Lite with starter files includes the template and guides even without a local KB.
     ci_lite_zip = tmp_path / "win_ci_lite.zip"
     res_lite = build_windows_lite_zip(ci_lite_zip, project_root=clean_root, include_starter_files=True)
     assert res_lite["mode"] == "lite"
     assert res_lite["archive_root"] == "PaperRAG_Windows_Lite"
     with ZipFile(ci_lite_zip, "r") as zf:
         names = set(zf.namelist())
-        assert "PaperRAG_Windows_Lite/config.toml" in names
+        assert "PaperRAG_Windows_Lite/config.toml" not in names
         assert "PaperRAG_Windows_Lite/config.example.toml" in names
         assert "PaperRAG_Windows_Lite/knowledge_base/theory/_README.md" in names
         assert "PaperRAG_Windows_Lite/knowledge_base/primary/_README.md" in names
@@ -260,7 +353,8 @@ def test_pack_windows_lite_starter_and_full_with_mock_models(tmp_path: Path, mon
     extract_dir = tmp_path / "extracted_win_full"
     with ZipFile(full_zip, "r") as zf:
         names = zf.namelist()
-        assert "PaperRAG_Windows_Full/config.toml" in names
+        assert "PaperRAG_Windows_Full/config.toml" not in names
+        assert "PaperRAG_Windows_Full/config.example.toml" in names
         assert "PaperRAG_Windows_Full/knowledge_base/theory/_README.md" in names
         assert "PaperRAG_Windows_Full/knowledge_base/primary/_README.md" in names
         assert any(n.endswith("knowledge_base/.cache/qwen3-onnx/onnx/model_int8.onnx") for n in names)
@@ -291,6 +385,20 @@ def test_pack_windows_lite_starter_and_full_with_mock_models(tmp_path: Path, mon
 
     extracted_cache = extract_dir / "PaperRAG_Windows_Full" / "knowledge_base" / ".cache"
     assert default_cache_status(extracted_cache) == {"qwen": True, "bge": True}
+
+
+def test_handover_never_replaces_config(tmp_path: Path, monkeypatch) -> None:
+    from scripts import pack_windows_dev_handover as handover
+
+    repo = _create_clean_checkout(tmp_path)
+    _seed_mock_models_and_private_junk(repo, monkeypatch)
+    (repo / "config.toml").write_text("private_setting = true", encoding="utf-8")
+    monkeypatch.setattr(handover, "GLOBAL_RULE", tmp_path / "missing-rule.md")
+    out = tmp_path / "handover.zip"
+    handover.build_handover_zip(out, project_root=repo)
+    with ZipFile(out) as zf:
+        assert not any(Path(entry).name.lower() == "config.toml" for entry in zf.namelist())
+        assert any(entry.endswith("onnx/model_int8.onnx") for entry in zf.namelist())
 
 
 def test_release_workflow_yaml_dual_editions() -> None:

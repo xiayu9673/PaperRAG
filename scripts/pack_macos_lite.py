@@ -140,7 +140,8 @@ API 密钥或本地缓存），适合已有离线模型缓存的老用户覆盖�
   （在 Finder 中按 ⌘⇧G 粘贴该路径）以及 本目录/knowledge_base/.index/studio.log。
 
 五、升级与卸载
-- 无损升级：下载新版压缩包覆盖解压到原目录后，重新双击【双击安装.command】即可自动重启新后台，原有资料与索引不受影响。
+- 升级时请合并新旧目录的内容，保留原目录的 config.toml 和 knowledge_base，切勿整夹替换。
+  在原目录双击【双击安装.command】。安装器仅在缺少 config.toml 时从 config.example.toml 创建配置。
 - 完全卸载：
   1. 在终端执行：launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/local.*.paper-rag-studio.plist
      随后删除 ~/Library/LaunchAgents/ 下对应的 local.<用户名>.paper-rag-studio.plist；
@@ -192,7 +193,8 @@ README_MAC_FULL_TXT = """=======================================================
   （在 Finder 中按 ⌘⇧G 粘贴该路径）以及 本目录/knowledge_base/.index/studio.log。
 
 五、升级与卸载
-- 无损升级：下载新版压缩包覆盖解压到原目录后，重新双击【双击安装.command】即可自动重启新后台，原有资料与索引不受影响。
+- 升级时请合并新旧目录的内容，保留原目录的 config.toml 和 knowledge_base，切勿整夹替换。
+  在原目录双击【双击安装.command】。安装器仅在缺少 config.toml 时从 config.example.toml 创建配置。
 - 完全卸载：
   1. 在终端执行：launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/local.*.paper-rag-studio.plist
      随后删除 ~/Library/LaunchAgents/ 下对应的 local.<用户名>.paper-rag-studio.plist；
@@ -252,13 +254,10 @@ def _sanitize_config_text(raw: str) -> str:
 
 
 def _resolve_clean_config_toml(root: Path) -> str:
-    """Return a clean, sanitized config.toml even in a fresh CI checkout without local config.toml."""
+    """Build the example template without ever reading the user's live configuration."""
     example_cfg = root / "config.example.toml"
     if example_cfg.is_file():
         return _sanitize_config_text(example_cfg.read_text(encoding="utf-8"))
-    local_cfg = root / "config.toml"
-    if local_cfg.is_file():
-        return _sanitize_config_text(local_cfg.read_text(encoding="utf-8"))
     return DEFAULT_CONFIG_TOML
 
 
@@ -366,11 +365,8 @@ def build_macos_lite_zip(
         readme_txt = README_MAC_FULL_TXT if include_models else README_MAC_TEST_TXT
         write_entry("必读_macOS体验与测试说明.txt", readme_txt.encode("utf-8"))
 
-        # 3. Clean sanitized config.toml (works identically in clean CI checkout without local config.toml)
-        clean_cfg_bytes = _resolve_clean_config_toml(root).encode("utf-8")
-        write_entry("config.toml", clean_cfg_bytes)
-        if (root / "config.example.toml").is_file():
-            write_entry("config.example.toml", clean_cfg_bytes)
+        # 3. Extraction happens before the installer can protect an existing config.toml.
+        write_entry("config.example.toml", _resolve_clean_config_toml(root).encode("utf-8"))
 
         # 4. Root docs, manifests, helper scripts, changelogs
         for rel in (*_TOP_FILES, *_SCRIPTS):
@@ -437,10 +433,10 @@ def main(argv: list[str] | None = None) -> None:
     if args.include_models:
         print(
             "Privacy check: bundled only validated qwen3-onnx & bge-reranker-v2-m3-ONNX; "
-            "excluded user KB docs, .venv/, .git/, chrome_app_profile, *.log; config.toml sanitized"
+            "excluded user KB docs, .venv/, .git/, chrome_app_profile, *.log and config.toml"
         )
     else:
-        print("Privacy check: excluded knowledge_base data, .venv/, .git/, *.log; config.toml sanitized")
+        print("Privacy check: excluded knowledge_base data, .venv/, .git/, *.log and config.toml")
 
 
 if __name__ == "__main__":

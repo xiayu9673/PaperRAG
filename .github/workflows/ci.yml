@@ -57,8 +57,9 @@ jobs:
           def assert_common_guardrails(zf: ZipFile, root: str, label: str) -> None:
               names = zf.namelist()
               name_set = set(names)
-              for req in (f"{root}/config.toml", f"{root}/LICENSE", f"{root}/{latest_changelog}"):
+              for req in (f"{root}/config.example.toml", f"{root}/LICENSE", f"{root}/{latest_changelog}"):
                   assert req in name_set, f"[{label}] Missing required entry: {req}"
+              assert not any(Path(n).name.casefold() == "config.toml" for n in names), f"[{label}] Upgrade would overwrite user settings"
 
               forbidden_substrings = (".venv/", ".git/", "knowledge_base/.index/", "knowledge_base/.cache/")
               allowed_kb_files = {
@@ -77,7 +78,7 @@ jobs:
                       match = personal_path_rx.search(text)
                       assert not match, f"[{label}] Personal path leaked in {entry}: {match.group(0)}"
 
-              cfg_text = zf.read(f"{root}/config.toml").decode("utf-8-sig")
+              cfg_text = zf.read(f"{root}/config.example.toml").decode("utf-8-sig")
               cfg = tomllib.loads(cfg_text)
               assert cfg.get("oxr", {}).get("api_key", "") == "", f"[{label}] oxr.api_key not sanitized"
               assert cfg.get("llm", {}).get("api_key", "") == "", f"[{label}] llm.api_key not sanitized"
