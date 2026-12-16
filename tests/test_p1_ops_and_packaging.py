@@ -196,10 +196,14 @@ def test_upgrade_preserves_user_config(tmp_path: Path, monkeypatch, platform: st
         if native_mac:
             subprocess.run(["ditto", "-x", "-k", archive, target], check=True, timeout=45)
         elif native_win:
+            # CI launches pytest from pwsh. Its Archive module uses a newer .NET API
+            # than Windows PowerShell 5.1 provides, so load 5.1's own module.
             subprocess.run(
                 [
                     "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                    "$ErrorActionPreference='Stop'; Expand-Archive -LiteralPath $env:PR_ZIP "
+                    "$ErrorActionPreference='Stop'; "
+                    r'Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Archive\Microsoft.PowerShell.Archive.psd1"; '
+                    "Expand-Archive -LiteralPath $env:PR_ZIP "
                     "-DestinationPath $env:PR_TARGET -Force",
                 ],
                 env={**os.environ, "PR_ZIP": str(archive), "PR_TARGET": str(target)},
