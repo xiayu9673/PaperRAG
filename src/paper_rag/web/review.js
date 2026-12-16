@@ -968,7 +968,7 @@
         ${row("处理批次",`正文 ${pre.batches} 批，一致性检查 ${pre.checks} 批`)}
         ${pre.done?row("保留进度",`已完成 ${pre.done} 批，仅重试剩余步骤`):""}
         ${row("项目词条",pre.terms+" 条")}
-        ${isAgent?row("启动方式",pre.launch?"启动独立助手任务":"复制清洗任务指令"):
+        ${isAgent?row("启动方式",pre.launch?(pre.agent==="workbuddy"?"通过 WorkBuddy 开放平台转交指令和一次性领取码":"启动独立助手任务"):"复制清洗任务指令"):
           row("预计请求",pre.requests+" 次")+row("预计费用",`${money(pre.cost_min)} ～ ${money(pre.cost_max)} ${pre.currency==="CNY"?"人民币":"美元"}`)}
       </dl>
       <details><summary>核对文件清单</summary><div class="rv-sample">${paths.map(esc).join("\n")}</div></details>
@@ -1008,7 +1008,7 @@
       <div class="hidden rv-agent-options">
         <label>选择助手<select id="review-agent">${Object.entries(clients).map(([k,n])=>`<option value="${k}">${n}</option>`).join("")}</select></label>
         <div id="review-agent-detail" class="review-caption"></div>
-        <label class="inline-check"><input type="checkbox" id="review-launch" />从工作台启动独立任务</label>
+        <label class="inline-check"><input type="checkbox" id="review-launch" />从工作台转交任务</label>
         ${shortBtn('id="review-connect"',"查看助手接入说明")}
       </div>
       <div id="review-price-info" class="hidden"></div>

@@ -279,9 +279,11 @@ def test_auto_launch_exit_resume_and_final_accounting(review, monkeypatch, agent
     client, _, service, _ = review
     started = Event()
     allow_exit = Event()
+    forwarded = []
 
     async def fake_launch(client_id, port, prompt, ready, report):
         assert client_id == agent and "青何村" not in prompt and "dummy-secret" not in prompt
+        forwarded.append(prompt)
         ready.set_result("")
         if not started.is_set():
             started.set()
@@ -299,7 +301,8 @@ def test_auto_launch_exit_resume_and_final_accounting(review, monkeypatch, agent
     retry = post(client, "job_preview", dict(**SCOPE, retry_id=failed["id"]))
     assert not retry["launch"] and retry["requests"] is None
     data = start(client, body)
-    auth, code = credentials(data)
+    assert not data["prompt"]
+    auth, code = credentials(dict(data, prompt=forwarded[-1]))
     def tool(name, **fields):
         return post(client, "bridge", {**auth, "tool":name, **fields})
     try:
@@ -344,3 +347,36 @@ def test_cli_preflight_no_secrets(monkeypatch):
     assert ["agy","login","--status"] in calls
     assert ["codex","login","status"] in calls
     assert ["agy","mcp","list"] in calls
+
+
+@pytest.mark.parametrize("online", [False, True])
+def test_workbuddy_authorized_instruction_only(review, monkeypatch, online):
+    import httpx
+    client, _, service, _ = review
+    monkeypatch.setenv("PAPER_RAG_WORKBUDDY_OPENAPI_TOKEN", "access-fixture")
+    ops = []
+    def route(request):
+        assert request.headers["Authorization"] == "Bearer access-fixture"
+        assert request.url.host == "www.workbuddy.cn"
+        ops.append(request.method)
+        if request.method == "GET":
+            assert request.url.path == "/openapi/v2/localassistant"
+            return httpx.Response(200, json={"code": 0, "data": {"online": online}})
+        assert request.url.path == "/openapi/v2/localassistant/message"
+        content = json.loads(request.content)
+        assert content["msg_type"] == "text" and "claim_review_task" in content["content"]
+        assert "青何村" not in content["content"] and "一号.txt" not in content["content"]
+        return httpx.Response(200, json={"code": 0, "data": {"message_id": "accepted"}})
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(route), **kw))
+    settings = post(client, "job_settings")
+    assert "access-fixture" not in str(settings)
+    assert next(a for a in settings["agents"] if a["id"] == "workbuddy")["available"]
+    args = dict(AGENT, launch=True)
+    preview = post(client, "job_preview", args)
+    assert not ops and not preview["requests"]
+    data = start(client, args, preview)
+    assert ops == (["GET", "POST"] if online else ["GET"])
+    assert bool(data["launch_error"]) != online and bool(data["prompt"]) != online
+    assert not data["job"]["claimed"] and not service.calls
+    post(client, "job_stop", {**SCOPE, "id": data["job"]["id"]})

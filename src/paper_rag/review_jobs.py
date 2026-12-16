@@ -538,7 +538,11 @@ class ReviewJobs:
         else:
             prompt = review_agent.task_prompt(job_id, run.code)
             run.runner = asyncio.create_task(self._watch(run))
-            if job["launch"]:
+            if job["launch"] and job["agent"] == "workbuddy":
+                error = await review_agent.send_workbuddy_instruction(prompt)
+                if self.running is run:
+                    self._show(run, error or "指令已转交 WorkBuddy，等待助手通过专用连接领取。")
+            elif job["launch"]:
                 ready = asyncio.get_running_loop().create_future()
                 run.launcher = asyncio.create_task(
                     review_agent.launch(job["agent"], body.get("_port", 8765), prompt, ready,
@@ -547,6 +551,8 @@ class ReviewJobs:
                 if error and self.running is run:
                     run.launcher = None
                     self._show(run, error)
+        if job["launch"] and not error:
+            prompt = ""
         return {"job": dict(run.job), "prompt": prompt, "launch_error": error}
 
     async def handle(self, action, body):

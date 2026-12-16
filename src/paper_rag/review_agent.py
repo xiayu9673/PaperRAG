@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 
+import httpx
+
 from paper_rag.feedback import InputProblem
 from paper_rag.review_mcp import TOOLS
 
@@ -71,9 +73,10 @@ def _cli(agent: str) -> str | None:
 
 def capabilities(agent: str) -> dict:
     if agent == "workbuddy":
-        # Its local assistant API requires third-party application credentials.
-        # A desktop installation alone does not authorize OpenAPI access.
-        note = "请在 WorkBuddy 配置专用 MCP 后复制任务指令。桌面版安装不提供开放平台调用授权。"
+        enabled = bool(os.environ.get("PAPER_RAG_WORKBUDDY_OPENAPI_TOKEN", "").strip())
+        note = ("已配置开放平台授权。确认后会检查本地助理在线状态，经 WorkBuddy 转交任务指令。"
+                if enabled else "请配置专用 MCP 后复制任务指令。直接转交需要 WorkBuddy 开放平台授权。")
+        return {"id": agent, "name": CLIENTS[agent], "available": enabled, "detail": note}
     elif _cli(agent):
         note = "已检测到本机命令行。启动时检查登录与工具权限，不满足条件请复制指令。"
     else:
@@ -178,6 +181,31 @@ def usage_event(agent, line, previous=None):
         return usage
     except (TypeError, ValueError, KeyError, AttributeError, RecursionError):
         return None
+
+
+async def send_workbuddy_instruction(prompt):
+    """Optional third-party grant for an operator-provisioned local assistant.
+
+    Only after confirmation. No client credential discovery, account history,
+    model tokens, file names or transcript content in this transport.
+    """
+    token = os.environ.get("PAPER_RAG_WORKBUDDY_OPENAPI_TOKEN", "").strip()
+    if not token:
+        return "没有配置开放平台授权，请复制任务指令。"
+    url = "https://www.workbuddy.cn/openapi/v2/localassistant"
+    try:
+        async with httpx.AsyncClient(timeout=10, trust_env=False, follow_redirects=False,
+                                     headers={"Authorization": "Bearer " + token}) as client:
+            status = (await client.get(url)).raise_for_status().json()
+            if status.get("code") != 0 or status["data"]["online"] is not True:
+                return "未能确认 WorkBuddy 本地助理在线，请检查连接或复制指令。"
+            response = await client.post(url + "/message", json={"msg_type": "text", "content": prompt})
+            result = response.raise_for_status().json()
+            if result.get("code") == 0 and result["data"]["message_id"]:
+                return ""
+    except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError, UnicodeError):
+        pass
+    return "未收到 WorkBuddy 的接收确认，请先核对助手中的任务。领取码只可用一次。"
 
 
 async def launch(agent, port, prompt, ready, report_usage):
