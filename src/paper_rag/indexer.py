@@ -448,7 +448,7 @@ class DualKnowledgeEngine:
         self.reload_config_if_changed()
         clean_project = validate_project_name(project)
         projects = self.config.resolve_primary_projects()
-        if clean_project in self.config.mounted_primary_projects:
+        if self.config.has_mounted_name(clean_project):
             raise PermissionError(
                 f"项目 '{clean_project}' 为外部只读挂载目录，不允许写入模板文件夹。"
             )

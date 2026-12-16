@@ -281,6 +281,21 @@ class _RequestFeedback:
             await JSONResponse({"error": msg, "user_message": msg}, status_code=500)(scope, receive, send)
 
 
+def _remove_pdf_upload(path: Path) -> None:
+    """An OS lock on a temporary upload must not mask the actual PDF result."""
+    for delay in (0, 0.05, 0.2, 0.5):
+        if delay:
+            time.sleep(delay)
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            continue
+        except OSError:
+            break
+    logger.warning("Could not remove temporary PDF upload")
+
+
 class _NoCacheStaticFiles(StaticFiles):
     """Serve Studio frontend assets without browser caching so UI updates appear immediately."""
 
@@ -1654,7 +1669,7 @@ def create_app(
             proj = validate_project_name(raw_name)
             with active_engine._primary_sync_lock:
                 active_engine.reload_config_if_changed()
-                if proj in active_engine.config.mounted_primary_projects:
+                if active_engine.config.has_mounted_name(proj):
                     return _err(InputProblem("这个项目名已存在，请换一个名称。", "project"), 409)
                 proj_dir = active_engine.config.primary_dir / proj
                 try:
@@ -1792,7 +1807,7 @@ def create_app(
                 if not src_dir.exists() or not src_dir.is_dir():
                     return _err("找不到项目文件夹。请检查文件夹位置，再刷新。", 404)
 
-                if new_proj in active_engine.config.mounted_primary_projects:
+                if active_engine.config.has_mounted_name(new_proj):
                     return _err("已有同名的项目或文件夹，请换一个名称。", 409)
 
                 is_case_only = False
@@ -3201,7 +3216,8 @@ def create_app(
                             while chunk := await upload.read(UPLOAD_CHUNK_BYTES):
                                 out_f.write(chunk)
                     except BaseException:
-                        tmp_path.unlink(missing_ok=True)
+                        with anyio.CancelScope(shield=True):
+                            await anyio.to_thread.run_sync(_remove_pdf_upload, tmp_path)
                         raise
                     return tmp_path, orig_name, tmp_path, payload
                 local_raw = str(payload.get("local_path", "")).strip()
@@ -3236,8 +3252,9 @@ def create_app(
         except Exception as exc:
             return _err(exc, 400, action="pdf")
         finally:
-            if tmp_cleanup and tmp_cleanup.exists():
-                tmp_cleanup.unlink(missing_ok=True)
+            if tmp_cleanup:
+                with anyio.CancelScope(shield=True):
+                    await anyio.to_thread.run_sync(_remove_pdf_upload, tmp_cleanup)
 
     async def api_pdf_slice_import(request: Request) -> JSONResponse:
         tmp_cleanup: Path | None = None
@@ -3366,8 +3383,9 @@ def create_app(
                 task_tracker.fail_task(tid, "任务已取消或异常中断")
             if reserved_dest is not None:
                 reserved_dest.unlink(missing_ok=True)
-            if tmp_cleanup and tmp_cleanup.exists():
-                tmp_cleanup.unlink(missing_ok=True)
+            if tmp_cleanup:
+                with anyio.CancelScope(shield=True):
+                    await anyio.to_thread.run_sync(_remove_pdf_upload, tmp_cleanup)
 
     async def _resolve_ris_input(
         request: Request,

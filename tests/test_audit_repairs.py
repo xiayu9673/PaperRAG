@@ -4,6 +4,7 @@ import io
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import sys
 
 import pymupdf
@@ -99,6 +100,25 @@ def test_same_or_nested_mount_is_refused_across_entry_points(studio, tmp_path):
     assert engine.primary_store.list_documents()[0]["project"] == "first"
 
 
+def test_internal_creation_cannot_shadow_mounted_alias(studio, tmp_path):
+    client, engine = studio
+    cfg = engine.config
+    external = tmp_path / "outside"
+    external.mkdir()
+    add_mounted_primary_project(cfg.config_path, "Study", external)
+    (cfg.primary_dir / "other").mkdir()
+    before = cfg.config_path.read_bytes()
+    assert client.post("/api/project/create", json={"project": "study"}).status_code == 409
+    assert client.post("/api/project/rename", json={
+        "old_project": "other", "new_project": "STUDY",
+    }).status_code == 409
+    with pytest.raises(PermissionError):
+        engine.seed_primary_project_templates("study")
+    assert not (cfg.primary_dir / "study").exists()
+    assert (cfg.primary_dir / "other").is_dir()
+    assert cfg.config_path.read_bytes() == before and not list(external.iterdir())
+
+
 def test_preexisting_overlap_refuses_sync_without_clearing_index(studio, tmp_path):
     client, engine = studio
     cfg = engine.config
@@ -145,6 +165,29 @@ def test_open_only_supported_documents(studio, monkeypatch):
         (engine.config.theory_dir / name).write_bytes(b"test")
         assert client.post("/api/file/reveal", json={"kb": "theory", "rel_path": name, "mode": mode}).status_code == code
     assert seen == [("notes.txt", "open"), ("data.bin", "reveal")]
+
+
+@pytest.mark.parametrize("route", ["inspect-toc", "slice-import"])
+def test_broken_pdf_upload_keeps_explanation_and_cleans_temp(studio, tmp_path, monkeypatch, route):
+    client, engine = studio
+    temp = tmp_path / "uploads"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    original = Path.unlink
+    busy = []
+
+    def release_after_first_attempt(path, *args, **kwargs):
+        if path.name.startswith("paper_rag_src_") and not busy:
+            busy.append(path)
+            raise PermissionError("File in use")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", release_after_first_attempt)
+    response = client.post("/api/pdf/" + route, files={"file": ("broken.pdf", b"broken PDF", "application/pdf")},
+                           data={"kb": "theory", "page_start": "1", "page_end": "1"})
+    assert response.status_code == 400 and "阅读器" in response.json()["user_message"]
+    assert busy and busy[0].parent == temp and not busy[0].exists()
+    assert not list(engine.config.theory_dir.glob("*.pdf"))
 
 
 def test_article_columns_preserve_spanning_sections_and_single_column(tmp_path):

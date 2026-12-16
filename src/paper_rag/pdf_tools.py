@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+import traceback
 from pathlib import Path
 from typing import Any, Callable
 
@@ -59,6 +60,18 @@ def printed_start_hint(pdf_path: Path) -> int | None:
     return None
 
 
+def _open_pdf(path: Path) -> pymupdf.Document:
+    try:
+        return pymupdf.open(str(path))
+    except pymupdf.FileDataError as exc:
+        # On a failed constructor MuPDF's stream can be held by an exception
+        # frame, preventing Windows from removing the uploaded temporary file.
+        traceback.clear_frames(exc.__traceback__)
+        if exc.__cause__ is not None:
+            traceback.clear_frames(exc.__cause__.__traceback__)
+        raise
+
+
 def inspect_pdf_toc(pdf_path: Path) -> dict[str, Any]:
     """Inspect a PDF's page count, scanned likelihood, metadata, and TOC bookmarks."""
     resolved = pdf_path.resolve()
@@ -67,7 +80,7 @@ def inspect_pdf_toc(pdf_path: Path) -> dict[str, Any]:
     if resolved.suffix.lower() != ".pdf":
         raise ValueError("仅支持 PDF 文件。")
 
-    with pymupdf.open(str(resolved)) as doc:
+    with _open_pdf(resolved) as doc:
         if doc.needs_pass and not doc.authenticate(""):
             raise ValueError(
                 f"PDF 文件已加密（需要密码保护），无法读取目录或切分：{resolved.name}"
@@ -192,7 +205,7 @@ def slice_pdf_pages(
         except OSError:
             pass
 
-    with pymupdf.open(str(resolved_src)) as doc:
+    with _open_pdf(resolved_src) as doc:
         if doc.needs_pass and not doc.authenticate(""):
             raise ValueError(
                 f"源 PDF 已加密（需要密码保护），无法执行切分：{resolved_src.name}"

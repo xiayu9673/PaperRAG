@@ -272,7 +272,7 @@ def exercise(page, engine, base, requests):
 
 def main(checks=exercise):
     with tempfile.TemporaryDirectory(prefix="pr-ai-") as temp, socket.socket() as sock:
-        cfg = load_config(_write_test_config(Path(temp)))
+        cfg = load_config(_write_test_config(Path(temp).resolve()))
         cfg.ensure_directories()
         engine = DualKnowledgeEngine(cfg, embedder=DeterministicTestEmbedder(),
                                      reranker=DeterministicTestReranker())
@@ -322,7 +322,8 @@ def main(checks=exercise):
                     page = browser.new_page(viewport={"width": 1280, "height": 820})
                     errors = []
                     page.on("pageerror", lambda e: errors.append(str(e)))
-                    page.set_default_timeout(6000)
+                    page.set_default_timeout(10000)
+                    page.set_default_navigation_timeout(30000)
                     checks(page, engine, base, requests)
                     assert not errors, errors
                 finally:

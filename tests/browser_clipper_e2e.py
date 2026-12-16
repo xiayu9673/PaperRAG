@@ -19,6 +19,7 @@ import uvicorn
 from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
+from paper_rag.clipper import unpacked_clipper_origin
 from paper_rag.config import load_config
 from paper_rag.indexer import DualKnowledgeEngine
 from paper_rag.web_server import create_app
@@ -66,7 +67,11 @@ def exercise(root, base, engine, ext):
         )
         try:
             context.set_default_timeout(15000)
+            context.set_default_navigation_timeout(30000)
             worker = context.service_workers[0] if context.service_workers else context.wait_for_event("serviceworker")
+            actual_origin = worker.url.split("/background/")[0]
+            expected_origin = unpacked_clipper_origin(ext)
+            assert actual_origin == expected_origin, (actual_origin, expected_origin, ext.name)
             context.route("https://news.example.test/**", lambda route: route.fulfill(
                 status=200, content_type="text/html; charset=utf-8", body=ARTICLE))
             studio = context.new_page()
@@ -237,7 +242,9 @@ def exercise(root, base, engine, ext):
 
 def main():
     with tempfile.TemporaryDirectory(prefix="pr-browser-") as temp, socket.socket() as sock:
-        root = Path(temp)
+        # Chromium hashes the supplied path spelling, including 8.3 aliases on
+        # Windows. Load the exact canonical directory Studio shows to the user.
+        root = Path(temp).resolve()
         engine = DualKnowledgeEngine(
             load_config(_write_test_config(root)), embedder=DeterministicTestEmbedder(),
             reranker=DeterministicTestReranker(),

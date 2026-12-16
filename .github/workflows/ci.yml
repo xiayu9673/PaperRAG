@@ -56,11 +56,14 @@ jobs:
 
       - name: Exercise Studio, failure recovery and Clipper in Chromium
         timeout-minutes: 8
+        shell: bash
         run: |
           uv run --with playwright==1.56.0 python -m playwright install chromium --no-shell
-          uv run --with playwright==1.56.0 python -m tests.browser_research_e2e
-          uv run --with playwright==1.56.0 python -m tests.browser_feedback_e2e
-          uv run --with playwright==1.56.0 python -m tests.browser_clipper_e2e
+          failed=0
+          for suite in browser_research_e2e browser_feedback_e2e browser_clipper_e2e; do
+            uv run --with playwright==1.56.0 python -m "tests.$suite" || failed=1
+          done
+          exit "$failed"
 
       - name: Verify macOS & Windows packaging guardrails
         shell: bash

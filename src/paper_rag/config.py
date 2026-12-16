@@ -143,6 +143,10 @@ class RagConfig:
         self.index_dir.mkdir(parents=True, exist_ok=True)
         self.model_cache_dir.mkdir(parents=True, exist_ok=True)
 
+    def has_mounted_name(self, name: str) -> bool:
+        key = _identity(name)
+        return any(_identity(alias) == key for alias in self.mounted_primary_projects)
+
     def resolve_primary_projects(self) -> dict[str, Path]:
         """Validate new and legacy aliases without changing configuration or either index."""
         projects: dict[str, Path] = {}
