@@ -3919,33 +3919,31 @@ async function openSettingsModal(initialTab = "clipper") {
 
     <!-- Tab 1: Browser Literature Clipper -->
     <div class="settings-pane ${validTab === "clipper" ? "" : "hidden"}" data-settings-pane="clipper">
-      <div class="settings-card">
+      <details class="settings-card" open>
+        <summary class="settings-card-title">首次安装说明（Chrome / Edge 通用）</summary>
+        <ol class="settings-steps">
+          <li>在下方「Chrome / Edge 采集插件」中复制对应浏览器的扩展页地址，粘贴到地址栏并按回车。</li>
+          <li>开启「开发者模式」，点击「加载已解压的扩展程序」，选择下方显示的 <code>browser_extension</code> 目录。</li>
+          <li>将插件固定到工具栏。切回文章正文页，再点插件选择保存位置。</li>
+        </ol>
+      </details>
+
+      <details class="settings-card" open>
+        <summary class="settings-card-title">Chrome / Edge 采集插件</summary>
+        <p class="settings-note">打开文章正文，点击工具栏上的插件即可连接本机工作台。升级后请在扩展管理页点「重新加载」。</p>
         <div class="settings-status-row">
-          <span class="settings-card-title">Chrome / Edge 采集插件</span>
+          <span class="settings-note">本机接收服务 <code>${esc(endpoint)}</code></span>
           <span class="badge ${extReady ? "badge-neutral" : "badge-warn"}">${extReady ? "扩展目录可用" : "请检查扩展目录"}</span>
         </div>
-        <p style="margin:0;font-size:12.5px;line-height:1.6;color:var(--ink-secondary)">
-          加载下方目录中的插件后，打开文章正文，点击浏览器工具栏上的插件即可连接本机工作台。升级后请在扩展管理页点「重新加载」。
-        </p>
-        <div style="font-size:12px;color:var(--ink-muted)">本机接收服务：<code>${esc(endpoint)}</code></div>
         <div class="settings-path-code">${esc(extDir)}</div>
         <div class="settings-action-row">
           <button type="button" class="btn btn-sm btn-primary" id="btn-clipper-reveal-dir">在 ${esc(pUi.file_manager)} 打开扩展目录</button>
           <button type="button" class="btn btn-sm btn-secondary" id="btn-copy-chrome-ext">复制 Chrome 扩展页地址</button>
           <button type="button" class="btn btn-sm btn-secondary" id="btn-copy-edge-ext">复制 Edge 扩展页地址</button>
         </div>
-      </div>
-
-      <details class="settings-card">
-        <summary class="settings-card-title">首次安装说明（Chrome / Edge 通用）</summary>
-        <ol class="settings-steps">
-          <li>复制上方对应浏览器的扩展页地址，粘贴到地址栏并按回车。</li>
-          <li>开启「开发者模式」，点击「加载已解压的扩展程序」，选择上方的 <code>browser_extension</code> 目录。</li>
-          <li>将插件固定到工具栏。切回文章正文页，再点插件选择保存位置。</li>
-        </ol>
       </details>
 
-      <details class="settings-card clipper-guide" open>
+      <details class="settings-card clipper-guide">
         <summary class="settings-card-title">网页快照与知网采集说明</summary>
         <section>
           <h4>网页快照 · 新闻、政策与公告</h4>

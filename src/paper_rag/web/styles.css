@@ -2866,6 +2866,8 @@ html, body {
 }
 
 summary.settings-card-title { cursor: pointer; }
+details.settings-card { display: block; }
+details.settings-card:not(.clipper-guide) > * + * { margin-top: 8px; }
 .clipper-guide section {
   padding-top: 10px;
   margin-top: 10px;
