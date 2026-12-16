@@ -3133,6 +3133,7 @@ details.settings-card:not(.clipper-guide) > * + * { margin-top: 8px; }
 .reading-notice:empty { display: none; }
 .reading-notice { font-size: 13px; color: var(--warn); }
 .reading-context { min-height: 0; flex: 1; overflow: auto; overflow-anchor: none; }
+.reading-context [hidden] { display: none; }
 .reading-context .text-preview { text-align: left; overflow-wrap: anywhere; }
 .matched-passage { background: #f9ebc3; color: #332916; box-decoration-break: clone; }
 .matched-passage mark { background: #f3c46b; color: #352609; font-weight: bold; }
@@ -3149,4 +3150,24 @@ details.settings-card:not(.clipper-guide) > * + * { margin-top: 8px; }
 .action-dialog .modal-form > div:not(.modal-footer) { white-space: pre-line; line-height: 1.65; }
 @media (max-width: 760px) {
   .doc-drawer.expanded .reading-pdf { grid-template-columns: 100%; grid-template-rows: 40% 60%; }
+}
+
+.action-dialog:has(.confirm-fields) { width: min(510px, 94vw); }
+.confirm-fields {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 18px;
+  max-height: 58vh;
+  overflow: auto;
+  margin: 0;
+  line-height: 1.6;
+  font-size: 13px;
+}
+.confirm-fields dt { color: var(--ink-muted); }
+.confirm-fields dd { margin: 0; white-space: pre-line; }
+.confirm-fields :nth-last-child(-n+2) {
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+  color: var(--primary);
+  font-weight: 600;
 }

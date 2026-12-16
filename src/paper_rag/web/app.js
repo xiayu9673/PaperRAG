@@ -2702,7 +2702,10 @@ function confirmAction(title, message, label, initialValue = null) {
   dialog.className = "action-dialog";
   dialog.setAttribute("aria-label", title);
   dialog.innerHTML = `<form method="dialog" class="modal-form">
-    <strong>${esc(title)}</strong><div>${esc(message)}</div>
+    <strong>${esc(title)}</strong>
+    ${Array.isArray(message) ? `<dl class="confirm-fields">${message.filter(([, value]) => value)
+      .map(([name, value]) => `<dt>${esc(name)}</dt><dd>${esc(value)}</dd>`).join("")}</dl>` :
+      `<div>${esc(message)}</div>`}
     ${initialValue === null ? "" : `<label>新名称<input required value="${esc(initialValue)}" autofocus /></label>`}
     <div class="modal-footer"><button class="btn btn-secondary" formnovalidate value="cancel" ${initialValue === null ? "autofocus" : ""}>取消</button>
     <button class="btn btn-primary" value="ok">${esc(label)}</button></div></form>`;
@@ -5008,24 +5011,25 @@ function coverageLabel(c) {
 
 function confirmDiagnosis(scope, p, retry) {
   const total = p.theory + p.primary;
-  const text = [
-    scope,
-    p.topic ? `选题　${p.topic}` : "",
-    p.projects?.length ? "一手项目　" + p.projects.join("、") : "",
-    `理论文献 ${p.theory} 份，一手资料 ${p.primary} 份` +
-      (p.total_projects ? `，涉及 ${p.selected_projects}/${p.total_projects} 个项目` : ""),
-    p.mode === "full" ? `全面诊断覆盖全部 ${total} 份题录。` :
-      `快速诊断选取 ${p.selected}/${total} 份题录，其中一手资料 ${p.selected_primary} 份。`,
-    retry ? `沿用已完成的 ${p.completed} 份，仅重试剩余步骤。` : "",
-    `预计调用 AI 模型 ${p.requests} 次（分析 ${p.remaining_batches} 次，汇总 ${p.merges} 次），可能产生费用。`,
-    `接收方　${p.model} · ${p.base_url}`,
-    p.remaining_batches ? `发送选题、题录、标签和已有缺口标题。选中资料含 ${p.summary_count} 份已有摘要、${p.note_count} 份手写备注。` :
-      "本次只发送选题、已有缺口标题和分批分析结果，无需重发题录。",
-    p.merges && p.remaining_batches ? "汇总时还会发送各批分析结果。" : "",
-    p.clipped ? "个别超长字段只使用节选。" : "",
-    "请确认允许向上述服务发送这些内容。已发出的请求可能计费。",
+  const fields = ["选题", "题录", "标签", "已有缺口标题"];
+  if (p.summary_count) fields.push(`已有摘要 ${p.summary_count} 份`);
+  if (p.note_count) fields.push(`手写备注 ${p.note_count} 份`);
+  if (p.merges) fields.push("分批分析结果");
+  const rows = [
+    ["诊断范围", scope],
+    ["研究选题", p.topic],
+    ["一手项目", (p.projects || []).map(formatProjectName).join("、")],
+    ["资料数量", `理论文献 ${p.theory} 份，一手资料 ${p.primary} 份`],
+    ["本次分析", p.mode === "full" ? `全面诊断，覆盖全部 ${total} 份题录` :
+      `快速诊断，抽取 ${p.selected}/${total} 份题录，其中一手资料 ${p.selected_primary} 份`],
+    ["上次进度", retry ? `沿用已完成的 ${p.completed} 份，仅重试剩余步骤` : ""],
+    ["接收方", `${p.model}\n${p.base_url}`],
+    ["发送内容", (p.remaining_batches ? fields.join("、") :
+      "本次仅汇总，发送选题、已有缺口标题和分批分析结果") +
+      (p.clipped && p.remaining_batches ? "。个别超长字段使用节选" : "")],
+    ["请求次数", `预计调用 AI 模型 ${p.requests} 次（分析 ${p.remaining_batches} 次，汇总 ${p.merges} 次），可能计费。`],
   ];
-  return confirmAction(retry ? "确认剩余请求" : "确认本次诊断", text.filter(Boolean).join("\n"), retry ? "确认重试" : "确认并诊断");
+  return confirmAction(retry ? "确认剩余请求" : "确认本次诊断", rows, retry ? "确认重试" : "确认并诊断");
 }
 
 async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } = {}) {
@@ -5131,7 +5135,7 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
             </div>
             <div class="gap-coverage">${esc(coverageLabel(rep.coverage))}
               ${rep.coverage?.project_codes ? `<div>${esc(Object.entries(rep.coverage.project_codes)
-                .map(([code, name]) => code + " · " + name).join("　"))}</div>` : ""}
+                .map(([code, name]) => code + " · " + formatProjectName(name)).join("　"))}</div>` : ""}
             </div>
             ${renderMarkdownLite(rep.writing_advice || "（无写作建议内容）")}
             ${
