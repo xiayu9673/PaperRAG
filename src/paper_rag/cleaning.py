@@ -1,4 +1,4 @@
-"""Extensible Primary Source Cleaning Architecture (Reserved Hook for v2).
+"""Non-destructive transcript proposals and project-level review statistics.
 
 Core Academic Design Principles (locked in from v1):
 1. Raw fieldwork transcripts are FOREVER IMMUTABLE / READ-ONLY.
@@ -237,8 +237,8 @@ class CleaningWorkbenchService:
     def get_workbench_overview(self, project: str | None = None) -> dict[str, Any]:
         summary = self.studio_store.cleaning_summary(project=project)
         return {
-            "status": "reserved_ready",
-            "version": "v2-extensible-hook",
+            "status": "ready",
+            "version": "2.0",
             "registered_plugins": sorted(self._plugins.keys()),
             "boundary": {
                 "allow_asr_entity_suggestions": self.boundary.allow_asr_entity_suggestions,
@@ -248,30 +248,5 @@ class CleaningWorkbenchService:
                 "require_human_approval": self.boundary.require_human_approval,
                 "protect_subjective_quotes": self.boundary.protect_subjective_quotes,
             },
-            "planned_modules": [
-                {
-                    "id": "asr_entity",
-                    "title": "ASR 人名 / 地名 / 机构同音错字校对",
-                    "description": "基于项目实体词表与上下文，由 AI 标出疑似同音错写候选（如村名、人名、部门名），生成 Diff 提案交人工逐条确认。",
-                    "boundary_note": "仅提候选修正，绝不静默覆盖原始转录稿。",
-                    "state": "planned",
-                },
-                {
-                    "id": "public_fact",
-                    "title": "公开事实核验与注释层",
-                    "description": "针对访谈中提及的政策文件号、年份、公开机构变更等客观事实，由 AI 附注核验参考，同时区分客观偏差与受访者主观记忆分歧。",
-                    "boundary_note": "只做旁注核验，严禁替受访者“纠正”具有分析价值的立场与记忆差异。",
-                    "state": "planned",
-                },
-                {
-                    "id": "irrelevant_segment",
-                    "title": "无关寒暄 / 噪音片段非破坏性过滤",
-                    "description": "识别开场寒暄、试音、与议题无关的插曲片段，允许标记为“检索时折叠跳过”，提升 RAG 检索信噪比。",
-                    "boundary_note": "采用可逆标记层（非删除原文），随时可展开还原完整原始语境。",
-                    "state": "planned",
-                },
-            ],
             "summary": summary,
-            "rules": self.studio_store.list_cleaning_rules(project=project),
-            "proposals": self.studio_store.list_cleaning_proposals(project=project),
         }

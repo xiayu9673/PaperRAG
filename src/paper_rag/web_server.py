@@ -86,6 +86,10 @@ from paper_rag.platform_utils import (
     safe_move,
 )
 from paper_rag.reading import STALE, focused_reading
+from paper_rag.review_core import ReviewCore
+from paper_rag.review_index import ReviewIndex, passage
+from paper_rag.review_jobs import ReviewJobs
+from paper_rag.review_routes import review_endpoint
 from paper_rag.ris_importer import (
     decode_ris_bytes,
     import_ris_records,
@@ -516,6 +520,9 @@ def create_app(
     owns_engine = engine is None
     active_engine = engine or DualKnowledgeEngine(config or load_config())
     task_tracker = TaskTracker()
+    review = ReviewCore(active_engine)
+    review_index = ReviewIndex(active_engine, review)
+    review_jobs = ReviewJobs(active_engine, review, task_tracker, llm_transport_override)
     batches = SummaryBatch(task_tracker)
     diagnoses = GapJobs(active_engine, task_tracker, llm_transport_override)
     clipper_sync_executor = ThreadPoolExecutor(
@@ -768,6 +775,10 @@ def create_app(
         if not index_html.exists():
             return Response("工作台的界面文件不完整。请重新解压完整安装包，保留原有配置和知识库。", status_code=500, media_type="text/plain")
         html = index_html.read_text(encoding="utf-8")
+        for asset in ("review.css", "review.js"):
+            file = WEB_ASSETS_DIR / asset
+            if file.is_file():
+                html = html.replace(f"/assets/{asset}", f"/assets/{asset}?v={file.stat().st_mtime_ns}")
         css_file = WEB_ASSETS_DIR / "styles.css"
         js_file = WEB_ASSETS_DIR / "app.js"
         if css_file.exists():
@@ -897,9 +908,12 @@ def create_app(
 
             focus = None
             if focused:
-                focus = await anyio.to_thread.run_sync(
-                    focused_reading, store, target, idx_rec, request.query_params
-                )
+                if kb == "primary" and request.query_params.get("review_version"):
+                    focus = await anyio.to_thread.run_sync(review_index.focus, project, rel_path, request.query_params)
+                else:
+                    focus = await anyio.to_thread.run_sync(
+                        focused_reading, store, target, idx_rec, request.query_params
+                    )
                 if "offset" in request.query_params:
                     return JSONResponse({"focus": focus})
             chunks_data: list[dict[str, Any]] = []
@@ -1291,6 +1305,8 @@ def create_app(
                 old_rel=old_rel,
                 new_rel=new_rel,
             )
+            if kb == "primary":
+                review_index.prune()
             # Clean old index entry so next sync (or immediate sync) stays crisp
             active_engine.get_store(kb).delete_document_by_source(str(src))
 
@@ -1351,6 +1367,8 @@ def create_app(
             active_engine.studio_store.delete_annotation(
                 kb=kb, relative_path=canonical_rel, project=eff_project
             )
+            if kb == "primary":
+                review_index.prune()
             trashed_companions: list[str] = []
             for comp in companions:
                 comp_rel = _canonical_rel_path(comp, root)
@@ -1605,6 +1623,8 @@ def create_app(
                     new_sub_kb=new_sub,
                     project=eff_project,
                 )
+                if kb == "primary":
+                    review_index.prune()
                 return JSONResponse(
                     {
                         "ok": True,
@@ -1659,6 +1679,8 @@ def create_app(
             cleaned_refs = active_engine.studio_store.delete_sub_kb_references(
                 kb=kb, sub_kb=sub_kb, project=eff_project
             )
+            if kb == "primary":
+                review_index.prune()
             return JSONResponse(
                 {
                     "ok": True,
@@ -1801,6 +1823,7 @@ def create_app(
                         old_proj, new_proj
                     )
                     active_engine.studio_store.rename_project_references(old_proj, new_proj)
+                    review_index.prune()
                     return JSONResponse(
                         {
                             "ok": True,
@@ -1851,6 +1874,7 @@ def create_app(
                     old_proj, new_proj, old_root=src_dir, new_root=dst_path
                 )
                 active_engine.studio_store.rename_project_references(old_proj, new_proj)
+                review_index.prune()
                 return JSONResponse(
                     {
                         "ok": True,
@@ -1896,6 +1920,7 @@ def create_app(
                     active_engine.reload_config_if_changed()
                     deleted_docs = active_engine.primary_store.delete_project_references(proj)
                     active_engine.studio_store.delete_project_references(proj)
+                    review_index.prune()
                     return JSONResponse(
                         {
                             "ok": True,
@@ -1917,6 +1942,7 @@ def create_app(
                     )
                 deleted_docs = active_engine.primary_store.delete_project_references(proj)
                 active_engine.studio_store.delete_project_references(proj)
+                review_index.prune()
                 trash_label = platform_labels()["trash_name"]
                 return JSONResponse(
                     {
@@ -2258,6 +2284,8 @@ def create_app(
             "total_ms": 0.0,
         }
 
+        selected_index = None if body.get("edition") == "original" else review_index
+
         def _do_search():
             t_start = time.perf_counter()
             if kb == "all":
@@ -2276,6 +2304,7 @@ def create_app(
                     timing_out=t_th,
                 )
                 primary_hits = active_engine.search_primary(
+                    review_index=selected_index,
                     query=query,
                     project=(body.get("project") or None),
                     sub_kb=None,
@@ -2325,6 +2354,7 @@ def create_app(
                     timing_out=timing_info,
                 )
             return active_engine.search_primary(
+                review_index=selected_index,
                 query=query,
                 project=(body.get("project") or None),
                 sub_kb=(body.get("sub_kb") or None),
@@ -2359,6 +2389,8 @@ def create_app(
                         {
                             "kb": h.kb,
                             "chunk_id": h.chunk_id,
+                            "review_version": h.review_version,
+                            "segment_id": h.segment_id,
                             "doc_id": h.doc_id,
                             "chunk_index": h.chunk_index,
                             "title": h.title,
@@ -2586,7 +2618,11 @@ def create_app(
         if sub_kb == ".":
             sub_kb = ""
 
-        if idx_rec:
+        published = (await anyio.to_thread.run_sync(review.published, project, rel_path)
+                     if kb == "primary" else None)
+        if published:
+            excerpt_text = "\n\n".join(passage(seg) for seg in published["segments"])
+        elif idx_rec:
             doc_title = ann.get("title") or str(idx_rec.get("title") or doc_title)
             doc_author = doc_author or str(idx_rec.get("author") or "")
             sub_kb = sub_kb or str(idx_rec.get("sub_kb") or "")
@@ -2639,6 +2675,10 @@ def create_app(
             raise InputProblem("没有收到有效的摘要。请稍后重试或更换模型。")
         if file_signature(target) != original or file_signature(effective_target) != signature:
             raise FileNotFoundError("资料已变化，未写入旧版本摘要。")
+        if kb == "primary" and review.published_keys().get((project, rel_path)) != (
+            published["version"] if published else None
+        ):
+            raise SummaryTargetChanged("校对版本已更改，未保存旧版摘要。")
         if _resolve_scope_root(active_engine, kb, project)[0] != root:
             raise SummaryTargetChanged("资料目录已更改，未存储摘要。")
         if not overwrite and active_engine.studio_store.get_annotation(kb, rel_path, eff_proj)["ai_summary"]:
@@ -3931,6 +3971,8 @@ def create_app(
         Route("/api/ai/analyze-gaps/{task_id:str}/cancel", api_cancel_diagnosis, methods=["POST"]),
         Route("/api/ai/analyze-gaps", api_ai_analyze_gaps, methods=["POST"]),
         Route("/api/ai/latest-report", api_ai_latest_report, methods=["GET"]),
+        Route("/api/review/{action:str}", review_endpoint(active_engine, review, review_index, review_jobs,
+                                                          _read_json_dict, _err), methods=["POST"]),
         Route("/api/cleaning/overview", api_cleaning_overview, methods=["GET"]),
         Route("/api/clipper/targets", api_clipper_targets, methods=["GET", "POST"]),
         Route("/api/clipper/import", api_clipper_import, methods=["POST"]),
@@ -3948,6 +3990,8 @@ def create_app(
         try:
             yield
         finally:
+            await review_jobs.close()
+            review_index.close()
             await diagnoses.close()
             await batches.close()
             clipper_sync_executor.shutdown(wait=False, cancel_futures=True)

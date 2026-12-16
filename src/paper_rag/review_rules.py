@@ -1,0 +1,155 @@
+"""Local-only glossary, conservative formatting suggestions and import validation."""
+from __future__ import annotations
+
+import base64
+import csv
+import io
+import re
+import zipfile
+from collections import defaultdict
+from pathlib import Path
+
+from paper_rag.feedback import InputProblem
+
+SPEAKER_KINDS = {"speaker", "说话人", "发言人", "角色"}
+# Only whitespace and punctuation changes qualify for *paragraph* approval.
+# Protect numbers, questions, corrections, uncertainty, interjections and short answers.
+_PROTECTED = re.compile(
+    r"[0-9零〇一二三四五六七八九十百千万两亿！？?!…（）()\[\]【】“”《》]|"
+    r"不|没|别|并非|无|否|未|可能|好像|大概|应该|也许|或许|似乎|其实|但是|"
+    r"肯定|很|太|极其|绝对|确实|最|只|相当|多少|吧|啊|嗯|呃|唉|笑|哭|停顿|沉默|交叠|重叠|听不清"
+)
+_FORMAT = re.compile(r"[ \t，,。.；;：:、\n]+")
+_SOUND_CHECK = re.compile(r"^(?:试音|测试麦克风|调试录音设备|喂[，, ]*喂[，, ]*试音)[，。！、! ]*$")
+_DUPLICATE = re.compile(r"(这个|那个|然后|就是|嗯|呃)(?:[，, ]*\1)+")
+
+
+def simple_format(original: str, suggestion: str, line: str) -> bool:
+    if len(line.strip()) <= 4 or _PROTECTED.search(line):
+        return False
+    if original == suggestion:
+        return False
+    return (_FORMAT.sub("", original) == _FORMAT.sub("", suggestion)
+            and original.translate(_WIDTH) == suggestion.translate(_WIDTH))
+
+
+_WIDTH = str.maketrans({",": "，", ";": "；", ":": "：", " ": "", "\t": "", "\n": ""})
+
+
+def terms_from_upload(body: dict) -> list[dict]:
+    suffix = Path(str(body.get("filename", ""))).suffix.lower()
+    raw = body.get("base64", "")
+    if not isinstance(raw, str) or len(raw) > 6_000_000 or suffix not in (".csv", ".xlsx"):
+        raise InputProblem("请上传不超过 4 MB 的 CSV 或 XLSX 词表。")
+    try:
+        blob = base64.b64decode(raw, validate=True)
+        if len(blob) > 4 * 1024**2:
+            raise InputProblem("词表过大，请拆成不超过 4 MB 的文件。")
+        if suffix == ".csv":
+            try:
+                text = blob.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                text = blob.decode("gb18030")
+            return _term_rows(csv.reader(io.StringIO(text)))
+        from openpyxl import load_workbook
+        with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+            if sum(entry.file_size for entry in archive.infolist()) > 32 * 1024**2:
+                raise InputProblem("表格展开后过大，请将词条另存为 CSV 再导入。")
+        workbook = load_workbook(io.BytesIO(blob), read_only=True, data_only=False, keep_links=False)
+        try:
+            sheet = workbook.active
+            return _term_rows(sheet.iter_rows(values_only=True, max_col=8))
+        finally:
+            workbook.close()
+    except InputProblem:
+        raise
+    except Exception as exc:
+        raise InputProblem("未能读取词表，请检查文件和表头后重新选择。") from exc
+
+
+def _term_rows(rows):
+    headings = [str(h or "").strip() for h in next(rows, [])]
+    if "标准写法" not in headings:
+        raise InputProblem("第一行请填写「标准写法、已知错写、类型、核验依据」四个列名。")
+    result = []
+    for line, row in enumerate(rows, 2):
+        if line > 5001:
+            raise InputProblem("词表超过 5000 行，请拆分后再导入。")
+        values = {name: str(v if v is not None else "").strip() for name, v in zip(headings, row)}
+        if not any(values.values()):
+            continue
+        if not values.get("标准写法") or any(v.startswith("=") for v in values.values()):
+            raise InputProblem(f"第 {line} 行缺少标准写法或包含公式，请改成文字。")
+        result.append({"canonical": values["标准写法"], "alias": values.get("已知错写", ""),
+                       "kind": values.get("类型", "") or "专名", "reason": values.get("核验依据", "")})
+    if not result:
+        raise InputProblem("表格中没有可导入的词条。")
+    return result
+
+
+def local_proposals(segments: list[dict], terms: list[dict], rel_path: str):
+    """Match source spans once. Never apply rules recursively to their own output."""
+    from pypinyin import lazy_pinyin
+
+    speakers = defaultdict(list)
+    known = defaultdict(list)
+    phonetic = defaultdict(list)
+    keep = set()
+    for term in terms:
+        alias, canonical = term["alias"], term["canonical"]
+        if term["kind"] == "speaker":
+            if term["rel_path"] == rel_path:
+                speakers[alias].append(term)
+            continue
+        keep.add(canonical)
+        if alias and alias != canonical:
+            known[alias].append(term)
+        if re.fullmatch(r"[\u3400-\u9fff]{2,16}", canonical):
+            phonetic[tuple(lazy_pinyin(canonical))].append(term)
+    lengths = sorted({len(k) for k in phonetic}, reverse=True)
+    # Prefer the longest occurrence at a position, including already-correct names.
+    pattern = re.compile("|".join(re.escape(word) for word in sorted(keep | known.keys(), key=len, reverse=True))) if keep else None
+    for seg in segments:
+        s = seg["original"]
+        base = {"segment_id": seg["id"], "target": "corrected"}
+        for term in speakers.get(seg["speaker"], []):
+            yield dict(base, original=term["alias"], type="speaker", suggestion=term["canonical"],
+                       reason="本次访谈的说话人对照", evidence=term["reason"])
+        taken = set()
+        if pattern:
+            for m in pattern.finditer(s):
+                taken.update(range(m.start(), m.end()))
+                if m[0] in keep:
+                    continue
+                for term in known.get(m[0], []):
+                    yield dict(base, type="entity", start=m.start(), original=m[0], suggestion=term["canonical"],
+                               reason="与项目词表中记录的错写一致，请核对语境。", evidence=term["reason"])
+        if lengths:
+            for run in re.finditer(r"[\u3400-\u9fff]+", s):
+                sounds = lazy_pinyin(run[0], errors=lambda chars: list(chars))
+                if len(sounds) != len(run[0]):
+                    continue
+                for i in range(len(sounds)):
+                    start = run.start() + i
+                    if start in taken:
+                        continue
+                    for n in lengths:
+                        matches = phonetic.get(tuple(sounds[i:i+n])) if i+n <= len(sounds) else None
+                        if not matches or any(pos in taken for pos in range(start, start+n)):
+                            continue
+                        value = s[start:start+n]
+                        for term in matches:
+                            difference = sum(a != b for a, b in zip(value, term["canonical"]))
+                            if difference == 1:
+                                yield dict(base, type="entity", start=start, original=value, suggestion=term["canonical"],
+                                           reason="与项目专名读音相近，请回听核实。", evidence=term["reason"])
+                        break
+        for match in re.finditer(r"(?<=[\u3400-\u9fff])[,;:](?=[\u3400-\u9fff])|[ \t]{2,}", s):
+            yield dict(base, type="format", target="readable", start=match.start(), original=match[0],
+                       suggestion=match[0].translate(_WIDTH) or " ", reason="整理标点或连续空格")
+        if _SOUND_CHECK.fullmatch(s.strip()):
+            yield dict(base, type="fold", target="readable", original=s, suggestion="", reason="疑似试音，仅建议折叠")
+        for m in _DUPLICATE.finditer(s):
+            if len(s.strip()) > len(m[0]):
+                yield dict(base, type="format", target="readable", start=m.start(), original=m[0], suggestion=m[1],
+                           reason="可能是口语重复，也可能是强调，请逐处核对。")

@@ -131,10 +131,25 @@ class StudioStore:
                     ON ai_reports(kb, project, sub_kb, id DESC);
 
                 -- ============================================================
-                -- Reserved v2 Extension Tables: Primary Source Cleaning Workbench
+                -- Primary Source Cleaning Workbench
                 -- Non-destructive architecture: raw files remain permanently read-only;
                 -- AI/human proposals and entity glossaries live cleanly here.
                 -- ============================================================
+                CREATE TABLE IF NOT EXISTS review_documents (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project TEXT NOT NULL,
+                    relative_path TEXT NOT NULL,
+                    version TEXT NOT NULL UNIQUE,
+                    digest TEXT NOT NULL,
+                    segments_json TEXT NOT NULL,
+                    progress_json TEXT NOT NULL DEFAULT '{}',
+                    published_id TEXT NOT NULL DEFAULT '',
+                    published_json TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    active INTEGER NOT NULL DEFAULT 1
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_review_active
+                    ON review_documents(project,relative_path) WHERE active=1;
                 CREATE TABLE IF NOT EXISTS cleaning_rules (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     project TEXT NOT NULL,
@@ -187,6 +202,17 @@ class StudioStore:
                     )
                 if "coverage_json" not in {r["name"] for r in self._conn.execute("PRAGMA table_info(ai_reports)")}:
                     self._conn.execute("ALTER TABLE ai_reports ADD COLUMN coverage_json TEXT NOT NULL DEFAULT '{}'")
+                for table, fields in (
+                    ("cleaning_rules", ("kind", "relative_path")),
+                    ("cleaning_proposals", ("version", "metadata_json")),
+                ):
+                    existing = {r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})")}
+                    for field in fields:
+                        if field not in existing:
+                            self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {field} TEXT NOT NULL DEFAULT ''")
+                self._conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_review_refs ON cleaning_proposals(project,relative_path,version)"
+                )
                 gap_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(gap_items)")}
                 if "import_key" not in gap_cols:
                     self._conn.execute("ALTER TABLE gap_items ADD COLUMN import_key TEXT")
@@ -395,6 +421,16 @@ class StudioStore:
 
                 # 5. Update cleaning_proposals for primary KB
                 if kb == "primary" and project:
+                    self._conn.execute(
+                        "UPDATE review_documents SET active=0 WHERE project=? AND substr(relative_path,1,?)=?",
+                        (project, len(new_sub_kb) + 1, new_sub_kb + "/"),
+                    )
+                    for table in ("review_documents", "cleaning_rules"):
+                        self._conn.execute(
+                            f"UPDATE {table} SET relative_path=? || substr(relative_path,?) "
+                            "WHERE project=? AND substr(relative_path,1,?)=?",
+                            (new_sub_kb + "/", prefix_len + 1, project, prefix_len, prefix),
+                        )
                     prop_rows = self._conn.execute(
                         """
                         SELECT id, relative_path FROM cleaning_proposals
@@ -478,6 +514,11 @@ class StudioStore:
                         (eff_project, prefix_len, prefix),
                     )
                     deleted_props = int(cur_props.rowcount or 0)
+                    for table in ("review_documents", "cleaning_rules"):
+                        self._conn.execute(
+                            f"DELETE FROM {table} WHERE project=? AND substr(relative_path,1,?)=?",
+                            (eff_project, prefix_len, prefix),
+                        )
                 self._conn.commit()
                 return {
                     "sub_kb_settings": int(cur_settings.rowcount or 0),
@@ -517,6 +558,12 @@ class StudioStore:
                 """,
                 (new_project, now, old_project),
             )
+            if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_jobs'").fetchone():
+                self._conn.execute("DELETE FROM review_jobs WHERE project=?", (old_project,))
+            self._conn.execute("UPDATE review_documents SET active=0 WHERE project=?", (new_project,))
+            self._conn.execute(
+                "UPDATE review_documents SET project=? WHERE project=?", (new_project, old_project)
+            )
             self._conn.execute(
                 """
                 UPDATE cleaning_rules SET project = ?, updated_at = ?
@@ -555,6 +602,9 @@ class StudioStore:
                 "DELETE FROM doc_annotations WHERE kb = 'primary' AND project = ?",
                 (project,),
             )
+            if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_jobs'").fetchone():
+                self._conn.execute("DELETE FROM review_jobs WHERE project=?", (project,))
+            self._conn.execute("DELETE FROM review_documents WHERE project=?", (project,))
             self._conn.execute(
                 "DELETE FROM cleaning_rules WHERE project = ?",
                 (project,),
@@ -947,6 +997,16 @@ class StudioStore:
                 (norm_new, now, kb, eff_project, norm_old),
             )
             if kb == "primary" and eff_project:
+                if norm_old != norm_new:
+                    self._conn.execute(
+                        "UPDATE review_documents SET active=0 WHERE project=? AND relative_path=?",
+                        (eff_project, norm_new),
+                    )
+                    for table in ("review_documents", "cleaning_rules"):
+                        self._conn.execute(
+                            f"UPDATE {table} SET relative_path=? WHERE project=? AND relative_path=?",
+                            (norm_new, eff_project, norm_old),
+                        )
                 self._conn.execute(
                     """
                     UPDATE cleaning_proposals
@@ -974,6 +1034,11 @@ class StudioStore:
                 )
                 deleted = int(cur.rowcount or 0)
                 if kb == "primary" and eff_project:
+                    for table in ("review_documents", "cleaning_rules"):
+                        self._conn.execute(
+                            f"DELETE FROM {table} WHERE project=? AND relative_path=?",
+                            (eff_project, norm_rel),
+                        )
                     self._conn.execute(
                         """
                         DELETE FROM cleaning_proposals
@@ -1012,19 +1077,30 @@ class StudioStore:
         return matched
 
     # ------------------------------------------------------------------
-    # Reserved v2 Cleaning Hook Accessors
+    # Project-scoped review metadata
     # ------------------------------------------------------------------
-    def list_cleaning_rules(self, project: str | None = None) -> list[dict[str, Any]]:
+    def archive_review_summary(self, project: str, path: str, event: dict) -> None:
+        """Move a superseded summary into the same transaction as the edition switch."""
         with self._lock:
-            if project:
-                rows = self._conn.execute(
-                    "SELECT * FROM cleaning_rules WHERE project = ? ORDER BY id DESC",
-                    (project,),
-                ).fetchall()
-            else:
-                rows = self._conn.execute(
-                    "SELECT * FROM cleaning_rules ORDER BY project, id DESC"
-                ).fetchall()
+            row = self._conn.execute(
+                """SELECT ai_summary, ai_summary_model, ai_summary_updated_at FROM doc_annotations
+                   WHERE kb='primary' AND project=? AND relative_path=?""", (project, path)
+            ).fetchone()
+            if row and row["ai_summary"]:
+                event["summary"] = {"text": row["ai_summary"], "model": row["ai_summary_model"],
+                                    "at": row["ai_summary_updated_at"]}
+                self._conn.execute(
+                    """UPDATE doc_annotations SET ai_summary='',ai_summary_model='',ai_summary_updated_at='',updated_at=?
+                       WHERE kb='primary' AND project=? AND relative_path=?""", (_utc_now(), project, path)
+                )
+
+    def list_cleaning_rules(self, project: str | None = None) -> list[dict[str, Any]]:
+        if not project:
+            return []
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM cleaning_rules WHERE project=? ORDER BY id DESC", (project,)
+            ).fetchall()
             return [dict(r) for r in rows]
 
     def list_cleaning_proposals(
@@ -1035,9 +1111,10 @@ class StudioStore:
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
         params: list[Any] = []
-        if project:
-            clauses.append("project = ?")
-            params.append(project)
+        if not project:
+            return []
+        clauses.append("project = ?")
+        params.append(project)
         if relative_path:
             clauses.append("relative_path = ?")
             params.append(normalize_relative_path(relative_path))
@@ -1062,13 +1139,13 @@ class StudioStore:
                 )
                 pending_cnt = int(
                     self._conn.execute(
-                        "SELECT COUNT(*) FROM cleaning_proposals WHERE project = ? AND status = 'pending'",
+                        "SELECT COUNT(*) FROM cleaning_proposals WHERE version IN (SELECT version FROM review_documents WHERE active=1) AND project = ? AND status = 'pending'",
                         (project,),
                     ).fetchone()[0]
                 )
                 approved_cnt = int(
                     self._conn.execute(
-                        "SELECT COUNT(*) FROM cleaning_proposals WHERE project = ? AND status = 'approved'",
+                        "SELECT COUNT(*) FROM cleaning_proposals WHERE version IN (SELECT version FROM review_documents WHERE active=1) AND project = ? AND status = 'approved'",
                         (project,),
                     ).fetchone()[0]
                 )
@@ -1080,12 +1157,12 @@ class StudioStore:
                 rule_cnt = int(self._conn.execute("SELECT COUNT(*) FROM cleaning_rules").fetchone()[0])
                 pending_cnt = int(
                     self._conn.execute(
-                        "SELECT COUNT(*) FROM cleaning_proposals WHERE status = 'pending'"
+                        "SELECT COUNT(*) FROM cleaning_proposals WHERE version IN (SELECT version FROM review_documents WHERE active=1) AND status = 'pending'"
                     ).fetchone()[0]
                 )
                 approved_cnt = int(
                     self._conn.execute(
-                        "SELECT COUNT(*) FROM cleaning_proposals WHERE status = 'approved'"
+                        "SELECT COUNT(*) FROM cleaning_proposals WHERE version IN (SELECT version FROM review_documents WHERE active=1) AND status = 'approved'"
                     ).fetchone()[0]
                 )
                 ann_rows = self._conn.execute(
@@ -1171,6 +1248,18 @@ class StudioStore:
             ).fetchone()
             assert row is not None
             return self._decode_ai_report(row)
+
+    def list_project_reports(self, project: str) -> list[dict[str, Any]]:
+        """Only this project's completed reports, without full-library results or checkpoints."""
+        if not project or not project.strip():
+            return []
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT * FROM ai_reports
+                   WHERE kb='primary' AND project=? AND report_type!='gap_progress'
+                   ORDER BY id DESC""", (project,),
+            ).fetchall()
+            return [self._decode_ai_report(row) for row in rows]
 
     def get_latest_ai_report(
         self, kb: str = "all", project: str = "", sub_kb: str = "", *, pending: bool = False,

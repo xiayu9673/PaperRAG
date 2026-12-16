@@ -3171,3 +3171,8 @@ details.settings-card:not(.clipper-guide) > * + * { margin-top: 8px; }
   color: var(--primary);
   font-weight: 600;
 }
+
+.original-comparison { font-size: 13px; max-height: 38%; overflow: auto; color: var(--ink-secondary); }
+.original-comparison summary { cursor: pointer; color: var(--theory); }
+.reading-actions > div { display: flex; flex-wrap: wrap; gap: 5px; }
+.search-row-filters { flex-wrap: wrap; }

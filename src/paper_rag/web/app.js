@@ -607,6 +607,7 @@ function renderTaskDock() {
             ${t.title && t.stage_label ? `<div class="tiny-meta" style="margin-bottom:3px;color:var(--ink-muted)">${esc(t.title)}</div>` : ""}
             ${renderTaskProgressHtml(t, { compact: true, showSteps: t.status === "running", isQueued: queued })}
             ${t.kind === "summary_batch" ? batchTaskActions(t) : ""}
+            ${t.kind === "review" && t.meta?.project ? '<button type="button" class="btn btn-xs btn-ghost review-show">查看清洗任务</button>' : ""}
             ${t.kind === "gap_analysis" ? `
               <button type="button" class="btn btn-xs btn-ghost gap-open">查看诊断</button>
               ${t.status === "running" && !t.meta?.stopping ? '<button type="button" class="btn btn-xs btn-secondary gap-stop">停止后续请求</button>' : ""}` : ""}
@@ -634,6 +635,10 @@ function renderTaskDock() {
       btn.disabled = false;
     }
   }));
+  dock.querySelectorAll?.(".review-show").forEach(btn => btn.onclick = () => {
+    const job = items.find(t => t.task_id === btn.closest(".task-card").dataset.taskId);
+    if (job) window.openReview(job.meta.project);
+  });
   dock.querySelectorAll?.(".gap-open, .gap-stop").forEach(btn => btn.onclick = async () => {
     const job = items.find(t => t.task_id === btn.closest(".task-card").dataset.taskId);
     if (!job) return;
@@ -1040,6 +1045,9 @@ function selectPrimaryProject(projectName, opts = {}) {
     }
   } else if (state.activeView === "browser" && state.browserScope.kb === "primary") {
     openBrowserScope("primary", state.selectedProject, "", opts);
+  } else if (state.activeView === "cleaning") {
+    refreshCleaningView();
+    if (changed && opts.recordHistory !== false) pushNavHistory();
   }
 }
 
@@ -1586,6 +1594,7 @@ async function navigateHistory(delta) {
 }
 
 function switchView(viewName, opts = {}) {
+  if (state.activeView === "cleaning" && viewName !== "cleaning") window.ReviewUI?.leave();
   state.activeView = viewName;
   if (viewName !== "browser") {
     state.browserReqSeq += 1;
@@ -2067,6 +2076,7 @@ function focusedUrl(hit, offset) {
   const qs = new URLSearchParams({kb: hit.kb, project: hit.project || "", rel_path: hit.relative_path,
     doc_id: hit.doc_id, chunk_id: hit.chunk_id, chunk_index: hit.chunk_index});
   if (offset !== undefined) qs.set("offset", offset);
+  if (hit.review_version) qs.set("review_version", hit.review_version);
   return "/api/file/preview?" + qs;
 }
 
@@ -2094,14 +2104,18 @@ function renderFocus(pane, doc, hit) {
   section.className = "reading-window";
   section.innerHTML = `
     <div class="reading-actions">
-      <strong>${pdf ? "文字摘录" : f.excerpt ? "检索摘录" : "命中位置"} · ${esc(label)}</strong>
+      <strong>${f.review_version ? "忠实校对稿" : pdf ? "文字摘录" : f.excerpt ? "检索摘录" : "命中位置"} · ${esc(label)}</strong>
       <div>
       ${hit.scan_pdf && f.page ? `<button class="btn btn-xs btn-secondary check-scan">${f.page !== f.end_page ? "核对起始页" : "核对影印页"}</button>` : ""}
-      <button type="button" class="btn btn-xs btn-secondary copy-passage">复制原文及出处</button>
+      ${f.review_version ? `
+        <button type="button" class="btn btn-xs btn-ghost check-recording">校对与回听</button>
+        <button type="button" class="btn btn-xs btn-secondary copy-original">复制原始转录及出处</button>` : ""}
+      <button type="button" class="btn btn-xs btn-secondary copy-passage">${f.review_version ? "复制校对稿及出处" : "复制原文及出处"}</button>
       </div>
     </div>
     <div role="status" class="reading-notice"></div>
     <div class="reading-context">
+      ${f.review_version ? `<details class="original-comparison"><summary>对照原始转录稿</summary><div class="text-preview">${esc(f.original)}</div></details>` : ""}
       <button class="btn btn-xs btn-ghost earlier" ${f.earlier ? "" : "hidden"}>向前阅读</button>
       <div class="text-preview"><span class="preceding">${esc(f.before)}</span><span class="matched-passage">${highlightText(f.text, phrase)}</span><span class="following">${esc(f.after)}</span></div>
       <button class="btn btn-xs btn-ghost later" ${f.later ? "" : "hidden"}>继续向后阅读</button>
@@ -2116,6 +2130,18 @@ function renderFocus(pane, doc, hit) {
     pane.appendChild(section);
   }
   const notice = section.querySelector(".reading-notice");
+  if (f.review_version) {
+    const compare = section.querySelector(".original-comparison");
+    section.querySelector(".reading-context").before(compare);
+    section.querySelector(".check-recording").onclick = () => {
+      closeDocDrawer();
+      window.openReview(doc.project, doc.relative_path, f.segment_id);
+    };
+    section.querySelector(".copy-original").onclick = () => read(0, async fresh => {
+      await copyPlainText(fresh.original + "\n\n出处　" +
+        [doc.filename, "原始转录稿", fresh.location].filter(Boolean).join(" · "), "已复制原始转录及出处");
+    });
+  }
   const read = async (offset, action) => {
     try {
       const {focus} = await api(focusedUrl(hit, offset));
@@ -2128,7 +2154,7 @@ function renderFocus(pane, doc, hit) {
     }
   };
   section.querySelector(".copy-passage").onclick = () => read(0, async () => {
-    const source = [doc.title || hit.title, doc.filename, f.location].filter(Boolean);
+    const source = [doc.title || hit.title, doc.filename, f.review_version ? "忠实校对稿" : "", f.location].filter(Boolean);
     await copyPlainText(f.text + "\n\n出处　" + [...new Set(source)].join(" · "), "已复制原文及出处");
   });
   const scan = section.querySelector(".check-scan");
@@ -2162,6 +2188,7 @@ function renderFocus(pane, doc, hit) {
 async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfPage = 0, hit = null) {
   const reqSeq = ++state.drawerReqSeq;
   // Immediately open drawer with filename & lightweight loading state to avoid blank delay or stale content
+  $("btn-drawer-clean")?.classList.add("hidden");
   const fallbackName = String(rel_path || "").split("/").pop() || "文档详情";
   state.drawerDoc = null;
   $("drawer-title").textContent = fallbackName;
@@ -2195,6 +2222,11 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
     const doc = await api(hit ? focusedUrl(hit) : `/api/file/preview?${qs}`);
     if (reqSeq !== state.drawerReqSeq) return;
     state.drawerDoc = doc;
+    const reviewBtn = $("btn-drawer-clean");
+    if (reviewBtn && doc.kb === "primary" && window.ReviewUI?.supports(doc.relative_path)) {
+      reviewBtn.classList.remove("hidden");
+      reviewBtn.onclick = () => window.openReview(doc.project, doc.relative_path);
+    }
 
     $("drawer-title").textContent = doc.title;
     $("drawer-title").title = doc.title;
@@ -2405,6 +2437,7 @@ function setDrawerTab(tab) {
    Hybrid Search Sandbox
    ========================================================================= */
 function syncSearchSelectors() {
+  $("search-edition")?.classList.toggle("hidden", state.searchKb === "theory");
   const ov = state.overview;
   if (!ov) return;
   $("search-kb-toggle")
@@ -2503,6 +2536,7 @@ async function runSearch(e) {
       mode: $("search-mode").value,
       tag: $("search-tag").value.trim() || null,
       exact_phrase: exact_phrase || null,
+      edition: $("search-edition")?.value || "confirmed",
       rerank: Boolean(state.overview?.reranker?.enabled),
       top_k: 10,
     };
@@ -2564,7 +2598,7 @@ async function runSearch(e) {
             ${h.scan_pdf ? `<button class="btn btn-xs btn-secondary hit-open-btn"
               data-kb="${esc(h.kb)}" data-project="${esc(h.project)}" data-rel="${esc(h.scan_pdf)}"
               data-page="${Number(h.location.match(/PDF p\.(\d+)/)?.[1])}">${h.location.includes("批次范围") ? "核对起始页" : "核对影印页"}</button>` : ""}
-            <button class="btn btn-xs btn-ghost hit-open-btn" data-index="${idx}" data-kb="${esc(h.kb)}" data-project="${esc(h.project)}" data-rel="${esc(h.relative_path)}">查看原文</button>
+            <button class="btn btn-xs btn-ghost hit-open-btn" data-index="${idx}" data-kb="${esc(h.kb)}" data-project="${esc(h.project)}" data-rel="${esc(h.relative_path)}">${h.review_version ? "查看校对稿" : "查看原文"}</button>
           </div>
           <pre class="hit-content">${esc(h.content)}</pre>
         </div>
@@ -2595,74 +2629,10 @@ async function runSearch(e) {
 }
 
 /* =========================================================================
-   Reserved v2 Cleaning Workbench View
+   Transcript review
    ========================================================================= */
 async function refreshCleaningView() {
-  const projects = state.overview.primary.projects || [];
-  const sel = $("cleaning-project-select");
-  sel.innerHTML =
-    `<option value="">全部一手项目</option>` +
-    projects
-      .map(
-        (p) =>
-          `<option value="${esc(p.project)}" ${p.project === state.selectedProject ? "selected" : ""}>项目：${esc(formatProjectName(p.project))}</option>`
-      )
-      .join("");
-
-  const proj = sel.value || "";
-  const data = await api(`/api/cleaning/overview${proj ? `?project=${encodeURIComponent(proj)}` : ""}`);
-  const sb = data.summary.status_breakdown;
-
-  $("cleaning-kpis").innerHTML = `
-    <div class="kpi-card">
-      <div class="kpi-label">原始未洗（raw）</div>
-      <div class="kpi-value">${sb.raw || 0}</div>
-      <div class="kpi-sub">可在文件详情抽屉手动更新清洗状态</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-label">待人工校对（needs_review）</div>
-      <div class="kpi-value" style="color:var(--warn)">${sb.needs_review || 0}</div>
-      <div class="kpi-sub">后续接入 AI ASR 候选提案队列</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-label">已校对 / 已核验</div>
-      <div class="kpi-value" style="color:var(--cleaning)">${(sb.cleaned || 0) + (sb.verified || 0)}</div>
-      <div class="kpi-sub">已校对 ${sb.cleaned || 0} · 已核验 ${sb.verified || 0}</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-label">扩展表状态（studio.db）</div>
-      <div class="kpi-value" style="color:var(--cleaning)">就绪</div>
-      <div class="kpi-sub">词表规则 ${data.summary.rule_count} 条 · 待审提案 ${data.summary.pending_proposals} 条</div>
-    </div>
-  `;
-
-  const boundaryItems = [
-    ["原文永久只读", "原始访谈转录稿永不就地覆盖，所有校对走非破坏性提案与派生层"],
-    ["强制人工审批闸门", "AI 仅输出候选修改与理由，必须由研究者逐条确认后才生效"],
-    ["保护受访者主观叙述", "允许核验人名、地名与公开客观事实，严禁替受访者“纠正”立场与记忆分歧"],
-    ["可逆噪音折叠", "无关寒暄/试音片段采用可逆折叠标记，随时可展开还原完整田野语境"],
-    ["项目级实体词表", "cleaning_rules 表已按项目隔离预留，支持沉淀村名/人名/机构映射表"],
-    ["插件化接入协议", "cleaning.py 已定义 CleaningPluginProtocol，v2 可直接挂载任意本地/云端模型"],
-  ];
-  $("cleaning-boundaries").innerHTML = boundaryItems
-    .map(
-      ([t, d]) =>
-        `<div class="boundary-item"><strong>✓ ${esc(t)}</strong><div style="margin-top:3px;opacity:0.9">${esc(d)}</div></div>`
-    )
-    .join("");
-
-  $("cleaning-modules").innerHTML = data.planned_modules
-    .map(
-      (m) => `
-      <div class="module-card">
-        <div><span class="badge badge-teal">预留模块 · ${esc(m.id)}</span></div>
-        <h3>${esc(m.title)}</h3>
-        <p>${esc(m.description)}</p>
-        <div class="module-boundary">边界约定：${esc(m.boundary_note)}</div>
-      </div>
-    `
-    )
-    .join("");
+  return window.ReviewUI?.refresh();
 }
 
 /* =========================================================================
@@ -4143,8 +4113,8 @@ function openDeleteProjectModal(targetProject = state.selectedProject) {
     ? `移除外部挂载项目（${displayName}）`
     : `删除一手资料项目（${displayName}）`;
   const noteHtml = isExternal
-    ? `仅在本软件中移除该外部挂载项目的<strong>显示与检索索引</strong>（共 ${proj.file_count} 份记录），<strong>绝不会删除或修改</strong>你电脑上的原文件夹 <code>${esc(proj.directory)}</code> 及其中任何本地文件。`
-    : `将会把内部项目目录 <code>${esc(proj.directory)}</code>（含 ${proj.file_count} 份文件）<strong>安全移入系统${esc(getPlatformUi().trash_name)}</strong>，同时清除该项目的检索记录、标注和待补缺口。恢复文件不会恢复这些记录。`;
+    ? `将移除本机的检索记录、项目设置、标注、待补缺口、项目报告、词表及清洗记录。重新挂载无法恢复这些记录。外部原文件夹 <code>${esc(proj.directory)}</code> 中的 ${proj.file_count} 份原件<strong>保持不变</strong>。`
+    : `将会把内部项目目录 <code>${esc(proj.directory)}</code>（含 ${proj.file_count} 份文件）<strong>安全移入系统${esc(getPlatformUi().trash_name)}</strong>，同时清除该项目的检索记录、设置、标注、待补缺口、项目报告、词表及清洗记录。恢复文件不会恢复这些记录。`;
   const confirmLabel = isExternal ? "确认移除挂载" : `移入${getPlatformUi().trash_name}并删除`;
 
   openModal(
@@ -4152,6 +4122,7 @@ function openDeleteProjectModal(targetProject = state.selectedProject) {
     `
     <form class="modal-form" id="modal-delete-project-form">
       <p style="margin:0;font-size:12.5px;line-height:1.65;color:var(--ink-secondary)">${noteHtml}</p>
+      <div id="review-delete-info"></div>
       <div class="modal-footer">
         <button type="button" class="btn btn-ghost" onclick="closeModal()">取消</button>
         <button type="submit" class="btn btn-danger" id="btn-delete-project-submit">${esc(confirmLabel)}</button>
@@ -4159,6 +4130,7 @@ function openDeleteProjectModal(targetProject = state.selectedProject) {
     </form>
     `,
     (root) => {
+      window.ReviewUI?.prepareRemoval(root, proj.project);
       root.querySelector("#modal-delete-project-form").addEventListener("submit", async (e) => {
         e.preventDefault();
         const btn = root.querySelector("#btn-delete-project-submit");
@@ -4180,6 +4152,7 @@ function openDeleteProjectModal(targetProject = state.selectedProject) {
           }
           invalidateFrontendSearchCache();
           closeModal();
+          window.ReviewUI?.forgetProject(proj.project);
           toast(resp.message || "已删除一手资料项目", "success");
           await refreshAfterChange();
           pruneNavHistoryForProjectDelete(proj.project, state.selectedProject);
@@ -4630,7 +4603,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
     <div class="settings-pane ${validTab === "llm" ? "" : "hidden"}" data-settings-pane="llm">
       <form class="modal-form" id="modal-llm-form">
         <p style="margin:0;font-size:12.5px;line-height:1.55;color:var(--ink-secondary)">
-          测试连接只发送问候语。摘要会发送题录和正文节选。缺口诊断会发送选题、题录、标签、摘要或备注及已有缺口。在线服务可能计费。密钥保存在本机配置文件。
+          测试连接只发送问候语。摘要发送题录和正文节选。缺口诊断默认附上已有摘要，手写备注另行勾选。整篇清洗会发送所选访谈全文和获准词条，录音留在本机。在线服务可能计费。密钥保存在本机配置文件。
         </p>
         <label>
           <span>接口类型</span>
@@ -4662,6 +4635,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
                </label>`
             : ""
         }
+        <div id="review-price-settings"></div>
         <div id="llm-test-result" class="llm-test-banner hidden" role="status"></div>
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost" id="btn-llm-test">测试连接</button>
@@ -4702,7 +4676,8 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
           <button type="button" id="btn-copy-mcp" class="btn btn-primary" disabled>复制本机配置</button>
         </div>
       </details>
-      <p class="settings-note">两种方式都可检索一手资料，返回的内容会进入助手对话。请核对授权范围，勿公开分享本机路径。</p>
+      <p class="settings-note">以上两种方式都可检索一手资料，返回的内容会进入助手对话。清洗单份访谈请使用下方专用接入。请核对授权范围，勿公开分享本机路径。</p>
+      <div id="review-agent-settings"></div>
       <div class="modal-footer">
         <button type="button" class="btn btn-ghost" onclick="closeModal()">关闭</button>
       </div>
@@ -4742,6 +4717,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
     </div>
     `,
     (root) => {
+      window.ReviewUI?.settings(root, cur);
       const tabBtns = root.querySelectorAll(".settings-tab-btn");
       const panes = root.querySelectorAll(".settings-pane");
       const preview = root.querySelector("#mcp-preview");
@@ -5756,7 +5732,7 @@ function _buildGlobalSearchItems(rawQuery) {
       return {
         kind: "hit",
         title: h.title || h.relative_path,
-        meta: `${scope}${h.location ? ` · ${h.location}` : ""}`,
+        meta: `${scope}${h.review_version ? " · 忠实校对稿" : ""}${h.location ? ` · ${h.location}` : ""}`,
         excerpt: globalSearchExcerpt(h.content, q),
         badge: pct ? `相关 ${pct}` : "全文命中",
         badgeClass: "badge-success",
@@ -6372,18 +6348,6 @@ function wireEvents() {
   });
   $("search-project").addEventListener("change", syncSearchSelectors);
   $("form-search").addEventListener("submit", runSearch);
-
-  // Cleaning project selector
-  $("cleaning-project-select").addEventListener("change", async () => {
-    if ($("cleaning-project-select").value) {
-      state.selectedProject = $("cleaning-project-select").value;
-    }
-    try {
-      await refreshCleaningView();
-    } catch (err) {
-      toast(issueMessage(err), "error");
-    }
-  });
 
   // Drawer events
   $("drawer-backdrop").addEventListener("click", closeDocDrawer);

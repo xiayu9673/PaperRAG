@@ -110,6 +110,8 @@ class SearchHit:
     bm25_rank: int | None
     vector_rank: int | None
     rerank_score: float | None = None
+    review_version: str = ""
+    segment_id: str = ""
 
 
 @dataclass

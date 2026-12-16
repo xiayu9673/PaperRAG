@@ -6,6 +6,7 @@
   <title>个人rag知识库</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none'%3E%3Cpath d='M5.4 10.6C9.1 10.3 11.0 12.6 10.8 16.8C10.6 20.6 11.8 23.4 14.9 25.2C11.0 24.6 8.5 21.5 8.3 17.2C8.2 14.0 7.3 12.0 5.4 10.6Z' fill='%233b668c'/%3E%3Cpath d='M15.0 25.2C12.5 21.0 13.8 15.6 18.3 10.8C20.2 8.7 21.6 6.4 22.0 4.0C23.7 7.1 22.7 11.0 19.8 14.5C16.7 18.1 15.2 21.5 15.6 24.9Z' fill='%23b45309'/%3E%3Cpath d='M16.2 22.6C16.2 19.3 17.9 16.1 21.2 13.7C22.8 12.6 24.4 11.8 26.0 11.5C24.3 13.5 22.7 15.2 20.7 17.1C18.7 19.0 17.2 20.8 16.2 22.6Z' fill='%230f766e'/%3E%3Cg transform='translate(21.4 22.0) rotate(-38)'%3E%3Crect x='-5.2' y='-2.4' width='10.4' height='4.8' rx='2.4' fill='%23efece4' stroke='%23b45309' stroke-width='1.65'/%3E%3Cellipse cx='-3.0' cy='0' rx='1.6' ry='2.4' fill='%23fef3c7' stroke='%23b45309' stroke-width='1.5'/%3E%3Ccircle cx='-3.0' cy='0' r='0.7' fill='%23b45309'/%3E%3C/g%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/assets/styles.css" />
+  <link rel="stylesheet" href="/assets/review.css" />
 </head>
 <body>
   <div class="app-shell">
@@ -111,20 +112,13 @@
             </div>
           </div>
           <div id="project-readonly-hint" class="readonly-pill hidden">外部只读挂载 · 原件受保护</div>
-          <div id="primary-tree" class="tree-list"></div>
-        </section>
-
-        <!-- Extensible Cleaning Workbench Section (hidden until v2 interactive UI) -->
-        <section class="nav-section hidden" id="nav-section-cleaning">
-          <div class="nav-section-header">
-            <span class="section-dot dot-cleaning"></span>
-            <span class="section-label">扩展工作台</span>
-          </div>
-          <button class="nav-pill" id="nav-cleaning" data-view="cleaning">
-            <span class="nav-icon">✦</span>
+          <button type="button" class="nav-pill" id="nav-cleaning" data-view="cleaning">
+            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 8V16 M7 4V20 M11 6V15 M15 9V11 M13 21l3.5-.6L22 15l-3-3-5.5 5.5Z"/>
+            </svg>
             <span>一手资料清洗</span>
-            <span class="badge badge-teal">v2 预留</span>
           </button>
+          <div id="primary-tree" class="tree-list"></div>
         </section>
       </div>
 
@@ -372,6 +366,10 @@
               <select id="search-subkb" class="select-sm">
                 <option value="">全部子库</option>
               </select>
+              <select id="search-edition" class="select-sm hidden" aria-label="一手资料检索版本">
+                <option value="confirmed">优先确认稿</option>
+                <option value="original">仅原始资料</option>
+              </select>
               <select id="search-mode" class="select-sm">
                 <option value="hybrid">综合检索（语义 + 关键词）</option>
                 <option value="semantic">按语义理解检索</option>
@@ -389,34 +387,47 @@
         </div>
       </section>
 
-      <!-- View 4: Reserved v2 Primary Cleaning Workbench -->
-      <section id="view-cleaning" class="view hidden">
+      <section id="view-cleaning" class="view hidden" aria-label="一手资料清洗">
         <header class="view-header">
           <div>
-            <div class="breadcrumb">一手资料库 / 扩展工作台</div>
-            <h1>一手资料清洗工作台 <span class="badge badge-teal">架构已预留 · v2 迭代</span></h1>
-            <p class="subtitle">目前可以在资料详情手动标记清洗状态。自动校对与逐条审批尚未开放。</p>
+            <div class="breadcrumb" id="review-breadcrumb"></div>
+            <h1>一手资料清洗</h1>
           </div>
           <div class="header-actions">
-            <select id="cleaning-project-select" class="select-sm"></select>
+            <button type="button" class="btn btn-ghost" id="review-files-toggle" aria-controls="review-files">访谈稿</button>
+            <button type="button" class="btn btn-ghost" id="review-glossary">项目词表</button>
+            <button type="button" class="btn btn-secondary" id="review-export">导出</button>
+            <button type="button" class="btn btn-primary" id="review-start">开始清洗</button>
           </div>
         </header>
-
-        <div class="kpi-grid" id="cleaning-kpis"></div>
-
-        <div class="card">
-          <div class="card-header">
-            <h2>已锁定的学术清洗边界护栏</h2>
-            <span class="badge badge-teal">严格只读原文</span>
+        <div id="review-notice" class="model-issue hidden" role="status"></div>
+        <div id="review-jobs" class="hidden" aria-live="polite"></div>
+        <div id="review-layout">
+          <aside id="review-files" aria-label="访谈稿列表"></aside>
+          <div id="review-reader">
+            <div id="review-reader-head"></div>
+            <div id="review-segments" tabindex="0" aria-label="文稿内容"></div>
           </div>
-          <div id="cleaning-boundaries" class="boundary-grid"></div>
+          <aside id="review-queue" class="hidden" aria-label="校对建议"></aside>
         </div>
-
-        <div class="card">
-          <div class="card-header">
-            <h2>后续 v2 规划扩展模块（可直接插拔接入）</h2>
+        <div id="review-player" class="hidden">
+          <audio id="review-audio" preload="metadata"></audio>
+          <input type="file" id="review-audio-file" accept=".mp3,.wav,.m4a,audio/mpeg,audio/wav,audio/mp4" hidden />
+          <button type="button" class="btn btn-sm btn-secondary" id="review-link-audio">关联录音</button>
+          <span class="review-caption" id="review-audio-note">仅在本机播放。支持 MP3、WAV 和浏览器可解码的 M4A。</span>
+          <div id="review-playback" class="hidden">
+            <button type="button" class="btn btn-xs btn-ghost" id="review-back" aria-label="后退五秒">−5 秒</button>
+            <button type="button" class="btn btn-sm btn-primary" id="review-play">播放</button>
+            <button type="button" class="btn btn-xs btn-ghost" id="review-ahead" aria-label="前进五秒">+5 秒</button>
+            <input id="review-seek" type="range" min="0" max="0" step="0.1" value="0" aria-label="录音进度" />
+            <span id="review-clock" class="mono"></span>
+            <select id="review-rate" class="select-sm" aria-label="播放速度">
+              <option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1×</option>
+              <option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option>
+            </select>
+            <button type="button" class="btn btn-xs btn-ghost" id="review-repeat" aria-pressed="false" title="循环当前发言">段落循环</button>
+            <button type="button" class="icon-btn" id="review-unlink" aria-label="解除录音关联" title="解除录音关联">✕</button>
           </div>
-          <div id="cleaning-modules" class="module-grid"></div>
         </div>
       </section>
     </main>
@@ -433,6 +444,7 @@
           <div class="drawer-path mono" id="drawer-path"></div>
         </div>
         <div class="drawer-header-actions">
+          <button type="button" class="btn btn-xs btn-secondary hidden" id="btn-drawer-clean">校对访谈稿</button>
           <button class="btn btn-xs btn-ghost" id="btn-drawer-reveal">定位原件</button>
           <button class="btn btn-xs btn-ghost" id="btn-drawer-open">系统打开</button>
           <button class="btn btn-xs btn-ghost" id="btn-drawer-expand">宽屏</button>
@@ -534,5 +546,6 @@
   <div id="toast-container" class="toast-container"></div>
 
   <script src="/assets/app.js"></script>
+  <script src="/assets/review.js"></script>
 </body>
 </html>

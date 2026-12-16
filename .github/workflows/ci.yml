@@ -97,7 +97,7 @@ jobs:
         run: |
           uv run --with playwright==1.56.0 python -m playwright install chromium --no-shell
           failed=0
-          for suite in browser_research_e2e browser_feedback_e2e browser_clipper_e2e; do
+          for suite in browser_research_e2e browser_feedback_e2e browser_clipper_e2e browser_review_e2e browser_review_more_e2e; do
             uv run --with playwright==1.56.0 python -m "tests.$suite" || failed=1
           done
           exit "$failed"
@@ -126,6 +126,8 @@ jobs:
           def assert_common_guardrails(zf: ZipFile, root: str, label: str) -> None:
               names = zf.namelist()
               name_set = set(names)
+              for feature in ("review_core.py", "review_mcp.py", "review_agent.py", "review_index.py", "web/review.js", "web/review.css", "skills/paper-rag-review/SKILL.md"):
+                  assert f"{root}/src/paper_rag/{feature}" in name_set
               for req in (f"{root}/config.example.toml", f"{root}/LICENSE", f"{root}/{latest_changelog}"):
                   assert req in name_set, f"[{label}] Missing required entry: {req}"
               assert not any(Path(n).name.casefold() == "config.toml" for n in names), f"[{label}] Upgrade would overwrite user settings"

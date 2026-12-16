@@ -1,0 +1,104 @@
+"""Return independent reading copies and auditable history. No local saves."""
+from __future__ import annotations
+
+import io
+import json
+import re
+from pathlib import Path
+
+from docx import Document
+
+from paper_rag.feedback import InputProblem
+from paper_rag.review_text import time_label
+
+_NAMES = {"corrected": "忠实校对稿", "readable": "易读整理稿", "history": "修改记录"}
+_STATUS = {"pending": "待核对", "approved": "已接受", "rejected": "保留原文"}
+_TYPES = {"entity": "专名", "speaker": "发言人", "number": "数字与时间", "format": "格式",
+          "fold": "折叠", "fact": "事实旁注", "listen": "建议回听", "text": "校正"}
+_SOURCES = {"manual": "手动", "api": "外部模型", "agent": "智能助手",
+            "rebase": "原件变更后重新定位", "local": "本地规则"}
+
+
+def _history(items):
+    for version, proposals in items:
+        tag = "当前原稿" if version["active"] else "旧稿记录，原位置已失效"
+        yield 2, f"{tag} · {version['created_at']}"
+        yield 0, "版本 " + version["version"] + "\n原件 SHA-256 " + version["digest"]
+        turns = {s["id"]: s for s in json.loads(version["segments_json"])}
+        for proposal in proposals:
+            sid = proposal["segment_id"]
+            yield 3, (f"建议 {proposal['id']} · {turns[sid]['location']} · {sid} · "
+                      f"{_TYPES[proposal['type']]} · {_NAMES[proposal['target']]}")
+            yield 0, ("来源　" + _SOURCES.get(proposal["source"], proposal["source"])
+                      + f"\n原文位置　{proposal['start'] + 1} 至 {proposal['end']} 字"
+                      + "\n原句　" + turns[sid]["original"]
+                      + "\n原文　" + (proposal["original"] or "未标注")
+                      + "\n理由　" + (proposal["reason"] or "未提供")
+                      + "\n依据　" + (proposal["evidence"] or "未提供"))
+            for event in proposal["history"]:
+                yield 0, f"{event['at']}　{_STATUS[event['status']]}　{event['suggestion']}"
+                if event.get("evidence") and event["evidence"] != proposal["evidence"]:
+                    yield 0, "当时依据　" + event["evidence"]
+        for event in json.loads(version["progress_json"]).get("history", []):
+            if event["action"] == "check":
+                what = event["segment_id"] + (" 已检查" if event["checked"] else " 取消已检查")
+            elif event["action"] == "time":
+                what = (f"{event['segment_id']} 调整时间码 {event['original']} → "
+                        f"{time_label(event['start']) or '无'} {time_label(event['end'])}")
+            elif event["action"] == "confirm":
+                what = f"确认校对稿 {event['version']}　采用的建议编号 {event['approved']}"
+            elif event["action"] == "rebase":
+                what = "原件更改，旧版本停用"
+            else:
+                what = "撤回校对稿 " + event["version"]
+            yield 0, f"{event['at']}　{what}"
+            if event.get("summary"):
+                old = event["summary"]
+                yield 0, f"旧摘要　{old['model']} · {old['at']}\n{old['text']}"
+
+
+def _paragraphs(path, target, doc, history):
+    yield 1, Path(path).stem + " · " + _NAMES[target]
+    if target == "history":
+        yield from _history(history)
+        return
+    confirmed = doc["confirmed"] and not doc["dirty"]
+    state = ("校对稿已确认　" + doc["published_id"]) if confirmed else "校对草稿，尚未确认当前版本"
+    yield 0, state + "\n原件　" + Path(path).name + "\n原稿版本　" + doc["version"]
+    if target == "readable":
+        yield 0, "易读整理稿仅供阅读，引用时请核对原始转录与录音。"
+    for turn in doc["segments"]:
+        speaker = turn[target + "_speaker"]
+        label = [speaker, time_label(turn["start"]), turn["location"]]
+        yield 2, " · ".join(x for x in label if x)
+        if target == "readable" and turn["folded"]:
+            yield 0, "〔此段已折叠，可在工作台展开原文〕"
+            continue
+        yield 0, turn[target]
+        for note in turn["annotations"]:
+            yield 0, f"〔{_TYPES[note['type']]}〕" + "　".join(
+                p for p in (note["suggestion"], note["reason"], note["evidence"]) if p
+            )
+
+
+def download(path, fmt, target, doc, history):
+    if target not in _NAMES or fmt not in ("docx", "md"):
+        raise InputProblem("请选择需要的文稿及导出格式。")
+    name = f"{Path(path).stem}-{_NAMES[target]}.{fmt}"
+    parts = _paragraphs(path, target, doc, history)
+    if fmt == "md":
+        def markdown(line):
+            # The transcript is not trusted markup or a source of remote embeds.
+            return re.sub(r"([\\<>!*#\x60_\[\]|])", r"\\\1", line)
+        rendered = "\n\n".join(("#" * level + " " if level else "") + markdown(text)
+                               for level, text in parts)
+        return name, (rendered + "\n").encode()
+    document = Document()
+    for level, text in parts:
+        if level:
+            document.add_heading(text, level=level)
+        else:
+            document.add_paragraph(text)
+    stream = io.BytesIO()
+    document.save(stream)
+    return name, stream.getvalue()

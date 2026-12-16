@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "个人rag知识库 Clipper",
-  "version": "1.1.1",
+  "version": "2.0.0",
   "description": "将知网、万方、维普和 Google Scholar 的题录、摘要或可获取的 PDF 保存到本机工作台。新闻和公告可存为离线网页快照，同步后可检索正文。",
   "permissions": [
     "activeTab",

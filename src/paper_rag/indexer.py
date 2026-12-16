@@ -1757,6 +1757,7 @@ class DualKnowledgeEngine:
         exact_phrase: str | None = None,
         rerank: bool | None = None,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
+        review_index=None,
         timing_out: dict[str, Any] | None = None,
     ) -> list[SearchHit]:
         validate_query(query, exact_phrase)
@@ -1790,7 +1791,7 @@ class DualKnowledgeEngine:
         if progress_cb is not None:
             progress_cb({"stage": "search", "substage": "hybrid_recall", "kb": "primary"})
         t_rec = time.perf_counter()
-        hits = self.primary_store.search(
+        hits = (review_index or self.primary_store).search(
             query=query,
             embedder=self.embedder if mode != "keyword" else None,
             top_k=fetch_k,

@@ -6,7 +6,7 @@
 
 ## 一、项目根目录与关键结构
 
-开发分支为 [v1.1.1](CHANGELOG_2026-12-16_v1.1.1.md)，公开下载仍为 v1.1.0。[本版记录](CHANGELOG_2026-12-16_v1.1.0.md)、[安装与升级](../安装与体验指南.md)、[使用指南](../USAGE.md)和[采集说明](../browser_extension/README.md)标明适用范围。较早的更新日志保留当期行为。
+开发分支为 [v2.0.0](CHANGELOG_2026-12-16_v2.0.0.md)，从 [v1.1.1](CHANGELOG_2026-12-16_v1.1.1.md) 继续开发，公开下载仍为 v1.1.0。[本版记录](CHANGELOG_2026-12-16_v1.1.0.md)、[安装与升级](../安装与体验指南.md)、[使用指南](../USAGE.md)和[采集说明](../browser_extension/README.md)标明适用范围。较早的更新日志保留当期行为。
 
 - **项目根目录**：`<项目目录>`
 - **历史来源目录**：早期开发目录与迁移前目录均已迁出清理
@@ -22,8 +22,9 @@
   - `llm_client.py` 支持 Gemini 和 Anthropic 原生接口、DeepSeek 与 OpenAI 兼容接口。`summary_batch.py` 处理选择范围、跳过策略、并发上限、取消与汇总。单篇及批量结果写入 `studio.db`，不改写原件。
   - `store.py` / `indexer.py`：双库 SQLite WAL + FTS5（`jieba`）+ 向量 RRF 混合检索与增量同步
   - `gap_diagnosis.py` 负责本地预览、全面诊断、快速抽样、停止和断点重试。`reading.py` 核对检索结果与源文件，按需返回命中处前后文。
-  - `studio_db.py`：持久化 `sub_kb_settings`、`gap_items`、`doc_annotations`、`ai_reports` 与 v2 预留表 `cleaning_rules` / `cleaning_proposals`
-  - `cleaning.py`：一手资料清洗扩展骨架（6 条学术清洗边界护栏与 `CleaningPluginProtocol`）
+  - `studio_db.py`：持久化 `sub_kb_settings`、`gap_items`、`doc_annotations`、`ai_reports` 与清洗工作台的文稿、版本、进度和词表 `cleaning_rules` / `cleaning_proposals`
+  - `review_core.py`、`review_text.py` 和 `review_rules.py` 处理原稿版本、发言段、词条、逐条审批与重定位。`review_index.py` 单独保存可重建的工作台确认稿索引。`review_export.py` 生成 Word 或 Markdown。
+  - `review_jobs.py` 管理全文授权、费率、断点、跨段检查。`review_agent.py` 和 `review_mcp.py` 对接清洗助手。`paper-rag-review` 单独提供 7 个工具，不能批准建议或访问未授权的其他项目。`web/review.js` 仅在浏览器端播放录音。
   - `mcp_server.py` 提供 12 个工具。「MCP 接入」上方的自然语言指令默认请求完整模式，附加本机路径需主动勾选。下方手动配置默认折叠，模板默认通过 `PAPER_RAG_MCP_READ_ONLY=1` 关闭增量同步和写入缺口，保留 10 个查询工具。只读模式仍会返回原文。
   - `web_server.py` 和 `web/` 提供本地工作台。扩展与设置含浏览器文献采集、AI 模型接口、检索精排和 MCP 接入。
 - **自动化测试**：`tests/test_rag_pipeline.py`、`tests/test_studio_and_v2.py`、`tests/test_model_cache.py`、`tests/test_p1_*.py`、`tests/test_p2_*.py`、`tests/test_opt_*.py`、`tests/test_audit_repairs.py`、`tests/browser_*_e2e.py`、`tests/test_release_copy.py`
@@ -66,11 +67,11 @@
 
 ---
 
-## 四、后续 v2 规划与日志维护要求
+## 四、后续规划与日志维护要求
 
 - **Windows 10 / 11 跨平台适配与回归**：Windows 11 真机验收修复已于 `v1.0.0` 并入主线，覆盖升级自动重启旧后台已于 `v1.0.1` 修复，Full（内置约 1.1 GB 离线模型）/ Lite 双版本自动发布、Windows 安装向导第 4 步最多 3 次下载尝试与 PowerShell 语法/三平台全绿 CI 已于 `v1.0.2` / `v1.0.3` 发布；待补充 Windows 10、整机重启自启、全新系统依赖补装以及安全加固在 Windows 真机上的回归。
 - **全面功能测试与优化审计（已随 `v1.0.2` / `v1.0.3` 正式发布）**：7 项 P0 严重缺陷、25 项 P1 缺陷、24 项 P2 边界/体验缺陷与 8 项体验与工程优化（含对齐《产品极简设计原则》的「文献与资料检索」统一、加载反馈、增量同步/长 PDF 衔接优化、MCP 分页、LaunchAgent PATH 与双平台 CI 打包护栏）已全部落地并随 `v1.0.3` 同步发布至 GitHub Releases。
 - **浏览器采集**　已完成[三站适配](CLIPPER_PLATFORMS_2026-12-16.md)与快照补图。仍需在有权访问的环境复验万方真实题录、高校 WebVPN、验证码下载及受限图片反馈。
-- **一手资料清洗工作台（v2）**：基于 `src/paper_rag/cleaning.py` 中的 `CleaningPluginProtocol` 与 `studio.db` 的 `cleaning_rules`、`cleaning_proposals` 表，逐步落地 ASR 人名/地名实体校对、公开事实核验与无关寒暄非破坏性折叠（采用“提案—人工审批—派生视图”模式，原件永久只读）。
+- **一手资料清洗**　测试分支已接入本机规则、全文模型校对和助手领取。按照真实环境记录账号接入、额度和专家评估，后续扩展字幕、无时码对齐与通用 MCP 版本选择。
 - **AI 与 MCP**　Gemini、Anthropic、批量摘要及 MCP 配置复制已纳入 v1.1.0。保留 OpenAI 兼容接口、本地检索、精排和 OCR。真实模型账号、价格及服务端限制应在有授权的环境另行验证。
 - **产品自检与更新日志**　每次更新后按[产品设计原则](DESIGN_PRINCIPLES.md)的 11 问自检，特别检查失败提示和重试流程。将变更记入当期日志，逐项核对软件内文案与 GitHub 说明，记录已修正、无需改动或待同步的内容。按[第三节规范](DESIGN_PRINCIPLES.md#三更新日志编写与维护规则)保留「待后续更新内容（Roadmap）」并滚动核对上一期未完成事项。

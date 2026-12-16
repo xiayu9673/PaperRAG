@@ -289,9 +289,9 @@ def test_studio_web_api_subkb_upload_preview_move_trash_and_security(tmp_path: P
 
             # 11. Reserved v2 Cleaning Workbench endpoint reflects clean_status breakdown (orphan annotation cleaned after trash)
             clean_ov = client.get("/api/cleaning/overview", params={"project": "default"}).json()
-            assert clean_ov["status"] == "reserved_ready"
+            assert clean_ov["status"] == "ready"
             assert clean_ov["boundary"]["never_modify_raw_source"] is True
-            assert len(clean_ov["planned_modules"]) == 3
+            assert not ({"rules", "proposals", "planned_modules"} & clean_ov.keys())
             assert clean_ov["summary"]["status_breakdown"]["needs_review"] == 0
     finally:
         engine.close()

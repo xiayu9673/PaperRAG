@@ -1,0 +1,602 @@
+"""Versioned, project-scoped transcript overlays. Never writes to the source tree."""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+import unicodedata
+import uuid
+from collections import Counter, defaultdict
+from contextlib import contextmanager
+from pathlib import Path
+
+from paper_rag.feedback import InputProblem
+from paper_rag.platform_utils import check_unlinked
+from paper_rag.review_rules import SPEAKER_KINDS, local_proposals, simple_format, terms_from_upload
+from paper_rag.review_text import TRANSCRIPT_FORMATS, mark_times, parse_turns
+from paper_rag.studio_db import _utc_now, normalize_relative_path
+
+STALE = "原件已变化，旧记录已保留。请重新打开文稿，核对原件后再继续。"
+_TYPES = {"entity", "speaker", "number", "format", "fold", "fact", "listen", "text"}
+_ANNOTATIONS = {"listen", "fact", "fold"}
+_UNSAFE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def _encode(data):
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def _field(body, key, limit, default=""):
+    value = body.get(key, default)
+    if not isinstance(value, str) or len(value) > limit or _UNSAFE.search(value):
+        raise InputProblem(f"请检查输入内容，每项最多 {limit} 字，不支持控制字符。")
+    return value
+
+
+def _identifier(body):
+    number = body.get("id")
+    if isinstance(number, str) and re.fullmatch(r"[0-9]{1,18}", number):
+        number = int(number)
+    if type(number) is not int or not 0 < number < 2**63:
+        raise InputProblem("这条记录已失效，请刷新后重新选择。")
+    return number
+
+
+def _supported(rel):
+    return (Path(rel).suffix.casefold() in TRANSCRIPT_FORMATS and not
+            rel.casefold().endswith((".ocr.md", ".oxr.md", ".snapshot.md")))
+
+
+def _digest(path):
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def _segment(turns, body):
+    turn = turns.get(_field(body, "segment_id", 64))
+    if not turn:
+        raise InputProblem("没有找到对应的发言段，请重新打开文稿并核对原句。")
+    return turn
+
+
+def _proposal(row):
+    return dict(json.loads(row["metadata_json"]), id=row["id"], type=row["proposal_type"],
+                original=row["original_text"], suggestion=row["proposed_text"], status=row["status"],
+                reason=row["rationale"], source=row["created_by"], created_at=row["created_at"])
+
+
+def _anchor(turn, proposal):
+    """No fuzzy offsets on writes. Python offsets here count original Unicode code points."""
+    kind = _field(proposal, "type", 32)
+    target = _field(proposal, "target", 32, "corrected")
+    if kind not in _TYPES or target not in {"corrected", "readable"}:
+        raise InputProblem("请检查修改类型和目标文稿。")
+    source = turn["speaker"] if kind == "speaker" else turn["original"]
+    original = _field(proposal, "original", 120000)
+    suggestion = _field(proposal, "suggestion", 120000)
+    if kind == "speaker":
+        target = "corrected"
+        if original != source or not suggestion.strip() or len(suggestion) > 120 or "\n" in suggestion:
+            raise InputProblem("请核对原发言人并填写新的发言人代号。")
+    elif not original or original not in source:
+        raise InputProblem("建议没有对应的原文字句，请对照原始转录稿检查。")
+    if kind not in _ANNOTATIONS and original == suggestion:
+        raise InputProblem("修改内容与原文相同，请重新填写或保留原文。")
+    start = proposal.get("start")
+    if start is None:
+        start = 0 if kind == "speaker" else source.index(original)
+        if kind != "speaker" and source.find(original, start + 1) >= 0:
+            raise InputProblem("同一段中有多处相同文字，请选中具体位置或扩大原句范围。")
+    end = start + len(original) if type(start) is int else None
+    if end is None or start < 0 or end > len(source) or source[start:end] != original:
+        raise InputProblem("修改位置与原文不一致，请重新选择。")
+    if kind == "fold":
+        target = "readable"
+    if kind in {"fact", "listen"}:
+        target = "corrected"  # Only side notes, never textual edits.
+    return {
+        "segment_id": turn["id"], "target": target, "start": start, "end": end,
+        "prefix": source[max(0, start-24):start], "suffix": source[end:end+24],
+        "evidence": _field(proposal, "evidence", 4096),
+        "low_risk": (kind == "format" and target == "readable"
+                     and simple_format(original, suggestion, source)),
+        "history": [],
+    }
+
+
+def _conflict(a, b):
+    if a["segment_id"] != b["segment_id"] or a["id"] == b["id"]:
+        return False
+    if a["type"] in {"fact", "listen"} or b["type"] in {"fact", "listen"}:
+        return False
+    if "speaker" in (a["type"], b["type"]):
+        return a["type"] == b["type"]
+    if "fold" in (a["type"], b["type"]):
+        return a["type"] == b["type"]
+    return a["start"] < b["end"] and b["start"] < a["end"]
+
+
+def _render(row, proposals):
+    """Project approved raw spans without allowing any output to become a new match."""
+    segments = json.loads(row["segments_json"])
+    progress = json.loads(row["progress_json"])
+    checked = set(progress.get("checked", []))
+    grouped = defaultdict(list)
+    for p in proposals:
+        if p["status"] == "approved":
+            grouped[p["segment_id"]].append(p)
+    for seg in segments:
+        corrected = readable = seg["original"]
+        speaker = seg["speaker"]
+        folded = False
+        annotations = []
+        for p in sorted(grouped[seg["id"]], key=lambda p: p["start"], reverse=True):
+            if p["type"] == "speaker":
+                speaker = p["suggestion"]
+            elif p["type"] == "fold":
+                folded = True
+            elif p["type"] in _ANNOTATIONS:
+                annotations.append(p)
+            else:
+                a, b = p["start"], p["end"]
+                if seg["original"][a:b] != p["original"]:
+                    raise InputProblem(STALE)
+                readable = readable[:a] + p["suggestion"] + readable[b:]
+                if p["target"] == "corrected":
+                    corrected = corrected[:a] + p["suggestion"] + corrected[b:]
+        seg.update(corrected=corrected, readable=readable, corrected_speaker=speaker,
+                   readable_speaker=speaker, checked=seg["id"] in checked,
+                   folded=folded, annotations=annotations)
+    mark_times(segments, progress.get("times", {}))
+    return segments
+
+
+def _changed(segments, snapshot):
+    fields = ("corrected", "corrected_speaker", "start", "end")
+    return any(a[k] != b[k] for a, b in zip(segments, snapshot, strict=True) for k in fields)
+
+
+class ReviewCore:
+    def __init__(self, engine):
+        self.engine = engine
+        self.store = engine.studio_store
+        self.db = self.store._conn
+
+    def _project(self, project):
+        if not isinstance(project, str) or not project.strip():
+            raise InputProblem("请先选择一个一手资料项目。")
+        self.engine.reload_config_if_changed()
+        projects = self.engine.config.resolve_primary_projects()
+        if project not in projects:
+            raise InputProblem("项目已变更，请刷新后重新选择。")
+        return projects[project]
+
+    def _resolve(self, root, rel):
+        path = normalize_relative_path(rel) if isinstance(rel, str) else ""
+        if (not path or rel.startswith(("/", "\\")) or ":" in rel
+                or any(part.startswith(".") for part in path.split("/")) or not _supported(path)):
+            raise InputProblem("请选择当前项目中的 TXT、Markdown 或 Word 访谈稿。")
+        target = check_unlinked(root / path, root)
+        if not target.is_file():
+            raise InputProblem("未找到原件。请核对文件位置或外部磁盘连接，再重新打开文稿。")
+        return path, target
+
+    def _record(self, project, path):
+        return self.db.execute(
+            "SELECT * FROM review_documents WHERE project=? AND relative_path=? AND active=1",
+            (project, path),
+        ).fetchone()
+
+    def _new_record(self, project, path, target, digest):
+        turns = parse_turns(target)
+        if _digest(target) != digest:
+            raise InputProblem(STALE)
+        self.db.execute(
+            """INSERT INTO review_documents(project,relative_path,version,digest,segments_json,created_at)
+               VALUES(?,?,?,?,?,?)""",
+            (project, path, uuid.uuid4().hex, digest, _encode(turns), _utc_now()),
+        )
+        return self._record(project, path)
+
+    @contextmanager
+    def _transaction(self):
+        # Serialize approval/checkpoint updates, including other Studio processes.
+        with self.store._lock, self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            yield
+
+    def _proposals(self, version):
+        return [_proposal(r) for r in self.db.execute(
+            "SELECT * FROM cleaning_proposals WHERE version=? ORDER BY id", (version,)
+        )]
+
+    def _assert_source(self, row, target):
+        root = self._project(row["project"])
+        if root / row["relative_path"] != target or _digest(check_unlinked(target, root)) != row["digest"]:
+            raise InputProblem(STALE)
+
+    def history_paths(self, project):
+        """Include detached source files in the local export before unmounting a project."""
+        self._project(project)
+        with self.store._lock:
+            return [r[0] for r in self.db.execute(
+                "SELECT DISTINCT relative_path FROM review_documents WHERE project=? ORDER BY relative_path",
+                (project,),
+            )]
+
+    def published_keys(self):
+        with self.store._lock:
+            return {(r[0], r[1]): r[2] for r in self.db.execute(
+                "SELECT project,relative_path,published_id FROM review_documents WHERE active=1 AND published_id!=''"
+            )}
+
+    def published(self, project, rel_path):
+        with self.store._lock:
+            row = self._record(project, normalize_relative_path(rel_path))
+            if not row or not row["published_id"]:
+                return None
+            _, path = self._resolve(self._project(project), rel_path)
+            self._assert_source(row, path)
+            return {"version": row["published_id"], "source_version": row["version"],
+                    "segments": json.loads(row["published_json"])}
+
+    def _list(self, project, root):
+        live = self.engine.list_live_files(kb="primary", project=project)
+        with self.store._lock:
+            counts = {
+                key: self.db.execute(f"SELECT COUNT(*) FROM {table} WHERE {condition}project=?", (project,)).fetchone()[0]
+                for key, table, condition in [
+                    ("rules", "cleaning_rules", ""), ("proposals", "cleaning_proposals", ""),
+                    ("annotations", "doc_annotations", "kb='primary' AND "),
+                    ("gaps", "gap_items", "kb='primary' AND "),
+                    ("reports", "ai_reports", "kb='primary' AND report_type!='gap_progress' AND "),
+                ]
+            }
+            records = {r["relative_path"]: r for r in self.db.execute(
+                """SELECT relative_path,digest,version,published_id,json_array_length(segments_json) AS total,
+                       coalesce(json_array_length(progress_json,'$.checked'),0) AS checked,
+                       (SELECT count(*) FROM cleaning_proposals p WHERE p.version=d.version AND p.status='pending') AS pending
+                   FROM review_documents d WHERE project=? AND active=1""", (project,)
+            )}
+        files = []
+        for f in live:
+            path = f["relative_path"]
+            if not _supported(path):
+                continue
+            row = records.get(path)
+            stale = False
+            if row:
+                try:
+                    stale = _digest(check_unlinked(root / path, root)) != row["digest"]
+                except (OSError, PermissionError):
+                    stale = True
+            files.append({"rel_path": path, "title": f["title"], "stale": stale,
+                          "confirmed": bool(row and row["published_id"] and not stale),
+                          **{key: row[key] if row else 0 for key in ("total", "checked", "pending")}})
+        return {"files": files, "counts": counts}
+
+    def _terms(self, project):
+        return [{"id": r["id"], "canonical": r["canonical_value"], "alias": r["source_pattern"],
+                 "kind": r["kind"] or "专名", "reason": r["rationale"], "rel_path": r["relative_path"]}
+                for r in self.store.list_cleaning_rules(project)
+                if r["enabled"] and r["rule_type"] == "entity_glossary"]
+
+    def _add_terms(self, project, root, terms, rel):
+        existing = {(t["canonical"], t["alias"], t["kind"], t["rel_path"]) for t in self._terms(project)}
+        now = _utc_now()
+        added = 0
+        for term in terms:
+            canonical = _field(term, "canonical", 100).strip()
+            alias = _field(term, "alias", 1024).strip()
+            kind = _field(term, "kind", 40).strip() or "专名"
+            reason = _field(term, "reason", 1024).strip()
+            path = ""
+            if not canonical:
+                raise InputProblem("请填写词条的标准写法。")
+            if kind in SPEAKER_KINDS:
+                kind = "speaker"
+                path, target = self._resolve(root, rel)
+                record = self._record(project, path)
+                if record:
+                    self._assert_source(record, target)
+                else:
+                    self._new_record(project, path, target, _digest(target))
+                if not alias or alias == canonical:
+                    raise InputProblem("说话人代号仅限当前访谈，请填写原标签。")
+            for value in re.split(r"[,，、;；\n]+", alias) if alias else [""]:
+                value = value.strip()
+                key = canonical, value, kind, path
+                if key in existing or (not value and alias):
+                    continue
+                self.db.execute(
+                    """INSERT INTO cleaning_rules(project,rule_type,source_pattern,canonical_value,rationale,
+                       kind,relative_path,enabled,confirmed_by_human,created_at,updated_at)
+                       VALUES(?,'entity_glossary',?,?,?,?,?,1,1,?,?)""",
+                    (project, value, canonical, reason, kind, path, now, now),
+                )
+                existing.add(key)
+                added += 1
+        return {"added": added}
+
+    def _document(self, row, stale):
+        proposals = self._proposals(row["version"])
+        segments = _render(row, proposals)
+        current = row["published_id"] and not stale
+        return {"version": row["version"], "confirmed": bool(current), "stale": stale,
+                "published_id": row["published_id"], "segments": segments,
+                "dirty": bool(current and _changed(segments, json.loads(row["published_json"]))),
+                "proposals": proposals, "total": len(segments),
+                "checked": sum(s["checked"] for s in segments),
+                "pending": sum(p["status"] == "pending" for p in proposals)}
+
+
+    def _insert(self, row, proposals, source):
+        """All sources, including agents, can only create pending, source-verified proposals."""
+        turns = {s["id"]: s for s in json.loads(row["segments_json"])}
+        seen = set()
+        for item in self._proposals(row["version"]):
+            key = (item["segment_id"], item["target"], item["type"], item["start"], item["original"])
+            seen.add((*key, item["suggestion"]))
+            for event in item["history"]:
+                seen.add((*key, event["suggestion"]))
+        added = 0
+        for proposal in proposals:
+            if not isinstance(proposal, dict):
+                raise InputProblem("修改建议格式不完整，请检查原句、建议和位置。")
+            turn = _segment(turns, proposal)
+            meta = _anchor(turn, proposal)
+            reason = _field(proposal, "reason", 4096)
+            kind = proposal["type"]
+            original, suggestion = proposal.get("original", ""), proposal.get("suggestion", "")
+            key = (turn["id"], meta["target"], kind, meta["start"], original, suggestion)
+            if key in seen:
+                continue
+            seen.add(key)
+            now = _utc_now()
+            meta["history"].append(dict(status="pending", suggestion=suggestion, at=now))
+            self.db.execute(
+                """INSERT INTO cleaning_proposals(
+                    project,relative_path,version,proposal_type,line_start,line_end,original_text,
+                    proposed_text,rationale,status,created_by,created_at,metadata_json
+                ) VALUES (?,?,?,?,?,?,?,?,?,'pending',?,?,?)""",
+                (row["project"], row["relative_path"], row["version"], kind,
+                 turn["line_start"], turn["line_end"], original, suggestion, reason,
+                 source, now, _encode(meta)),
+            )
+            added += 1
+        return added
+
+    def add_proposals(self, project, rel_path, version, proposals, source, checkpoint=None):
+        if not isinstance(proposals, list):
+            raise InputProblem("请提交待核对的修改建议列表。")
+        root = self._project(project)
+        path, target = self._resolve(root, rel_path)
+        with self._transaction():
+            row = self._record(project, path)
+            if not row or row["version"] != version:
+                raise InputProblem(STALE)
+            added = self._insert(row, proposals, source)
+            self._assert_source(row, target)
+            if checkpoint is not None:
+                checkpoint(added)
+            return added
+
+    def _decide(self, row, body, turns, batch=False):
+        proposals = self._proposals(row["version"])
+        if batch:
+            seg = _segment(turns, body)
+            selected = [p for p in proposals if p["segment_id"] == seg["id"]
+                        and p["low_risk"] and p["status"] == "pending"]
+            if "ids" in body:
+                preview = body["ids"]
+                if (not isinstance(preview, list) or not all(type(i) is int for i in preview)
+                        or sorted(preview) != sorted(p["id"] for p in selected)):
+                    raise InputProblem("待核对的格式建议已变化，请重新预览本段后再接受。")
+            status = "approved"
+        else:
+            pid = _identifier(body)
+            selected = [p for p in proposals if p["id"] == pid]
+            status = body.get("status")
+        if not selected or status not in ("approved", "rejected", "pending"):
+            raise InputProblem("建议已变更，请重新打开文稿，核对后再决定。")
+        for p in selected:
+            if status == "approved" and any(other["status"] == "approved" and _conflict(p, other)
+                                             for other in proposals):
+                raise InputProblem("已有修改覆盖这处文字。请先撤销冲突的修改，或保留原文。")
+            if status != "pending" and p["status"] != "pending":
+                raise InputProblem("已处理过这条建议，请刷新后查看。")
+            revision = dict(p)
+            if not batch and status == "approved":
+                revision["suggestion"] = body.get("suggestion", p["suggestion"])
+                if p["type"] == "fact":
+                    revision["evidence"] = _field(body, "evidence", 4096, p["evidence"]).strip()
+                    if not revision["evidence"]:
+                        raise InputProblem("请点「修改后接受」补充可核对的出处，或先查找本地依据。")
+            turn = turns[p["segment_id"]]
+            meta = _anchor(turn, revision)  # also recalculate risk after a user edit
+            if batch and not meta["low_risk"]:
+                raise InputProblem("此处需要单独核对，请逐条处理。")
+            now = _utc_now()
+            meta["history"] = p["history"] + [dict(
+                status=status, suggestion=revision["suggestion"], evidence=revision["evidence"], at=now
+            )]
+            self.db.execute(
+                """UPDATE cleaning_proposals SET proposed_text=?, status=?, reviewed_at=?, metadata_json=?
+                   WHERE version=? AND id=?""",
+                (revision["suggestion"], status, now, _encode(meta), row["version"], p["id"]),
+            )
+            p["status"] = status
+        return {"changed": len(selected)}
+
+    def _progress(self, row, action, body, turns):
+        progress = json.loads(row["progress_json"])
+        published = row["published_id"]
+        snapshot = row["published_json"]
+        event = {"action": action, "at": _utc_now()}
+        if action == "check":
+            turn = _segment(turns, body)
+            value = body.get("checked")
+            if type(value) is not bool:
+                raise InputProblem("请重新选择检查状态。")
+            checks = set(progress.get("checked", []))
+            (checks.add if value else checks.discard)(turn["id"])
+            progress["checked"] = sorted(checks)
+            event.update(segment_id=turn["id"], checked=value)
+        elif action == "time":
+            turn = _segment(turns, body)
+            start, end = body.get("start"), body.get("end")
+            for t in (start, end):
+                if t is not None and (type(t) not in (int, float) or not 0 <= t <= 3_600_000 or not math.isfinite(t)):
+                    raise InputProblem("请填写有效的时间码，不能为负数。")
+            if end is not None and (start is None or end <= start):
+                raise InputProblem("片段结束时间应晚于开始时间。")
+            progress.setdefault("times", {})[turn["id"]] = dict(start=start, end=end)
+            event.update(segment_id=turn["id"], start=start, end=end, original=turn["clock"])
+        elif action == "confirm":
+            approved = [p for p in self._proposals(row["version"]) if p["status"] == "approved"]
+            segments = _render(row, approved)
+            if not any(t["corrected"].strip() for t in segments):
+                raise InputProblem("校对稿没有正文，请先核对已接受的修改。")
+            published = uuid.uuid4().hex
+            snapshot = _encode(segments)
+            event.update(version=published, approved=[p["id"] for p in approved])
+        else:
+            event.update(version=published)
+            published = snapshot = ""
+        switched = action == "unconfirm" and bool(row["published_id"])
+        if action == "confirm":
+            switched = not row["published_id"] or _changed(segments, json.loads(row["published_json"]))
+        if switched:
+            self.store.archive_review_summary(row["project"], row["relative_path"], event)
+        progress.setdefault("history", []).append(event)
+        self.db.execute(
+            "UPDATE review_documents SET progress_json=?,published_id=?,published_json=? WHERE id=?",
+            (_encode(progress), published, snapshot, row["id"]),
+        )
+        return {"ok": True, "published_id": published}
+
+    def _rebase(self, row, target, digest):
+        """Offer only unambiguous earlier changes, always with fresh human approval."""
+        if digest == row["digest"]:
+            raise InputProblem("当前原稿没有变化，无需重新定位。")
+        progress = json.loads(row["progress_json"])
+        event = {"action": "rebase", "at": _utc_now()}
+        self.store.archive_review_summary(row["project"], row["relative_path"], event)
+        progress.setdefault("history", []).append(event)
+        self.db.execute(
+            "UPDATE review_documents SET active=0,progress_json=? WHERE id=?", (_encode(progress), row["id"])
+        )
+        # A replacement file can refer to a different recording, even under the same name.
+        self.db.execute(
+            "DELETE FROM cleaning_rules WHERE project=? AND relative_path=? AND kind='speaker'",
+            (row["project"], row["relative_path"]),
+        )
+        fresh = self._new_record(row["project"], row["relative_path"], target, digest)
+        segments = json.loads(fresh["segments_json"])
+        exact = defaultdict(list)
+        for segment in segments:
+            exact[(segment["speaker"], segment["original"])].append(segment)
+        previous = {s["id"]: s for s in json.loads(row["segments_json"])}
+        # A repeated utterance in the previous version may now occur just once.
+        # Without a reliable anchor, do not transfer it to a different speaker turn.
+        previous_counts = Counter((s["speaker"], s["original"]) for s in previous.values())
+        unmatched = 0
+        proposed = []
+        for p in self._proposals(row["version"]):
+            if p["status"] == "rejected":
+                continue
+            old = previous[p["segment_id"]]
+            key = old["speaker"], old["original"]
+            if previous_counts[key] > 1:
+                unmatched += 1
+                continue
+            choices = exact.get(key, [])
+            if len(choices) == 1:
+                new = choices[0]
+                start = p["start"]
+            elif not choices and p["type"] not in {"speaker", "fold"} and (p["prefix"] or p["suffix"]):
+                needle = p["prefix"] + p["original"] + p["suffix"]
+                matches = [(s, s["original"].index(needle) + len(p["prefix"]))
+                           for s in segments if needle in s["original"] and old["speaker"] == s["speaker"]]
+                if (len(matches) != 1 or matches[0][0]["original"].count(needle) != 1
+                        or sum(s["original"].count(needle) for s in previous.values()
+                               if s["speaker"] == old["speaker"]) != 1):
+                    unmatched += 1
+                    continue
+                new, start = matches[0]
+            else:
+                unmatched += 1
+                continue
+            proposed.append({**p, "start": start, "segment_id": new["id"],
+                             "reason": ("原稿有变化，请重新核对。" + p["reason"])[:4096]})
+        added = self._insert(fresh, proposed, "rebase")
+        return {"version": fresh["version"], "added": added, "unmatched": unmatched}
+
+    def handle(self, action: str, body: dict):
+        project, rel = body.get("project"), body.get("rel_path")
+        root = self._project(project)
+        if action == "list":
+            return self._list(project, root)
+        if action == "terms":
+            return {"terms": self._terms(project)}
+        if action in {"term_add", "term_import"}:
+            terms = [body] if action == "term_add" else terms_from_upload(body)
+            with self._transaction():
+                return self._add_terms(project, root, terms, rel)
+        if action == "term_delete":
+            with self._transaction():
+                changed = self.db.execute("DELETE FROM cleaning_rules WHERE project=? AND id=?",
+                                          (project, _identifier(body))).rowcount
+                if not changed:
+                    raise InputProblem("未找到该词条，请刷新词表。")
+                return {"deleted": changed}
+        path, target = self._resolve(root, rel)
+        with self._transaction():
+            row = self._record(project, path)
+            digest = _digest(target)
+            if action == "open":
+                row = row or self._new_record(project, path, target, digest)
+                return self._document(row, row["digest"] != digest)
+            if not row or row["version"] != body.get("version"):
+                raise InputProblem(STALE)
+            if action == "rebase":
+                return self._rebase(row, target, digest)
+            if digest != row["digest"]:
+                raise InputProblem(STALE)
+            turns = {s["id"]: s for s in json.loads(row["segments_json"])}
+            if action == "propose":
+                result = {"added": self._insert(row, [body], "manual")}
+            elif action in {"decide", "approve_format"}:
+                result = self._decide(row, body, turns, batch=action == "approve_format")
+            elif action in {"time", "check", "confirm", "unconfirm"}:
+                result = self._progress(row, action, body, turns)
+            elif action == "scan":
+                rules = local_proposals(list(turns.values()), self._terms(project), path)
+                result = {"added": self._insert(row, rules, "local")}
+            else:
+                raise InputProblem("未知校对操作，请刷新工作台。")
+            self._assert_source(row, target)
+            return result
+
+    def export(self, body):
+        from paper_rag.review_export import download
+        project = body.get("project")
+        root = self._project(project)
+        path = normalize_relative_path(_field(body, "rel_path", 4096))
+        with self.store._lock:
+            row = self._record(project, path)
+            if not row or (body.get("version") and body["version"] != row["version"]):
+                raise InputProblem(STALE)
+            history = []
+            if body.get("target") == "history":
+                for version in self.db.execute(
+                    "SELECT * FROM review_documents WHERE project=? AND relative_path=? ORDER BY id",
+                    (project, path),
+                ):
+                    history.append((version, self._proposals(version["version"])))
+            else:
+                _, target = self._resolve(root, body.get("rel_path"))
+                self._assert_source(row, target)
+            doc = self._document(row, False)
+        return download(path, body.get("format"), body.get("target"), doc, history)
