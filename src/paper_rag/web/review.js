@@ -95,6 +95,7 @@
     }
     $("review-breadcrumb").textContent = project ? "一手资料库 / " + formatProjectName(project) : "一手资料库";
     $("review-glossary").disabled=!project;
+    $("review-history").disabled=!project;
     notice("");
     if (!project) {
       renderFiles();
@@ -431,7 +432,7 @@
   }
 
   // Proposals refer to the original, with a code-point offset for repeated targets.
-  function propose(s, initial="text", evidence="") {
+  function propose(s, initial="text", evidence="", annotation="") {
     const sel=window.getSelection();
     const part=sel?.toString() || "";
     const range=sel?.rangeCount ? sel.getRangeAt(0) : null;
@@ -489,6 +490,7 @@
           occurrences();
         };
         change();
+        if(initial==="fact")suggestion.value=annotation;
         kind.onchange=change;
         original.oninput=occurrences;
         form.onsubmit=e=>{
@@ -505,9 +507,11 @@
   function findEvidence(s,term) {
     modal("在本地资料中查找依据",`
       <p class="review-caption">仅检索当前项目与理论文献库。请核对具体出处，若有分歧可分别添加旁注。</p>
+      ${shortBtn("data-public-notes","查看已完成的联网核验并引用")}
       <label>政策名称、年份或专名<input name="query" value="${esc(compact(term || s.original,60))}" required /></label>
       <div class="modal-footer">${closeBtn}<button type="submit" class="btn btn-primary">查找依据</button></div>
       <div class="rv-evidence"></div>`, form=>{
+      query(form,"[data-public-notes]").onclick=()=>historyDialog(s);
       const content=query(form,".rv-evidence"),submit=query(form,'[type="submit"]');
       const base=scope();
       form.onsubmit=e=>{
@@ -951,12 +955,15 @@
   function agentInstructions(data){
     modal("交给智能助手",`
       ${data.launch_error?`<p class="rv-warning">${esc(data.launch_error)}</p>`:""}
-      <p>请在已接入清洗工具的助手中打开独立对话，粘贴以下指令。只使用本次清洗工具，关闭其他资料库、终端和文件访问。</p>
+      <p>请在已接入清洗工具的助手中打开独立对话，粘贴以下指令。模型和思考强度由该对话决定，关闭网页搜索。只使用本次清洗工具，关闭其他资料库、终端和文件访问。</p>
       <textarea rows="8" id="review-instruction" readonly>${esc(data.prompt)}</textarea>
       <small class="review-caption">含短期任务凭据，仅交给选定的助手。关闭后无法再次查看。领取失败时请撤销任务后重试。</small>
       <div class="modal-footer">${closeBtn}<button class="btn btn-primary" type="button" id="review-copy-instruction">复制清洗任务指令</button></div>`,
       form=>query(form,"#review-copy-instruction").onclick=()=>copyPlainText(data.prompt));
   }
+  const strengths={none:"关闭",minimal:"最少",low:"低",medium:"中",high:"高",xhigh:"很高",max:"最大",ultra:"超高",persistent:"持续"};
+  const strength=k=>strengths[k] ? strengths[k]+" ("+k+")" : k;
+  const selection=c=>c ? c.model+" · "+strength(c.effort) : "由客户端决定";
   function showPreview(pre, paths) {
     const isAgent=pre.mode==="agent", recipient=isAgent ? clients[pre.agent] : pre.model+" · "+pre.base_url;
     const money=n=>Number(n).toLocaleString("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:5});
@@ -964,6 +971,9 @@
       <dl class="confirm-fields rv-preview">
         ${row("项目",formatProjectName(pre.project))}
         ${row("接收方",recipient)}
+        ${isAgent?row("模型与思考强度",selection(pre.choice)):""}
+        ${row("联网事实核验",pre.public_queries?.length ? pre.public_queries.join(" / ") : "关闭")}
+        ${pre.public_queries?.length?row("另行发送","仅将以上公开关键词交给独立 Codex 会话。搜索可能改写关键词，会消耗额外额度。结果只供核对。"):""}
         ${row("转录文字",`${pre.files} 份 · ${Number(pre.chars).toLocaleString("zh-CN")} 字`)}
         ${row("处理批次",`正文 ${pre.batches} 批，一致性检查 ${pre.checks} 批`)}
         ${pre.done?row("保留进度",`已完成 ${pre.done} 批，仅重试剩余步骤`):""}
@@ -972,7 +982,8 @@
           row("预计请求",pre.requests+" 次")+row("预计费用",`${money(pre.cost_min)} ～ ${money(pre.cost_max)} ${pre.currency==="CNY"?"人民币":"美元"}`)}
       </dl>
       <details><summary>核对文件清单</summary><div class="rv-sample">${paths.map(esc).join("\n")}</div></details>
-      <div class="rv-callout">所选访谈全文及获准词条将分批交给${isAgent?"助手，助手可能将文字发给云端模型":"上述模型服务"}。不会发送原始录音。请确认有权分享这些内容。</div>
+      ${!pre.batches&&!pre.checks?'<div class="rv-callout">已完成校对，不再发送访谈文字。</div>':`
+      <div class="rv-callout">所选访谈全文及获准词条将分批交给${isAgent?"助手，助手可能将文字发给云端模型":"上述模型服务"}。不会发送原始录音。请确认有权分享这些内容。</div>`}
       <small class="review-caption">${isAgent?"助手自行安排工具调用，可能消耗订阅额度或产生费用。请使用独立对话，仅开启清洗工具。":"费用按填写的模型单价估算，以服务商实际账单为准。停止后，已发出的请求仍可能计费。"}</small>
       <div class="modal-footer">${closeBtn}<button class="btn btn-primary" id="review-send" type="submit">${isAgent?"授权本次清洗":"确认并开始"}</button></div>`,
       form=>form.onsubmit=e=>{
@@ -1009,6 +1020,20 @@
         <label>选择助手<select id="review-agent">${Object.entries(clients).map(([k,n])=>`<option value="${k}">${n}</option>`).join("")}</select></label>
         <div id="review-agent-detail" class="review-caption"></div>
         <label class="inline-check"><input type="checkbox" id="review-launch" />从工作台转交任务</label>
+        <div id="review-codex" class="hidden">
+          <div class="rv-pair">
+            <label>模型<select id="review-model"></select></label>
+            <label>思考强度<select id="review-effort"></select></label>
+          </div>
+          <p class="review-caption" id="review-catalog"></p>
+          <label class="inline-check"><input type="checkbox" id="review-web" />联网事实核验（可选）</label>
+          <div id="review-public" class="hidden">
+            <label>只填公开关键词，每行一项，最多五项
+            <textarea id="review-queries" rows="3" placeholder="例如　中华人民共和国民法典 施行日期" autocomplete="off"></textarea></label>
+            <small>校对完成后，用独立 Codex 会话检索公开来源。仅发送下方预览确认的关键词，可能由助手改写。请勿填写姓名、访谈原话、详细地址或其他隐私。结果在执行记录中查看。</small>
+          </div>
+        </div>
+        <small id="review-manual-model">复制指令时，请在助手中选择模型和思考强度。请关闭该对话的网页搜索。</small>
         ${shortBtn('id="review-connect"',"查看助手接入说明")}
       </div>
       <div id="review-price-info" class="hidden"></div>
@@ -1019,6 +1044,23 @@
         const agent=query(form,"#review-agent");
         const launch=query(form,"#review-launch");
         const info=query(form,"#review-price-info");
+        const model=query(form,"#review-model"), effort=query(form,"#review-effort");
+        const web=query(form,"#review-web"), keywords=query(form,"#review-queries");
+        const direct=()=>method.value==="agent" && agent.value==="codex" && launch.checked;
+        const catalog=()=>{
+          const list=config.codex_models || [];
+          model.innerHTML=list.map(v=>`<option value="${esc(v.model)}">${esc(v.model)}</option>`).join("") || "<option value=''>客户端默认</option>";
+          model.disabled=effort.disabled=!list.length;
+          query(form,"#review-catalog").textContent=list.length?
+            "选项来自本机 Codex。独立任务在后台运行，可在「执行记录」查看进度。":
+            "未读到本机模型列表，将使用 Codex 默认设置。可更新客户端并登录后重试。";
+          model.onchange=()=>{
+            const entry=list.find(v=>v.model===model.value);
+            effort.innerHTML=entry?.efforts.map(k=>`<option value="${esc(k)}">${esc(strength(k))}</option>`).join("") || "<option value=''>客户端默认</option>";
+            if(entry)effort.value=entry.default;
+          };
+          model.onchange();
+        };
         const picked=()=>inputs.filter(b=>b.checked && !b.disabled).map(b=>group[b.dataset.idx]);
         let config=null;
         const change=()=>{
@@ -1043,6 +1085,10 @@
           query(form,"#review-agent-detail").textContent=entry?.detail || "可通过专用接入复制任务指令。";
           launch.disabled=!entry?.available;
           if(launch.disabled)launch.checked=false;
+          query(form,"#review-codex").classList.toggle("hidden",!direct());
+          query(form,"#review-manual-model").classList.toggle("hidden",direct());
+          if(!direct())web.checked=false;
+          query(form,"#review-public").classList.toggle("hidden",!web.checked);
           submit.textContent=m==="local"?"开始检查":"预览清洗范围";
           submit.disabled=!selected || m==="api" && (!config?.configured || !config?.price);
         };
@@ -1052,7 +1098,7 @@
           inputs.forEach(b=>{b.checked=!b.disabled && mode==="all";});change();
         };
         change();
-        if(!retry)post("job_settings",{}).then(c=>{config=c;if(form.isConnected)change();}).catch(err=>report(err,form));
+        if(!retry)post("job_settings",{}).then(c=>{config=c;if(form.isConnected){catalog();change();}}).catch(err=>report(err,form));
         const handle=async()=>{
           const m=method.value,chosen=picked();
           if (!retry && !chosen.length)throw error("请先勾选访谈稿。");
@@ -1077,6 +1123,13 @@
           const payload=retry?{project:proj,retry_id:retry.id}:
             {project:proj,mode:m,paths:chosen.map(f=>f.rel_path),include_terms:form.elements.include_terms.checked,
               agent:agent.value,launch:m==="agent" && launch.checked};
+          if(!retry && direct()){
+            if(model.value)payload.choice={model:model.value,effort:effort.value};
+            if(web.checked){
+              payload.public_queries=keywords.value.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
+              if(!payload.public_queries.length)throw error("请填写公开核验关键词，或者取消联网核验。");
+            }
+          }
           const pre=await post("job_preview",payload);
           if(form.isConnected)showPreview(pre,retry?retry.paths:payload.paths);
         };
@@ -1087,6 +1140,109 @@
         }
       },true);
   }
+
+  const reviewTools={claim_review_task:"领取任务",get_review_batch:"读取批次",get_review_context:"查阅上下文",
+    lookup_review_terms:"查阅词表",submit_review_proposals:"回交建议",get_review_progress:"核对进度",finish_review_task:"提交完成"};
+  const recordDate=v=>v?new Date(v).toLocaleString("zh-CN",{hour12:false}):"旧任务未记录";
+  const recordName=j=>j.mode==="local"?"本机检查":j.mode==="api"?"外部 API":clients[j.agent] || "智能助手";
+  const tokenText=u=>u?`输入 ${u.input_tokens} · 输出 ${u.output_tokens}${u.cache_tokens==null?"":" · 缓存 "+u.cache_tokens}`:"未回报";
+  function runFields(j){
+    const tools=Object.entries(j.tools||{}).map(([key,n])=>(reviewTools[key]||key)+" "+n+" 次");
+    const way={cli:"独立命令行任务",manual:"复制指令，参数由助手决定",api:"外部 API",handoff:"开放平台转交",web:"仅重试联网核验"};
+    return `<dl class="confirm-fields rv-preview">
+      ${row("开始",recordDate(j.started_at))}
+      ${row("结束",j.ended_at?recordDate(j.ended_at):j.status==="running"?"进行中":"未记录")}
+      ${j.mode==="local"?"":row("执行方式",way[j.execution]||"未记录")}
+      ${j.choice?row(j.execution==="manual"?"原计划参数":"启动参数",selection(j.choice)):""}
+      ${j.api_model?row("请求模型",j.api_model):""}
+      ${j.mode==="agent"?row("助手回报的模型与强度",j.reported?selection(j.reported):"未回报"):""}
+      ${j.mode==="local"?"":row("校对 Token",tokenText(j.usage))}
+      ${j.api_calls?row("模型请求",j.api_calls+" 次"):""}
+      ${tools.length?row("清洗工具调用",tools.join("，")):""}
+      ${row("网页工具调用",j.web_calls==null?"旧任务未记录":j.web_calls+" 次")}
+      ${(j.web_usage||[]).map((u,i)=>row("核验 Token "+(i+1),tokenText(u))).join("")}
+    </dl>`;
+  }
+  function historyDialog(segment=null){
+    const proj=project, origin=scope();
+    modal("清洗执行记录 · "+formatProjectName(proj),`
+      <div class="rv-line"><small>仅显示当前项目。工具次数不代表模型请求次数或剩余额度。</small>
+        ${shortBtn("data-refresh-record","刷新")}</div>
+      <div class="rv-records">正在读取…</div>
+      <div class="modal-footer">${closeBtn}</div>`,form=>{
+      const host=query(form,".rv-records");
+      let offset=0, id="", sequence=0;
+      const load=async()=>{
+        const seq=++sequence;
+        if(!id){
+          const data=await post("job_history",{project:proj,offset});
+          if(!form.isConnected||seq!==sequence)return;
+          host.innerHTML=(data.jobs.map(j=>`
+            <button type="button" data-record="${esc(j.id)}">
+              <strong>${esc(recordName(j))} · ${esc(jobLabels[j.status])}</strong>
+              <small>${esc(recordDate(j.started_at))} · ${j.done}/${j.total} 批 · 新增 ${j.added} 条建议${j.public_count?" · 联网核验 "+j.public_count+" 项":""}</small>
+              <span>${esc(j.paths.join("、"))}</span>
+            </button>`).join("") || "本项目还没有清洗任务。")+
+            `<div class="rv-line">${offset?shortBtn("data-prev-page","上一页"):""}${data.more?shortBtn("data-next-page","下一页"):""}</div>`;
+          return;
+        }
+        const {job:j}=await post("job_record",{project:proj,id});
+        if(!form.isConnected||seq!==sequence)return;
+        const controls=j.status==="running"?shortBtn("data-end-record","停止任务"):
+          ["stopped","error"].includes(j.status)?shortBtn("data-retry-record","仅重试未完成步骤"):"";
+        const canCite=segment && j.paths.includes(origin.rel_path) && origin.version===doc?.version && !doc?.stale;
+        host.innerHTML=`<div class="rv-line">${shortBtn("data-back-record","‹ 全部记录")}
+            <strong>${esc(recordName(j))} · ${esc(jobLabels[j.status])}</strong>${controls}</div>
+          <p>${esc(j.detail)} · 已完成 ${j.done}/${j.total} 批 · 新增 ${j.added} 条建议</p>
+          <div class="review-caption">${esc(j.paths.join("、"))}</div>
+          ${runFields(j)}
+          ${(j.attempts||[]).map((a,i)=>`<details><summary>第 ${i+1} 次执行 · ${esc(jobLabels[a.status])} · 已完成 ${a.done} 批</summary>${runFields({...a,mode:j.mode})}</details>`).join("")}
+          ${j.public_queries?.length?`<h4>联网事实核验 · ${j.results.length}/${j.public_queries.length} 项</h4>
+            <small>以下为助手整理的核验线索，请打开原文核对。附加旁注需在相应发言点「查找依据」。</small>
+            ${j.public_queries.map((q,i)=>{
+              const r=j.results[i];
+              return `<article><strong>${esc(q)}</strong><p>${esc(r?.conclusion||"尚未完成")}</p>
+                ${r?.status==="source"?`<div class="rv-sample">${esc(r.quote)}</div>
+                <a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">${esc(r.title)} ↗</a>
+                <small>${esc(r.url)}</small>
+                ${canCite?shortBtn(`data-cite="${i}"`,"引用为待审旁注"):""}`:""}</article>`;
+            }).join("")}`:""}
+          ${j.events?.length?`<details open><summary>执行过程${j.shortened?"（保留开始及最近 499 条）":""}</summary>
+            ${[...j.events].reverse().map(e=>`<div class="rv-line"><small>${esc(recordDate(e.at))} · ${e.done}/${j.total}</small>
+            <span>${esc(reviewTools[e.label]||e.label)}</span></div>`).join("")}</details>`:"<small>旧任务没有详细过程记录。</small>"}`;
+        if(canCite)host.querySelectorAll("[data-cite]").forEach(btn=>btn.onclick=()=>{
+          if(project!==proj || origin.rel_path!==rel || origin.version!==doc?.version)return;
+          const r=j.results[Number(btn.dataset.cite)];
+          propose(segment,"fact",r.title+" · "+r.url+" · "+r.quote,r.conclusion);
+        });
+      };
+      const reload=()=>load().catch(err=>report(err,form));
+      query(form,"[data-refresh-record]").onclick=reload;
+      host.onclick=e=>{
+        const btn=e.target.closest("button");
+        if(!btn||btn.hasAttribute("data-cite"))return;
+        guarded(btn,async()=>{
+          const d=btn.dataset;
+          if(d.record)id=d.record;
+          else if("backRecord" in d)id="";
+          else if("prevPage" in d)offset=Math.max(0,offset-20);
+          else if("nextPage" in d)offset+=20;
+          else if("endRecord" in d){
+            await post("job_stop",{project:proj,id});
+            if(project===proj)watchJob();
+          }else if("retryRecord" in d){
+            const {job:previous}=await post("job_status",{project:proj,id});
+            const preview=await post("job_preview",{project:proj,retry_id:id});
+            if(form.isConnected)showPreview(preview,previous.paths);
+            return;
+          }
+          await load();
+        },form);
+      };
+      reload();
+    },true);
+  }
+  $("review-history").onclick=()=>historyDialog();
 
   function settings(root,cur) {
     const pricing=query(root,"#review-price-settings"), connect=query(root,"#review-agent-settings");
@@ -1110,7 +1266,7 @@
       <textarea readonly rows="6" aria-label="清洗专用连接配置"></textarea>
       <div class="rv-tools"><button type="button" class="btn btn-sm btn-secondary" data-copy disabled>复制专用配置</button>
         <button type="button" class="btn btn-sm btn-ghost" data-skill disabled>下载清洗 Skill</button></div>
-      <p class="settings-note">合并配置并重启助手。需要时将 SKILL.md 放入 paper-rag-review 技能目录。返回「一手资料清洗 → 开始清洗 → 智能助手」领取任务。专用配置含本机安装路径，请勿公开。</p>`);
+      <p class="settings-note">合并配置并重启助手。需要时将 SKILL.md 放入 paper-rag-review 技能目录。返回「一手资料清洗 → 开始清洗 → 智能助手」领取任务。专用配置含本机安装路径，请勿公开。工作台直接启动 Codex 时可选模型、思考强度和独立联网核验。进度及来源见「执行记录」。</p>`);
     for(const host of [pricing,connect]){
       const panel=query(host,"details");
       const status=query(host,"[role=status]");

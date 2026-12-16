@@ -117,3 +117,15 @@
   .rv-modes { gap:8px; }
   .rv-modes button { font-size:12px; }
 }
+#view-cleaning .header-actions { flex-wrap:wrap; }
+#review-codex { display:grid; gap:8px; min-width:0; }
+#review-codex .rv-pair { grid-template-columns:minmax(0, 1.5fr) minmax(0, 1fr); }
+.rv-records { display:grid; gap:10px; min-width:0; font-size:14px; line-height:1.65; overflow-wrap:anywhere; }
+.rv-records > button, .rv-records article { display:grid; gap:4px; min-width:0; text-align:left; padding:12px;
+  border:1px solid var(--border); border-radius:10px; background:var(--bg-surface); font:inherit; color:var(--ink); }
+.rv-records > button { cursor:pointer; }
+.rv-records > button:hover { background:#f1f7f4; }
+.rv-records a { color:var(--cleaning); }
+.rv-records p { margin:0; }
+.rv-records .rv-line { font-size:13px; }
+@media (max-width:600px) { #review-codex .rv-pair { grid-template-columns:minmax(0, 1fr); } }

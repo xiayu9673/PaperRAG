@@ -83,6 +83,8 @@ def evidence(engine, core, body):
 
 def review_endpoint(engine, core, index, jobs, read_json, error):
     def run(action, body):
+        if action == "scan":
+            return jobs.scan(body)
         if action == "project_export":
             return project_export(engine, core, body["project"])
         if action == "evidence":

@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import wave
+from unittest.mock import patch
 
 from playwright.sync_api import expect
 from tests.browser_research_e2e import main
@@ -122,6 +123,33 @@ def exercise(page, engine, base, requests):
     expect(loc("#review-play")).to_be_visible()
     print("PASS: publish, corrected retrieval, both citations, exact turn and local recording restored", flush=True)
     page.set_viewport_size({"width": 1024,"height": 768})
+    loc("#review-history").click()
+    loc("[data-record]").first.click()
+    expect(loc(".rv-records")).to_contain_text("本机检查完成")
+    page.keyboard.press("Escape")
+    catalog=[dict(model="test-small",efforts=["low"],default="low"),
+             dict(model="test-large",efforts=["medium","high"],default="medium")]
+    with patch("paper_rag.review_agent._cli",return_value="mock"), patch(
+            "paper_rag.review_agent.codex_models",return_value=catalog):
+        loc("#review-start").click()
+        loc("[name=review-method][value=agent]").check()
+        loc("#review-launch").check()
+        expect(loc("#review-web")).not_to_be_checked()
+        expect(loc("#review-effort")).to_have_value("low")
+        loc("#review-model").select_option("test-large")
+        expect(loc("#review-effort")).to_have_value("medium")
+        loc("#review-effort").select_option("high")
+        loc("#review-web").check()
+        expect(loc("#review-queries")).to_be_empty()
+        loc("#review-queries").fill("中华人民共和国民法典 施行日期")
+        screenshot(page,"模型与联网核验")
+        loc("#review-preview").click()
+        expect(loc(".rv-preview")).to_contain_text("test-large")
+        expect(loc(".rv-preview")).to_contain_text("high")
+        expect(loc(".rv-preview")).to_contain_text("民法典")
+        assert not requests and not uploads
+        page.keyboard.press("Escape")
+    print("PASS: local execution log, linked Codex choices and explicit public-only preview, cancel without sending",flush=True)
     loc("#review-start").click()
     loc("[name=review-method][value=agent]").check()
     loc("#review-agent").select_option("workbuddy")

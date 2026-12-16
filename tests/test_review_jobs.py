@@ -281,7 +281,7 @@ def test_auto_launch_exit_resume_and_final_accounting(review, monkeypatch, agent
     allow_exit = Event()
     forwarded = []
 
-    async def fake_launch(client_id, port, prompt, ready, report):
+    async def fake_launch(client_id, port, prompt, ready, report, choice=None):
         assert client_id == agent and "青何村" not in prompt and "dummy-secret" not in prompt
         forwarded.append(prompt)
         ready.set_result("")
@@ -380,3 +380,153 @@ def test_workbuddy_authorized_instruction_only(review, monkeypatch, online):
     assert bool(data["launch_error"]) != online and bool(data["prompt"]) != online
     assert not data["job"]["claimed"] and not service.calls
     post(client, "job_stop", {**SCOPE, "id": data["job"]["id"]})
+
+
+def test_model_catalog_and_cli_flags(review, tmp_path, monkeypatch):
+    client, *_ = review
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    cache = tmp_path / "models_cache.json"
+    item = {"slug": "test-model", "visibility": "list", "default_reasoning_level": "medium",
+            "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}],
+            "model_instructions": "never expose"}
+    cache.write_text(json.dumps({"models": [item, dict(item, visibility="hide", slug="hidden"),
+                                             dict(item, slug="--bad")]}))
+    assert post(client, "job_settings")["codex_models"] == [
+        {"model": "test-model", "efforts": ["low", "medium"], "default": "medium"}]
+    body = dict(AGENT, agent="codex", launch=True, choice=dict(model="test-model", effort="low"))
+    preview = post(client, "job_preview", body)
+    assert preview["choice"] == body["choice"] and preview["public_queries"] == []
+    args, data = review_agent._invocation("codex", 8765, "secret", body["choice"])
+    assert args[args.index("--model")+1] == "test-model"
+    assert 'model_reasoning_effort="low"' in args and 'web_search="disabled"' in args
+    assert "secret" not in str(args) and data == b"secret"
+    for bad in (dict(launch=False), dict(agent="workbuddy"), dict(choice={"model": "test-model","effort":"high"}),
+                dict(choice={"model":"--x","effort":"low"}), dict(public_queries=["http://example.com"]),
+                dict(public_queries=["手机 13800000000"]), dict(public_queries=["受访者甲"]),
+                dict(public_queries=["民法典"]*6)):
+        assert not client.post(BASE+"job_preview",json={**body,**bad}).is_success
+    cache.write_text(json.dumps({"models":[dict(item,slug="other")]}))
+    assert not client.post(BASE+"job_start", json=dict(**SCOPE,ticket=preview["ticket"],confirmed=True)).is_success
+    assert not post(client,"job_history",SCOPE)["jobs"]
+    assert not review_agent.reported_settings('{"type":"item.completed","model":"x","reasoning_effort":"high"}')
+    assert review_agent.reported_settings('{"type":"turn.started","model":"x","reasoning_effort":"high"}') == {
+        "model":"x", "effort":"high"}
+
+
+def test_source_is_observed_official_https_only():
+    from paper_rag import review_web as web
+    url = "https://www.gov.cn/abc/test.pdf"
+    links = set(web._links([{"url": url+"#page=2"}, {"url":"https://www.gov.cn.evil.example/"}]))
+    assert links == {url}
+    result = dict(url=url+"#page=1", title="公告", quote="原文", conclusion="样例")
+    assert web._result(json.dumps(result),links)["url"] == url
+    for bad in ("javascript:alert(1)", "https://www.gov.cn@evil.example", "http://www.gov.cn/test",
+                "https://127.0.0.1/x", "https://evil.example.gov.cn.example/", "https://www.gov.cn/other"):
+        assert web._result(json.dumps(dict(result,url=bad)),links)["status"] == "unknown"
+    assert web._result("not json",links)["status"] == "unknown"
+
+
+def test_public_worker_has_no_interview_or_mcp_access(monkeypatch):
+    from paper_rag import review_web
+    events, tokens = [], []
+    class Input:
+        def write(self, data):
+            assert "民法典" in data.decode() and "访谈样例私密" not in data.decode()
+        async def drain(self):
+            pass
+        def close(self):
+            pass
+
+    async def output():
+        url="https://www.gov.cn/test"
+        item=dict(type="web_search",id="1",results=[{"url":url}])
+        for obj in (item,item,dict(type="agent_message",text=json.dumps(
+                dict(url=url,title="样例",quote="短引",conclusion="核对")))):
+            yield json.dumps(dict(type="item.completed",item=obj))
+        yield json.dumps(dict(type="turn.completed",usage=dict(input_tokens=80,output_tokens=5)))
+
+    async def spawn(exe,*args,**kw):
+        assert exe=="codex" and "mcp_servers" not in str(args) and "民法典" not in str(args)
+        assert 'web_search="live"' in args and 'features.shell_tool=false' in args
+        assert "--ignore-user-config" in args and "--ephemeral" in args and "read-only" in args
+        assert "OPENAI_API_KEY" not in kw["env"]
+        async def wait():
+            return 0
+        return SimpleNamespace(stdin=Input(), stdout=output(), wait=wait, returncode=0)
+    monkeypatch.setenv("OPENAI_API_KEY","访谈样例私密")
+    monkeypatch.setattr(review_agent,"_cli",lambda _: "codex")
+    monkeypatch.setattr(review_agent,"_check",lambda *_:None)
+    monkeypatch.setattr(review_web.asyncio,"create_subprocess_exec",spawn)
+    result = anyio.run(review_web.verify,"民法典",None,lambda:events.append(1),tokens.append)
+    assert result["status"]=="source" and events==[1] and tokens[0]["input_tokens"]==80
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_codex_clean_then_public_only_resume(review, monkeypatch, cancel):
+    from paper_rag import review_web
+    client, engine, service, original = review
+    initial = original.read_bytes()
+    options=dict(model="demo",effort="high")
+    qs=["政策试点年份","民法典施行日期"]
+    launches, lookups = [], []
+    complete, checking = Event(), Event()
+    monkeypatch.setattr(review_agent,"codex_models",lambda:[dict(model="demo",efforts=["high"])])
+    async def launch(agent,port,prompt,ready,report,choice):
+        assert choice==options and agent=="codex" and qs[0] not in prompt
+        launches.append(prompt)
+        ready.set_result("")
+        while not complete.is_set():
+            await anyio.sleep(.01)
+        report(dict(input_tokens=2,output_tokens=3,cache_tokens=None))
+    async def verify(question,choice,on_search,on_usage):
+        assert choice==options
+        lookups.append(question)
+        on_search()
+        if len(lookups)==2:
+            checking.set()
+            if cancel:
+                await anyio.sleep(100)
+            raise TimeoutError()
+        on_usage(dict(input_tokens=10,output_tokens=3))
+        return dict(status="source",title="公告",quote="短引",conclusion="请核对",url="https://www.gov.cn/test")
+    monkeypatch.setattr(review_agent,"launch",launch)
+    monkeypatch.setattr(review_web,"verify",verify)
+    payload=dict(AGENT,agent="codex",launch=True,choice=options,public_queries=qs)
+    preview=post(client,"job_preview",payload)
+    assert preview["public_queries"]==qs and not launches and not lookups
+    created=post(client,"job_start",dict(**SCOPE,ticket=preview["ticket"],confirmed=True,public_queries=["改词"]))
+    jid=created["job"]["id"]
+    auth,code=credentials(dict(created,prompt=launches[0]))
+    def tool(name,**fields):
+        return post(client,"bridge",dict(**auth,tool=name,**fields))
+    tool("claim_review_task",code=code)
+    for n in range(created["job"]["total"]):
+        tool("get_review_batch")
+        tool("submit_review_proposals",batch_id=n+1,proposals=[])
+    assert not lookups
+    tool("finish_review_task")
+    complete.set()
+    assert checking.wait(5)
+    assert not client.post(BASE+"bridge",json=dict(**auth,tool="get_review_progress")).is_success
+    if cancel:
+        post(client,"job_stop",dict(**SCOPE,id=jid))
+    wait(client,"stopped" if cancel else "error")
+    req=dict(**SCOPE,retry_id=jid)
+    retry=post(client,"job_preview",req)
+    assert retry["public_queries"]==qs[1:] and retry["checks"]==retry["batches"]==0
+    assert not start(client,req,retry)["prompt"]
+    wait(client)
+    assert lookups==qs+qs[1:] and len(launches)==1 and original.read_bytes()==initial
+    assert not service.calls and not post(client,"job_history",dict(project="Beta"))["jobs"]
+    assert not client.post(BASE+"job_record",json=dict(project="Beta",id=jid)).is_success
+    record=post(client,"job_record",dict(**SCOPE,id=jid))["job"]
+    assert len(record["results"])==2 and record["web_calls"]==1 and record["execution"]=="web"
+    old=record["attempts"][0]
+    assert old["tools"]["get_review_batch"]==record["total"] and old["web_calls"]==2
+    assert old["usage"]["input_tokens"]==2 and old["web_usage"][0]["input_tokens"]==10
+    assert record["events"] and record["ended_at"] and "青何村" not in str(record)
+    assert code not in str(record) and auth["session"] not in str(record)
+    doc=post(client,"open",OPEN)
+    post(client,"scan",dict(**OPEN,version=doc["version"]))
+    assert post(client,"job_history",SCOPE)["jobs"][0]["mode"]=="local"
+    assert post(client,"job_status",SCOPE)["job"]["id"]==jid
