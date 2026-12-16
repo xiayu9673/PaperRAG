@@ -2,7 +2,7 @@ name: Cross-Platform CI
 
 on:
   push:
-    branches: ["main", "master"]
+    branches: ["main", "master", "codex/upgrade-config-regression"]
   pull_request:
   workflow_dispatch:
 
