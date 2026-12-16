@@ -1,4 +1,4 @@
-"""Optional LLM API client (DeepSeek & OpenAI-compatible relays) for Paper RAG Studio.
+"""Optional native Gemini, Claude and OpenAI-compatible clients for Paper RAG Studio.
 
 Strictly opt-in and triggered only by explicit user action in the UI:
 - Per-document academic summaries (`generate_document_summary`)
@@ -10,34 +10,86 @@ from __future__ import annotations
 import json
 import re
 import time
+from functools import partial
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 import httpx
 
-from paper_rag.config import LlmConfig
+from paper_rag.config import LLM_PRESETS, LlmConfig
+from paper_rag.feedback import InputProblem, OperationProblem
 from paper_rag.oxr_client import (
     _build_httpx_verify,
     _normalize_http_base_url,
-    _redact_secret,
     _reject_control_chars,
-    _sanitize_http_error_text,
 )
-from paper_rag.studio_db import VALID_PRIORITIES
 
-PROVIDER_PRESETS: dict[str, dict[str, str]] = {
-    "deepseek": {
-        "label": "DeepSeek 官方",
-        "base_url": "https://api.deepseek.com/v1",
-        "model": "deepseek-chat",
-    },
-    "openai_compatible": {
-        "label": "OpenAI 兼容中转",
-        "base_url": "",
-        "model": "",
-    },
-}
+PROVIDER_PRESETS = LLM_PRESETS
 
 LlmTransportFn = Callable[..., str]
+
+
+class ModelServiceError(OperationProblem):
+    """Only local, user-facing text may reach Studio or the batch task history."""
+
+    def __init__(self, title: str, advice: str, *, settings: bool = False, stop_batch: bool = False):
+        super().__init__(f"{title}。{advice}")
+        self.title = title
+        self.advice = advice
+        self.settings = settings
+        self.stop_batch = stop_batch
+
+
+def _service_error(status: int, data: Any, text: str = "") -> ModelServiceError:
+    # A provider can report a missing model inside a generic 503 or even a 200.
+    # Inspect its response for classification only. It may echo keys or document text.
+    error = data.get("error", data) if isinstance(data, dict) else data
+    if isinstance(error, dict):
+        codes = {str(error.get(k, "")).strip().lower() for k in ("code", "type", "status")}
+        message = str(error.get("message", ""))
+    else:
+        codes = set()
+        message = str(error or text)
+    message = message[:2048].lower()
+    if codes & {"model_not_found", "model_not_available", "unknown_model"} or any(
+        phrase in message for phrase in ("no available channel for model", "model not found", "无可用渠道")
+    ):
+        return ModelServiceError(
+            "当前选择的 AI 模型暂时不可用", "可以稍后重试，或换一个模型后点击「测试连接」。",
+            settings=True, stop_batch=True,
+        )
+    if status == 401 or codes & {"invalid_api_key", "authentication_error", "unauthenticated"}:
+        return ModelServiceError(
+            "AI 服务未能验证你的密钥", "请重新填写服务商提供的密钥，再点击「测试连接」。",
+            settings=True, stop_batch=True,
+        )
+    if status == 402 or codes & {"insufficient_quota", "insufficient_balance", "billing_hard_limit_reached"}:
+        return ModelServiceError(
+            "AI 服务的可用额度不足", "请查看账户余额和使用额度，或换用其他服务。", settings=True, stop_batch=True,
+        )
+    if status == 403 or codes & {"permission_denied", "permission_error"}:
+        return ModelServiceError(
+            "AI 服务拒绝了这次请求", "请确认账户有权使用这个模型，或换一个可用的模型。", settings=True, stop_batch=True,
+        )
+    if status == 404:
+        return ModelServiceError(
+            "找不到指定的 AI 服务或模型", "请核对服务地址和模型名称，再点击「测试连接」。", settings=True, stop_batch=True,
+        )
+    if status == 429 or codes & {"rate_limit_exceeded", "rate_limit_error", "resource_exhausted"}:
+        return ModelServiceError(
+            "已达到 AI 服务的使用上限", "请稍后重试。如果多次出现，请查看账户的剩余额度。", stop_batch=True,
+        )
+    if status == 413 or codes & {"context_length_exceeded", "request_too_large"}:
+        return ModelServiceError(
+            "这次提交的内容太长", "请缩小资料范围，或换用能处理更长内容的模型。", settings=True,
+        )
+    if status in (408, 504):
+        return ModelServiceError("AI 没有及时回复", "请稍后重试。")
+    if status >= 500 or codes & {"overloaded_error", "unavailable", "server_error"}:
+        return ModelServiceError("AI 服务暂时无法响应", "请稍后重试。如果仍然无法使用，可以换一个模型。", settings=True)
+    return ModelServiceError(
+        "AI 服务没能处理这次请求", "请核对服务地址和模型名称，再点击「测试连接」。", settings=True,
+    )
 
 
 def _build_chat_completions_url(base_url: str) -> str:
@@ -104,6 +156,62 @@ def _extract_choice_text(payload: Any) -> str:
     return ""
 
 
+def model_endpoint(provider: str, base_url: str, model: str) -> str:
+    if provider not in PROVIDER_PRESETS:
+        raise ValueError("不支持该 AI 接口类型。")
+    try:
+        if provider not in {"gemini", "anthropic"}:
+            return _build_chat_completions_url(base_url)
+        clean = _normalize_http_base_url(base_url, label="API Base URL")
+    except ValueError:
+        raise InputProblem("服务地址格式不对。请核对服务商提供的完整地址。", "base_url") from None
+    parsed = urlsplit(clean)
+    if parsed.username is not None or parsed.password is not None or "?" in base_url or "#" in base_url:
+        raise InputProblem("请只填写服务地址，去掉登录信息和问号后的内容。", "base_url")
+    if parsed.scheme != "https" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+        raise InputProblem("远程服务地址应以 https:// 开头。", "base_url")
+    if provider == "anthropic":
+        if clean.endswith("/v1/messages"):
+            return clean
+        return clean + ("/messages" if clean.endswith("/v1") else "/v1/messages")
+    model_id = model.removeprefix("models/")
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,149}", model_id):
+        raise InputProblem("模型名称格式不对。请点选推荐模型，或填写服务商提供的完整名称。", "model")
+    if clean.endswith("/models"):
+        clean = clean[:-7]
+    if not clean.endswith(("/v1beta", "/v1")):
+        clean += "/v1beta"
+    return f"{clean}/models/{model_id}:generateContent"
+
+
+def _native_reply(provider: str, data: Any) -> str:
+    if not isinstance(data, dict):
+        return ""
+    if provider == "gemini":
+        candidates = data.get("candidates")
+        if not isinstance(candidates, list) or not candidates or not isinstance(candidates[0], dict):
+            if data.get("promptFeedback"):
+                raise ModelServiceError("模型未接受这次输入", "请缩小资料范围，或换一个模型后再试。", settings=True)
+            return ""
+        first = candidates[0]
+        if first.get("finishReason") == "MAX_TOKENS":
+            raise ModelServiceError("模型没有给出完整回复", "请缩小资料范围，或换一个模型后再试。", settings=True)
+        if first.get("finishReason") not in (None, "STOP"):
+            raise ModelServiceError("模型没有给出完整回复", "请缩小资料范围，或换一个模型后再试。", settings=True)
+        content = first.get("content")
+        parts = content.get("parts") if isinstance(content, dict) else None
+    else:
+        if data.get("stop_reason") not in (None, "end_turn", "stop_sequence"):
+            raise ModelServiceError("模型没有给出完整回复", "请缩小资料范围，或换一个模型后再试。", settings=True)
+        parts = data.get("content")
+    if not isinstance(parts, list):
+        return ""
+    return _strip_thinking_tags("\n".join(
+        x["text"] for x in parts if isinstance(x, dict) and isinstance(x.get("text"), str)
+        and not x.get("thought") and (provider == "gemini" or x.get("type") == "text")
+    ))
+
+
 def _default_chat_transport(
     *,
     url: str,
@@ -113,6 +221,7 @@ def _default_chat_transport(
     timeout_seconds: int,
     max_tokens: int = 1600,
     temperature: float | None = 0.3,
+    provider: str = "openai_compatible",
 ) -> str:
     clean_url = _normalize_http_base_url(url, label="API Base URL")
     clean_key = _reject_control_chars(api_key, "API Key")
@@ -123,13 +232,29 @@ def _default_chat_transport(
         raise ValueError("模型名称不能为空。")
 
     verify = _build_httpx_verify()
-    body: dict[str, Any] = {
-        "model": clean_model,
-        "messages": messages,
-        "max_tokens": max_tokens,
-    }
-    if temperature is not None and "reasoner" not in clean_model.lower():
-        body["temperature"] = temperature
+    headers = {"Content-Type": "application/json"}
+    system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+    turns = [m for m in messages if m["role"] != "system"]
+    body: dict[str, Any]
+    if provider == "gemini":
+        headers["x-goog-api-key"] = clean_key
+        body = {
+            "contents": [{"role": "model" if m["role"] == "assistant" else "user",
+                          "parts": [{"text": m["content"]}]} for m in turns],
+            "generationConfig": {"maxOutputTokens": max(1024, max_tokens + 1024)},
+        }
+        if system:
+            body["systemInstruction"] = {"parts": [{"text": system}]}
+    elif provider == "anthropic":
+        headers.update({"x-api-key": clean_key, "anthropic-version": "2023-06-01"})
+        body = {"model": clean_model, "messages": turns, "max_tokens": max_tokens}
+        if system:
+            body["system"] = system
+    else:
+        headers["Authorization"] = f"Bearer {clean_key}"
+        body = {"model": clean_model, "messages": messages, "max_tokens": max_tokens}
+        if temperature is not None and "reasoner" not in clean_model.lower():
+            body["temperature"] = temperature
 
     try:
         with httpx.Client(
@@ -138,57 +263,31 @@ def _default_chat_transport(
         ) as client:
             resp = client.post(
                 clean_url,
-                headers={
-                    "Authorization": f"Bearer {clean_key}",
-                    "Content-Type": "application/json",
-                },
+                headers=headers,
                 json=body,
             )
-    except httpx.ReadTimeout:
-        raise RuntimeError(
-            f"模型接口响应超时（超过 {timeout_seconds} 秒未返回完整结果），"
-            "请稍后重试、缩短输入篇幅或在配置中调大 timeout_seconds。"
-        ) from None
     except httpx.TimeoutException:
-        raise RuntimeError(
-            f"连接或请求模型接口超时（超时阈值 {timeout_seconds} 秒），请检查网络连接或接口地址。"
-        ) from None
-    except Exception as exc:
-        raise RuntimeError(
-            f"调用模型接口失败：{_redact_secret(str(exc), clean_key)}"
-        ) from None
+        raise ModelServiceError("AI 没有及时回复", "请检查网络连接，稍后重试。") from None
+    except Exception:
+        if urlsplit(clean_url).hostname in {"127.0.0.1", "localhost", "::1"}:
+            raise ModelServiceError(
+                "无法连接本机的 AI 服务", "请确认本机的模型服务已启动，并核对服务地址。", settings=True,
+            ) from None
+        raise ModelServiceError("无法连接 AI 服务", "请检查网络连接和服务地址，再试一次。", settings=True) from None
 
-    if resp.status_code in (401, 403):
-        raise RuntimeError(f"API Key 无效或无权访问该模型（HTTP {resp.status_code}）")
-    if resp.status_code == 404:
-        raise RuntimeError("接口地址或模型名称不存在（HTTP 404），请检查 Base URL 与模型名")
-    if resp.status_code == 429:
-        raise RuntimeError("接口触发限流或余额不足（HTTP 429），请稍后重试或检查账户额度")
-    if resp.status_code >= 400:
-        clean_msg = _redact_secret(
-            _sanitize_http_error_text(resp.text, resp.reason_phrase or ""),
-            clean_key,
-        )
-        raise RuntimeError(
-            f"模型接口返回错误 HTTP {resp.status_code}: {clean_msg or resp.reason_phrase}"
-        )
     try:
         data = resp.json()
-    except Exception as exc:
-        clean_msg = _redact_secret(
-            _sanitize_http_error_text(resp.text, "非 JSON 响应"),
-            clean_key,
-        )
-        raise RuntimeError(f"模型接口返回非 JSON 响应：{clean_msg}") from exc
+    except (ValueError, RecursionError):
+        data = None
+    if not resp.is_success or (isinstance(data, dict) and data.get("error")):
+        raise _service_error(resp.status_code, data, resp.text if data is None else "")
 
-    if isinstance(data, dict) and data.get("error"):
-        err_obj = data["error"]
-        err_msg = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
-        raise RuntimeError(f"模型接口报错：{_redact_secret(str(err_msg), clean_key)[:200]}")
-
-    reply = _extract_choice_text(data)
+    reply = (_native_reply(provider, data) if provider in {"gemini", "anthropic"}
+             else _extract_choice_text(data))
     if not reply:
-        raise RuntimeError("模型接口返回了空内容，请检查模型名称或中转站点状态。")
+        raise ModelServiceError(
+            "没有收到可用的 AI 回复", "请稍后重试。如果仍然没有结果，请核对服务地址和模型名称。", settings=True,
+        )
     return reply
 
 
@@ -229,10 +328,12 @@ def _sample_document_excerpt(text: str, max_chars: int = 12000) -> str:
 
 
 def _require_configured(cfg: LlmConfig) -> None:
-    if not cfg.is_configured:
-        raise ValueError(
-            "尚未配置 AI 模型接口，请先在左下角「AI 模型接口」中填写 DeepSeek 或 OpenAI 兼容接口。"
-        )
+    if not cfg.model:
+        raise InputProblem("请填写模型名称。", "model")
+    if not cfg.base_url:
+        raise InputProblem("请填写服务地址。", "base_url")
+    if not cfg.api_key:
+        raise InputProblem("请填写对应服务的密钥，再点「测试连接」。", "api_key")
     _reject_control_chars(cfg.base_url, "API Base URL")
     _reject_control_chars(cfg.api_key, "API Key")
     _reject_control_chars(cfg.model, "模型名称")
@@ -243,10 +344,10 @@ def test_llm_connection(
     *,
     transport_fn: LlmTransportFn | None = None,
 ) -> dict[str, Any]:
-    """Run a lightweight 1-turn check against the configured ChatCompletions endpoint."""
+    """Run a lightweight 1-turn check against the selected native or compatible endpoint."""
     _require_configured(cfg)
-    url = _build_chat_completions_url(cfg.base_url)
-    caller = transport_fn or _default_chat_transport
+    url = model_endpoint(cfg.provider, cfg.base_url, cfg.model)
+    caller = transport_fn or partial(_default_chat_transport, provider=cfg.provider)
     started = time.perf_counter()
     reply = caller(
         url=url,
@@ -287,8 +388,8 @@ def generate_document_summary(
     if not excerpt:
         raise ValueError("该文档暂未提取到可用文本内容，请先同步索引或执行 OCR。")
 
-    url = _build_chat_completions_url(cfg.base_url)
-    caller = transport_fn or _default_chat_transport
+    url = model_endpoint(cfg.provider, cfg.base_url, cfg.model)
+    caller = transport_fn or partial(_default_chat_transport, provider=cfg.provider)
 
     if kb == "primary":
         sys_prompt = (
@@ -405,16 +506,12 @@ def _normalize_gap_candidates(
         if kb_val not in ("theory", "primary"):
             kb_val = "primary" if default_kb == "primary" else "theory"
         sub_kb_val = str(item.get("sub_kb") or "").strip() or default_sub_kb
-        prio = str(item.get("priority") or "medium").strip().lower()
-        if prio not in VALID_PRIORITIES:
-            prio = "medium"
         note = str(item.get("note") or "").strip()
         normalized.append(
             {
                 "kb": kb_val,
                 "sub_kb": sub_kb_val,
                 "title": title[:160],
-                "priority": prio,
                 "note": note[:400],
             }
         )
@@ -493,10 +590,10 @@ def generate_gaps_and_writing_advice(
     """Generate structured literature/fieldwork gap suggestions + writing advice from metadata inventory."""
     _require_configured(cfg)
     if not theory_inventory and not primary_inventory:
-        raise ValueError("当前范围内尚无已收录文献或资料，请先导入并同步后再进行 AI 诊断。")
+        raise InputProblem("当前范围还没有资料。请先导入并同步，再进行诊断。")
 
-    url = _build_chat_completions_url(cfg.base_url)
-    caller = transport_fn or _default_chat_transport
+    url = model_endpoint(cfg.provider, cfg.base_url, cfg.model)
+    caller = transport_fn or partial(_default_chat_transport, provider=cfg.provider)
 
     existing_lines = [
         f"- [{str(g.get('kb') or '')[:16]}/{str(g.get('sub_kb') or '根')[:40]}] {str(g.get('title') or '')[:160]}"
@@ -509,7 +606,7 @@ def generate_gaps_and_writing_advice(
         "请完成两项任务并严格以纯 JSON 对象输出（不要输出 JSON 之外的多余寒暄）：\n"
         "1. `writing_advice`：结合理论库与一手材料分布，用清晰紧凑的 Markdown 给出 3–5 条具体可落地的写作与理论对话建议（含结构切入点、理论张力与实证补强方向）；\n"
         "2. `gaps`：列出 4–8 条当前最值得补齐的文献缺口或田野访谈/反例缺口（避免与现有缺口重复），每条包含：\n"
-        '   `{"kb": "theory" | "primary", "sub_kb": "建议归属子库名", "title": "具体可检索/可补访的缺口标题", "priority": "high" | "medium" | "low", "note": "为什么缺、对论证有何作用"}`。\n'
+        '   `{"kb": "theory" | "primary", "sub_kb": "建议归属子库名", "title": "具体可检索/可补访的缺口标题", "note": "为什么缺、对论证有何作用"}`。\n'
         "JSON 结构固定为：`{\"writing_advice\": \"...\", \"gaps\": [...]}`。"
     )
     user_prompt = "\n".join(

@@ -9,6 +9,7 @@ the original PDF permanently read-only.
 from __future__ import annotations
 
 import gc
+from functools import lru_cache
 import hashlib
 import importlib.util
 import json
@@ -25,6 +26,10 @@ from pathlib import Path
 from typing import Any, Callable
 
 import pymupdf
+
+from paper_rag.platform_utils import check_unlinked, write_recognition
+
+from paper_rag.feedback import OperationProblem
 
 _COMPILE_LOCK = threading.Lock()
 _RAPIDOCR_LOCK = threading.Lock()
@@ -98,11 +103,17 @@ class LocalOcrResult:
     char_count: int
 
 
+@lru_cache(maxsize=1)
 def _has_macos_vision() -> bool:
-    """Return True if macOS Swift + Vision runtime is available on this host."""
-    return sys.platform == "darwin" and bool(
-        shutil.which("swiftc") or shutil.which("swift")
-    )
+    """Apple ships swift shims even without an installed developer toolchain."""
+    if sys.platform != "darwin" or not (shutil.which("swiftc") or shutil.which("swift")):
+        return False
+    try:
+        return subprocess.run(
+            ["xcode-select", "-p"], capture_output=True, timeout=3, check=False
+        ).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def _has_rapidocr() -> bool:
@@ -168,9 +179,7 @@ def _ensure_vision_binary(
                 timeout=120,
             )
             if res.returncode != 0:
-                raise RuntimeError(
-                    f"macOS Vision OCR 工具编译失败：{(res.stderr or res.stdout)[:300]}"
-                )
+                raise OperationProblem("本地文字识别未能启动。请重新运行安装程序，检查识别工具是否已安装。")
             tmp_bin.replace(bin_path)
             return bin_path
         finally:
@@ -209,13 +218,11 @@ def _run_vision_ocr_on_images(
         )
 
     if proc.returncode != 0:
-        raise RuntimeError(
-            f"macOS Vision OCR 执行失败：{(proc.stderr or proc.stdout)[:300]}"
-        )
+        raise OperationProblem("本地文字识别未能启动。请重新运行安装程序，检查识别工具是否已安装。")
     try:
         items = json.loads(proc.stdout.strip() or "[]")
     except Exception as exc:
-        raise RuntimeError(f"Vision OCR 返回非 JSON 输出：{proc.stdout[:200]}") from exc
+        raise OperationProblem("本机没有返回可用的识别结果。请检查原文件，或选择少量页面重试。") from None
 
     by_file = {str(it.get("file", "")): str(it.get("text", "")).strip() for it in items}
     return [by_file.get(str(p), "") for p in image_paths]
@@ -302,20 +309,16 @@ $results | ConvertTo-Json -Compress
         ps_path.unlink(missing_ok=True)
 
     if proc.returncode != 0:
-        raise RuntimeError(
-            f"Windows 本地离线 OCR 执行失败：{(proc.stderr or proc.stdout)[:300]}"
-        )
+        raise OperationProblem("本地文字识别未能启动。请重新运行安装程序，检查识别工具是否已安装。")
     raw = proc.stdout.strip() or "[]"
     try:
         parsed = json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise RuntimeError(
-            f"Windows 本地离线 OCR 返回非 JSON 输出：{raw[:200]}"
-        ) from exc
+        raise OperationProblem("本机没有返回可用的识别结果。请检查原文件，或选择少量页面重试。") from None
     if isinstance(parsed, dict):
         parsed = [parsed]
     elif not isinstance(parsed, list):
-        raise RuntimeError(f"Windows 本地离线 OCR 返回异常格式：{raw[:200]}")
+        raise OperationProblem("本机没有返回可用的识别结果。请检查原文件，或选择少量页面重试。") from None
     by_file = {
         str(it.get("file", "")): str(it.get("text", "")).strip()
         for it in parsed
@@ -338,7 +341,7 @@ def _run_local_ocr_dispatch(
         return _run_rapidocr_on_images(image_paths), "RapidOCR ONNX (offline)"
     if _has_windows_winrt_ocr():
         return _run_windows_winrt_ocr_on_images(image_paths), "Windows OCR (offline)"
-    raise RuntimeError("当前运行环境暂无可用的本地离线 OCR 引擎。")
+    raise OperationProblem("本机尚未安装文字识别工具。请重新运行安装程序补齐。")
 
 
 def _format_page_heading(page_no: int, printed_page_start: int | None) -> str:
@@ -366,6 +369,8 @@ def parse_pdf_with_local_ocr(
     entry_dir = entry_pdf.parent.resolve()
     entry_path = entry_dir / entry_pdf.name
     resolved_pdf = entry_pdf.resolve()
+    output_md = entry_dir / f"{entry_path.stem}.ocr.md"
+    check_unlinked(output_md)
     if (
         not resolved_pdf.exists()
         or not resolved_pdf.is_file()
@@ -374,7 +379,7 @@ def parse_pdf_with_local_ocr(
         raise ValueError(f"仅支持对本地 PDF 文件执行本地 OCR：{entry_path}")
 
     if ocr_images_fn is None and not is_local_ocr_available():
-        raise RuntimeError("当前运行环境暂无可用的本地离线 OCR 引擎。")
+        raise OperationProblem("本机尚未安装文字识别工具。请重新运行安装程序补齐。")
 
     detected_engine = get_local_ocr_engine_name() or "Local Offline OCR"
 
@@ -525,8 +530,7 @@ def parse_pdf_with_local_ocr(
     )
     full_markdown = header + "\n\n".join(page_sections).strip() + "\n"
 
-    output_md = entry_dir / f"{entry_path.stem}.ocr.md"
-    output_md.write_text(full_markdown, encoding="utf-8")
+    write_recognition(output_md, full_markdown)
 
     return LocalOcrResult(
         source_pdf=entry_path,

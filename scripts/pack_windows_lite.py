@@ -81,7 +81,7 @@ STARTER_THEORY_README = """# 理论文献库（Global Theory Literature KB）
 将跨论文复用的理论文献、学术论文、专著章节、文献笔记放入本目录（支持 `.pdf`、`.docx`、`.md`、`.markdown`、`.txt`）。
 
 - **自动主题标签**：你可以在本目录下按领域/流派建立子文件夹（如 `制度理论/`、`基层治理/`、`研究方法/`），子文件夹路径会自动记录为 `topic` 标签，检索时可按主题筛选。
-- **增量同步**：放入或删除文件后，在 Antigravity / Claude 对话中说“同步一下理论知识库”，或在终端执行 `paper-rag sync --kb theory`。
+- **增量同步**：放入或删除文件后，在已接入的 AI 助手中说“同步一下理论知识库”，或在终端执行 `paper-rag sync --kb theory`。
 - **说明文件忽略**：说明文件（`_README.md`、`README.md`）以及隐藏文件、Word 临时锁文件（`~$*`）不会进入索引。
 """
 

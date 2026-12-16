@@ -7,6 +7,7 @@ except for Studio's ephemeral port. No requests reach a publication or external 
 """
 
 import json
+import io
 import shutil
 import socket
 import tempfile
@@ -15,6 +16,7 @@ import time
 from pathlib import Path
 
 import uvicorn
+from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
 from paper_rag.config import load_config
@@ -32,6 +34,10 @@ ARTICLE = """<!doctype html><html><head><meta charset="utf-8"><title>试点村�
 <article><h1 style="color:rgb(30, 60, 90);font-size:27px">试点村灌溉公告</h1>
 <p>公告全文，河堤修缮试点计划将于下周启动。村民可到合作社登记。</p>
 <table><tr><th>地点</th><td>柳堤村</td></tr></table>
+<img data-src="https://img.example.test/lazy.jpg" alt="延迟加载图片">
+<img data-src="https://img.example.test/lazy.jpg" alt="重复图片">
+<img data-src="https://img.example.test/secret.jpg?token=discard-query" alt="带凭据图片">
+<img data-src="https://img.example.test/denied.jpg" alt="受限图片">
 <form><input value="sensitive-value"><textarea>form-private</textarea></form>
 <div hidden>hidden-secret</div><div contenteditable="true">unsent-note</div>
 <script>window.pageCredential = "private-script";</script>
@@ -98,6 +104,19 @@ def exercise(root, base, engine, ext):
             expect(guide.locator("section").first).not_to_be_visible()
             print("PASS: Studio guide opens, collapses and covers offline snapshots, CNKI and site restrictions", flush=True)
             news = context.new_page()
+            image_requests = []
+            jpg = io.BytesIO()
+            Image.new("RGB", (70, 42), "green").save(jpg, format="JPEG")
+
+            def image_request(route):
+                image_requests.append(route.request)
+                if "denied" in route.request.url:
+                    route.fulfill(status=403, body="unavailable")
+                else:
+                    route.fulfill(status=200, content_type="image/jpeg", body=jpg.getvalue(),
+                                  headers={"Access-Control-Allow-Origin": "*"})
+
+            context.route("https://img.example.test/**", image_request)
             news.goto(NEWS + "?id=37&token=discard-query")
 
             def popup():
@@ -122,6 +141,7 @@ def exercise(root, base, engine, ext):
             expect(panel.locator("#status-banner")).to_contain_text("网页快照已保存")
             files = list(engine.config.theory_dir.rglob("*.snapshot.md"))
             assert len(files) == 1
+            assert not image_requests
             page = files[0].with_suffix(".html")
             for item in [files[0], page]:
                 saved = item.read_text(encoding="utf-8")
@@ -167,15 +187,49 @@ def exercise(root, base, engine, ext):
             standalone.close()
             print("PASS: Studio and standalone HTML preserved source, date, text, table and layout; 0 HTTP requests", flush=True)
 
+            panel.locator("#snapshot-images").check()
+            panel.locator("#btn-save-snapshot").click()
+            expect(panel.locator("#status-banner")).to_contain_text("已存 2 张图片")
+            assert sorted(q.url.rsplit("/", 1)[-1] for q in image_requests) == ["denied.jpg", "lazy.jpg"]
+            assert all("referer" not in q.all_headers() and "cookie" not in q.all_headers() for q in image_requests)
+            enhanced = next(f for f in engine.config.theory_dir.rglob("*.snapshot.html") if f != page)
+            html = enhanced.read_text(encoding="utf-8")
+            assert "img.example.test" not in html and "discard-query" not in html
+            assert html.count("data:image/jpeg;base64,") == 2 and "2 张图片未能离线保存" in html
+            viewer = context.new_page()
+            viewer.on("request", lambda req: outgoing.append(req.url) if req.url.startswith(("http:", "https:")) else None)
+            viewer.goto(enhanced.as_uri())
+            assert viewer.locator("img").evaluate_all("imgs => imgs.every(i => i.naturalWidth === 70)")
+            assert not outgoing
+            viewer.close()
+            files = list(engine.config.theory_dir.rglob("*.snapshot.md"))
+            assert len(files) == 2
+            print("PASS: optional lazy image recovery, duplicates, blocked resources and offline playback", flush=True)
+
             news.locator("article").evaluate("""el => el.innerHTML = '<input type="password">'""")
             panel.locator("#btn-save-snapshot").click()
             expect(panel.locator("#status-banner")).to_contain_text("登录表单")
+            expect(panel.locator("#status-banner")).to_contain_text("打开文章正文")
             news.locator("article").evaluate("el => el.textContent = 'a'.repeat(500001)")
             panel.locator("#btn-save-snapshot").click()
             expect(panel.locator("#status-banner")).to_contain_text("过大")
+            expect(panel.locator("#status-banner")).to_contain_text("单篇文章")
+            news.locator("article").evaluate("el => el.textContent = '短页'")
+            panel.locator("#btn-save-snapshot").click()
+            expect(panel.locator("#status-banner")).to_contain_text("等待正文加载完成")
             assert list(engine.config.theory_dir.rglob("*.snapshot.md")) == files
             print("PASS: restricted pages and size limits blocked further imports", flush=True)
             panel.close()
+            context.route("https://news.example.test/article.pdf", lambda r: r.fulfill(status=403, body="blocked"))
+            news.evaluate("""() => document.head.insertAdjacentHTML('beforeend',
+                '<meta name="citation_title" content="模拟论文"><meta name="citation_pdf_url" content="/article.pdf">')""")
+            panel = popup()
+            panel.locator("#btn-save-direct").click()
+            banner = panel.locator("#status-banner")
+            expect(banner).to_contain_text("等待页面下载")
+            assert not any(word in banner.inner_text() for word in ("HTTP", "403", "CORS", "同源", "登录态"))
+            panel.close()
+            print("PASS: feedback cases 16-19, manual download and snapshot recovery instructions", flush=True)
             exercise_academic(context, news, popup, engine)
         finally:
             context.close()

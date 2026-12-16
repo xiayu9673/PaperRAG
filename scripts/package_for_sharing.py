@@ -130,6 +130,9 @@ def build_package(*, mode: str, output_path: Path, project_root: Path = PROJECT_
             else:
                 write_bytes(fname, fp.read_bytes(), mode_bits=0o644)
 
+        for log in sorted((resolved_root / "docs").glob("CHANGELOG_*.md")):
+            if log.is_file() and not log.is_symlink():
+                write_bytes(log.relative_to(resolved_root).as_posix(), log.read_bytes())
         # Never overwrite an existing user's config.toml when extracting an upgrade.
         write_bytes("config.example.toml", template.encode("utf-8"))
 

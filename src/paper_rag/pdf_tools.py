@@ -10,6 +10,9 @@ from typing import Any, Callable
 
 import pymupdf
 
+from paper_rag.feedback import InputProblem
+from paper_rag.parsers import is_scan_page
+
 _CHAPTER_HINT_RE = re.compile(r"^(?:卷[一二三四五六七八九十百千\d]+|第[一二三四五六七八九十百千\d]+[篇卷章])")
 
 
@@ -39,6 +42,23 @@ def _normalize_toc_hierarchy(toc: list[list[Any]]) -> list[list[Any]]:
     return normalized
 
 
+def printed_start_hint(pdf_path: Path) -> int | None:
+    """Suggest an offset only when PaperRAG's own slice metadata fits this PDF."""
+    try:
+        with pymupdf.open(str(pdf_path)) as doc:
+            subject = str((doc.metadata or {}).get("subject") or "")
+            match = re.fullmatch(
+                r"节选自 .+（PDF 第 (\d{1,8})-(\d{1,8}) 页，原书印刷第 (\d{1,8})-(\d{1,8}) 页）", subject
+            )
+            if match:
+                first, last, start, end = map(int, match.groups())
+                if min(first, start) > 0 and last - first == end - start == len(doc) - 1:
+                    return start
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return None
+
+
 def inspect_pdf_toc(pdf_path: Path) -> dict[str, Any]:
     """Inspect a PDF's page count, scanned likelihood, metadata, and TOC bookmarks."""
     resolved = pdf_path.resolve()
@@ -66,8 +86,7 @@ def inspect_pdf_toc(pdf_path: Path) -> dict[str, Any]:
             for idx in sample_indices:
                 page = doc[idx]
                 txt = (page.get_text("text") or "").strip()
-                imgs = page.get_images(full=False)
-                if len(txt) < 20 and len(imgs) >= 1:
+                if is_scan_page(page, txt):
                     scanned_hits += 1
             is_scanned_likely = scanned_hits >= max(1, int(len(sample_indices) * 0.8))
 
@@ -184,9 +203,7 @@ def slice_pdf_pages(
         p_start = int(page_start)
         p_end = int(page_end)
         if p_start < 1 or p_end < p_start or p_end > total_pages:
-            raise ValueError(
-                f"页码范围无效：{p_start}-{p_end}（全书共 {total_pages} 页）。"
-            )
+            raise InputProblem(f"请填写 1 到 {total_pages} 之间的页码，结束页不能早于起始页。", "page_end")
 
         orig_meta = doc.metadata or {}
         orig_toc = doc.get_toc() or []

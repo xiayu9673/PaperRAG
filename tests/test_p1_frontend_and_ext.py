@@ -69,7 +69,7 @@ if (typeof globalThis.URL === 'undefined') {
       let raw = String(input || '').trim();
       const absRe = /^([a-zA-Z][a-zA-Z0-9+.-]*):\\/\\/([^/?#]*)([^?#]*)(\\?[^#]*)?(#.*)?$/;
       let m = raw.match(absRe);
-      if (!m && base) {
+      if (!m && base && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) {
         const bm = String(base).match(absRe);
         if (!bm) throw new TypeError('Invalid base URL: ' + base);
         if (raw.startsWith('//')) {
@@ -577,8 +577,10 @@ def test_p1_19_handover_timestamp_domain_retention_and_alarms(tmp_path: Path) ->
         const keyRetainedAfterFail = Boolean(sessionData[HANDOVER_KEY]);
         const failBadge = badges[badges.length - 1];
 
-        // Trigger badge clear alarm while handover is still armed -> restores "等"
+        // A late alarm cannot hide an unacknowledged import failure.
         await handleAlarm({ name: 'paperRagClearBadge' });
+        const unconfirmedBadge = badges[badges.length - 1];
+        await confirmHandoverError(sessionData[HANDOVER_RESULT_KEY].finishedAt);
         const badgeRestoredToWait = badges[badges.length - 1];
 
         // 4. Retry matching download, import succeeds -> HANDOVER_KEY cleared, X-PaperRAG-Clipper sent
@@ -614,7 +616,7 @@ def test_p1_19_handover_timestamp_domain_retention_and_alarms(tmp_path: Path) ->
           ignoredUnrelatedCount,
           keyRetainedAfterFail,
           failBadge,
-          badgeRestoredToWait,
+          unconfirmedBadge, badgeRestoredToWait,
           keyClearedAfterSuccess,
           successBadge,
           handoverHeader,
@@ -634,6 +636,7 @@ def test_p1_19_handover_timestamp_domain_retention_and_alarms(tmp_path: Path) ->
     assert res["ignoredUnrelatedCount"] == 0
     assert res["keyRetainedAfterFail"] is True
     assert res["failBadge"] == "!"
+    assert res["unconfirmedBadge"] == "!"
     assert res["badgeRestoredToWait"] == "等"
     assert res["keyClearedAfterSuccess"] is True
     assert res["successBadge"] == "✓"

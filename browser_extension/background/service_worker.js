@@ -1,3 +1,4 @@
+if (typeof importScripts === "function") importScripts("../content/snapshot.js");
 const API_BASE = "http://127.0.0.1:8765";
 const HANDOVER_KEY = "paperRagPendingHandover";
 const HANDOVER_RESULT_KEY = "paperRagLastHandoverResult";
@@ -13,6 +14,12 @@ const ALARM_BADGE_CLEAR = "paperRagClearBadge";
 const ALARM_HANDOVER_EXPIRE = "paperRagHandoverExpire";
 
 const inFlightDownloadIds = new Set();
+class CaptureProblem extends Error {}
+function captureMessage(err) {
+  if (err instanceof CaptureProblem) return err.message;
+  if (err?.isTimeout) return "工作台响应超时。请先查看资料是否已经保存，避免重复采集。";
+  return "没能确认采集结果。请检查本机工作台是否已打开，核对资料后再试。";
+}
 
 const MULTI_LEVEL_PUBLIC_SUFFIXES = new Set([
   "edu.cn",
@@ -285,7 +292,7 @@ async function fetchJson(path, options = {}) {
   );
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const error = new Error(data.error || `本地服务返回错误 (${res.status})`);
+    const error = new CaptureProblem(data.user_message || "本机工作台没有完成操作。请重新打开工作台，核对保存结果后再试。");
     error.code = data.code;
     if (path === "/api/clipper/targets") {
       if ((res.status === 403 && data.code !== "wrong_extension") || [404, 405].includes(res.status)) {
@@ -294,6 +301,7 @@ async function fetchJson(path, options = {}) {
     }
     throw error;
   }
+  if (isImport && !data.ok) throw new CaptureProblem("没能确认是否已保存。请先在工作台核对资料。");
   return data;
 }
 
@@ -359,7 +367,7 @@ async function fetchPdfInTabContext(tabId, pdfUrl, timeoutMs = PDF_FETCH_TIMEOUT
           return {
             ok: false,
             reason: "fetch_error",
-            error: err && err.message ? err.message : String(err),
+            error: "未能读取这份 PDF。请在原站手动下载。",
           };
         } finally {
           if (
@@ -378,7 +386,7 @@ async function fetchPdfInTabContext(tabId, pdfUrl, timeoutMs = PDF_FETCH_TIMEOUT
     return {
       ok: false,
       reason: "inject_failed",
-      error: err && err.message ? err.message : String(err),
+      error: "未能读取这份 PDF。请在原站手动下载。",
     };
   }
 }
@@ -389,7 +397,7 @@ async function directFetchPdfAndImport({ target, metadata, tabId, pageUrl }) {
     return {
       ok: false,
       needs_manual_download: true,
-      message: "未检测到可直接抓取的 PDF 链接，请点击页面下载或改用「等待页面下载并自动入库（过验证码）」。",
+      message: "未找到可直接下载的 PDF，请点击页面下载或改用「等待页面下载并自动入库（过验证码）」。",
     };
   }
 
@@ -428,13 +436,13 @@ async function directFetchPdfAndImport({ target, metadata, tabId, pageUrl }) {
       return {
         ok: false,
         needs_manual_download: true,
-        message: "抓取 PDF 超时，请改用「等待页面下载并自动入库（过验证码）」通过浏览器下载后自动入库。",
+        message: "下载 PDF 超时，请改用「等待页面下载并自动入库（过验证码）」通过浏览器下载后自动入库。",
       };
     } else if (tabRes.reason === "http_error") {
       return {
         ok: false,
         needs_manual_download: true,
-        message: `同源抓取 PDF 返回 HTTP ${tabRes.status}（可能受验证码或登录态限制），请改用「等待页面下载并自动入库（过验证码）」。`,
+        message: "网站未提供这份 PDF。请确认能在原站下载，再点「等待页面下载并自动入库（过验证码）」并手动下载。",
       };
     }
     // If executeScript failed (e.g. built-in PDF viewer tab), fall back to SW fetch below.
@@ -447,7 +455,7 @@ async function directFetchPdfAndImport({ target, metadata, tabId, pageUrl }) {
         return {
           ok: false,
           needs_manual_download: true,
-          message: `抓取 PDF 返回 HTTP ${resp.status}（可能受验证码或登录态限制），请改用「等待页面下载并自动入库（过验证码）」。`,
+          message: "网站未提供这份 PDF。请确认能在原站下载，再点「等待页面下载并自动入库（过验证码）」并手动下载。",
         };
       }
       blob = await resp.blob();
@@ -456,8 +464,8 @@ async function directFetchPdfAndImport({ target, metadata, tabId, pageUrl }) {
         ok: false,
         needs_manual_download: true,
         message: err?.isTimeout
-          ? "直接拉取 PDF 超时，请使用「等待页面下载并自动入库（过验证码）」通过浏览器下载。"
-          : "直接拉取 PDF 被跨站 CORS、验证码或校园网登录态拦截，请使用「等待页面下载并自动入库（过验证码）」。",
+          ? "下载 PDF 超时，请使用「等待页面下载并自动入库（过验证码）」通过浏览器下载。"
+          : "没能直接下载 PDF。请先在原站登录，再点「等待页面下载并自动入库（过验证码）」并手动下载。",
       };
     }
 
@@ -509,27 +517,27 @@ async function saveMetadataCardOnly({ target, metadata }) {
   return imported;
 }
 
-async function saveSnapshot({ tabId, pageUrl, target, metadata }) {
+async function saveSnapshot({ tabId, pageUrl, target, metadata, completeImages }) {
   const url = parseHttpUrl(pageUrl);
   if (!tabId || !url || !/^https?:\/\//i.test(pageUrl) ||
       /^(localhost\.?|127\..*|0\.0\.0\.0|\[::1\])$/i.test(url.hostname)) {
-    throw new Error("请在公开的新闻、公告或文章正文页保存快照。");
+    throw new CaptureProblem("请在公开的新闻、公告或文章正文页保存快照。");
   }
   await fetchJson("/api/clipper/targets", { method: "POST" });
   const tab = await chrome.tabs.get(tabId);
-  if (tab.url !== pageUrl) throw new Error("页面已切换，请重新打开插件。");
+  if (tab.url !== pageUrl) throw new CaptureProblem("页面已切换，请重新打开插件。");
   let captured;
   try {
     [captured] = await chrome.scripting.executeScript({
-      target: { tabId }, files: ["content/snapshot.js"],
+      target: { tabId }, func: captureWebPage, args: [completeImages === true],
     });
   } catch {
-    throw new Error("无法读取此页。请确认页面允许扩展访问，且已加载正文。");
+    throw new CaptureProblem("无法读取此页。请确认页面允许扩展访问，且已加载正文。");
   }
   const snapshot = captured?.result;
-  if (snapshot?.error) throw new Error(snapshot.error);
+  if (snapshot?.error) throw new CaptureProblem(snapshot.error);
   if (!snapshot?.tree || !snapshot.url || (await chrome.tabs.get(tabId)).url !== pageUrl) {
-    throw new Error("页面已变化或无法归档，未保存快照。");
+    throw new CaptureProblem("页面已变化或无法归档，未保存快照。");
   }
   const body = JSON.stringify({
     kb: target.kb, project: target.project, sub_kb: target.sub_kb,
@@ -540,7 +548,7 @@ async function saveSnapshot({ tabId, pageUrl, target, metadata }) {
     },
     snapshot,
   });
-  if (new Blob([body]).size > 8 * 1024 * 1024) throw new Error("快照超过 8 MiB，未保存。");
+  if (new Blob([body]).size > 8 * 1024 * 1024) throw new CaptureProblem("快照太大，未保存。请关闭联网补图，或打开单篇文章后再试。");
   const result = await fetchJson("/api/clipper/snapshot", {
     method: "POST", headers: { "Content-Type": "application/json" }, body,
   });
@@ -572,7 +580,7 @@ async function armHandover({ target, metadata, pageUrl }) {
 }
 
 async function cancelHandover() {
-  await chrome.storage.session.remove([HANDOVER_KEY]);
+  await chrome.storage.session.remove([HANDOVER_KEY, HANDOVER_RESULT_KEY]);
   await clearAlarm(ALARM_HANDOVER_EXPIRE);
   await clearAlarm(ALARM_BADGE_CLEAR);
   await setBadge("");
@@ -668,19 +676,36 @@ async function handleDownloadChanged(delta) {
     await chrome.storage.session.set({
       [HANDOVER_RESULT_KEY]: {
         ok: false,
-        error: err?.message || String(err),
+        error: captureMessage(err),
         finishedAt: Date.now(),
       },
     });
+    await clearAlarm(ALARM_BADGE_CLEAR);
     await setBadge("!", "#be123c");
-    await scheduleBadgeClear(5000);
   } finally {
     inFlightDownloadIds.delete(delta.id);
   }
 }
 
+async function confirmHandoverError(finishedAt) {
+  const stored = await chrome.storage.session.get([HANDOVER_KEY, HANDOVER_RESULT_KEY]);
+  const previous = stored[HANDOVER_RESULT_KEY];
+  if (previous && !previous.ok && previous.finishedAt === finishedAt) {
+    await chrome.storage.session.remove([HANDOVER_RESULT_KEY]);
+    await setBadge(stored[HANDOVER_KEY]?.expiresAt > Date.now() ? "等" : "", "#b45309");
+  }
+  return {ok: true};
+}
+
 async function handleAlarm(alarm) {
   if (!alarm?.name) return;
+  const last = (await chrome.storage.session.get([HANDOVER_RESULT_KEY]))[HANDOVER_RESULT_KEY];
+  if (last && !last.ok) {
+    const pending = (await chrome.storage.session.get([HANDOVER_KEY]))[HANDOVER_KEY];
+    if (pending && Date.now() >= pending.expiresAt) await chrome.storage.session.remove([HANDOVER_KEY]);
+    await setBadge("!", "#be123c");
+    return;
+  }
   if (alarm.name === ALARM_HANDOVER_EXPIRE) {
     const stored = await chrome.storage.session.get([HANDOVER_KEY]);
     const pending = stored[HANDOVER_KEY];
@@ -741,6 +766,8 @@ if (typeof chrome !== "undefined") {
           return await armHandover(msg.payload || {});
         case "CLIPPER_CANCEL_HANDOVER":
           return await cancelHandover();
+        case "CLIPPER_CONFIRM_HANDOVER_ERROR":
+          return await confirmHandoverError(msg.finishedAt);
         case "CLIPPER_GET_HANDOVER_STATUS":
           return await getHandoverStatus();
         case "CLIPPER_PROBE_PDF_URL":
@@ -751,7 +778,7 @@ if (typeof chrome !== "undefined") {
     })()
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({
-        ok: false, error: err?.message || String(err), code: err?.code,
+        ok: false, error: captureMessage(err), code: err?.code,
       }));
     return true;
   });

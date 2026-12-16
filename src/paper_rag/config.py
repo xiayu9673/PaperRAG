@@ -7,8 +7,33 @@ import re
 import tempfile
 import threading
 import tomllib
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from paper_rag.feedback import InputProblem
+
+class MountConflict(InputProblem):
+    """Ambiguous ownership must never reach index synchronization."""
+
+
+def _identity(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def _overlaps(a: Path, b: Path) -> bool:
+    # Resolved, component-wise comparison avoids confusing names like study and study2.
+    if a.is_relative_to(b) or b.is_relative_to(a):
+        return True
+    # Account for case-insensitive volumes and filesystem aliases on macOS as well.
+    try:
+        if a.exists() and b.exists():
+            shorter, longer = sorted((a, b), key=lambda p: len(p.parts))
+            return shorter.samefile(Path(*longer.parts[:len(shorter.parts)]))
+    except OSError:
+        pass
+    return False
+
 
 DEFAULT_PROJECT_ROOT = Path(__file__).resolve().parents[2]
 VALID_PROJECT_NAME_RE = re.compile(r"^[a-zA-Z0-9_\-\u4e00-\u9fff]+$")
@@ -56,9 +81,17 @@ class ParsingConfig:
     pdf_batch_pages: int = 30
 
 
+LLM_PRESETS = {
+    "deepseek": {"label": "DeepSeek 官方", "base_url": "https://api.deepseek.com/v1", "model": "deepseek-chat"},
+    "gemini": {"label": "Google Gemini 原生", "base_url": "https://generativelanguage.googleapis.com/v1beta", "model": "gemini-3.1-flash-lite"},
+    "anthropic": {"label": "Anthropic Claude 原生", "base_url": "https://api.anthropic.com/v1", "model": "claude-haiku-5-5"},
+    "openai_compatible": {"label": "OpenAI 兼容接口", "base_url": "", "model": ""},
+}
+
+
 @dataclass(frozen=True)
 class LlmConfig:
-    provider: str = "deepseek"  # "deepseek" | "openai_compatible"
+    provider: str = "deepseek"
     base_url: str = "https://api.deepseek.com/v1"
     api_key: str = ""
     model: str = "deepseek-chat"
@@ -111,23 +144,33 @@ class RagConfig:
         self.model_cache_dir.mkdir(parents=True, exist_ok=True)
 
     def resolve_primary_projects(self) -> dict[str, Path]:
-        """Return mapping of project_name -> absolute directory path.
-
-        Discovers direct subdirectories inside `primary_dir` and overlays any
-        external directories explicitly mounted under `[primary_projects]`.
-        """
+        """Validate new and legacy aliases without changing configuration or either index."""
         projects: dict[str, Path] = {}
-        if self.primary_dir.exists():
+        if self.primary_dir.is_dir():
             for child in sorted(self.primary_dir.iterdir()):
-                if not child.is_dir():
+                if child.name.startswith((".", "_")) or not child.is_dir():
                     continue
-                if child.name.startswith(".") or child.name.startswith("_"):
-                    continue
+                if child.is_symlink() or child.is_junction():
+                    raise MountConflict(f"项目「{child.name}」是越界风险链接。请移出链接，改用只读挂载。")
                 projects[child.name] = child.resolve()
 
+        names = {_identity(name): name for name in projects}
+        roots = ((self.primary_dir, "一手资料库"), (self.theory_dir, "理论文献库"),
+                 (self.index_dir, "索引目录"), (self.model_cache_dir, "模型目录"))
         for name, path in self.mounted_primary_projects.items():
-            projects[name] = path.resolve()
-
+            key = _identity(name)
+            if key in names:
+                raise MountConflict(f"挂载名「{name}」与已有项目「{names[key]}」重名，请改用其他项目名。", "project")
+            target = path.resolve()
+            for root, label in roots:
+                if _overlaps(target, root.resolve()):
+                    owner = next((p for p, other in projects.items() if _overlaps(target, other)), label)
+                    raise MountConflict(f"「{name}」和「{owner}」的资料夹重叠。请改选独立的文件夹。", "directory")
+            for existing, folder in projects.items():
+                if existing in self.mounted_primary_projects and _overlaps(target, folder):
+                    raise MountConflict(f"「{name}」和「{existing}」指向相同或互相包含的文件夹。请只保留一份挂载。", "directory")
+            projects[name] = target
+            names[key] = name
         return dict(sorted(projects.items(), key=lambda kv: kv[0]))
 
 
@@ -228,12 +271,9 @@ def load_config(config_path: str | Path | None = None) -> RagConfig:
 
     llm_raw = raw.get("llm", {})
     raw_provider = str(llm_raw.get("provider", "deepseek")).strip() or "deepseek"
-    if raw_provider not in ("deepseek", "openai_compatible"):
-        raw_provider = "openai_compatible"
-    default_llm_url = (
-        "https://api.deepseek.com/v1" if raw_provider == "deepseek" else ""
-    )
-    default_llm_model = "deepseek-chat" if raw_provider == "deepseek" else ""
+    preset = LLM_PRESETS.get(raw_provider, LLM_PRESETS["openai_compatible"])
+    default_llm_url = preset["base_url"]
+    default_llm_model = preset["model"]
     llm_cfg = LlmConfig(
         provider=raw_provider,
         base_url=str(llm_raw.get("base_url", default_llm_url)).strip()
@@ -269,11 +309,10 @@ def load_config(config_path: str | Path | None = None) -> RagConfig:
 
 def validate_project_name(project_name: str) -> str:
     cleaned = project_name.strip()
-    if not cleaned or cleaned.startswith("_") or not VALID_PROJECT_NAME_RE.match(cleaned):
-        raise ValueError(
-            f"Invalid project name {project_name!r}. "
-            "Use letters, digits, Chinese characters, '-' or '_' (cannot start with '_')."
-        )
+    if cleaned.startswith("_"):
+        raise InputProblem("项目名不能以下划线开头，请换个开头。", "project")
+    if not cleaned or not VALID_PROJECT_NAME_RE.fullmatch(cleaned):
+        raise InputProblem("项目名请使用中文、英文字母、数字、下划线或短横线，去掉空格和其他符号。", "project")
     return cleaned
 
 
@@ -325,10 +364,16 @@ def add_mounted_primary_project(
     proj = validate_project_name(project_name)
     resolved_target = target_dir.expanduser().resolve()
     if not resolved_target.exists() or not resolved_target.is_dir():
-        raise FileNotFoundError(f"Directory does not exist: {resolved_target}")
+        raise FileNotFoundError("找不到这个文件夹。请检查硬盘连接，或重新选择文件夹。")
 
     with _CONFIG_WRITE_LOCK:
         text = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
+        cfg = load_config(config_path)
+        previous = cfg.mounted_primary_projects.get(proj)
+        if previous is not None and previous.resolve() != resolved_target:
+            raise MountConflict(f"「{proj}」已经挂载到其他文件夹，请换一个项目名。", "project")
+        cfg.mounted_primary_projects[proj] = resolved_target
+        cfg.resolve_primary_projects()
         escaped_path = _escape_toml_str(str(resolved_target))
         entry_line = f'{_format_toml_key(proj)} = "{escaped_path}"'
 
@@ -369,7 +414,9 @@ def rename_mounted_primary_project(
         if new_proj in cfg.mounted_primary_projects and new_proj != old_proj:
             raise FileExistsError(f"目标项目名称已存在：{new_proj!r}")
 
-        target_dir = cfg.mounted_primary_projects[old_proj]
+        target_dir = cfg.mounted_primary_projects.pop(old_proj)
+        cfg.mounted_primary_projects[new_proj] = target_dir
+        cfg.resolve_primary_projects()
         text = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
         escaped_path = _escape_toml_str(str(target_dir))
         entry_line = f'{_format_toml_key(new_proj)} = "{escaped_path}"'
@@ -500,8 +547,8 @@ def set_llm_config(
 ) -> LlmConfig:
     """Persist `[llm]` API settings in config.toml while protecting keys across endpoint changes."""
     clean_provider = (provider or "").strip()
-    if clean_provider not in ("deepseek", "openai_compatible"):
-        raise ValueError("仅支持 deepseek 或 openai_compatible 接口类型。")
+    if clean_provider not in LLM_PRESETS:
+        raise ValueError("不支持该 AI 接口类型。")
 
     clean_url = (base_url or "").strip()
     clean_model = (model or "").strip()
@@ -525,9 +572,10 @@ def set_llm_config(
         elif api_key is None:
             if (
                 existing.api_key
-                and clean_url.rstrip("/") != (existing.base_url or "").strip().rstrip("/")
+                and (clean_provider != existing.provider
+                     or clean_url.rstrip("/") != (existing.base_url or "").strip().rstrip("/"))
             ):
-                raise ValueError("更换接口地址时请重新填写 API Key，或先清空原密钥。")
+                raise InputProblem("服务已更改。请重新填写对应的密钥（API Key），或先清空原密钥。", "api_key")
             final_key = existing.api_key
         else:
             final_key = api_key.strip()

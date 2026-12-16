@@ -7,12 +7,6 @@ const CLEAN_STATUS_LABELS = {
   verified: ["已核验", "badge-success"],
 };
 
-const PRIORITY_LABELS = {
-  high: ["高优先", "badge-danger"],
-  medium: ["中优先", "badge-warn"],
-  low: ["低优先", "badge-neutral"],
-};
-
 const SAVED_PROJECT_KEY = "paper_rag_selected_project";
 
 const state = {
@@ -27,7 +21,10 @@ const state = {
   browserFiles: [],
   browserGaps: [],
   browserReqSeq: 0,
+  loadedBrowserScope: null,
   allOpenGaps: [],
+  hiddenReminder: "",
+  offlineDismissed: false,
   dashGapFilter: "all",
   searchKb: "theory",
   drawerDoc: null,
@@ -78,20 +75,104 @@ function esc(str) {
 }
 
 function toast(msg, kind = "info", durationMs = 3600) {
+  const container = $("toast-container");
   const el = document.createElement("div");
   el.className = `toast ${kind}`;
   el.textContent = msg;
-  $("toast-container").appendChild(el);
-  setTimeout(() => el.remove(), durationMs);
+  if (kind === "error") {
+    // Only use this fallback for actions without their own form or task card.
+    container.querySelector(".toast.error")?.remove();
+    el.setAttribute("role", "alert");
+    const close = document.createElement("button");
+    close.type = "button";
+    close.textContent = "关闭";
+    close.addEventListener("click", () => el.remove());
+    el.appendChild(close);
+  } else {
+    setTimeout(() => el.remove(), durationMs);
+  }
+  container.appendChild(el);
+}
+
+class StudioProblem extends Error {}
+
+function issueMessage(err) {
+  return err instanceof StudioProblem ? err.message : "操作未完成。请刷新工作台，核对当前内容后再试。";
+}
+
+const offlineMessage = "无法连接本机工作台。请确认桌面软件正在运行，再刷新页面。";
+const uncertainMessage = "还无法确认操作结果。请先刷新并核对已有内容，再决定是否重试。";
+
+function requestError(data, method) {
+  const fallback = !method || method === "GET" ? offlineMessage : uncertainMessage;
+  const err = new StudioProblem(data?.user_message || fallback);
+  err.modelHelp = data?.model_help;
+  err.field = data?.field;
+  return err;
 }
 
 async function api(url, opts = {}) {
-  const res = await fetch(url, opts);
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || `请求失败 (${res.status})`);
+  let res, data;
+  try {
+    res = await fetch(url, opts);
+    data = await res.json();
+  } catch {
+    throw requestError(null, opts.method);
   }
+  if (!res.ok || data == null) throw requestError(data, opts.method);
   return data;
+}
+
+function fieldIssue(form, err) {
+  if (!form?.isConnected) return;
+  const name = err.field === "project" && form.elements.new_project ? "new_project" : err.field;
+  const field = name && form.elements.namedItem(name);
+  form.querySelector(".field-issue")?.remove();
+  form.querySelector('[aria-invalid="true"]')?.removeAttribute("aria-invalid");
+  const notice = document.createElement("div");
+  notice.className = "field-issue";
+  notice.setAttribute("role", "alert");
+  notice.textContent = issueMessage(err);
+  if (field) {
+    field.setAttribute("aria-invalid", "true");
+    notice.id = "correction-" + form.id;
+    field.setAttribute("aria-errormessage", notice.id);
+    (field.closest("label") || field).after(notice);
+    field.focus();
+  } else {
+    const footer = form.querySelector(".modal-footer");
+    if (footer) footer.before(notice);
+    else form.appendChild(notice);
+  }
+  form.addEventListener("input", () => {
+    notice.remove();
+    field?.removeAttribute("aria-invalid");
+    field?.removeAttribute("aria-errormessage");
+  }, {once: true});
+}
+
+function refreshIssue(message) {
+  const box = $("refresh-issue");
+  delete box.dataset.scopeIssue;
+  box.innerHTML = `<div>${esc(message)}</div><button type="button" class="btn btn-secondary btn-sm">刷新列表</button>`;
+  box.classList.remove("hidden");
+  box.querySelector("button")?.addEventListener("click", async (event) => {
+    const btn = event.currentTarget;
+    btn.disabled = true;
+    try { await refreshOverview(); }
+    catch { btn.disabled = false; }
+  });
+}
+
+// A failed follow-up read must never turn a confirmed write into a failed write.
+async function refreshAfterChange(message = "更改已保存，列表还没有更新。请刷新后查看。") {
+  try {
+    await refreshOverview();
+    return true;
+  } catch {
+    refreshIssue(message);
+    return false;
+  }
 }
 
 function genTaskId(prefix = "task") {
@@ -215,6 +296,7 @@ function renderTaskProgressHtml(task, { compact = false, showSteps = true, isQue
   const status = task.status || "running";
   const isDone = status === "done";
   const isErr = status === "error";
+  const attention = status === "attention";
   const queued = status === "running" && (task.stage === "queued" || Boolean(isQueued));
   const hasPct = typeof task.percent === "number" && Number.isFinite(task.percent);
   const pct = isDone ? 100 : queued ? null : hasPct ? Math.max(0, Math.min(100, task.percent)) : null;
@@ -223,7 +305,7 @@ function renderTaskProgressHtml(task, { compact = false, showSteps = true, isQue
   else if (isErr) fillClasses.push("error");
   else if (pct === null) fillClasses.push("indeterminate");
 
-  const pctText = isDone
+  const pctText = attention ? "" : isDone
     ? "100%"
     : isErr
     ? "失败"
@@ -234,7 +316,7 @@ function renderTaskProgressHtml(task, { compact = false, showSteps = true, isQue
     : "进行中";
 
   const countText =
-    !queued && typeof task.total === "number" && task.total > 0
+    !attention && !isErr && !queued && typeof task.total === "number" && task.total > 0
       ? `${task.current ?? 0}/${task.total}`
       : "";
   const timingParts = [];
@@ -251,6 +333,8 @@ function renderTaskProgressHtml(task, { compact = false, showSteps = true, isQue
 
   const displayDetail = isErr
     ? task.error || task.detail
+    : isDone && task.kind === "summary_batch"
+    ? task.detail
     : isDone && task.summary
     ? task.summary
     : queued
@@ -268,11 +352,11 @@ function renderTaskProgressHtml(task, { compact = false, showSteps = true, isQue
   return `
     <div class="task-card-head">
       <div class="task-card-title">${esc(displayStageLabel)}</div>
-      <div class="task-card-pct">${esc([countText, pctText].filter(Boolean).join(" · "))}</div>
+      ${attention ? "" : `<div class="task-card-pct">${esc([countText, pctText].filter(Boolean).join(" · "))}</div>`}
     </div>
-    ${trackHtml}
-    ${displayDetail ? `<div class="task-card-detail">${esc(displayDetail)}</div>` : ""}
-    ${timingParts.length ? `<div class="task-card-foot"><span>${esc(timingParts.join(" · "))}</span><span>${esc(queued ? "排队等待中" : task.status === "running" ? "处理中" : isDone ? "已完成" : "出错")}</span></div>` : ""}
+    ${attention || isErr ? "" : trackHtml}
+    ${!attention && displayDetail && displayDetail !== displayStageLabel ? `<div class="task-card-detail">${esc(displayDetail)}</div>` : ""}
+    ${!attention && !isErr && timingParts.length ? `<div class="task-card-foot"><span>${esc(timingParts.join(" · "))}</span><span>${esc(queued ? "排队等待中" : task.status === "running" ? "处理中" : "已完成")}</span></div>` : ""}
     ${showSteps ? renderTaskStepsHtml(task.steps) : ""}
   `;
 }
@@ -290,7 +374,7 @@ function renderUploadInlineProgress() {
   if (!target && state.tasks.lastUploadTaskId) {
     target = state.tasks.recent.find((t) => t.task_id === state.tasks.lastUploadTaskId) || null;
   }
-  if (!target) {
+  if (!target || ["error", "attention"].includes(target.status)) {
     box.classList.add("hidden");
     box.innerHTML = "";
     return;
@@ -428,6 +512,8 @@ function renderTaskDock() {
     }
   }
 
+  const modalTask = $("modal-body")?.querySelector("#modal-task-progress")?.dataset?.taskId;
+  if (modalTask) map.delete(modalTask);
   const items = Array.from(map.values()).sort((a, b) => {
     if (a.status === "running" && b.status !== "running") return -1;
     if (b.status === "running" && a.status !== "running") return 1;
@@ -485,7 +571,10 @@ function renderTaskDock() {
   } else {
     const errorItems = items.filter((t) => t.status === "error");
     const doneItems = items.filter((t) => t.status === "done");
-    if (errorItems.length && !doneItems.length) {
+    const attention = items.filter(t => t.status === "attention");
+    if (attention.length) {
+      headerLabel = `有 ${attention.length + errorItems.length} 项任务需要检查`;
+    } else if (errorItems.length && !doneItems.length) {
       headerLabel = `处理失败（${errorItems.length} 项）`;
     } else if (errorItems.length && doneItems.length) {
       const doneDocs = doneItems.reduce((acc, t) => acc + extractTaskDocStats(t).effectiveTotal, 0);
@@ -499,11 +588,13 @@ function renderTaskDock() {
   dock.classList.remove("hidden");
   dock.classList.toggle("collapsed", state.tasks.collapsed);
 
+  const expanded = new Set();
+  dock.querySelectorAll?.(".task-card details[open]").forEach(el => expanded.add(el.closest(".task-card").dataset.taskId));
   dock.innerHTML = `
     <div class="task-dock-header">
       <span${headerTitle ? ` title="${esc(headerTitle)}"` : ""}>${esc(headerLabel)}</span>
       <div class="task-dock-actions">
-        ${items.some((t) => t.status !== "running") ? `<button type="button" class="btn btn-xs btn-ghost" id="btn-task-clear">清空已完成</button>` : ""}
+        ${items.some((t) => t.status !== "running") ? `<button type="button" class="btn btn-xs btn-ghost" id="btn-task-clear">清除已结束任务</button>` : ""}
         <button type="button" class="btn btn-xs btn-ghost" id="btn-task-toggle">${state.tasks.collapsed ? "展开" : "收起"}</button>
       </div>
     </div>
@@ -514,12 +605,31 @@ function renderTaskDock() {
           return `<div class="task-card ${esc(t.status || "running")}" data-task-id="${esc(t.task_id)}">
             ${t.title && t.stage_label ? `<div class="tiny-meta" style="margin-bottom:3px;color:var(--ink-muted)">${esc(t.title)}</div>` : ""}
             ${renderTaskProgressHtml(t, { compact: true, showSteps: t.status === "running", isQueued: queued })}
+            ${t.kind === "summary_batch" ? batchTaskActions(t) : ""}
+            ${t.meta?.issues?.length ? `<details class="batch-failures">
+              <summary>查看详情和处理办法（${t.meta.issues.length}）</summary>
+              ${t.meta.issues.map(item => `<div><strong>${esc(item.file)}</strong> · ${esc(item.reason)}</div>`).join("")}
+            </details>` : ""}
           </div>`;
         })
         .join("")}
     </div>
   `;
 
+  dock.querySelectorAll?.(".task-card details").forEach(el => {
+    el.open = expanded.has(el.closest(".task-card").dataset.taskId);
+  });
+  dock.querySelectorAll?.(".batch-stop").forEach((btn) => btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    try {
+      await api("/api/ai/summarize-batch/" + encodeURIComponent(btn.dataset.job) + "/cancel", {method: "POST"});
+      toast("已停止安排新请求。正在生成的摘要会继续保存。");
+      await refreshTasksOnce();
+    } catch (err) {
+      toast(issueMessage(err), "error");
+      btn.disabled = false;
+    }
+  }));
   dock.querySelector("#btn-task-toggle")?.addEventListener("click", () => {
     state.tasks.collapsed = !state.tasks.collapsed;
     renderTaskDock();
@@ -541,8 +651,16 @@ function renderTaskDock() {
 
 function applyTaskSnapshot(snap) {
   if (!snap || typeof snap !== "object") return;
+  state.offlineDismissed = false;
+  $("offline-notice")?.classList.add("hidden");
   const active = Array.isArray(snap.active) ? snap.active : [];
   const recent = Array.isArray(snap.recent) ? snap.recent : [];
+  const latestBatch = recent.find(t => t.kind === "summary_batch");
+  if (latestBatch && latestBatch.task_id !== state.lastSummaryBatch) {
+    state.lastSummaryBatch = latestBatch.task_id;
+    state.allFilesCache = null;
+    if (state.activeView === "browser") refreshBrowserView({ propagate: false });
+  }
   state.tasks.active = active;
   state.tasks.recent = recent;
 
@@ -599,6 +717,7 @@ async function refreshTasksOnce() {
     applyTaskSnapshot(snap);
     return snap;
   } catch {
+    if (!state.offlineDismissed) $("offline-notice")?.classList.remove("hidden");
     return null;
   }
 }
@@ -739,29 +858,60 @@ function xhrPostFormData(url, formData, taskId, onUploadProgress) {
     };
 
     xhr.onload = () => {
-      let data = {};
-      try {
-        data = JSON.parse(xhr.responseText || "{}");
-      } catch {
-        data = {};
-      }
-      if (xhr.status >= 200 && xhr.status < 300) {
-        resolve(data);
-      } else {
-        reject(new Error(data.error || `请求失败 (${xhr.status})`));
-      }
+      let data;
+      try { data = JSON.parse(xhr.responseText); } catch { /* handled below */ }
+      if (data && xhr.status >= 200 && xhr.status < 300) resolve(data);
+      else reject(requestError(data, "POST"));
     };
 
-    xhr.onerror = () => reject(new Error("网络请求失败，请检查本地工作台服务是否运行"));
-    xhr.onabort = () => reject(new Error("请求已取消"));
+    xhr.onerror = () => reject(new StudioProblem(uncertainMessage));
+    xhr.onabort = () => reject(new StudioProblem("请求已取消。请确认是否已保存部分文件。"));
     xhr.send(formData);
   });
+}
+
+function showTaskIssues(response) {
+  if (!response.feedback?.issues?.length) return false;
+  state.tasks.collapsed = false;
+  const id = response.task_id;
+  if (!state.tasks.recent.some(t => t.task_id === id)) {
+    setClientTaskState(id, {status: "attention", stage_label: response.feedback.message,
+      meta: {issues: response.feedback.issues}, detail: "", steps: []});
+  }
+  renderTaskDock();
+  return true;
+}
+
+function showTaskFailure(form, taskId, err, cloudDoc) {
+  const box = form?.querySelector("#modal-task-progress");
+  if (!box?.isConnected || box.dataset.taskId !== taskId) {
+    if (!getTaskById(taskId)) toast(issueMessage(err), "error");
+    return;
+  }
+  box.setAttribute("role", "alert");
+  box.textContent = issueMessage(err);
+  if (err.field) form.elements.namedItem(err.field)?.focus();
+  if (cloudDoc && !err.field) {
+    const note = document.createElement("div");
+    note.textContent = "重试会再次上传文件，可能产生费用。";
+    box.appendChild(note);
+    if (cloudDoc.vision_ocr_available) {
+      const local = document.createElement("button");
+      local.type = "button";
+      local.className = "btn btn-secondary btn-sm";
+      local.textContent = "改用本地文字识别";
+      local.addEventListener("click", () => openLocalOcrModal(cloudDoc));
+      box.appendChild(local);
+    }
+  }
 }
 
 function attachModalTaskProgress(root, taskId, initialTitle, cancelBtn, initialDetail = "正在建立实时任务连接…") {
   const box = root.querySelector("#modal-task-progress");
   if (!box) return () => {};
 
+  box.removeAttribute("role");
+  box.dataset.taskId = taskId;
   box.classList.remove("hidden");
   box.innerHTML = renderTaskProgressHtml(
     {
@@ -782,8 +932,8 @@ function attachModalTaskProgress(root, taskId, initialTitle, cancelBtn, initialD
   }
 
   return subscribeTask(taskId, (task) => {
-    if (!root.isConnected) return;
-    box.innerHTML = renderTaskProgressHtml(task, { showSteps: true });
+    if (!box.isConnected || box.dataset.taskId !== taskId) return;
+    box.innerHTML = renderTaskProgressHtml(task, { showSteps: task.status === "running" });
   });
 }
 
@@ -893,6 +1043,18 @@ async function refreshOverview() {
     api("/api/gaps?status=open"),
   ]);
   state.overview = ov;
+  const conflict = ov.primary?.mount_conflict;
+  const issue = $("mount-issue");
+  issue.classList.toggle("hidden", !conflict);
+  if (conflict) {
+    issue.textContent = conflict + " 已暂停一手资料同步。原配置和资料均保留，请核对配置文件中的挂载项目后刷新。";
+    if (state.activeView === "browser" && state.browserScope.kb === "primary") {
+      state.browserFiles = [];
+      state.browserGaps = [];
+      state.loadedBrowserScope = null;
+      switchView("dashboard", { recordHistory: false });
+    }
+  }
   state.allOpenGaps = gapResp.gaps || [];
   updateNavButtons();
 
@@ -923,6 +1085,7 @@ async function refreshOverview() {
   } else if (state.activeView === "cleaning") {
     await refreshCleaningView();
   }
+  $("refresh-issue").classList.add("hidden");
 }
 
 async function openWarningFilesView() {
@@ -938,7 +1101,7 @@ async function openWarningFilesView() {
       ? projects.find((p) => p.project === state.browserScope.project)
       : null;
 
-  if (curPrimary && curPrimary.warning_count > 0) {
+  if (curPrimary && !curPrimary.read_only && curPrimary.warning_count > 0) {
     targetKb = "primary";
     targetProject = curPrimary.project;
   } else if ((ov.theory?.warning_count || 0) > 0) {
@@ -946,11 +1109,11 @@ async function openWarningFilesView() {
     targetProject = "";
   } else {
     const selProj = getSelectedPrimaryProjectObj();
-    if (selProj && selProj.warning_count > 0) {
+    if (selProj && !selProj.read_only && selProj.warning_count > 0) {
       targetKb = "primary";
       targetProject = selProj.project;
     } else {
-      const warnProj = projects.find((p) => (p.warning_count || 0) > 0);
+      const warnProj = projects.find((p) => !p.read_only && (p.warning_count || 0) > 0);
       if (warnProj) {
         targetKb = "primary";
         targetProject = warnProj.project;
@@ -975,11 +1138,11 @@ function renderSyncBanner() {
     }
     banner.classList.remove("hidden");
   } else if (s.warning_count > 0) {
-    syncStatusText = `${s.warning_count} 份扫描件待识别`;
-    $("pending-banner-text").textContent = `有 ${s.warning_count} 份扫描件 PDF 尚未提取文字，可点开对应文献使用云端 OXR 或本地离线 OCR。`;
+    syncStatusText = `${s.warning_count} 份资料需要检查`;
+    $("pending-banner-text").textContent = `有 ${s.warning_count} 份资料需要检查。点开资料可以查看原因和处理办法。`;
     if (bannerBtn) {
       bannerBtn.dataset.mode = "warning";
-      bannerBtn.textContent = "查看扫描件";
+      bannerBtn.textContent = "查看需检查的资料";
     }
     banner.classList.remove("hidden");
   } else {
@@ -990,6 +1153,9 @@ function renderSyncBanner() {
     banner.classList.add("hidden");
   }
 
+  const reminder = `${s.pending_sync_count}:${s.warning_count}`;
+  if (reminder !== state.hiddenReminder) state.hiddenReminder = "";
+  if (state.hiddenReminder) banner.classList.add("hidden");
   const emb = state.overview.embedding;
   const rr = state.overview.reranker || { enabled: false, model_name: "", is_loaded_in_memory: false };
   const syncBtn = $("btn-sync-all");
@@ -1012,7 +1178,7 @@ function renderSyncBanner() {
   const settingsBtn = $("btn-open-settings");
   if (settingsBtn) {
     const llmLabel = llm.configured
-      ? `${llm.provider === "deepseek" ? "DeepSeek" : "OpenAI 兼容"} (${llm.model || ""})`
+      ? `${llm.presets?.[llm.provider]?.label || llm.provider} (${llm.model || ""})`
       : "未配置";
     settingsBtn.title = `扩展与设置｜浏览器文献采集已就绪 · 本地精排${rr.enabled ? "已开启" : "已关闭"} · AI 接口：${llmLabel}`;
   }
@@ -1399,10 +1565,10 @@ async function navigateHistory(delta) {
     }
     switchView(snap.view, { recordHistory: false });
     if (snap.view === "browser") {
-      await refreshBrowserView();
+      await refreshBrowserView({ propagate: false });
     }
   } catch (err) {
-    toast(err.message, "error");
+    toast(issueMessage(err), "error");
   } finally {
     state.isNavigatingHistory = false;
     updateNavButtons();
@@ -1447,7 +1613,7 @@ async function openBrowserScope(kb, project, sub_kb, opts = {}) {
   if (opts.recordHistory !== false) {
     pushNavHistory();
   }
-  await refreshBrowserView();
+  await refreshBrowserView({ propagate: false });
 }
 
 /* =========================================================================
@@ -1469,7 +1635,7 @@ function renderCoverageCards(subKbs, kb, project) {
           <div class="coverage-top">
             <div class="coverage-name">
               <span>${esc(displayName)}</span>
-              ${s.warning_count > 0 ? `<span class="badge badge-warn">⚠ ${s.warning_count} 扫描件</span>` : ""}
+              ${s.warning_count > 0 ? `<span class="badge badge-warn">⚠ ${s.warning_count} 需检查</span>` : ""}
               ${s.open_gap_count > 0 ? `<span class="badge badge-danger">待补 ${s.open_gap_count}</span>` : ""}
             </div>
             <span class="coverage-count mono">${s.file_count} 份</span>
@@ -1539,7 +1705,7 @@ function renderDashboardGaps() {
 /* =========================================================================
    Browser (KB / Sub-KB) View
    ========================================================================= */
-async function refreshBrowserView() {
+async function refreshBrowserView({ propagate = true } = {}) {
   const reqSeq = ++state.browserReqSeq;
   const { kb, project, sub_kb } = state.browserScope;
   const ov = state.overview;
@@ -1585,9 +1751,22 @@ async function refreshBrowserView() {
   $("th-clean-col").classList.toggle("hidden", kb !== "primary");
   $("filter-clean-status").classList.toggle("hidden", kb !== "primary");
 
+  // A failed library switch must not leave the previous project's actions under the new heading.
+  const scopeKey = JSON.stringify([kb, project, sub_kb]);
+  if (state.loadedBrowserScope !== scopeKey) {
+    state.browserFiles = [];
+    state.browserGaps = [];
+    state.summaryCandidates = [];
+    $("file-table-body").innerHTML = "";
+    $("file-empty-state").classList.add("hidden");
+    $("browser-gap-list").innerHTML = "";
+    $("browser-gap-count").textContent = "…";
+  }
+
   // Lightweight loading feedback while fetching files & scoped gaps
   const tableWrap = $("browser-table-wrap");
   tableWrap?.classList.add("is-loading");
+  if ($("btn-batch-summary")) $("btn-batch-summary").disabled = true;
   const countLabel = $("table-count-label");
   if (countLabel) countLabel.textContent = "加载中…";
 
@@ -1608,8 +1787,16 @@ async function refreshBrowserView() {
     state.browserFiles = filesResp.files || [];
     state.browserGaps = gapsResp.gaps || [];
 
+    state.loadedBrowserScope = scopeKey;
     renderBrowserGaps();
     renderFileTable();
+    if ($("refresh-issue").dataset.scopeIssue === "yes") $("refresh-issue").classList.add("hidden");
+  } catch (err) {
+    if (reqSeq !== state.browserReqSeq) return;
+    if (countLabel) countLabel.textContent = "列表未更新";
+    if (propagate) throw err;
+    refreshIssue("没有加载到最新的资料和清单。请确认工作台正在运行后再刷新。");
+    $("refresh-issue").dataset.scopeIssue = "yes";
   } finally {
     if (reqSeq === state.browserReqSeq) {
       tableWrap?.classList.remove("is-loading");
@@ -1618,7 +1805,6 @@ async function refreshBrowserView() {
 }
 
 function renderGapItemHtml(g, showScope = false) {
-  const [pLabel, pCls] = PRIORITY_LABELS[g.priority] || PRIORITY_LABELS.medium;
   const scopeTag = showScope
     ? `<span class="badge ${g.kb === "theory" ? "badge-theory" : "badge-primary"}">${g.kb === "theory" ? "理论" : `一手:${esc(formatProjectName(g.project))}`}${g.sub_kb ? ` / ${esc(formatSubKbName(g.sub_kb))}` : ""}</span>`
     : g.sub_kb
@@ -1635,7 +1821,6 @@ function renderGapItemHtml(g, showScope = false) {
       <div class="gap-main">
         <div class="gap-title">${esc(g.title)}</div>
         <div class="gap-meta">
-          <span class="badge ${esc(pCls)}">${esc(pLabel)}</span>
           ${srcTag}
           ${scopeTag}
           ${g.note ? `<span>${esc(g.note)}</span>` : ""}
@@ -1661,10 +1846,10 @@ function bindGapEvents(container) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ status }),
         });
-        await refreshOverview();
+        await refreshAfterChange(nextChecked ? "已标记为补齐，清单还没有刷新。" : "已恢复为待补，清单还没有刷新。");
       } catch (err) {
         target.checked = !nextChecked;
-        toast(err.message, "error");
+        toast(issueMessage(err), "error");
       } finally {
         if (target.isConnected) target.disabled = false;
       }
@@ -1679,9 +1864,9 @@ function bindGapEvents(container) {
       target.disabled = true;
       try {
         await api(`/api/gaps/${id}`, { method: "DELETE" });
-        await refreshOverview();
+        await refreshAfterChange("缺口已删除，清单还没有刷新。");
       } catch (err) {
-        toast(err.message, "error");
+        toast(issueMessage(err), "error");
       } finally {
         if (target.isConnected) target.disabled = false;
       }
@@ -1736,6 +1921,8 @@ function renderFileTable() {
   });
 
   $("table-count-label").textContent = `${filtered.length} / ${state.browserFiles.length} 份资料`;
+  state.summaryCandidates = filtered;
+  if ($("btn-batch-summary")) $("btn-batch-summary").disabled = !state.browserFiles.length;
   const tbody = $("file-table-body");
   const emptyState = $("file-empty-state");
   emptyState.classList.toggle("hidden", filtered.length > 0);
@@ -1788,7 +1975,7 @@ function renderFileTable() {
                     : ""
                 }
                 ${pendingBadge}
-                ${f.has_warning ? `<span class="badge badge-danger" title="${esc(f.warnings.join("；"))}">⚠ 扫描件</span>` : ""}
+                ${f.has_warning ? `<span class="badge badge-danger" title="${esc(f.warnings.join("；"))}">⚠ ${esc(f.warning_kind || "需检查")}</span>` : ""}
               </div>
               ${showFilename ? `<span class="doc-filename">${esc(f.filename)}</span>` : ""}
             </div>
@@ -1831,7 +2018,7 @@ function renderFileTable() {
           body: JSON.stringify({ kb, project, rel_path: rel, mode: "reveal" }),
         });
       } catch (err) {
-        toast(err.message, "error");
+        toast(issueMessage(err), "error");
       } finally {
         if (btn.isConnected) btn.disabled = false;
       }
@@ -1843,7 +2030,7 @@ function renderFileTable() {
       const btn = e.currentTarget;
       if (btn.disabled) return;
       const trashName = getPlatformUi().trash_name;
-      if (!confirm(`确定将「${rel}」移入系统${trashName}？（可随时在${trashName}还原）`)) return;
+      if (!await confirmAction("移除资料", `「${rel}」和关联的识别稿或快照将一起移入${trashName}。`, `移入${trashName}`)) return;
       btn.disabled = true;
       try {
         const resp = await api("/api/file/trash", {
@@ -1853,9 +2040,9 @@ function renderFileTable() {
         });
         invalidateFrontendSearchCache();
         toast(resp.message || `已移入${trashName}`, "success");
-        await refreshOverview();
+        await refreshAfterChange();
       } catch (err) {
-        toast(err.message, "error");
+        toast(issueMessage(err), "error");
       } finally {
         if (btn.isConnected) btn.disabled = false;
       }
@@ -1866,12 +2053,14 @@ function renderFileTable() {
 /* =========================================================================
    Slide-Over Document Detail Drawer
    ========================================================================= */
-async function openDocDrawer(kb, project, rel_path, defaultTab = "preview") {
+async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfPage = 0) {
   const reqSeq = ++state.drawerReqSeq;
   // Immediately open drawer with filename & lightweight loading state to avoid blank delay or stale content
   const fallbackName = String(rel_path || "").split("/").pop() || "文档详情";
   state.drawerDoc = null;
   $("drawer-title").textContent = fallbackName;
+  const inspector = document.querySelector?.(".drawer-inspector");
+  if (inspector) inspector.scrollTop = 0;
   $("drawer-path").textContent = rel_path || "";
   $("drawer-chunk-count").textContent = "…";
   $("drawer-badges").innerHTML = `
@@ -1902,7 +2091,9 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview") {
     state.drawerDoc = doc;
 
     $("drawer-title").textContent = doc.title;
-    $("drawer-path").textContent = doc.source_path;
+    $("drawer-title").title = doc.title;
+    $("drawer-path").textContent = formatSubKbName(doc.relative_path || rel_path);
+    $("drawer-path").title = doc.source_path;
     $("drawer-chunk-count").textContent = String(doc.chunk_count || doc.chunks.length);
 
     $("drawer-badges").innerHTML = `
@@ -1923,7 +2114,7 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview") {
     // On-demand SoMark OXR & Local Offline OCR bar for PDFs
     const oxrBar = $("drawer-oxr-bar");
     if (doc.extension === ".pdf") {
-      const hasWarn = Boolean(doc.warnings && doc.warnings.length);
+      const hasWarn = doc.warning_kind === "扫描件";
       const derivedRel =
         doc.derived_text_rel_path || doc.oxr_derived_rel_path || doc.ocr_derived_rel_path;
       const derivedName = derivedRel ? derivedRel.split("/").pop() : "";
@@ -1992,6 +2183,7 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview") {
     // Preview Pane
     const prevPane = $("drawer-tab-preview");
     if (doc.preview_kind === "pdf") {
+      if (Number.isInteger(pdfPage) && pdfPage > 0) doc.raw_url += "#page=" + pdfPage;
       prevPane.innerHTML = `<iframe class="pdf-frame" src="${esc(doc.raw_url)}" title="PDF 预览"></iframe>`;
     } else {
       prevPane.innerHTML = `
@@ -2041,7 +2233,7 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview") {
           await runSync(kb, project, { triggerBtn: btn });
           await openDocDrawer(kb, project, rel_path, "chunks");
         } catch (err) {
-          toast(err.message, "error");
+          toast(issueMessage(err), "error");
         }
       });
     } else {
@@ -2075,10 +2267,9 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview") {
     $("doc-drawer").classList.remove("hidden");
   } catch (err) {
     if (reqSeq !== state.drawerReqSeq) return;
-    const errHtml = `<div class="empty-state">加载失败：${esc(err.message)}</div>`;
+    const errHtml = `<div class="empty-state">加载失败：${esc(issueMessage(err))}</div>`;
     $("drawer-tab-preview").innerHTML = errHtml;
     $("drawer-tab-chunks").innerHTML = errHtml;
-    toast(err.message, "error");
   }
 }
 
@@ -2142,6 +2333,12 @@ function syncSearchSelectors() {
   }
 }
 
+function searchFailure(err) {
+  const msg = issueMessage(err);
+  if (msg.startsWith("本次检索未完成")) return msg;
+  return "本次检索未完成。" + (msg === uncertainMessage ? offlineMessage : msg);
+}
+
 async function runSearch(e) {
   if (e) e.preventDefault();
   const query = $("search-query-input").value.trim();
@@ -2155,6 +2352,7 @@ async function runSearch(e) {
   if (btn.disabled) return;
   const bar = $("search-progress-bar");
   const taskId = genTaskId("search");
+  $("search-results").innerHTML = "";
   btn.disabled = true;
   btn.textContent = "检索中…";
   if (bar) {
@@ -2211,15 +2409,8 @@ async function runSearch(e) {
 
     if (bar && resp.timing_ms) {
       const tm = resp.timing_ms;
-      const pills = [
-        `<span class="timing-pill">总耗时 ${formatDuration(tm.total_ms)}</span>`,
-        `<span class="timing-pill">查询向量化 ${formatDuration(tm.embed_ms)}</span>`,
-        `<span class="timing-pill">混合召回 ${formatDuration(tm.recall_ms)}</span>`,
-      ];
-      if (resp.reranked || tm.rerank_ms > 0) {
-        pills.push(`<span class="timing-pill">交叉重排 ${formatDuration(tm.rerank_ms)}</span>`);
-      }
-      pills.push(`<span class="timing-pill">候选 ${tm.candidates ?? resp.count} 条 → 返回 ${resp.count} 条</span>`);
+      const pills = [`<span class="timing-pill">找到 ${resp.count ?? resp.hits.length} 条相关内容</span>`];
+      bar.title = `总耗时 ${formatDuration(tm.total_ms)} · 准备 ${formatDuration(tm.embed_ms)} · 检索 ${formatDuration(tm.recall_ms)} · 排序 ${formatDuration(tm.rerank_ms)}`;
       bar.classList.remove("hidden");
       bar.classList.add("is-done");
       bar.innerHTML = `
@@ -2238,11 +2429,9 @@ async function runSearch(e) {
     box.innerHTML = resp.hits
       .map((h, idx) => {
         const hasRerank = h.rerank_score !== null && h.rerank_score !== undefined;
-        const scoreLabel = hasRerank
+        const scoreLabel = hasRerank && resp.reranked
           ? `相关度 ${(h.rerank_score * 100).toFixed(1)}%`
-          : h.vector_score !== null && h.vector_score !== undefined
-          ? `匹配度 ${(h.vector_score * 100).toFixed(0)}%`
-          : `匹配度 ${h.score.toFixed(3)}`;
+          : `第 ${idx + 1} 条`;
         const scoreTitle = `Chunk #${h.chunk_index} · RRF ${h.score.toFixed(4)}${
           h.vector_score !== null && h.vector_score !== undefined
             ? ` · Vec ${h.vector_score.toFixed(3)}`
@@ -2257,9 +2446,12 @@ async function runSearch(e) {
                 <span class="badge ${h.kb === "theory" ? "badge-theory" : "badge-primary"}">${h.kb === "theory" ? `理论 · ${esc(formatSubKbName(h.topic) || "根目录")}` : `一手 · ${esc(formatProjectName(h.project))}${h.sub_kb ? ` / ${esc(formatSubKbName(h.sub_kb))}` : ""}`}</span>
                 ${h.section ? `<span class="badge badge-neutral">${esc(h.section)}</span>` : ""}
                 ${h.location ? `<span class="badge badge-neutral">${esc(h.location)}</span>` : ""}
-                <span class="badge badge-success" title="${esc(scoreTitle)}">${esc(scoreLabel)}</span>
+                ${hasRerank && resp.reranked ? `<span class="badge badge-success" title="${esc(scoreTitle)}">${esc(scoreLabel)}</span>` : ""}
               </div>
             </div>
+            ${h.scan_pdf ? `<button class="btn btn-xs btn-secondary hit-open-btn"
+              data-kb="${esc(h.kb)}" data-project="${esc(h.project)}" data-rel="${esc(h.scan_pdf)}"
+              data-page="${Number(h.location.match(/PDF p\.(\d+)/)?.[1])}">${h.location.includes("批次范围") ? "核对起始页" : "核对影印页"}</button>` : ""}
             <button class="btn btn-xs btn-ghost hit-open-btn" data-kb="${esc(h.kb)}" data-project="${esc(h.project)}" data-rel="${esc(h.relative_path)}">查看原文</button>
           </div>
           <pre class="hit-content">${esc(h.content)}</pre>
@@ -2270,15 +2462,15 @@ async function runSearch(e) {
 
     box.querySelectorAll(".hit-open-btn").forEach((b) => {
       b.addEventListener("click", () => {
-        openDocDrawer(b.dataset.kb, b.dataset.project, b.dataset.rel, "chunks");
+        openDocDrawer(b.dataset.kb, b.dataset.project, b.dataset.rel, "preview", Number(b.dataset.page || 0));
       });
     });
   } catch (err) {
     if (bar) {
       bar.classList.remove("hidden", "is-done");
-      bar.innerHTML = `<div class="search-progress-row"><span class="search-progress-stage" style="color:var(--danger)">✕ 检索失败：${esc(err.message)}</span></div>`;
+      bar.setAttribute("role", "alert");
+      bar.textContent = searchFailure(err);
     }
-    toast(err.message, "error");
   } finally {
     unsub();
     btn.disabled = false;
@@ -2360,7 +2552,10 @@ async function refreshCleaningView() {
 /* =========================================================================
    Modals (Create Sub-KB / Project / Mount / Target / Move / Add Gap)
    ========================================================================= */
+let onModalClose = null;
+
 function openModal(title, html, onReady, opts = {}) {
+  onModalClose = opts.onClose || null;
   $("modal-title").textContent = title;
   $("modal-body").innerHTML = html;
   const dialog = $("modal-backdrop")?.querySelector(".modal-dialog");
@@ -2377,7 +2572,33 @@ function closeModal() {
   if (dialog) {
     dialog.classList.remove("modal-wide");
   }
+  const hadProgress = $("modal-body").querySelector("#modal-task-progress");
   $("modal-body").innerHTML = "";
+  if (hadProgress) renderTaskDock();
+  const restore = onModalClose;
+  onModalClose = null;
+  restore?.();
+}
+
+function confirmAction(title, message, label, initialValue = null) {
+  // A separate native dialog keeps an underlying draft and selection intact.
+  const dialog = document.createElement("dialog");
+  dialog.className = "action-dialog";
+  dialog.setAttribute("aria-label", title);
+  dialog.innerHTML = `<form method="dialog" class="modal-form">
+    <strong>${esc(title)}</strong><div>${esc(message)}</div>
+    ${initialValue === null ? "" : `<label>新名称<input required value="${esc(initialValue)}" autofocus /></label>`}
+    <div class="modal-footer"><button class="btn btn-secondary" formnovalidate value="cancel" ${initialValue === null ? "autofocus" : ""}>取消</button>
+    <button class="btn btn-primary" value="ok">${esc(label)}</button></div></form>`;
+  document.body.appendChild(dialog);
+  return new Promise(resolve => {
+    dialog.addEventListener("close", () => {
+      const value = initialValue === null ? true : dialog.querySelector("input").value;
+      dialog.remove();
+      resolve(dialog.returnValue === "ok" ? value : null);
+    }, {once:true});
+    dialog.showModal();
+  });
 }
 
 function openOxrConfirmModal(doc) {
@@ -2388,20 +2609,26 @@ function openOxrConfirmModal(doc) {
     `
     <form class="modal-form" id="modal-oxr-form">
       <div class="readonly-banner" style="margin:0">
-        <strong>隐私边界提醒：</strong>本操作会将 <code>${esc(doc.filename)}</code> 按页分批上传至外部接口 <code>${esc(endpoint)}</code> 进行版面与 OCR 识别。
-        <br/>✅ 适合公开出版的村志、县志、旧文献、公开政策扫描件；
-        <br/>⛔ 切勿上传未脱敏的私人田野访谈或内部涉密档案。
-      </div>
-      <div style="font-size:12.5px;color:var(--ink-secondary)">
-        原始扫描 PDF 将<strong>永久只读保留</strong>，解析结果会附带页码标记保存为同目录 <code>${esc(doc.filename.replace(/\.pdf$/i, ".oxr.md"))}</code>。
+        <strong>${doc.kb === "primary" ? "这是一手资料，请先核对外发权限。" : "云端识别需要上传整份 PDF。"}</strong>
+        <div>将分批上传「${esc(doc.filename)}」至 ${esc(endpoint)}。原件保留，识别结果带有页码。</div>
+        ${doc.kb === "primary" ? `<div>未经授权的访谈、田野记录和内部档案请留在本机处理。</div>
+        ${doc.vision_ocr_available ? '<button type="button" class="btn btn-sm btn-secondary" id="oxr-use-local">改用本地识别，不上传</button>' : ""}` : ""}
       </div>
       <label>
-        <span>每批提交页数（大部头村志建议 10–20 页，避免免费接口排队超时）</span>
+        <span>每批提交页数（未返回逐页内容时，按整批标注页码范围）</span>
         <input name="batch_pages" type="number" min="1" max="50" value="${esc(defaultBatch)}" />
+      </label>
+      <label class="inline-check" style="flex-direction:row;align-items:center">
+        <input type="checkbox" name="retry_unavailable" />
+        <span>云端服务繁忙时，允许每批自动重试最多 2 次（再次上传可能产生费用）</span>
+      </label>
+      <label class="inline-check" style="flex-direction:row;align-items:center">
+        <input type="checkbox" name="page_precision"/>
+        <span>逐页精确引用（每页单独请求，可能增加耗时和费用）</span>
       </label>
       <label>
         <span>原书起始印刷页码（可选；若为分卷切分稿如原书 p.201–250，可填 201 便于引用溯源）</span>
-        <input name="printed_page_start" type="number" min="1" placeholder="留空则按 PDF 页码 p.1 起算" />
+        <input name="printed_page_start" type="number" min="1" value="${esc(doc.printed_start_hint || "")}" placeholder="留空则按 PDF 页码 p.1 起算" />
       </label>
       <label class="inline-check" style="flex-direction:row;align-items:center">
         <input type="checkbox" name="auto_sync" checked />
@@ -2410,12 +2637,17 @@ function openOxrConfirmModal(doc) {
       <div id="modal-task-progress" class="modal-progress-box hidden"></div>
       <div class="modal-footer">
         <button type="button" class="btn btn-ghost" id="btn-oxr-cancel" onclick="closeModal()">取消</button>
-        <button type="submit" class="btn btn-amber" id="btn-oxr-submit">确认并开始解析</button>
+        <button type="submit" class="btn btn-amber" id="btn-oxr-submit">确认上传并识别</button>
       </div>
     </form>
     `,
     (root) => {
-      root.querySelector("#modal-oxr-form").addEventListener("submit", async (e) => {
+      const oxrForm = root.querySelector("#modal-oxr-form");
+      root.querySelector("#oxr-use-local")?.addEventListener("click", () => openLocalOcrModal(doc));
+      oxrForm.elements.page_precision.addEventListener("change", (e) => {
+        oxrForm.elements.batch_pages.disabled = e.target.checked;
+      });
+      oxrForm.addEventListener("submit", async (e) => {
         e.preventDefault();
         const fd = new FormData(e.target);
         const submitBtn = root.querySelector("#btn-oxr-submit");
@@ -2440,21 +2672,22 @@ function openOxrConfirmModal(doc) {
               kb: doc.kb,
               project: doc.project,
               rel_path: doc.relative_path,
-              batch_pages: Number(fd.get("batch_pages") || defaultBatch),
+              retry_unavailable: fd.has("retry_unavailable"),
+              batch_pages: fd.has("page_precision") ? 1 : Number(fd.get("batch_pages") || defaultBatch),
               printed_page_start: printedRaw ? Number(printedRaw) : null,
               auto_sync: fd.get("auto_sync") === "on",
             }),
           });
-          if (root.isConnected) closeModal();
-          toast(
-            `OXR 解析完成：共 ${resp.total_pages} 页（分 ${resp.batches} 批），已生成 ${resp.output_rel_path}（${resp.char_count} 字）`,
+          if (e.target.isConnected) closeModal();
+          if (!showTaskIssues(resp)) toast(
+            `云端识别完成，共 ${resp.total_pages} 页，${resp.char_count} 字。`,
             "success"
           );
-          await refreshOverview();
+          await refreshAfterChange();
           await openDocDrawer(doc.kb, doc.project, doc.relative_path, "ocr");
         } catch (err) {
-          toast(`OXR 解析失败：${err.message}`, "error");
-          if (root.isConnected) {
+          showTaskFailure(e.target, taskId, err, doc);
+          if (e.target.isConnected) {
             submitBtn.disabled = false;
             submitBtn.textContent = "重试解析";
             if (cancelBtn) {
@@ -2485,9 +2718,7 @@ function openLocalOcrModal(doc) {
       <div class="readonly-banner" style="margin:0">
         <strong>纯本地离线运行：</strong>调用本机 ${esc(ocrEngine)} 引擎进行中英文识别，<strong>全程不联网、不上传任何外部服务器</strong>，适合敏感田野档案与涉密访谈扫描件。
       </div>
-      <div style="font-size:12.5px;color:var(--ink-secondary)">
-        原始 PDF 将<strong>永久只读保留</strong>，逐页识别结果保存为同目录 <code>${esc(doc.filename.replace(/\.pdf$/i, ".ocr.md"))}</code>。
-      </div>
+      <div class="settings-note">保留原始 PDF，识别完成后可在这份资料中查看逐页文字。</div>
       <label>
         <span>每批渲染页数（默认 10 页，控制内存峰值）</span>
         <input name="batch_pages" type="number" min="1" max="30" value="10" />
@@ -2498,7 +2729,7 @@ function openLocalOcrModal(doc) {
       </label>
       <label>
         <span>原书起始印刷页码（可选；如原书 p.201–250 可填 201）</span>
-        <input name="printed_page_start" type="number" min="1" placeholder="留空则按 PDF 页码 p.1 起算" />
+        <input name="printed_page_start" type="number" min="1" value="${esc(doc.printed_start_hint || "")}" placeholder="留空则按 PDF 页码 p.1 起算" />
       </label>
       <label class="inline-check" style="flex-direction:row;align-items:center">
         <input type="checkbox" name="auto_sync" checked />
@@ -2543,16 +2774,16 @@ function openLocalOcrModal(doc) {
               auto_sync: fd.get("auto_sync") === "on",
             }),
           });
-          if (root.isConnected) closeModal();
-          toast(
-            `离线 OCR 完成：识别 ${resp.recognized_pages}/${resp.total_pages} 页，已生成 ${resp.output_rel_path}（${resp.char_count} 字）`,
+          if (e.target.isConnected) closeModal();
+          if (!showTaskIssues(resp)) toast(
+            `本地已识别 ${resp.recognized_pages}/${resp.total_pages} 页，共 ${resp.char_count} 字。`,
             "success"
           );
-          await refreshOverview();
+          await refreshAfterChange();
           await openDocDrawer(doc.kb, doc.project, doc.relative_path, "ocr");
         } catch (err) {
-          toast(`离线 OCR 失败：${err.message}`, "error");
-          if (root.isConnected) {
+          showTaskFailure(e.target, taskId, err);
+          if (e.target.isConnected) {
             submitBtn.disabled = false;
             submitBtn.textContent = "重试识别";
             if (cancelBtn) {
@@ -2580,16 +2811,16 @@ function openPdfSliceModal() {
         <code>${esc(kbLabel)}${project ? ` / ${esc(formatProjectName(project))}` : ""}${sub_kb && sub_kb !== "__root__" ? ` / ${esc(formatSubKbName(sub_kb))}` : ""}</code>
       </div>
       <label>
-        <span>方式一：输入本地 PDF 绝对路径（推荐，免重复传输大文件）</span>
-        <input name="local_path" id="slice-local-path" placeholder="输入本地 PDF 的完整路径" />
-      </label>
-      <label>
-        <span>方式二：或直接选择本地 PDF 文件</span>
+        <span>选择本地 PDF 文件</span>
         <input name="file" id="slice-file-input" type="file" accept=".pdf" />
       </label>
+      <details class="drawer-ocr-fold" id="slice-advanced">
+        <summary>大文件也可直接填写文件位置</summary>
+        <label>PDF 的完整路径<input name="local_path" id="slice-local-path" placeholder="粘贴文件位置" /></label>
+      </details>
       <div>
         <button type="button" class="btn btn-xs btn-secondary" id="btn-inspect-toc">读取目录书签与页数</button>
-        <span id="slice-toc-status" style="margin-left:8px;font-size:12px;color:var(--ink-muted)"></span>
+        <span id="slice-toc-status" role="status" style="margin-left:8px;font-size:12px;color:var(--ink-muted)"></span>
       </div>
       <div id="slice-toc-box" class="hidden" style="max-height:170px;overflow:auto;border:1px solid var(--border);border-radius:6px;padding:8px;font-size:12px;background:var(--bg-subtle)"></div>
       <div class="modal-grid-3">
@@ -2622,6 +2853,31 @@ function openPdfSliceModal() {
     </form>
     `,
     (root) => {
+      const pathInput = root.querySelector("#slice-local-path");
+      const fileInput = root.querySelector("#slice-file-input");
+      const inspect = root.querySelector("#btn-inspect-toc");
+      const chaptersBox = root.querySelector("#slice-toc-box");
+      let revision = 0;
+      const autoFilled = new Map();
+      function clearChapters() {
+        revision++;
+        if (chaptersBox) {
+          chaptersBox.classList.add("hidden");
+          chaptersBox.innerHTML = "";
+        }
+        for (const [field, value] of autoFilled) {
+          if (field.value === value) field.value = "";
+        }
+        autoFilled.clear();
+      }
+      function sourceChanged(other) {
+        other.value = "";
+        clearChapters();
+        root.querySelector("#slice-toc-status").textContent = "";
+        inspect.disabled = false;
+      }
+      pathInput?.addEventListener("input", () => sourceChanged(fileInput));
+      fileInput?.addEventListener("change", () => sourceChanged(pathInput));
       const buildSourcePayload = () => {
         const localPath = root.querySelector("#slice-local-path").value.trim();
         const fileEl = root.querySelector("#slice-file-input");
@@ -2634,12 +2890,14 @@ function openPdfSliceModal() {
         if (localPath) {
           return { isMultipart: false, localPath };
         }
-        throw new Error("请先填写本地 PDF 路径或选择一个 PDF 文件。");
+        throw new StudioProblem("请先填写本地 PDF 路径或选择一个 PDF 文件。");
       };
 
       root.querySelector("#btn-inspect-toc").addEventListener("click", async (e) => {
         const inspectBtn = e.currentTarget;
         if (inspectBtn.disabled) return;
+        clearChapters();
+        const requestRevision = revision;
         const statusEl = root.querySelector("#slice-toc-status");
         const box = root.querySelector("#slice-toc-box");
         inspectBtn.disabled = true;
@@ -2653,6 +2911,7 @@ function openPdfSliceModal() {
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ local_path: src.localPath }),
               });
+          if (requestRevision !== revision || !inspectBtn.isConnected) return;
           statusEl.textContent = `共 ${resp.page_count} 页 · ${resp.toc_count} 条书签${resp.is_scanned_likely ? " · 疑似纯扫描件" : ""}`;
           const chapters = resp.suggested_chapters || [];
           box.classList.remove("hidden");
@@ -2671,18 +2930,23 @@ function openPdfSliceModal() {
               : `<div style="color:var(--ink-muted)">未检测到一级分卷书签，请手动填写起始与结束页码。</div>`);
           box.querySelectorAll(".slice-pick-ch").forEach((btn) => {
             btn.addEventListener("click", () => {
+              if (requestRevision !== revision) return;
               const ch = chapters[Number(btn.dataset.idx)];
               if (!ch) return;
               root.querySelector("#slice-page-start").value = ch.page_start;
               root.querySelector("#slice-page-end").value = ch.page_end;
               const safeTitle = ch.title.replace(/[\s/\\:*?"<>|]+/g, "_").slice(0, 40);
               root.querySelector("#slice-output-name").value = `${resp.filename.replace(/\.pdf$/i, "")}_${safeTitle}_p${ch.page_start}-${ch.page_end}.pdf`;
+              for (const id of ["slice-page-start", "slice-page-end", "slice-output-name"]) {
+                const input = root.querySelector("#" + id);
+                autoFilled.set(input, input.value);
+              }
             });
           });
         } catch (err) {
-          statusEl.textContent = err.message;
+          if (revision === requestRevision) statusEl.textContent = issueMessage(err);
         } finally {
-          if (inspectBtn.isConnected) inspectBtn.disabled = false;
+          if (inspectBtn.isConnected && revision === requestRevision) inspectBtn.disabled = false;
         }
       });
 
@@ -2751,15 +3015,15 @@ function openPdfSliceModal() {
               }),
             });
           }
-          if (root.isConnected) closeModal();
-          toast(
+          if (e.target.isConnected) closeModal();
+          if (!showTaskIssues(resp)) toast(
             `切分导入成功：${resp.saved}（${resp.page_count} 页，${(resp.size_bytes / 1024 / 1024).toFixed(2)} MB）`,
             "success"
           );
-          await refreshOverview();
+          await refreshAfterChange();
         } catch (err) {
-          toast(`切分导入失败：${err.message}`, "error");
-          if (root.isConnected) {
+          showTaskFailure(e.target, taskId, err);
+          if (e.target.isConnected) {
             submitBtn.disabled = false;
             submitBtn.textContent = "切分并导入当前子库";
             if (cancelBtn) {
@@ -2945,12 +3209,13 @@ function openRisImportModal(preloaded = null) {
         </div>
         <div style="display:flex;gap:6px">
           <input id="ris-base-dir" style="flex:1" placeholder="输入 Zotero 导出文件夹的完整路径" />
+          <button type="button" class="btn btn-secondary btn-xs" id="btn-ris-choose-dir">选择文件夹…</button>
           <button type="button" class="btn btn-secondary btn-xs" id="btn-ris-relocate">重新定位附件</button>
         </div>
       </div>
       <div id="ris-preview-area" class="hidden" style="display:flex;flex-direction:column;gap:8px">
         <div class="ris-summary-bar">
-          <span id="ris-summary-text"></span>
+          <span id="ris-summary-text" role="status"></span>
           <label class="inline-check" style="flex-direction:row;align-items:center">
             <input type="checkbox" id="ris-select-all" checked />
             <span>全选</span>
@@ -3088,7 +3353,7 @@ function openRisImportModal(preloaded = null) {
         selectAllEl.checked = true;
         listEl.querySelectorAll(".ris-item-check").forEach((chk) => {
           chk.addEventListener("change", () => {
-            const all = listEl.querySelectorAll(".ris-item-check");
+            const all = listEl.querySelectorAll(".ris-item-check:not(:disabled)");
             const checked = listEl.querySelectorAll(".ris-item-check:checked");
             selectAllEl.checked = all.length > 0 && checked.length === all.length;
             updateSubmitLabel();
@@ -3097,7 +3362,29 @@ function openRisImportModal(preloaded = null) {
         updateSubmitLabel();
       };
 
+      let previewRevision = 0;
+      let previousIncomplete = null;
+      function resetPreview(message = "") {
+        previewRevision++;
+        previewData = null;
+        activeSource = null;
+        listEl.innerHTML = "";
+        summaryTextEl.textContent = message;
+        previewArea.classList.toggle("hidden", !message);
+        baseDirWrap.classList.add("hidden");
+        preloadedEl.classList.add("hidden");
+        submitBtn.disabled = true;
+        updateSubmitLabel();
+      }
+      localPathEl.addEventListener("input", () => resetPreview());
       const runPreview = async () => {
+        const revision = ++previewRevision;
+        previousIncomplete = null;
+        if (activeSource && activeSource.type !== "path") {
+          localPathEl.value = "";
+          const advanced = localPathEl.closest("details");
+          if (advanced) advanced.open = false;
+        }
         if (!activeSource) {
           const lp = localPathEl.value.trim();
           if (lp) activeSource = { type: "path", localPath: lp };
@@ -3132,10 +3419,11 @@ function openRisImportModal(preloaded = null) {
               }),
             });
           }
-          renderPreview(resp);
+          if (revision === previewRevision) renderPreview(resp);
         } catch (err) {
+          if (revision !== previewRevision) return;
           previewData = null;
-          summaryTextEl.textContent = `解析失败：${err.message}`;
+          summaryTextEl.textContent = issueMessage(err);
           updateSubmitLabel();
         }
       };
@@ -3147,7 +3435,7 @@ function openRisImportModal(preloaded = null) {
         const bundle = buildRisFolderBundle(dirEl.files);
         dirEl.value = "";
         if (!bundle) {
-          toast("所选文件夹中未找到 .ris 索引文件", "error");
+          resetPreview("没有找到题录文件。请重新选择包含 .ris 文件的 Zotero 导出文件夹。");
           return;
         }
         activeSource = bundle;
@@ -3180,7 +3468,7 @@ function openRisImportModal(preloaded = null) {
           } else {
             const ris = dropped.find((f) => /\.(ris|txt)$/i.test(f.name));
             if (!ris) {
-              toast("未检测到 .ris 文件或 Zotero 导出文件夹", "error");
+              resetPreview("请拖入 .ris 题录文件或完整的 Zotero 导出文件夹。");
               return;
             }
             activeSource = { type: "file", file: ris };
@@ -3188,14 +3476,14 @@ function openRisImportModal(preloaded = null) {
           updatePreloadedBanner();
           runPreview();
         } catch (err) {
-          toast(`读取拖拽文件失败：${err.message}`, "error");
+          resetPreview("无法读取拖入的文件夹。请点「选择 Zotero 导出文件夹」重新选择。");
         }
       });
 
       root.querySelector("#btn-ris-preview-path").addEventListener("click", () => {
         const lp = localPathEl.value.trim();
         if (!lp) {
-          toast("请先输入本地 .ris 文件路径", "error");
+          resetPreview("请先选择 .ris 文件或填写文件位置。");
           return;
         }
         activeSource = { type: "path", localPath: lp };
@@ -3203,6 +3491,24 @@ function openRisImportModal(preloaded = null) {
         runPreview();
       });
 
+      root.querySelector("#btn-ris-choose-dir").addEventListener("click", async e => {
+        const button = e.currentTarget;
+        button.disabled = true;
+        try {
+          const response = await api("/api/system/pick-directory", {
+            method: "POST", headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({prompt:"选择 Zotero 导出文件夹", initial_dir:baseDirEl.value.trim()}),
+          });
+          if (!response.cancelled && response.directory && button.isConnected) {
+            baseDirEl.value = response.directory;
+            await runPreview();
+          }
+        } catch (err) {
+          summaryTextEl.textContent = issueMessage(err);
+        } finally {
+          button.disabled = false;
+        }
+      });
       root.querySelector("#btn-ris-relocate").addEventListener("click", () => runPreview());
 
       autoSyncEl.addEventListener("change", () => {
@@ -3213,7 +3519,7 @@ function openRisImportModal(preloaded = null) {
       selectAllEl.addEventListener("change", () => {
         const checked = selectAllEl.checked;
         listEl.querySelectorAll(".ris-item-check").forEach((c) => {
-          c.checked = checked;
+          if (!c.disabled) c.checked = checked;
         });
         updateSubmitLabel();
       });
@@ -3226,6 +3532,7 @@ function openRisImportModal(preloaded = null) {
         );
         if (!selected.length) return;
 
+        const submittedRevision = previewRevision;
         const doAutoSync = autoSyncEl.checked;
         const createCards = createCardsEl.checked;
         const baseDirVal = baseDirEl.value.trim();
@@ -3310,7 +3617,6 @@ function openRisImportModal(preloaded = null) {
             });
           }
 
-          if (root.isConnected) closeModal();
           const parts = [];
           if (resp.imported_attachments?.length) {
             parts.push(`拷贝本地 PDF/原文 ${resp.imported_attachments.length} 份`);
@@ -3324,16 +3630,57 @@ function openRisImportModal(preloaded = null) {
           if (resp.skipped_no_file?.length) {
             parts.push(`跳过无附件 ${resp.skipped_no_file.length} 条`);
           }
-          const batchNote = formatBatchedSummary(resp.sync_report);
           invalidateFrontendSearchCache();
-          toast(
-            `Zotero/RIS 导入完成：${parts.join("，") || "无新增变更"}${batchNote}`,
-            resp.saved?.length ? "success" : "info"
-          );
-          await refreshOverview();
+          if (submittedRevision !== previewRevision) {
+            showTaskIssues(resp);
+            await refreshAfterChange();
+            return;
+          }
+          if (previousIncomplete && previousIncomplete.indices.every(index => selected.includes(index))) {
+            state.tasks.dismissed.add(previousIncomplete.id);
+            previousIncomplete = null;
+          }
+          if (e.target.isConnected && resp.errors?.length) {
+            if (resp.feedback.issues.every(item => item.kind === "import")) {
+              previousIncomplete = {id: taskId, indices: resp.errors.map(item => item.index)};
+            }
+            const failed = new Map(resp.errors.map(item => [item.index, item.reason]));
+            listEl.querySelectorAll(".ris-item-check").forEach(check => {
+              const idx = Number(check.value);
+              if (!selected.includes(idx)) return;
+              const reason = failed.get(idx);
+              check.checked = Boolean(reason);
+              check.disabled = !reason;
+              const label = check.closest("label");
+              label.querySelector(".ris-status-pill").textContent = reason ? "未完成" :
+                resp.skipped_indices?.includes(idx) ? "已跳过" : "已处理";
+              label.querySelector(".ris-reason")?.remove();
+              if (reason) {
+                const message = document.createElement("div");
+                message.className = "ris-reason";
+                message.textContent = reason;
+                label.querySelector(".ris-item-body").appendChild(message);
+              }
+            });
+            selectAllEl.checked = false;
+            const progress = e.target.querySelector("#modal-task-progress");
+            progress.setAttribute("role", "alert");
+            progress.textContent = resp.feedback.message + "。已选中未完成项，请检查后重试。";
+            updateSubmitLabel();
+            submitBtn.textContent = "重试未完成的条目";
+            cancelBtn.textContent = "关闭";
+            cancelBtn.onclick = () => closeModal();
+            await refreshAfterChange();
+            return;
+          }
+          if (e.target.isConnected) closeModal();
+          if (!showTaskIssues(resp) && !resp.saved?.length) {
+            toast(parts.join("，") || "未新增资料。请核对选中的条目。");
+          }
+          await refreshAfterChange();
         } catch (err) {
-          toast(`RIS 导入失败：${err.message}`, "error");
-          if (root.isConnected) {
+          showTaskFailure(e.target, taskId, err);
+          if (e.target.isConnected) {
             updateSubmitLabel();
             if (cancelBtn) {
               cancelBtn.textContent = "关闭";
@@ -3424,10 +3771,10 @@ function openCreateSubKbModal(kb, project = "") {
           invalidateFrontendSearchCache();
           closeModal();
           toast(`已创建子库：${fullSub}`, "success");
-          await refreshOverview();
+          if (!await refreshAfterChange()) return;
           await openBrowserScope(kb, targetProject, fullSub);
         } catch (err) {
-          toast(err.message, "error");
+          fieldIssue(e.target, err);
           if (submitBtn && submitBtn.isConnected) {
             submitBtn.disabled = false;
             submitBtn.textContent = "创建子库";
@@ -3479,10 +3826,10 @@ function openCreateProjectModal() {
           invalidateFrontendSearchCache();
           closeModal();
           toast(`已创建一手项目：${project}`, "success");
-          await refreshOverview();
+          if (!await refreshAfterChange()) return;
           await openBrowserScope("primary", project, "");
         } catch (err) {
-          toast(err.message, "error");
+          fieldIssue(e.target, err);
           if (submitBtn && submitBtn.isConnected) {
             submitBtn.disabled = false;
             submitBtn.textContent = "创建项目";
@@ -3542,7 +3889,7 @@ function openMountProjectModal() {
             }
           }
         } catch (err) {
-          toast(err.message, "error");
+          fieldIssue(form, err);
         } finally {
           if (pickBtn.isConnected) {
             pickBtn.disabled = false;
@@ -3572,10 +3919,10 @@ function openMountProjectModal() {
           invalidateFrontendSearchCache();
           closeModal();
           toast(`已只读挂载项目：${project}，点击同步即可入库`, "success");
-          await refreshOverview();
+          if (!await refreshAfterChange()) return;
           await openBrowserScope("primary", project, "");
         } catch (err) {
-          toast(err.message, "error");
+          fieldIssue(form, err);
           if (submitBtn && submitBtn.isConnected) {
             submitBtn.disabled = false;
             submitBtn.textContent = "确认挂载";
@@ -3651,9 +3998,9 @@ function openRenameProjectModal(targetProject = state.selectedProject) {
             `已重命名为「${formatProjectName(resp.new_project)}」（无损迁移 ${resp.updated_documents} 篇索引文档）`,
             "success"
           );
-          await refreshOverview();
+          await refreshAfterChange();
         } catch (err) {
-          toast(err.message, "error");
+          fieldIssue(e.target, err);
           if (btn.isConnected) {
             btn.disabled = false;
             btn.textContent = "确认重命名";
@@ -3715,7 +4062,7 @@ function openDeleteProjectModal(targetProject = state.selectedProject) {
           invalidateFrontendSearchCache();
           closeModal();
           toast(resp.message || "已删除一手资料项目", "success");
-          await refreshOverview();
+          await refreshAfterChange();
           pruneNavHistoryForProjectDelete(proj.project, state.selectedProject);
           if (wasViewingDeleted) {
             if (state.selectedProject) {
@@ -3725,7 +4072,7 @@ function openDeleteProjectModal(targetProject = state.selectedProject) {
             }
           }
         } catch (err) {
-          toast(err.message, "error");
+          fieldIssue(e.target, err);
           if (btn.isConnected) {
             btn.disabled = false;
             btn.textContent = confirmLabel;
@@ -3793,7 +4140,26 @@ async function copyPlainText(text, successMsg = "已复制到剪贴板") {
   }
 }
 
-function renderDrawerAiSummary(doc) {
+function showModelIssue(box, err, fallbackTitle, openSettings) {
+  const help = err.modelHelp;
+  if (err.field && box.closest("form")?.elements.namedItem(err.field)) {
+    box.classList.add("hidden");
+    fieldIssue(box.closest("form"), err);
+    return;
+  }
+  let advice = help?.advice || issueMessage(err);
+  if (!help && err instanceof TypeError) {
+    advice = "无法连接本机工作台。请确认工作台正在运行，再试一次。";
+  }
+  box.innerHTML = `
+    <div><strong>${esc(help?.title || fallbackTitle)}</strong><div>${esc(advice)}</div></div>
+    ${help?.settings && openSettings ? '<button type="button" class="btn btn-sm btn-secondary">打开模型设置</button>' : ""}
+  `;
+  box.querySelector("button")?.addEventListener("click", openSettings);
+  box.classList.remove("hidden");
+}
+
+function renderDrawerAiSummary(doc, expanded = false) {
   const box = $("drawer-ai-summary");
   if (!box || !doc) return;
   const ann = doc.annotation || {};
@@ -3816,15 +4182,27 @@ function renderDrawerAiSummary(doc) {
             ${model ? `<span class="badge badge-neutral">${esc(model)}</span>` : ""}
           </div>
           <div class="ai-summary-actions">
+            <button type="button" class="btn btn-xs btn-ghost" id="btn-doc-ai-toggle" aria-expanded="${expanded}" aria-controls="doc-ai-text">${expanded ? "收起摘要" : "展开摘要"}</button>
             <button type="button" class="btn btn-xs btn-ghost" id="btn-doc-ai-copy">复制</button>
             <button type="button" class="btn btn-xs btn-ghost" id="btn-doc-ai-summary">重新生成</button>
           </div>
         </div>
-        ${renderMarkdownLite(summary)}
+        <div id="doc-ai-text" class="${expanded ? "" : "hidden"}">${renderMarkdownLite(summary)}</div>
       </div>
     `;
   }
 
+  const issue = document.createElement("div");
+  issue.className = "model-issue hidden";
+  issue.setAttribute("role", "alert");
+  box.appendChild(issue);
+  $("btn-doc-ai-toggle")?.addEventListener("click", e => {
+    const toggle = e.currentTarget;
+    const open = toggle.getAttribute("aria-expanded") !== "true";
+    $("doc-ai-text").classList.toggle("hidden", !open);
+    toggle.setAttribute("aria-expanded", String(open));
+    toggle.textContent = open ? "收起摘要" : "展开摘要";
+  });
   $("btn-doc-ai-copy")?.addEventListener("click", () => {
     copyPlainText(summary, "AI 摘要已复制");
   });
@@ -3833,19 +4211,18 @@ function renderDrawerAiSummary(doc) {
     const btn = e.currentTarget;
     if (btn.disabled) return;
     if (!state.overview?.llm?.configured) {
-      toast("请先配置 DeepSeek 或 OpenAI 兼容接口", "info");
+      toast("请先在扩展与设置中配置 AI 模型接口", "info");
       openLlmSettingsModal();
       return;
     }
     if (
       doc.kb === "primary" &&
-      !window.confirm(
-        "当前为一手资料：生成 AI 摘要会将该文档的正文节选发送至你配置的模型接口，是否继续？"
-      )
+      !await confirmAction("发送一手资料节选", "生成摘要会把这份资料的题录和正文节选发送给你设置的模型。请确认允许发送。", "确认并生成")
     ) {
       return;
     }
     const origText = btn.textContent;
+    issue.classList.add("hidden");
     btn.disabled = true;
     btn.textContent = "生成中…";
     try {
@@ -3856,20 +4233,24 @@ function renderDrawerAiSummary(doc) {
           kb: doc.kb,
           project: doc.project || "",
           rel_path: doc.relative_path,
+          confirm_primary: doc.kb === "primary",
         }),
       });
-      if (state.drawerDoc && state.drawerDoc.relative_path === doc.relative_path) {
+      if (state.drawerDoc === doc) {
+        const f = state.browserFiles.find(f => f.relative_path === doc.relative_path &&
+          f.kb === doc.kb && (f.project || "") === (doc.project || ""));
+        if (f) f.has_ai_summary = true;
         state.drawerDoc.annotation = resp.annotation || {
           ...(state.drawerDoc.annotation || {}),
           ai_summary: resp.ai_summary,
           ai_summary_model: resp.model,
         };
-        renderDrawerAiSummary(state.drawerDoc);
+        renderDrawerAiSummary(state.drawerDoc, true);
       }
       toast("AI 摘要已生成并保存", "success");
     } catch (err) {
-      toast(`生成摘要失败：${err.message}`, "error");
-      if (btn.isConnected) {
+      if (state.drawerDoc === doc && btn.isConnected) {
+        showModelIssue(issue, err, "这次没能生成摘要", openLlmSettingsModal);
         btn.disabled = false;
         btn.textContent = origText;
       }
@@ -3877,19 +4258,163 @@ function renderDrawerAiSummary(doc) {
   });
 }
 
+function batchTaskActions(task) {
+  if (task.status === "running") {
+    return `<button class="btn btn-xs btn-ghost batch-stop" data-job="${esc(task.task_id)}" ${task.meta?.stopping ? "disabled" : ""}>${task.meta?.stopping ? "正在停止…" : "停止后续请求"}</button>`;
+  }
+  const failures = task.meta?.failures || [];
+  if (!failures.length) return "";
+  return `<details class="batch-failures"><summary>查看 ${failures.length} 份失败记录</summary>
+    ${failures.map(f => `<div>${esc(f.path)} · ${esc(f.reason)}</div>`).join("")}</details>`;
+}
+
+function openBatchSummary() {
+  const llm = state.overview?.llm;
+  if (!llm?.configured) {
+    toast("请先在扩展与设置中配置 AI 模型接口");
+    return openLlmSettingsModal();
+  }
+  if (state.tasks.active.some(t => t.kind === "summary_batch")) {
+    state.tasks.collapsed = false;
+    renderTaskDock();
+    return toast("已有批量摘要任务，进度见右下角。");
+  }
+  const { kb, project, sub_kb } = state.browserScope;
+  const files = state.browserFiles.slice();
+  const filtered = new Set(state.summaryCandidates || files);
+  const name = (kb === "primary" ? "一手资料 · " + formatProjectName(project) : "理论文献")
+    + (sub_kb ? " / " + (sub_kb === "__root__" ? "未归类" : formatSubKbName(sub_kb)) : "");
+  const destination = `${llm.model}（${llm.base_url}）`;
+  openModal("批量生成 AI 摘要", `
+    <form class="modal-form" id="batch-form">
+      <div class="batch-context"><strong>${esc(name)}</strong>
+        <span>将逐份发送题录和正文节选至 ${esc(destination)}，可能产生 API 费用。</span>
+      </div>
+      <div class="batch-row">
+        <button type="button" class="btn btn-xs btn-secondary" id="batch-all">${sub_kb ? "全选本子库" : "全部选择"}（${files.length}）</button>
+        ${filtered.size !== files.length ? `<button type="button" class="btn btn-xs btn-secondary" id="batch-filtered">只选筛选结果（${filtered.size}）</button>` : ""}
+        <button type="button" class="btn btn-xs btn-ghost" id="batch-clear">清空</button>
+        <span id="batch-count" role="status"></span>
+      </div>
+      <div class="batch-list">
+        ${files.map((f,i) => `<label class="batch-item"><input type="checkbox" value="${i}" />
+          <span>${esc(f.title || f.filename)}<small title="${esc(f.relative_path)}">${esc(formatSubKbName(f.sub_kb) || "根目录")} · ${esc(f.filename)}</small></span>
+          ${f.has_ai_summary ? '<span class="badge badge-neutral">已有摘要</span>' : ""}
+        </label>`).join("")}
+      </div>
+      <div class="batch-row">
+        <label class="inline-check"><input type="checkbox" id="batch-overwrite"/>重新生成已有摘要</label>
+        <label class="inline-check">同时处理 <select class="select-sm" id="batch-concurrency">
+          <option value="1">1 份</option><option value="2">2 份</option><option value="3">3 份</option>
+        </select></label>
+      </div>
+      ${kb === "primary" ? `<label class="inline-check primary-consent">
+        <input type="checkbox" id="batch-consent" required />已核对一手资料范围，允许向上述接口发送所选资料的节选
+      </label>` : ""}
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" onclick="closeModal()">取消</button>
+        <button class="btn btn-primary" id="batch-start" type="submit" disabled>开始生成</button>
+      </div>
+    </form>`, root => {
+    const form = root.querySelector("#batch-form");
+    const rows = Array.from(form.querySelectorAll(".batch-item input"));
+    const overwrite = form.querySelector("#batch-overwrite");
+    const start = form.querySelector("#batch-start");
+    const consent = form.querySelector("#batch-consent");
+    const chosen = () => rows.filter(r => r.checked).map(r => files[Number(r.value)]);
+    const update = () => {
+      const docs = chosen();
+      const skip = overwrite.checked ? 0 : docs.filter(f => f.has_ai_summary).length;
+      form.querySelector("#batch-count").textContent = `已选 ${docs.length} 份 · 跳过 ${skip} 份`;
+      start.disabled = docs.length === skip || Boolean(consent && !consent.checked);
+      start.textContent = docs.length === skip ? "开始生成" : `生成 ${docs.length - skip} 份摘要`;
+    };
+    const select = matches => {
+      rows.forEach((row,i) => { row.checked = matches(files[i]); });
+      if (consent) consent.checked = false;
+      update();
+    };
+    form.querySelector("#batch-all").onclick = () => select(() => true);
+    form.querySelector("#batch-filtered")?.addEventListener("click", () => select(f => filtered.has(f)));
+    form.querySelector("#batch-clear").onclick = () => select(() => false);
+    form.addEventListener("change", e => {
+      if (consent && e.target !== consent) consent.checked = false;
+      update();
+    });
+    update();
+    form.addEventListener("submit", async e => {
+      e.preventDefault();
+      if (start.disabled || form.dataset.busy) return;
+      const docs = chosen().filter(f => overwrite.checked || !f.has_ai_summary);
+      if (!docs.length) return;
+      if (overwrite.checked && docs.some(f => f.has_ai_summary)
+          && !await confirmAction("重新生成摘要", "只有成功生成的新摘要会替换已有内容。", "重新生成")) return;
+      form.dataset.busy = "1";
+      start.disabled = true;
+      start.textContent = "正在提交…";
+      try {
+        const res = await api("/api/ai/summarize-batch", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            kb, project, sub_kb, paths: docs.map(f => f.relative_path),
+            concurrency: Number(form.querySelector("#batch-concurrency").value),
+            overwrite: overwrite.checked, confirm_primary: consent?.checked === true,
+            destination: {provider: llm.provider, base_url: llm.base_url, model: llm.model},
+          }),
+        });
+        if (form.isConnected) closeModal();
+        state.tasks.collapsed = false;
+        toast(`已提交 ${res.total} 份，进度见右下角。`, "success");
+        await refreshTasksOnce();
+      } catch (err) {
+        delete form.dataset.busy;
+        update();
+        fieldIssue(form, err);
+      }
+    });
+  }, {wide: true});
+}
+
 function openLlmSettingsModal() {
   return openSettingsModal("llm");
 }
 
-async function openSettingsModal(initialTab = "clipper") {
-  const validTab = ["clipper", "llm", "reranker"].includes(initialTab) ? initialTab : "clipper";
+function mcpAgentPrompt(connection) {
+  const paragraphs = [
+    "我的电脑里有个叫「个人rag知识库」（PaperRAG）的软件。请帮我通过 MCP 接入它，启用全部 12 个工具，方便我查文献、读资料、核对出处、同步知识库和添加缺口。",
+    "请检查 paper-rag 服务。若未接入，请找到软件自带的 paper-rag-mcp 并配置。若已接入，请确认使用完整模式（PAPER_RAG_MCP_READ_ONLY=0）。保留其他服务的设置。需要授权或重启时请提醒我。",
+    [
+      "先核对以下工具，等我明确要求后再读取、同步或写入。",
+      "search_theory、search_primary、get_chunk_context",
+      "read_document_excerpt、list_theory_sources、list_primary_sources",
+      "list_primary_projects、list_kb_overview、list_kb_gaps",
+      "kb_status、sync_knowledge_base、add_kb_gap",
+    ].join("\n"),
+  ];
+  if (connection) {
+    const args = connection.args.map(arg => JSON.stringify(arg)).join(" ");
+    paragraphs.push([
+      "请使用以下本机连接信息，通过 stdio 启动。无需打开配置文件查看内容。",
+      "启动程序：" + JSON.stringify(connection.command),
+      ...(args ? ["启动参数：" + args] : []),
+      "环境变量 PAPER_RAG_CONFIG=" + JSON.stringify(connection.env.PAPER_RAG_CONFIG),
+      "环境变量 HF_HUB_OFFLINE=1",
+    ].join("\n"));
+  }
+  return paragraphs.join("\n\n");
+}
+
+async function openSettingsModal(initialTab = "clipper", onClose = null) {
+  const validTab = ["clipper", "llm", "reranker", "mcp"].includes(initialTab) ? initialTab : "clipper";
+  let savedModel = false;
   let cur = state.overview?.llm || {};
   try {
     cur = await api("/api/settings/llm");
   } catch {
     // Fallback to overview state
   }
-  const provider = cur.provider === "openai_compatible" ? "openai_compatible" : "deepseek";
+  const presets = cur.presets || state.overview?.llm?.presets || {};
+  const provider = cur.provider || "deepseek";
   const baseUrl =
     cur.base_url || (provider === "deepseek" ? "https://api.deepseek.com/v1" : "");
   const modelVal = cur.model || (provider === "deepseek" ? "deepseek-chat" : "");
@@ -3915,6 +4440,7 @@ async function openSettingsModal(initialTab = "clipper") {
       <button type="button" class="settings-tab-btn ${validTab === "clipper" ? "active" : ""}" data-settings-tab="clipper" role="tab" aria-selected="${validTab === "clipper"}">浏览器文献采集</button>
       <button type="button" class="settings-tab-btn ${validTab === "llm" ? "active" : ""}" data-settings-tab="llm" role="tab" aria-selected="${validTab === "llm"}">AI 模型接口</button>
       <button type="button" class="settings-tab-btn ${validTab === "reranker" ? "active" : ""}" data-settings-tab="reranker" role="tab" aria-selected="${validTab === "reranker"}">检索精排</button>
+      <button type="button" class="settings-tab-btn ${validTab === "mcp" ? "active" : ""}" data-settings-tab="mcp" role="tab" aria-selected="${validTab === "mcp"}">MCP 接入</button>
     </div>
 
     <!-- Tab 1: Browser Literature Clipper -->
@@ -3952,7 +4478,7 @@ async function openSettingsModal(initialTab = "clipper") {
             <li>选择可写子库，点<strong>「保存网页快照」</strong>。每次保存都会保留独立版本、原始网址和采集时间。勾选自动入库后即可检索正文，否则需手动同步。</li>
             <li>在资料详情的「原文预览」中，点<strong>「查看采集时的页面」</strong>回看静态排版，或点<strong>「下载离线网页」</strong>保存 HTML。正文和网页随资料一起移动、回收。</li>
           </ol>
-          <p class="settings-note">快照不含脚本、表单和嵌入页面，部分图片可能缺失。请先检查可见内容是否适合留存。含密码框、正文过短或超过 8 MiB 的采集请求不会保存。</p>
+          <p class="settings-note">默认保存已加载的正文和图片。需要补图时，可在插件中勾选联网补齐，受限图片仍会保留占位。快照不含脚本、表单和嵌入页面。含密码框、正文过短或超过 8 MiB 的请求不会保存。</p>
         </section>
         <section>
           <h4>知网文献 · 详情页、校园网与 WebVPN</h4>
@@ -3985,29 +4511,28 @@ async function openSettingsModal(initialTab = "clipper") {
     <div class="settings-pane ${validTab === "llm" ? "" : "hidden"}" data-settings-pane="llm">
       <form class="modal-form" id="modal-llm-form">
         <p style="margin:0;font-size:12.5px;line-height:1.55;color:var(--ink-secondary)">
-          支持 <strong>DeepSeek 官方</strong> 与任意 <strong>OpenAI 兼容中转站</strong>。仅在你主动点击「生成 AI 摘要」或「AI 缺口与写作建议」时按需调用，绝不会在后台自动上传资料。
+          测试连接只发送问候语。生成摘要会发送题录和正文节选，缺口诊断会发送题录、已有摘要及备注。密钥保存在本机配置文件。
         </p>
         <label>
           <span>接口类型</span>
           <select name="provider" id="llm-provider-select">
-            <option value="deepseek" ${provider === "deepseek" ? "selected" : ""}>DeepSeek 官方</option>
-            <option value="openai_compatible" ${provider === "openai_compatible" ? "selected" : ""}>OpenAI 兼容中转</option>
+            ${Object.entries(presets).map(([id, preset]) =>
+              `<option value="${esc(id)}" ${provider === id ? "selected" : ""}>${esc(preset.label)}</option>`
+            ).join("")}
           </select>
+          <small id="llm-compatible-hint" class="settings-note hidden">支持云端中转和本地模型服务。请填写对应的接口地址和模型名称。</small>
         </label>
         <label>
-          <span>API Base URL</span>
-          <input name="base_url" id="llm-base-url" value="${esc(baseUrl)}" placeholder="如 https://api.deepseek.com/v1 或 https://your-relay.com/v1" required />
+          <span>服务地址（API Base URL）</span>
+          <input name="base_url" id="llm-base-url" value="${esc(baseUrl)}" required />
         </label>
         <label>
           <span>模型名称（Model）</span>
           <input name="model" id="llm-model-input" value="${esc(modelVal)}" placeholder="如 deepseek-chat / gpt-4o-mini / claude-sonnet-4" required />
-          <div class="provider-chips" id="llm-model-chips">
-            <button type="button" class="chip-btn" data-model="deepseek-chat">deepseek-chat</button>
-            <button type="button" class="chip-btn" data-model="deepseek-reasoner">deepseek-reasoner</button>
-          </div>
+          <div class="provider-chips" id="llm-model-chips"></div>
         </label>
         <label>
-          <span>API Key ${hasKey ? `<small style="font-weight:400;color:var(--ink-muted)">（当前已保存：${esc(cur.api_key_masked)}，留空则保持不变）</small>` : ""}</span>
+          <span>密钥（API Key） <small id="llm-key-note"></small></span>
           <input type="password" name="api_key" id="llm-api-key" value="" placeholder="${hasKey ? "留空保持当前已保存的 Key，或输入新 Key 覆盖" : "sk-..."}" autocomplete="off" />
         </label>
         ${
@@ -4018,7 +4543,7 @@ async function openSettingsModal(initialTab = "clipper") {
                </label>`
             : ""
         }
-        <div id="llm-test-result" class="llm-test-banner hidden"></div>
+        <div id="llm-test-result" class="llm-test-banner hidden" role="status"></div>
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost" id="btn-llm-test">测试连接</button>
           <div style="flex:1"></div>
@@ -4028,12 +4553,48 @@ async function openSettingsModal(initialTab = "clipper") {
       </form>
     </div>
 
+    <div class="settings-pane ${validTab === "mcp" ? "" : "hidden"}" data-settings-pane="mcp">
+      <details class="settings-card" open>
+        <summary class="settings-card-title">用自然语言接入</summary>
+        <p class="settings-note">在 WorkBuddy 等支持本机 MCP 的助手中新建对话，粘贴并发送下面的指令。</p>
+        <textarea id="mcp-prompt" readonly aria-label="自然语言接入指令" spellcheck="false" rows="11">${esc(mcpAgentPrompt())}</textarea>
+        <div class="settings-status-row">
+          <label class="inline-check"><input type="checkbox" id="mcp-include-paths" disabled />附上本机路径</label>
+          <button type="button" id="btn-copy-mcp-prompt" class="btn btn-primary">复制接入指令</button>
+        </div>
+        <p class="settings-note" id="mcp-path-note">如果助手找不到软件，可勾选「附上本机路径」后重新复制。</p>
+      </details>
+      <details class="settings-card">
+        <summary class="settings-card-title">手动复制配置</summary>
+        <div class="batch-row">
+          <select id="mcp-format" aria-label="客户端格式" class="select-sm">
+            <option value="toml">Codex · TOML</option>
+            <option value="json">Claude Desktop 等 · JSON</option>
+          </select>
+          <select id="mcp-mode" aria-label="MCP 权限" class="select-sm">
+            <option value="read">只读检索 · 10 个工具</option>
+            <option value="full">允许同步和添加缺口 · 12 个工具</option>
+          </select>
+        </div>
+        <p class="settings-note" id="mcp-help"></p>
+        <textarea id="mcp-preview" readonly aria-label="本机 MCP 配置" spellcheck="false" rows="11" wrap="soft"></textarea>
+        <div class="settings-status-row">
+          <span class="settings-note">配置含本机路径，不含模型密钥。</span>
+          <button type="button" id="btn-copy-mcp" class="btn btn-primary" disabled>复制本机配置</button>
+        </div>
+      </details>
+      <p class="settings-note">两种方式都可检索一手资料，返回的内容会进入助手对话。请核对授权范围，勿公开分享本机路径。</p>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" onclick="closeModal()">关闭</button>
+      </div>
+    </div>
+
     <!-- Tab 3: Local Reranker Settings -->
     <div class="settings-pane ${validTab === "reranker" ? "" : "hidden"}" data-settings-pane="reranker">
       <div class="settings-card">
         <div class="settings-toggle-row">
           <div>
-            <div class="settings-card-title">本地交叉重排精排（Reranker）</div>
+            <div class="settings-card-title">本地检索精排</div>
             <div id="settings-rerank-status-line" style="font-size:12px;color:var(--ink-secondary);margin-top:3px">
               当前状态：<strong id="settings-rerank-state-label">${rr.enabled ? "已开启" : "已关闭"}</strong> · 所有接入的 MCP Agent 同步生效
             </div>
@@ -4051,7 +4612,7 @@ async function openSettingsModal(initialTab = "clipper") {
       <div class="settings-card">
         <div class="settings-card-title">开启与关闭的区别</div>
         <div class="settings-tips-list">
-          <div class="settings-tip-item"><strong>开启精排（推荐）：</strong>在向量 + 关键词初筛后，再用本地 Cross-Encoder 模型对候选段落精排打分，引用定位与相关性排序更精准；约占用 300–500 MB 内存，闲置 ${Math.round((rr.idle_unload_seconds || 600) / 60)} 分钟后自动释放。</div>
+          <div class="settings-tip-item"><strong>开启精排（推荐）：</strong>在本机对检索到的段落重新排序，帮助你先看到更相关的内容。约占用 300–500 MB 内存，闲置 ${Math.round((rr.idle_unload_seconds || 600) / 60)} 分钟后自动释放。</div>
           <div class="settings-tip-item"><strong>关闭精排：</strong>仅使用向量与关键词混合初筛，几乎不额外占用内存、响应极快，适合低内存设备或粗略翻检资料时使用。</div>
         </div>
       </div>
@@ -4064,7 +4625,61 @@ async function openSettingsModal(initialTab = "clipper") {
     (root) => {
       const tabBtns = root.querySelectorAll(".settings-tab-btn");
       const panes = root.querySelectorAll(".settings-pane");
+      const preview = root.querySelector("#mcp-preview");
+      const format = root.querySelector("#mcp-format");
+      const mode = root.querySelector("#mcp-mode");
+      const copy = root.querySelector("#btn-copy-mcp");
+      const promptText = root.querySelector("#mcp-prompt");
+      const includePaths = root.querySelector("#mcp-include-paths");
+      const pathNote = root.querySelector("#mcp-path-note");
+      const defaultPathNote = pathNote.textContent;
+      let connection = null;
+      const updatePrompt = () => {
+        const withPaths = includePaths.checked && connection;
+        promptText.value = mcpAgentPrompt(withPaths || null);
+        promptText.scrollTop = 0;
+        pathNote.textContent = withPaths
+          ? "指令将附上本机程序和配置文件的路径，不含密钥或资料正文。"
+          : defaultPathNote;
+      };
+      includePaths.addEventListener("change", updatePrompt);
+      root.querySelector("#btn-copy-mcp-prompt").addEventListener("click", () => {
+        promptText.select();
+        copyPlainText(promptText.value, "已复制接入指令，请粘贴到助手的新对话中");
+      });
+      let mcpSeq = 0;
+      const showMcp = async () => {
+        const seq = ++mcpSeq;
+        copy.disabled = true;
+        preview.value = "";
+        preview.placeholder = "正在读取本机路径…";
+        root.querySelector("#mcp-help").textContent = format.value === "toml"
+          ? "将下方内容合并到 Codex 的 config.toml。若已存在 paper-rag 配置段，只替换该段，之后重启客户端。"
+          : "将 paper-rag 条目合并到客户端的 mcpServers 中，保留其他服务。保存后重启客户端。";
+        try {
+          const data = await api("/api/settings/mcp?mode=" + mode.value);
+          if (seq !== mcpSeq || !preview.isConnected) return;
+          preview.value = data[format.value];
+          copy.disabled = !preview.value;
+          // Use only paths/args here. Manual permissions never change the agent's full-mode prompt.
+          connection = JSON.parse(data.json).mcpServers["paper-rag"];
+          includePaths.disabled = false;
+          updatePrompt();
+        } catch (err) {
+          if (seq !== mcpSeq || !preview.isConnected) return;
+          preview.placeholder = issueMessage(err);
+          if (!connection) pathNote.textContent = "暂时无法读取本机路径，仍可复制上方指令。";
+        }
+      };
+      format.addEventListener("change", showMcp);
+      mode.addEventListener("change", showMcp);
+      copy.addEventListener("click", () => {
+        preview.select();
+        copyPlainText(preview.value, "已复制本机 MCP 配置");
+      });
+      if (validTab === "mcp") showMcp();
       const switchSettingsTab = (tabName) => {
+        if (tabName === "mcp") showMcp();
         tabBtns.forEach((b) => {
           const isAct = b.dataset.settingsTab === tabName;
           b.classList.toggle("active", isAct);
@@ -4115,33 +4730,60 @@ async function openSettingsModal(initialTab = "clipper") {
       const testBtn = root.querySelector("#btn-llm-test");
       const saveBtn = root.querySelector("#btn-llm-save");
 
-      const updatePresetVisibility = () => {
-        const isDs = provSel.value === "deepseek";
-        root.querySelector("#llm-model-chips").style.display = isDs ? "flex" : "none";
+      const chips = root.querySelector("#llm-model-chips");
+      const showKeyHint = () => {
+        const same = provider === provSel.value && urlInput.value.trim().replace(/\/+$/, "") === baseUrl.replace(/\/+$/, "");
+        const reuse = same && hasKey;
+        root.querySelector("#llm-key-note").textContent = reuse ? `已保存 ${cur.api_key_masked}` : "";
+        keyInput.placeholder = reuse ? "留空保留当前密钥" : "请填写对应接口的密钥";
+        form.querySelector(".field-issue")?.remove();
+        form.querySelector('[aria-invalid="true"]')?.removeAttribute("aria-invalid");
+        testBox.textContent = "";
+        testBox.className = "llm-test-banner hidden";
       };
-      updatePresetVisibility();
-
+      const showModels = () => {
+        const compatible = provSel.value === "openai_compatible";
+        root.querySelector("#llm-compatible-hint").classList.toggle("hidden", !compatible);
+        urlInput.placeholder = compatible
+          ? "如 https://your-relay.com/v1 或 http://127.0.0.1:11434/v1"
+          : presets[provSel.value]?.base_url || "";
+        const choices = {
+          deepseek: ["deepseek-chat", "deepseek-reasoner"],
+          gemini: ["gemini-3.1-flash-lite", "gemini-3.6-flash"],
+          anthropic: ["claude-haiku-5-5", "claude-sonnet-5-5"],
+        }[provSel.value] || [];
+        chips.innerHTML = choices.map(id => `<button type="button" class="chip-btn" data-model="${esc(id)}">${esc(id)}</button>`).join("");
+        chips.classList.toggle("hidden", !choices.length);
+        showKeyHint();
+      };
+      showModels();
       provSel.addEventListener("change", () => {
-        if (provSel.value === "deepseek") {
-          if (!urlInput.value.trim()) urlInput.value = "https://api.deepseek.com/v1";
-          if (!modelInput.value.trim()) modelInput.value = "deepseek-chat";
-        } else {
-          if (urlInput.value.trim() === "https://api.deepseek.com/v1") urlInput.value = "";
-          if (modelInput.value.trim() === "deepseek-chat") modelInput.value = "";
-        }
-        updatePresetVisibility();
+        const preset = provSel.value === provider ? cur : presets[provSel.value];
+        urlInput.value = preset.base_url || "";
+        modelInput.value = preset.model || "";
+        keyInput.value = "";
+        if (clearChk) clearChk.checked = false;
+        showModels();
       });
-
-      root.querySelectorAll("#llm-model-chips .chip-btn").forEach((chip) => {
-        chip.addEventListener("click", () => {
-          modelInput.value = chip.dataset.model || "";
-        });
+      urlInput.addEventListener("input", () => { keyInput.value = ""; showKeyHint(); });
+      modelInput.addEventListener("input", showKeyHint);
+      keyInput.addEventListener("input", showKeyHint);
+      chips.addEventListener("click", e => {
+        const choice = e.target.closest("button[data-model]");
+        if (choice) { modelInput.value = choice.dataset.model; showKeyHint(); }
       });
 
       testBtn.addEventListener("click", async () => {
         if (testBtn.disabled) return;
+        if (!form.reportValidity()) return;
+        form.querySelector(".field-issue")?.remove();
+        form.querySelector('[aria-invalid="true"]')?.removeAttribute("aria-invalid");
+        testBox.textContent = "";
         testBox.className = "llm-test-banner hidden";
         testBtn.disabled = true;
+        saveBtn.disabled = true;
+        const controls = [provSel, urlInput, modelInput, keyInput, clearChk, ...chips.querySelectorAll("button")].filter(Boolean);
+        controls.forEach(el => { el.disabled = true; });
         testBtn.textContent = "测试中…";
         try {
           const resp = await api("/api/settings/llm/test", {
@@ -4157,9 +4799,12 @@ async function openSettingsModal(initialTab = "clipper") {
           testBox.className = "llm-test-banner ok";
           testBox.textContent = `✓ 连接成功（模型 ${resp.model} · 延迟 ${resp.latency_ms} ms）`;
         } catch (err) {
-          testBox.className = "llm-test-banner err";
-          testBox.textContent = `✕ 连接失败：${err.message}`;
+          controls.forEach(el => { el.disabled = false; });
+          testBox.className = "llm-test-banner err model-issue";
+          showModelIssue(testBox, err, "这次没能连接 AI 服务");
         } finally {
+          controls.forEach(el => { el.disabled = false; });
+          saveBtn.disabled = false;
           testBtn.disabled = false;
           testBtn.textContent = "测试连接";
         }
@@ -4169,6 +4814,7 @@ async function openSettingsModal(initialTab = "clipper") {
         e.preventDefault();
         if (saveBtn.disabled) return;
         saveBtn.disabled = true;
+        testBtn.disabled = true;
         saveBtn.textContent = "保存中…";
         try {
           await api("/api/settings/llm", {
@@ -4179,15 +4825,19 @@ async function openSettingsModal(initialTab = "clipper") {
               base_url: urlInput.value.trim(),
               model: modelInput.value.trim(),
               api_key: keyInput.value.trim() || null,
+              timeout_seconds: cur.timeout_seconds || 120,
               clear_api_key: Boolean(clearChk && clearChk.checked),
             }),
           });
-          closeModal();
+          savedModel = true;
+          if (form.isConnected) closeModal();
           toast("AI 模型接口设置已保存", "success");
-          await refreshOverview();
+          await refreshAfterChange();
         } catch (err) {
-          toast(err.message, "error");
+          testBox.className = "llm-test-banner err model-issue";
+          showModelIssue(testBox, err, "没能保存模型设置");
           saveBtn.disabled = false;
+          testBtn.disabled = false;
           saveBtn.textContent = "保存配置";
         }
       });
@@ -4215,22 +4865,22 @@ async function openSettingsModal(initialTab = "clipper") {
             "success",
             3000
           );
-          await refreshOverview();
+          await refreshAfterChange();
         } catch (err) {
           e.target.checked = !enabled;
-          toast(err.message, "error", 3000);
+          toast(issueMessage(err), "error");
         } finally {
           if (rrToggle.isConnected) rrToggle.disabled = false;
         }
       });
     },
-    { wide: true }
+    { wide: true, onClose: () => onClose?.(savedModel) }
   );
 }
 
 async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } = {}) {
   if (!state.overview?.llm?.configured) {
-    toast("请先配置 DeepSeek 或 OpenAI 兼容接口", "info");
+    toast("请先在扩展与设置中配置 AI 模型接口", "info");
     openLlmSettingsModal();
     return;
   }
@@ -4256,21 +4906,21 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
     (latestReport && latestReport.research_topic) ||
     "";
 
-  const prioLabel = { high: "高优先", medium: "中优先", low: "低优先" };
-
+  const title = "✦ AI 缺口诊断与写作建议";
   openModal(
-    "✦ AI 缺口诊断与写作建议",
+    title,
     `
     <form class="modal-form" id="modal-ai-gap-form">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
         <span class="badge badge-neutral">诊断范围：${esc(scopeTitle)}</span>
-        <span style="font-size:12px;color:var(--ink-muted)">仅发送题录、标签与已有摘要，不上传原件全文</span>
+        <span style="font-size:12px;color:var(--ink-muted)">诊断会发送选题、题录、标签、摘要或备注及已有缺口，不上传原件全文。</span>
       </div>
       <label>
         <span>当前论文选题 / 核心研究问题（可选，有助于 AI 给出更聚焦的建议）</span>
         <input name="research_topic" id="ai-gap-topic" value="${esc(savedTopic)}" placeholder="如：党建引领与乡村片区化发展的内生动力机制研究" />
       </label>
-      <div style="display:flex;align-items:center;gap:8px">
+      <div id="ai-gap-error" class="model-issue hidden" role="alert"></div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
         <button type="submit" class="btn btn-primary" id="btn-ai-run-analysis">${latestReport ? "重新 AI 诊断" : "开始 AI 诊断"}</button>
         <span id="ai-gap-status-note" style="font-size:12px;color:var(--ink-muted)"></span>
       </div>
@@ -4285,7 +4935,17 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
       const topicInput = root.querySelector("#ai-gap-topic");
       const runBtn = root.querySelector("#btn-ai-run-analysis");
       const noteEl = root.querySelector("#ai-gap-status-note");
+      const issue = root.querySelector("#ai-gap-error");
       const reportArea = root.querySelector("#ai-gap-report-area");
+      const reviewSettings = () => openSettingsModal("llm", (saved) => {
+        // Restore the draft and any unchecked suggestions without sending another request.
+        openModal(title, "", body => body.appendChild(form));
+        if (saved) {
+          issue.classList.add("hidden");
+          noteEl.textContent = "模型设置已保存，可以重试诊断。";
+        }
+        runBtn.focus();
+      });
 
       const renderReport = (rep) => {
         if (!rep) {
@@ -4315,7 +4975,6 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
                           <div style="flex:1;min-width:0">
                             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px;font-weight:600">
                               <span class="badge ${g.kb === "primary" ? "badge-primary" : "badge-theory"}">${g.kb === "primary" ? "一手" : "理论"}</span>
-                              <span class="badge badge-neutral">${esc(prioLabel[g.priority] || "中优先")}</span>
                               ${g.sub_kb ? `<span class="badge badge-neutral">${esc(formatSubKbName(g.sub_kb))}</span>` : ""}
                               <span>${esc(g.title)}</span>
                             </div>
@@ -4326,6 +4985,7 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
                       )
                       .join("")}
                   </div>
+                  <div class="gap-import-result" role="status"></div>
                   <div style="display:flex;justify-content:flex-end">
                     <button type="button" class="btn btn-sm btn-secondary" id="btn-ai-import-gaps">将已选缺口加入待补清单</button>
                   </div>
@@ -4342,44 +5002,53 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
         reportArea.querySelector("#btn-ai-import-gaps")?.addEventListener("click", async (ev) => {
           const importBtn = ev.currentTarget;
           if (importBtn.disabled) return;
-          const chosen = [];
-          reportArea.querySelectorAll(".ai-gap-chk").forEach((chk) => {
-            if (chk.checked) {
-              const g = gaps[Number(chk.dataset.idx)];
-              if (g) chosen.push(g);
-            }
-          });
+          const chosen = Array.from(reportArea.querySelectorAll(".ai-gap-chk:checked"));
           if (!chosen.length) {
-            toast("请至少勾选一条缺口", "error");
+            fieldIssue(form, new StudioProblem("请至少勾选一条缺口。"));
             return;
           }
+          const notice = reportArea.querySelector(".gap-import-result");
+          const inputs = reportArea.querySelectorAll(".ai-gap-chk");
+          inputs.forEach(chk => { chk.disabled = true; });
           importBtn.disabled = true;
-          importBtn.textContent = "导入中…";
+          runBtn.disabled = true;
+          importBtn.textContent = "正在加入清单…";
+          notice.textContent = "";
+          let added = 0;
+          let existing = 0;
           try {
-            let added = 0;
-            for (const g of chosen) {
-              await api("/api/gaps", {
+            for (const chk of chosen) {
+              const idx = Number(chk.dataset.idx);
+              const g = gaps[idx];
+              const result = await api("/api/gaps", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                   kb: g.kb || (kb === "primary" ? "primary" : "theory"),
                   project: g.kb === "primary" ? project || state.selectedProject : "",
                   sub_kb: g.sub_kb || sub_kb || "",
-                  title: g.title,
-                  note: g.note || "",
-                  priority: g.priority || "medium",
-                  source: "ai",
+                  title: g.title, note: g.note || "", source: "ai",
+                  suggestion_id: `${rep.id}-${idx}`,
                 }),
               });
-              added += 1;
+              if (result.item?.already_added) existing++;
+              else added++;
+              chk.checked = false;
+              chk.dataset.saved = "1";
+              chk.closest("label").insertAdjacentHTML("beforeend", '<span class="badge badge-success">已加入</span>');
             }
-            toast(`已将 ${added} 条 AI 缺口加入待补清单`, "success");
-            await refreshOverview();
-            importBtn.textContent = `已加入 ${added} 条 ✓`;
-          } catch (err) {
-            toast(`导入缺口失败：${err.message}`, "error");
-            importBtn.disabled = false;
-            importBtn.textContent = "将已选缺口加入待补清单";
+            notice.textContent = `已加入 ${added} 条${existing ? `，已有 ${existing} 条` : ""}。`;
+          } catch {
+            const confirmed = added + existing;
+            notice.textContent = `已确认 ${confirmed} 条，另有 ${chosen.length - confirmed} 条未确认。请检查工作台连接后重试，已加入的建议不会重复添加。`;
+          } finally {
+            inputs.forEach(chk => { chk.disabled = chk.dataset.saved === "1"; });
+            const remaining = Array.from(inputs).some(chk => !chk.disabled);
+            importBtn.disabled = !remaining;
+            importBtn.textContent = !remaining ? "已全部加入" :
+              added + existing < chosen.length ? "重试未确认的建议" : "将已选缺口加入待补清单";
+            runBtn.disabled = false;
+            if (added + existing) await refreshAfterChange("已加入的缺口已保存，请刷新清单。");
           }
         });
       };
@@ -4394,6 +5063,7 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
         if (runBtn.disabled) return;
         const topic = topicInput.value.trim();
         localStorage.setItem(RESEARCH_TOPIC_KEY, topic);
+        issue.classList.add("hidden");
         runBtn.disabled = true;
         runBtn.textContent = "AI 正在诊断…";
         noteEl.textContent = "正在分析题录与缺口，请稍候…";
@@ -4413,8 +5083,8 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
           runBtn.textContent = "重新 AI 诊断";
           renderReport(latestReport);
         } catch (err) {
-          noteEl.textContent = "";
-          toast(`AI 诊断失败：${err.message}`, "error");
+          noteEl.textContent = latestReport ? "下方保留了上次的诊断结果" : "";
+          showModelIssue(issue, err, "这次没能完成诊断", reviewSettings);
           runBtn.textContent = "重试诊断";
         } finally {
           runBtn.disabled = false;
@@ -4479,9 +5149,9 @@ function openMoveFileModal(kb, project, rel_path) {
           invalidateFrontendSearchCache();
           closeModal();
           toast("已移动归类（点击同步即可更新检索索引）", "success");
-          await refreshOverview();
+          await refreshAfterChange();
         } catch (err) {
-          toast(err.message, "error");
+          fieldIssue(e.target, err);
           if (submitBtn && submitBtn.isConnected) {
             submitBtn.disabled = false;
             submitBtn.textContent = "确认移动";
@@ -4518,14 +5188,6 @@ function openAddGlobalGapModal() {
       <label>
         <span>缺失文献 / 缺失一手资料描述</span>
         <input name="title" placeholder="如：缺 2024 年关于片区嵌入机制的 C 刊综述" required />
-      </label>
-      <label>
-        <span>优先级</span>
-        <select name="priority">
-          <option value="high">高优先</option>
-          <option value="medium" selected>中优先</option>
-          <option value="low">低优先</option>
-        </select>
       </label>
       <label>
         <span>补充说明（可选）</span>
@@ -4575,15 +5237,14 @@ function openAddGlobalGapModal() {
               project: kb === "primary" ? String(fd.get("project") || "") : "",
               sub_kb: String(fd.get("sub_kb") || ""),
               title: String(fd.get("title") || ""),
-              priority: String(fd.get("priority") || "medium"),
               note: String(fd.get("note") || ""),
             }),
           });
           closeModal();
           toast("已添加至待补缺口清单", "success");
-          await refreshOverview();
+          await refreshAfterChange();
         } catch (err) {
-          toast(err.message, "error");
+          fieldIssue(e.target, err);
           if (submitBtn && submitBtn.isConnected) {
             submitBtn.disabled = false;
             submitBtn.textContent = "加入待补清单";
@@ -4633,15 +5294,14 @@ async function runSync(kb = "all", project = null, { triggerBtn = null } = {}) {
     const added = (rep.theory?.added_count || 0) + (rep.primary?.added_count || 0);
     const updated = (rep.theory?.updated_count || 0) + (rep.primary?.updated_count || 0);
     const deleted = (rep.theory?.deleted_count || 0) + (rep.primary?.deleted_count || 0);
-    const warns = (rep.theory?.warnings?.length || 0) + (rep.primary?.warnings?.length || 0);
     const batchNote = formatBatchedSummary(rep);
-    toast(
-      `同步完成：新增 ${added}、更新 ${updated}、清理 ${deleted}${warns ? `（⚠ ${warns} 条扫描件提醒）` : ""}${batchNote}`,
+    if (!showTaskIssues(resp)) toast(
+      `同步完成，新增 ${added}、更新 ${updated}、清理 ${deleted}${batchNote}`,
       "success"
     );
-    await refreshOverview();
+    await refreshAfterChange();
   } catch (err) {
-    toast(`同步失败：${err.message}`, "error");
+    if (!getTaskById(taskId)) toast(issueMessage(err), "error");
   } finally {
     unsub();
     if (btn) {
@@ -4735,18 +5395,17 @@ async function uploadFiles(fileList) {
         `成功导入 ${resp.saved.length} 个文件` +
         (resp.rejected.length ? `，跳过 ${resp.rejected.length} 个不支持格式` : "") +
         batchNote;
-      toast(msg, resp.saved.length ? "success" : "error");
-      await refreshOverview();
+      if (!showTaskIssues(resp)) toast(msg, resp.saved.length ? "success" : "error");
+      await refreshAfterChange();
     } catch (err) {
       setClientTaskState(taskId, {
         kind: "file_upload",
         title: `导入 ${docFiles.length} 个文献文件`,
         status: "error",
         stage_label: "导入失败",
-        error: err.message,
+        error: issueMessage(err),
         show_in_dock: true,
       });
-      toast(err.message, "error");
     }
   }
 
@@ -4826,15 +5485,11 @@ function _buildGlobalSearchItems(rawQuery) {
   if (q && state.gsearch.fulltextQuery === q && Array.isArray(state.gsearch.fulltextHits)) {
     const hitRows = state.gsearch.fulltextHits.map((h) => {
       const hasRerank = h.rerank_score !== null && h.rerank_score !== undefined;
-      const pct = hasRerank
-        ? `${(h.rerank_score * 100).toFixed(0)}%`
-        : h.vector_score !== null && h.vector_score !== undefined
-        ? `${(h.vector_score * 100).toFixed(0)}%`
-        : "";
+      const pct = hasRerank ? `${(h.rerank_score * 100).toFixed(0)}%` : "";
       const scope =
         h.kb === "theory"
-          ? `理论 · ${h.topic || "根目录"}`
-          : `一手 · ${formatProjectName(h.project)}${h.sub_kb ? ` / ${h.sub_kb}` : ""}`;
+          ? `理论 · ${formatSubKbName(h.topic) || "根目录"}`
+          : `一手 · ${formatProjectName(h.project)}${h.sub_kb ? ` / ${formatSubKbName(h.sub_kb)}` : ""}`;
       return {
         kind: "hit",
         title: h.title || h.relative_path,
@@ -5080,7 +5735,8 @@ async function runGlobalFulltextSearch() {
       if (resp.timing_ms) {
         const tm = resp.timing_ms;
         gbar.classList.remove("hidden");
-        gbar.textContent = `✓ 全文检索完成：总耗时 ${formatDuration(tm.total_ms)}（向量化 ${formatDuration(tm.embed_ms)} · 召回 ${formatDuration(tm.recall_ms)}${tm.rerank_ms > 0 ? ` · 重排 ${formatDuration(tm.rerank_ms)}` : ""}）· 命中 ${resp.count ?? (resp.hits || []).length} 条`;
+        gbar.textContent = `已找到 ${resp.count ?? (resp.hits || []).length} 条相关内容`;
+        gbar.title = `耗时 ${formatDuration(tm.total_ms)}`;
       } else {
         gbar.classList.add("hidden");
         gbar.textContent = "";
@@ -5089,10 +5745,9 @@ async function runGlobalFulltextSearch() {
   } catch (err) {
     if (reqSeq !== state.gsearch.fulltextReqSeq) return;
     if (gbar) {
-      gbar.classList.add("hidden");
-      gbar.textContent = "";
+      gbar.classList.remove("hidden");
+      gbar.textContent = searchFailure(err);
     }
-    toast(`全文检索失败：${err.message}`, "error");
   } finally {
     unsub();
     if (reqSeq === state.gsearch.fulltextReqSeq) {
@@ -5156,6 +5811,26 @@ function wireEvents() {
   $("nav-search").addEventListener("click", () => switchView("search"));
   $("nav-cleaning")?.addEventListener("click", () => switchView("cleaning"));
 
+  $("dismiss-pending")?.addEventListener("click", () => {
+    const s = state.overview.summary;
+    state.hiddenReminder = `${s.pending_sync_count}:${s.warning_count}`;
+    $("pending-banner").classList.add("hidden");
+  });
+  $("dismiss-offline")?.addEventListener("click", () => {
+    state.offlineDismissed = true;
+    $("offline-notice").classList.add("hidden");
+  });
+  $("btn-check-connection")?.addEventListener("click", async e => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      if (await refreshTasksOnce()) await refreshOverview();
+    } catch {
+      refreshIssue("已连接工作台，请重新刷新资料列表。");
+    } finally {
+      btn.disabled = false;
+    }
+  });
   $("btn-sync-all").addEventListener("click", () =>
     runSync("all", null, { triggerBtn: $("btn-sync-all") })
   );
@@ -5170,7 +5845,7 @@ function wireEvents() {
       try {
         await openWarningFilesView();
       } catch (err) {
-        toast(err.message, "error");
+        toast(issueMessage(err), "error");
       }
       return;
     }
@@ -5189,11 +5864,11 @@ function wireEvents() {
       if (s.pending_sync_count > 0) {
         msg = `盘点已刷新：发现 ${s.pending_sync_count} 处本地文件变动待同步`;
       } else if (s.warning_count > 0) {
-        msg = `盘点已刷新：当前有 ${s.warning_count} 份扫描件待识别`;
+        msg = `盘点已刷新：当前有 ${s.warning_count} 份资料需要检查`;
       }
       toast(msg, s.pending_sync_count > 0 ? "info" : "success", 3000);
     } catch (err) {
-      toast(`刷新盘点失败：${err.message}`, "error", 3000);
+      refreshIssue("盘点没有更新，页面仍显示上次的数据。请确认工作台正在运行后再刷新。");
     } finally {
       btn.disabled = false;
       btn.textContent = origText;
@@ -5210,8 +5885,8 @@ function wireEvents() {
       sub_kb: sub_kb === "__root__" ? "" : sub_kb,
     });
   });
+  $("btn-batch-summary")?.addEventListener("click", openBatchSummary);
   $("btn-dash-add-gap").addEventListener("click", openAddGlobalGapModal);
-  $("btn-dash-new-theory-sub").addEventListener("click", () => openCreateSubKbModal("theory", ""));
 
   const closeProjectMenu = () => {
     const pop = $("project-menu-popover");
@@ -5280,7 +5955,7 @@ function wireEvents() {
     const btn = e.currentTarget;
     if (btn.disabled) return;
     const { kb, project, sub_kb } = state.browserScope;
-    const next = prompt("请输入新的子知识库名称（支持一级或二级路径）：", sub_kb);
+    const next = await confirmAction("重命名子库", "请填写新名称。二级子库使用上级名称和斜线分隔。", "保存名称", sub_kb);
     const trimmed = next ? next.trim() : "";
     if (!trimmed || trimmed === sub_kb) return;
     btn.disabled = true;
@@ -5293,10 +5968,10 @@ function wireEvents() {
       updateNavHistoryForSubKbRename(kb, project, sub_kb, trimmed);
       invalidateFrontendSearchCache();
       toast(`已重命名为：${trimmed}`, "success");
-      await refreshOverview();
+      if (!await refreshAfterChange()) return;
       await openBrowserScope(kb, project, trimmed);
     } catch (err) {
-      toast(err.message, "error");
+      toast(issueMessage(err), "error");
     } finally {
       btn.disabled = false;
     }
@@ -5306,7 +5981,7 @@ function wireEvents() {
     if (btn.disabled) return;
     const { kb, project, sub_kb } = state.browserScope;
     const subLabel = formatSubKbName(sub_kb);
-    if (!confirm(`确定删除子库「${subLabel}」？`)) return;
+    if (!await confirmAction("删除空子库", `确定删除「${subLabel}」？有资料的子库不会被删除。`, "删除空子库")) return;
     btn.disabled = true;
     try {
       await api("/api/subkb/delete", {
@@ -5317,10 +5992,10 @@ function wireEvents() {
       pruneNavHistoryForSubKbDelete(kb, project, sub_kb);
       invalidateFrontendSearchCache();
       toast(`已删除子库：${subLabel}`, "success");
-      await refreshOverview();
+      if (!await refreshAfterChange()) return;
       await openBrowserScope(kb, project, "");
     } catch (err) {
-      toast(err.message, "error");
+      toast(issueMessage(err), "error");
     } finally {
       btn.disabled = false;
     }
@@ -5337,7 +6012,7 @@ function wireEvents() {
         body: JSON.stringify({ kb, project, sub_kb: sub_kb === "__root__" ? "" : sub_kb, mode: "open" }),
       });
     } catch (err) {
-      toast(err.message, "error");
+      toast(issueMessage(err), "error");
     } finally {
       btn.disabled = false;
     }
@@ -5362,23 +6037,21 @@ function wireEvents() {
           project: kb === "primary" ? project : "",
           sub_kb: sub_kb === "__root__" ? "" : sub_kb,
           title,
-          priority: $("input-quick-gap-priority").value,
         }),
       });
       $("input-quick-gap-title").value = "";
-      toast("已记录缺口条目", "success");
-      await refreshOverview();
+      if (await refreshAfterChange("缺口已记录，清单还没有刷新。")) toast("已记录缺口条目", "success");
     } catch (err) {
-      toast(err.message, "error");
+      toast(issueMessage(err), "error");
     } finally {
       if (submitBtn) submitBtn.disabled = false;
     }
   });
   $("chk-show-done-gaps").addEventListener("change", async () => {
     try {
-      await refreshBrowserView();
+      await refreshBrowserView({ propagate: false });
     } catch (err) {
-      toast(err.message, "error");
+      toast(issueMessage(err), "error");
     }
   });
 
@@ -5417,7 +6090,7 @@ function wireEvents() {
       }
       await uploadFiles(dropped);
     } catch (err) {
-      toast(`处理拖拽文件失败：${err.message}`, "error");
+      toast("无法读取拖入的文件。请确认文件能打开，或使用「选择文件」重新导入。", "error");
     }
   });
 
@@ -5445,7 +6118,7 @@ function wireEvents() {
     try {
       await refreshCleaningView();
     } catch (err) {
-      toast(err.message, "error");
+      toast(issueMessage(err), "error");
     }
   });
 
@@ -5473,7 +6146,7 @@ function wireEvents() {
         }),
       });
     } catch (err) {
-      toast(err.message, "error");
+      toast(issueMessage(err), "error");
     } finally {
       btn.disabled = false;
     }
@@ -5494,7 +6167,7 @@ function wireEvents() {
         }),
       });
     } catch (err) {
-      toast(err.message, "error");
+      toast(issueMessage(err), "error");
     } finally {
       btn.disabled = false;
     }
@@ -5532,9 +6205,9 @@ function wireEvents() {
       });
       invalidateFrontendSearchCache();
       toast("标注已保存（AI 检索已同步可见）", "success");
-      await refreshOverview();
+      await refreshAfterChange();
     } catch (err) {
-      toast(err.message, "error");
+      toast(issueMessage(err), "error");
     } finally {
       if (saveBtn) {
         saveBtn.disabled = false;
@@ -5589,6 +6262,7 @@ function wireEvents() {
     renderGlobalSearchResults();
   });
   $("global-search-input")?.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       if (state.gsearch.items.length) {
@@ -5610,6 +6284,7 @@ function wireEvents() {
 
   // Global keyboard shortcuts & mouse history buttons
   document.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229 || document.querySelector?.("dialog[open]")) return;
     const tag = (e.target && e.target.tagName ? e.target.tagName : "").toLowerCase();
     const isEditing =
       tag === "input" || tag === "textarea" || (e.target && e.target.isContentEditable);
@@ -5665,7 +6340,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     await refreshOverview();
     pushNavHistory();
     if (window.location?.hash === "#clipper") await openSettingsModal("clipper");
+    if (window.location?.hash === "#mcp") await openSettingsModal("mcp");
   } catch (err) {
-    toast(`初始化失败：${err.message}`, "error");
+    refreshIssue("暂时没有加载到资料列表。请确认桌面软件正在运行，再刷新。");
   }
 });

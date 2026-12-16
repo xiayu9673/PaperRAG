@@ -177,6 +177,7 @@ class KnowledgeBaseStore:
                     relative_path TEXT NOT NULL,
                     file_hash TEXT NOT NULL,
                     file_mtime REAL NOT NULL,
+                    source_stamp TEXT NOT NULL DEFAULT '',
                     title TEXT NOT NULL,
                     author TEXT NOT NULL DEFAULT '',
                     topic TEXT NOT NULL DEFAULT '',
@@ -214,6 +215,7 @@ class KnowledgeBaseStore:
                 );
                 """
             )
+            self._conn.execute("BEGIN IMMEDIATE")
             self._migrate_schema()
             self._set_meta_if_absent("schema_version", SCHEMA_VERSION)
             self._set_meta_if_absent("kb_type", self.kb_type)
@@ -225,6 +227,8 @@ class KnowledgeBaseStore:
             str(r["name"])
             for r in self._conn.execute("PRAGMA table_info(documents)").fetchall()
         }
+        if "source_stamp" not in cols:
+            self._conn.execute("ALTER TABLE documents ADD COLUMN source_stamp TEXT NOT NULL DEFAULT ''")
         if "sub_kb" not in cols:
             self._conn.execute(
                 "ALTER TABLE documents ADD COLUMN sub_kb TEXT NOT NULL DEFAULT ''"
@@ -321,13 +325,13 @@ class KnowledgeBaseStore:
                 rows = self._conn.execute("SELECT * FROM documents").fetchall()
             return {str(r["source_path"]): dict(r) for r in rows}
 
-    def update_document_mtime(self, source_path: str, file_mtime: float) -> bool:
+    def update_document_mtime(self, source_path: str, file_mtime: float, stamp: str) -> bool:
         """Lightweight update of stored `file_mtime` when content hash is unchanged."""
         with self._lock:
             with self._write_tx():
                 cur = self._conn.execute(
-                    "UPDATE documents SET file_mtime = ? WHERE source_path = ?",
-                    (float(file_mtime), source_path),
+                    "UPDATE documents SET file_mtime = ?, source_stamp = ? WHERE source_path = ?",
+                    (float(file_mtime), stamp, source_path),
                 )
                 return cur.rowcount > 0
 
@@ -509,6 +513,7 @@ class KnowledgeBaseStore:
         relative_path: str,
         file_hash: str,
         file_mtime: float,
+        source_stamp: str = "",
         title: str,
         author: str,
         topic: str,
@@ -549,7 +554,7 @@ class KnowledgeBaseStore:
                     cur.execute(
                         """
                         UPDATE documents
-                        SET relative_path = ?, file_hash = ?, file_mtime = ?,
+                        SET relative_path = ?, file_hash = ?, file_mtime = ?, source_stamp = ?,
                             title = ?, author = ?, topic = ?, project = ?, sub_kb = ?,
                             page_count = ?, chunk_count = ?, warnings_json = ?, indexed_at = ?
                         WHERE doc_id = ?
@@ -558,6 +563,7 @@ class KnowledgeBaseStore:
                             relative_path,
                             file_hash,
                             file_mtime,
+                            source_stamp,
                             title,
                             author,
                             topic,
@@ -575,16 +581,17 @@ class KnowledgeBaseStore:
                     cur.execute(
                         """
                         INSERT INTO documents(
-                            source_path, relative_path, file_hash, file_mtime,
+                            source_path, relative_path, file_hash, file_mtime, source_stamp,
                             title, author, topic, project, sub_kb,
                             page_count, chunk_count, warnings_json, indexed_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             source_path,
                             relative_path,
                             file_hash,
                             file_mtime,
+                            source_stamp,
                             title,
                             author,
                             topic,

@@ -453,7 +453,6 @@ def test_p1_07_llm_and_oxr_hardening() -> None:
         "kb": "primary",
         "sub_kb": "04_反例与冲突材料",
         "title": "补齐反例访谈",
-        "priority": "medium",
         "note": "",
     }
     assert "None" not in json.dumps(gaps, ensure_ascii=False)
@@ -520,7 +519,8 @@ def test_p1_07_llm_and_oxr_hardening() -> None:
                 timeout_seconds=15,
             )
     assert secret_key not in str(err400.value)
-    assert "sk-s***9999" in str(err400.value)
+    assert "sk-s***9999" not in str(err400.value) and "Invalid request" not in str(err400.value)
+    assert "核对服务地址和模型名称" in str(err400.value)
 
     with patch(
         "paper_rag.llm_client.httpx.Client.post",
@@ -535,7 +535,8 @@ def test_p1_07_llm_and_oxr_hardening() -> None:
                 timeout_seconds=15,
             )
     assert secret_key not in str(err_conn.value)
-    assert "sk-s***9999" in str(err_conn.value)
+    assert "sk-s***9999" not in str(err_conn.value) and "Bearer" not in str(err_conn.value)
+    assert "检查网络连接" in str(err_conn.value)
 
     # 5. Strict urlparse scheme validation (case-insensitive HTTP, localhost/LAN allowed, non-HTTP rejected)
     assert (
@@ -622,7 +623,7 @@ def test_p1_08_mcp_error_handling_and_atomic_sync_validation(tmp_path: Path, mon
             )
             payload_gap2 = json.loads(_extract_text(res_gap2))
             assert payload_gap2["ok"] is False
-            assert "Invalid project name" in payload_gap2["error"]
+            assert "项目名" in payload_gap2["error"] and "evil" not in payload_gap2["error"]
 
             # 3. Sync theory normally and verify search_theory(top_k=-1) clamps cleanly
             res_ok = await server.call_tool("sync_knowledge_base", {"kb": "theory"})

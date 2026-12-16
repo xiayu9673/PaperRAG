@@ -26,12 +26,13 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import quote
 
 import anyio
 import uvicorn
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route
@@ -39,6 +40,7 @@ from starlette.staticfiles import StaticFiles
 
 from paper_rag.clipper import import_clipped_item, unpacked_clipper_origin, validate_downloads_pdf_path
 from paper_rag.config import (
+    MountConflict,
     LlmConfig,
     RagConfig,
     add_mounted_primary_project,
@@ -50,13 +52,17 @@ from paper_rag.config import (
     set_reranker_enabled,
     validate_project_name,
 )
+from paper_rag.feedback import InputProblem, document_issue, explain, sync_issues, validate_query
 from paper_rag.indexer import (
+    source_stamp,
     DualKnowledgeEngine,
     filter_scanned_warnings,
     find_valid_derived_text,
 )
 from paper_rag.llm_client import (
     PROVIDER_PRESETS,
+    ModelServiceError,
+    model_endpoint,
     generate_document_summary,
     generate_gaps_and_writing_advice,
     test_llm_connection,
@@ -68,8 +74,9 @@ from paper_rag.local_ocr import (
 )
 from paper_rag.oxr_client import parse_pdf_with_oxr
 from paper_rag.parsers import SUPPORTED_EXTENSIONS, parse_document
-from paper_rag.pdf_tools import inspect_pdf_toc, slice_pdf_pages
+from paper_rag.pdf_tools import inspect_pdf_toc, printed_start_hint, slice_pdf_pages
 from paper_rag.platform_utils import (
+    check_unlinked,
     ensure_utf8_console,
     is_path_within,
     move_to_trash,
@@ -89,6 +96,7 @@ from paper_rag.studio_db import (
     VALID_READ_STATUSES,
     normalize_relative_path,
 )
+from paper_rag.summary_batch import SummaryBatch, SummaryTargetChanged
 from paper_rag.task_tracker import TaskTracker
 from paper_rag.web_snapshot import MAX_REQUEST, PAGE_POLICY, read_snapshot, save_snapshot, snapshot_companion
 from paper_rag import __version__
@@ -190,7 +198,7 @@ class _ClipperCorsMiddleware:
                 clipper_marker = v.decode("latin-1").strip()
 
         if not _is_valid_host(host):
-            resp = JSONResponse({"error": "不允许的访问主机"}, status_code=403)
+            resp = JSONResponse({"error": "请从本机桌面打开工作台。"}, status_code=403)
             await resp(scope, receive, send)
             return
 
@@ -200,7 +208,7 @@ class _ClipperCorsMiddleware:
 
         if path not in _CLIPPER_EXTENSION_PATHS:
             if origin and method in _UNSAFE_METHODS and not same_origin:
-                resp = JSONResponse({"error": "不允许的跨站来源"}, status_code=403)
+                resp = JSONResponse({"error": "请回到本机工作台完成这项操作。"}, status_code=403)
                 await resp(scope, receive, send)
                 return
             await self.app(scope, receive, send)
@@ -245,6 +253,34 @@ class _ClipperCorsMiddleware:
         await self.app(scope, receive, _send_with_cors)
 
 
+class _RequestFeedback:
+    """Handle unexpected pre-response failures without exposing the exception or a traceback."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        started = False
+
+        async def track(message):
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, track)
+        except Exception as exc:
+            if started:
+                # A stream that already sent headers cannot be replaced with another response.
+                raise RuntimeError("工作台连接中断，请刷新后重试。") from None
+            logger.error("Studio operation failed (%s)", type(exc).__name__)
+            msg = explain(exc, "file" if scope["method"] == "GET" else "save")
+            await JSONResponse({"error": msg, "user_message": msg}, status_code=500)(scope, receive, send)
+
+
 class _NoCacheStaticFiles(StaticFiles):
     """Serve Studio frontend assets without browser caching so UI updates appear immediately."""
 
@@ -259,11 +295,11 @@ def _sanitize_stale_ssl_env() -> None:
     for env_key in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"):
         raw = os.environ.get(env_key, "").strip()
         if raw and not Path(raw).is_file():
-            logger.warning("Ignoring missing %s=%s", env_key, raw)
+            logger.warning("Ignoring unavailable certificate file for %s", env_key)
             os.environ.pop(env_key, None)
 
 
-def _find_companions(pdf_path: Path) -> list[Path]:
+def _find_companions(pdf_path: Path, root: Path) -> list[Path]:
     """Keep an offline page with its Markdown and OCR text with its PDF."""
     page = snapshot_companion(pdf_path)
     if page:
@@ -272,8 +308,8 @@ def _find_companions(pdf_path: Path) -> list[Path]:
         return []
     found: list[Path] = []
     for suffix in (".oxr.md", ".ocr.md"):
-        cand = pdf_path.with_name(f"{pdf_path.stem}{suffix}")
-        if cand.exists() and cand.is_file():
+        cand = check_unlinked(pdf_path.with_name(f"{pdf_path.stem}{suffix}"), root)
+        if cand.is_file():
             found.append(cand)
     return found
 
@@ -284,10 +320,10 @@ def _sanitize_sub_kb(raw: str) -> str:
         return ""
     parts = [p.strip() for p in cleaned.split("/") if p.strip()]
     if len(parts) > 2:
-        raise ValueError("子知识库层级最多支持两级（如：一级子库/二级子库）。")
+        raise InputProblem("最多可以创建两级子库，请换一个上级子库。", "name")
     for p in parts:
         if p in {".", ".."} or p.startswith(".") or not SAFE_SUBKB_SEGMENT_RE.match(p):
-            raise ValueError(f"非法的子知识库名称：{p!r}")
+            raise InputProblem("子库名不能以点开头，也不能包含特殊路径符号。请换个名称。", "name")
     return "/".join(parts)
 
 
@@ -312,7 +348,7 @@ def _prepare_rel_path_for_fs(raw: Any) -> str:
         raise ValueError("rel_path 必须为字符串。")
     cleaned = unicodedata.normalize("NFC", raw.strip().replace("\\", "/"))
     if not cleaned:
-        raise ValueError("缺少 rel_path 参数")
+        raise ValueError("请先选择要处理的资料。")
     return cleaned
 
 
@@ -341,7 +377,7 @@ def _resolve_scope_root(
     if kb == "primary":
         projects = engine.config.resolve_primary_projects()
         if project not in projects:
-            raise ValueError(f"未找到一手资料项目：{project!r}")
+            raise InputProblem("找不到这个一手资料项目。请刷新后重新选择。")
         is_ext = project in engine.config.mounted_primary_projects
         if require_writable and is_ext:
             raise PermissionError(
@@ -422,24 +458,27 @@ def _parse_int_param(
     allow_none: bool = False,
 ) -> int | None:
     """Strictly parse an integer parameter, raising ValueError on booleans, floats, or junk."""
+    label = {
+        "page_start": "起始页", "page_end": "结束页", "printed_page_start": "原书起始页",
+        "batch_pages": "每批页数", "timeout_seconds": "等待时间", "dpi": "识别清晰度",
+        "concurrency": "同时处理的份数", "target_count": "目标数量",
+    }.get(name, "数值")
     if raw is None or raw == "" or raw == "null":
         if allow_none:
             return None
         if default is not None:
             return default
-        raise ValueError(f"缺少整数参数：{name}")
-    if isinstance(raw, bool):
-        raise ValueError(f"参数 {name} 必须为整数。")
-    if isinstance(raw, float) and raw != int(raw):
-        raise ValueError(f"参数 {name} 必须为整数。")
+        raise InputProblem(f"请填写{label}。", name)
+    if isinstance(raw, bool) or (isinstance(raw, float) and not raw.is_integer()):
+        raise InputProblem(f"{label}请填写整数。", name)
     try:
         val = int(raw)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError(f"参数 {name} 必须为整数。") from exc
+    except (TypeError, ValueError, OverflowError):
+        raise InputProblem(f"{label}请填写整数。", name) from None
     if min_value is not None and val < min_value:
-        raise ValueError(f"参数 {name} 不能小于 {min_value}。")
+        raise InputProblem(f"{label}不能小于 {min_value}。", name)
     if max_value is not None and val > max_value:
-        raise ValueError(f"参数 {name} 不能大于 {max_value}。")
+        raise InputProblem(f"{label}不能大于 {max_value}。", name)
     return val
 
 
@@ -460,6 +499,7 @@ def create_app(
     owns_engine = engine is None
     active_engine = engine or DualKnowledgeEngine(config or load_config())
     task_tracker = TaskTracker()
+    batches = SummaryBatch(task_tracker)
     clipper_sync_executor = ThreadPoolExecutor(
         max_workers=2,
         thread_name_prefix="paper-rag-clipper-sync",
@@ -635,14 +675,59 @@ def create_app(
 
         return _cb
 
-    def _err(
-        msg: str, status_code: int = 400, *, exc: Exception | None = None
-    ) -> JSONResponse:
-        if status_code >= 500:
-            logger.error("HTTP %s: %s", status_code, msg, exc_info=exc)
+    def _err(problem: str | Exception, status_code: int = 400, *, action: str = "") -> JSONResponse:
+        if isinstance(problem, MountConflict):
+            status_code = 409
+        if isinstance(problem, Exception):
+            # Log the category only. Provider responses and local paths can contain sensitive data.
+            logger.warning("Studio %s %d (%s)", action or "request", status_code, type(problem).__name__)
+            msg = explain(problem, action)
         else:
-            logger.warning("HTTP %s: %s", status_code, msg, exc_info=exc)
-        return JSONResponse({"error": msg}, status_code=status_code)
+            msg = problem
+        body: dict[str, Any] = {"error": msg, "user_message": msg}
+        if isinstance(problem, ModelServiceError):
+            body["model_help"] = {"title": problem.title, "advice": problem.advice, "settings": problem.settings}
+        if isinstance(problem, InputProblem) and problem.field:
+            body["field"] = problem.field
+        elif action == "mount" and isinstance(problem, (FileNotFoundError, PermissionError)):
+            body["field"] = "directory"
+        return JSONResponse(body, status_code=status_code)
+
+    async def _sync_saved(
+        kb: str, project: str, saved: list[str], sync_cb: Callable | None = None
+    ) -> dict[str, Any]:
+        # Files have already been written. A sync exception must not prompt a second upload.
+        try:
+            if kb == "theory":
+                rep = await anyio.to_thread.run_sync(lambda: active_engine.sync_theory(event_cb=sync_cb))
+            else:
+                rep = await anyio.to_thread.run_sync(
+                    lambda: active_engine.sync_primary(project=project, event_cb=sync_cb)
+                )
+            prefix = f"{project}/" if kb == "primary" else ""
+            submitted = {unicodedata.normalize("NFC", prefix + p) for p in saved}
+            result = rep.to_dict()
+            result["saved_searchable_count"] = len(submitted.intersection(rep.searchable))
+            known = {entry["file"] for entry in rep.errors + rep.warnings}
+            for path in sorted(submitted - rep.searchable - known):
+                result["warnings"].append({"file": path, "warnings": ["未能提取到可检索文本。"]})
+            return result
+        except Exception as exc:
+            prefix = f"{project}/" if kb == "primary" else ""
+            return {"kb": kb, "errors": [
+                {"file": unicodedata.normalize("NFC", prefix + name), "error": explain(exc, "sync")} for name in saved
+            ], "warnings": [], "interrupted": True}
+
+    def _finish(
+        tid: str, *, summary: str, detail: str = "", meta_update: dict | None = None,
+        issues: list[dict[str, str]] | None = None, notice: str = "",
+    ) -> dict[str, Any] | None:
+        if issues:
+            meta_update = {**(meta_update or {}), "issues": issues}
+            summary = notice or "部分内容需要检查"
+            detail = "请展开记录，查看每份资料的处理办法。"
+        task_tracker.finish_task(tid, summary=summary, detail=detail, meta_update=meta_update)
+        return {"message": summary, "issues": issues} if issues else None
 
     async def _read_json_dict(
         request: Request, *, allow_empty: bool = False
@@ -651,19 +736,19 @@ def create_app(
         if not raw_bytes or not raw_bytes.strip():
             if allow_empty:
                 return {}, None
-            return None, _err("请提交有效的 JSON 请求体。", 400)
+            return None, _err("没有读到完整的操作信息。请刷新页面后再试。", 400)
         try:
             parsed = json.loads(raw_bytes.decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError):
-            return None, _err("请提交有效的 JSON 请求体。", 400)
+            return None, _err("没有读到完整的操作信息。请刷新页面后再试。", 400)
         if not isinstance(parsed, dict):
-            return None, _err("请求体必须为 JSON 对象。", 400)
+            return None, _err("操作信息不完整。请刷新页面后再试。", 400)
         return parsed, None
 
     async def index_page(request: Request) -> Response:
         index_html = WEB_ASSETS_DIR / "index.html"
         if not index_html.exists():
-            return JSONResponse({"error": "Frontend assets missing"}, status_code=500)
+            return Response("工作台的界面文件不完整。请重新解压完整安装包，保留原有配置和知识库。", status_code=500, media_type="text/plain")
         html = index_html.read_text(encoding="utf-8")
         css_file = WEB_ASSETS_DIR / "styles.css"
         js_file = WEB_ASSETS_DIR / "app.js"
@@ -705,10 +790,10 @@ def create_app(
                 return cand.resolve()
         return candidates[0].resolve()
 
-    def _clipper_public_dict() -> dict[str, Any]:
+    def _clipper_public_dict(request: Request) -> dict[str, Any]:
         ext_dir = _resolve_extension_dir()
         return {
-            "endpoint": "http://127.0.0.1:8765",
+            "endpoint": f"http://127.0.0.1:{request.url.port or 8765}",
             "extension_dir": str(ext_dir),
             "extension_ready": bool(
                 ext_dir.is_dir() and (ext_dir / "manifest.json").is_file()
@@ -731,7 +816,7 @@ def create_app(
     async def api_overview(request: Request) -> JSONResponse:
         data = await anyio.to_thread.run_sync(active_engine.get_studio_overview)
         data["llm"] = _llm_public_dict()
-        data["clipper"] = _clipper_public_dict()
+        data["clipper"] = _clipper_public_dict(request)
         data["platform"] = platform_labels()
         return JSONResponse(data)
 
@@ -765,21 +850,21 @@ def create_app(
             )
             return JSONResponse({"kb": kb, "project": project, "sub_kb": sub_kb, "files": files})
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="save")
 
     async def api_file_preview(request: Request) -> JSONResponse:
         kb_raw = request.query_params.get("kb", "theory")
         project = request.query_params.get("project", "")
         rel_path_raw = request.query_params.get("rel_path", "")
         if not rel_path_raw.strip():
-            return _err("缺少 rel_path 参数")
+            return _err("请先选择要处理的资料。")
         try:
             kb = _validate_kb(kb_raw, default="theory")
             rel_in = _prepare_rel_path_for_fs(rel_path_raw)
             root, is_ro = _resolve_scope_root(active_engine, kb, project)
             target = _assert_within_root(root / rel_in, root)
             if not target.exists() or not target.is_file():
-                return _err("文件不存在", 404)
+                return _err("找不到这份文件。请确认文件是否已移动，再刷新列表。", 404)
             rel_path = _canonical_rel_path(target, root)
 
             ann = active_engine.studio_store.get_annotation(
@@ -887,8 +972,9 @@ def create_app(
                     "page_count": int(idx_rec["page_count"]) if idx_rec else 0,
                     "chunk_count": effective_chunk_count,
                     "chunks_source_rel_path": chunks_source_rel,
-                    "warnings": warnings,
-                    "suppressed_warnings": suppressed_warnings,
+                    "warning_kind": document_issue(warnings)[0],
+                    "warnings": document_issue(warnings)[1],
+                    "suppressed_warnings": document_issue(suppressed_warnings)[1],
                     "annotation": ann,
                     "preview_kind": preview_kind,
                     "preview_text": preview_text,
@@ -906,13 +992,15 @@ def create_app(
                     "local_ocr_engine": get_local_ocr_engine_name(),
                     "oxr_base_url": active_engine.config.oxr.base_url,
                     "oxr_batch_pages": active_engine.config.oxr.batch_pages,
+                    "printed_start_hint": await anyio.to_thread.run_sync(printed_start_hint, target)
+                    if preview_kind == "pdf" else None,
                     "chunks": chunks_data,
                 }
             )
         except PermissionError as exc:
-            return _err(str(exc), 403)
+            return _err(exc, 403, action="file")
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="file")
 
     async def api_file_snapshot(request: Request) -> Response:
         try:
@@ -932,18 +1020,18 @@ def create_app(
                 "Cache-Control": "no-store",
             })
         except PermissionError:
-            return _err("无权读取此快照。", 403)
+            return _err("无法读取这份快照。请检查文件夹的读取权限。", 403)
         except FileNotFoundError:
-            return _err("未找到对应快照。", 404)
+            return _err("找不到这份快照。请检查原文和离线网页是否还在同一文件夹。", 404)
         except ValueError as exc:
-            return _err(str(exc), 400)
+            return _err(exc, 400, action="file")
 
     async def api_file_raw(request: Request) -> Response:
         kb_raw = request.query_params.get("kb", "theory")
         project = request.query_params.get("project", "")
         rel_path_raw = request.query_params.get("rel_path", "")
         if not rel_path_raw.strip():
-            return _err("缺少 rel_path 参数", 400)
+            return _err("请先选择要处理的资料。", 400)
         try:
             kb = _validate_kb(kb_raw, default="theory")
             rel_in = _prepare_rel_path_for_fs(rel_path_raw)
@@ -953,7 +1041,7 @@ def create_app(
             if any(part.startswith(".") for part in rel_to_root.parts):
                 return _err("不允许访问隐藏文件或隐藏目录", 403)
             if not target.exists() or not target.is_file():
-                return _err("文件不存在", 404)
+                return _err("找不到这份文件。请确认文件是否已移动，再刷新列表。", 404)
             if target.suffix.lower() not in SUPPORTED_EXTENSIONS:
                 return _err(
                     f"不允许直接读取不支持的文件类型：{target.suffix or '(无后缀)'}",
@@ -966,9 +1054,9 @@ def create_app(
             }
             return FileResponse(str(target), media_type=media, headers=headers)
         except PermissionError as exc:
-            return _err(str(exc), 403)
+            return _err(exc, 403, action="file")
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="file")
 
     async def api_file_reveal(request: Request) -> JSONResponse:
         body, err = await _read_json_dict(request)
@@ -990,14 +1078,20 @@ def create_app(
             else:
                 target = root
             if not target.exists():
-                return _err("目标路径不存在", 404)
+                return _err("文件或文件夹已移动。请刷新后重新选择。", 404)
 
+            if mode not in {"open", "reveal"}:
+                return _err("请选择在文件夹中定位或打开原件。")
+            if mode == "open" and not target.is_dir() and (
+                not target.is_file() or target.suffix.lower() not in SUPPORTED_EXTENSIONS
+            ):
+                return _err("这类文件不能直接打开。请先在文件夹中核对。", 403)
             reveal_in_file_manager(target, mode=mode)
             return JSONResponse({"ok": True, "path": str(target)})
         except PermissionError as exc:
-            return _err(str(exc), 403, exc=exc)
+            return _err(exc, 403, action="open")
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="open")
 
     async def api_file_upload(request: Request) -> JSONResponse:
         req_tid = _get_client_task_id(request)
@@ -1042,11 +1136,12 @@ def create_app(
                 total_up = len(uploads)
                 save_ceiling = 20.0 if auto_sync else 100.0
                 for idx_up, item in enumerate(uploads, 1):
-                    filename_raw = getattr(item, "filename", "")
+                    filename_raw = getattr(item, "filename", "") or ""
+                    display_name = Path(filename_raw.replace("\\", "/")).name or "未命名文件"
                     task_tracker.set_step(
                         tid,
                         "save",
-                        detail=f"写入 {idx_up}/{total_up}：{Path(filename_raw).name}",
+                        detail=f"写入 {idx_up}/{total_up}：{display_name}",
                         stage_label=f"保存文件 {idx_up}/{total_up}",
                         percent=(idx_up - 0.5) / total_up * save_ceiling,
                         current=idx_up,
@@ -1054,20 +1149,21 @@ def create_app(
                     )
                     try:
                         fname = _safe_filename(filename_raw)
-                    except ValueError as exc:
-                        rejected.append({"file": filename_raw, "reason": str(exc)})
+                    except ValueError:
+                        rejected.append({"file": display_name, "reason": "请检查文件名和格式，支持 PDF、Word、Markdown 和文本文件。"})
                         continue
-                    dest_path, out_f = _open_unique_file_exclusive(dest_dir, fname)
                     try:
-                        with out_f:
-                            while True:
-                                chunk = await item.read(UPLOAD_CHUNK_BYTES)
-                                if not chunk:
-                                    break
-                                out_f.write(chunk)
-                    except BaseException:
-                        dest_path.unlink(missing_ok=True)
-                        raise
+                        dest_path, out_f = _open_unique_file_exclusive(dest_dir, fname)
+                        try:
+                            with out_f:
+                                while chunk := await item.read(UPLOAD_CHUNK_BYTES):
+                                    out_f.write(chunk)
+                        except BaseException:
+                            dest_path.unlink(missing_ok=True)
+                            raise
+                    except OSError as exc:
+                        rejected.append({"file": display_name, "reason": explain(exc, "upload")})
+                        continue
                     saved.append(_canonical_rel_path(dest_path, root))
 
                 sync_report = None
@@ -1080,21 +1176,22 @@ def create_app(
                         percent=20.0,
                     )
                     sync_cb = _make_sync_cb(tid, 20.0, 100.0, step_id="sync")
-                    if kb == "theory":
-                        rep = await anyio.to_thread.run_sync(
-                            lambda: active_engine.sync_theory(event_cb=sync_cb)
-                        )
-                    else:
-                        rep = await anyio.to_thread.run_sync(
-                            lambda: active_engine.sync_primary(
-                                project=project, event_cb=sync_cb
-                            )
-                        )
-                    sync_report = rep.to_dict()
+                    sync_report = await _sync_saved(kb, project, saved, sync_cb)
 
-                task_tracker.finish_task(
+                issues = sync_issues(sync_report, project=project, saved=saved)
+                sync_count = len({item["file"] for item in issues})
+                issues.extend({"file": obj["file"], "reason": obj["reason"], "kind": "skipped"} for obj in rejected)
+                skips = f"，跳过 {len(rejected)} 份" if rejected else ""
+                availability = ""
+                if sync_report:
+                    availability = ("，同步中断" if sync_report.get("interrupted")
+                                    else f"，{sync_report['saved_searchable_count']} 份可检索")
+                saved_summary = f"已保存 {len(saved)} 份{availability}{skips}"
+                feedback = _finish(
                     tid,
-                    summary=f"已导入 {len(saved)} 份" + ("并同步完成" if sync_report else ""),
+                    issues=issues,
+                    notice=saved_summary + (f"，{sync_count} 份需要检查" if sync_count else ""),
+                    summary=saved_summary,
                     detail=(
                         f"成功保存 {len(saved)} 份"
                         + (f"，跳过 {len(rejected)} 份" if rejected else "")
@@ -1107,19 +1204,20 @@ def create_app(
                         "task_id": tid,
                         "saved": saved,
                         "rejected": rejected,
+                        "feedback": feedback,
                         "sync_report": sync_report,
                     }
                 )
         except PermissionError as exc:
             if task_started and not task_settled:
-                task_tracker.fail_task(tid, str(exc))
+                task_tracker.fail_task(tid, explain(exc, "upload"))
                 task_settled = True
-            return _err(str(exc), 403)
+            return _err(exc, 403, action="upload")
         except Exception as exc:
             if task_started and not task_settled:
-                task_tracker.fail_task(tid, str(exc))
+                task_tracker.fail_task(tid, explain(exc, "upload"))
                 task_settled = True
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="upload")
         finally:
             if task_started and not task_settled:
                 task_tracker.fail_task(tid, "任务已取消或异常中断")
@@ -1128,7 +1226,7 @@ def create_app(
         try:
             _check_early_query_writable(request)
         except PermissionError as exc:
-            return _err(str(exc), 403)
+            return _err(exc, 403, action="save")
         body, err = await _read_json_dict(request)
         if err is not None:
             return err
@@ -1139,23 +1237,23 @@ def create_app(
             kb = _validate_kb(body.get("kb"), default="theory")
             root, _ = _resolve_scope_root(active_engine, kb, project, require_writable=True)
             if not isinstance(rel_path_raw, str) or not rel_path_raw.strip():
-                return _err("缺少 rel_path 参数")
+                return _err("请先选择要处理的资料。")
             rel_in = _prepare_rel_path_for_fs(rel_path_raw)
-            src = _assert_within_root(root / rel_in, root)
+            src = check_unlinked(root / rel_in, root)
+            companions = _find_companions(src, root)
             if not src.exists() or not src.is_file():
-                return _err("源文件不存在", 404)
+                return _err("找不到原文件。请确认它是否已移动，再刷新列表。", 404)
             old_rel = _canonical_rel_path(src, root)
 
             target_sub = _sanitize_sub_kb(target_sub_kb_raw)
-            dest_dir = _assert_within_root(root / target_sub if target_sub else root, root)
+            dest_dir = check_unlinked(root / target_sub if target_sub else root, root)
             dest_dir.mkdir(parents=True, exist_ok=True)
-            dest = dest_dir / src.name
+            dest = check_unlinked(dest_dir / src.name, root)
             if dest.resolve() == src.resolve():
                 return JSONResponse({"ok": True, "new_rel_path": old_rel})
             if dest.exists():
-                return _err(f"目标子库已存在同名文件：{src.name}", 409)
+                return _err("目标子库已存在同名文件。请先核对文件，或选择其他子库。", 409)
 
-            companions = _find_companions(src)
             if any((dest_dir / comp.name).exists() or (dest_dir / comp.name).is_symlink() for comp in companions):
                 return _err("目标子库已存在同名关联文件，请先检查。", 409)
             safe_move(src, dest)
@@ -1195,15 +1293,15 @@ def create_app(
                 }
             )
         except PermissionError as exc:
-            return _err(str(exc), 403)
+            return _err(exc, 403, action="save")
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="save")
 
     async def api_file_trash(request: Request) -> JSONResponse:
         try:
             _check_early_query_writable(request)
         except PermissionError as exc:
-            return _err(str(exc), 403)
+            return _err(exc, 403, action="save")
         body, err = await _read_json_dict(request)
         if err is not None:
             return err
@@ -1213,14 +1311,14 @@ def create_app(
             kb = _validate_kb(body.get("kb"), default="theory")
             root, _ = _resolve_scope_root(active_engine, kb, project, require_writable=True)
             if not isinstance(rel_path_raw, str) or not rel_path_raw.strip():
-                return _err("缺少 rel_path 参数")
+                return _err("请先选择要处理的资料。")
             rel_in = _prepare_rel_path_for_fs(rel_path_raw)
-            target = _assert_within_root(root / rel_in, root)
+            target = check_unlinked(root / rel_in, root)
+            companions = _find_companions(target, root)
             if not target.exists() or not target.is_file():
-                return _err("文件不存在", 404)
+                return _err("找不到这份文件。请确认文件是否已移动，再刷新列表。", 404)
             canonical_rel = _canonical_rel_path(target, root)
             eff_project = project if kb == "primary" else ""
-            companions = _find_companions(target)
             trashed_to = move_to_macos_trash(target, trash_dir_override=trash_dir_override)
             active_engine.get_store(kb).delete_document_by_source(str(target))
             active_engine.studio_store.delete_annotation(
@@ -1246,9 +1344,9 @@ def create_app(
                 }
             )
         except PermissionError as exc:
-            return _err(str(exc), 403)
+            return _err(exc, 403, action="save")
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="save")
 
     async def api_annotations_put(request: Request) -> JSONResponse:
         body, err = await _read_json_dict(request)
@@ -1257,11 +1355,11 @@ def create_app(
         try:
             kb = _validate_kb(body.get("kb"), default="theory")
         except ValueError as exc:
-            return _err(str(exc), 400)
+            return _err(exc, 400, action="save")
 
         raw_project = body.get("project")
         if raw_project is not None and not isinstance(raw_project, str):
-            return _err("project 必须为字符串。")
+            return _err("请重新选择一手资料项目。")
         project = (raw_project or "").strip() if kb == "primary" else ""
 
         rel_raw = (
@@ -1270,20 +1368,20 @@ def create_app(
             else body.get("rel_path")
         )
         if not isinstance(rel_raw, str) or not rel_raw.strip():
-            return _err("缺少有效的 relative_path / rel_path")
+            return _err("请先选择要标注的资料。")
         rel_path = normalize_relative_path(rel_raw)
         if not rel_path or ".." in rel_path.split("/"):
-            return _err("非法的 relative_path / rel_path")
+            return _err("找不到要标注的资料。请刷新列表后重新选择。")
 
         tags_raw = body.get("tags")
         if tags_raw is not None:
             if not isinstance(tags_raw, list) or not all(isinstance(t, str) for t in tags_raw):
-                return _err("tags 必须为字符串列表。")
+                return _err("请检查标签，多项标签之间用逗号分隔。")
 
         for field_name in ("title", "year_or_date", "author_or_role", "note"):
             val = body.get(field_name)
             if val is not None and not isinstance(val, str):
-                return _err(f"{field_name} 必须为字符串。")
+                return _err("标注内容格式不对。请检查标题、日期、作者和备注。")
 
         title_val = body.get("title")
         year_or_date = body.get("year_or_date")
@@ -1293,23 +1391,19 @@ def create_app(
         read_status = body.get("read_status")
         if read_status is not None:
             if not isinstance(read_status, str):
-                return _err("read_status 必须为字符串。")
+                return _err("请重新选择阅读状态。")
             read_status = read_status.strip()
             if read_status and read_status not in VALID_READ_STATUSES:
-                return _err(
-                    f"无效的 read_status={read_status!r}，允许值：{', '.join(VALID_READ_STATUSES)}"
-                )
+                return _err("请重新选择阅读状态。")
             read_status = read_status or None
 
         clean_status = body.get("clean_status")
         if clean_status is not None:
             if not isinstance(clean_status, str):
-                return _err("clean_status 必须为字符串。")
+                return _err("请重新选择清洗状态。")
             clean_status = clean_status.strip()
             if clean_status and clean_status not in VALID_CLEAN_STATUSES:
-                return _err(
-                    f"无效的 clean_status={clean_status!r}，允许值：{', '.join(VALID_CLEAN_STATUSES)}"
-                )
+                return _err("请重新选择清洗状态。")
             clean_status = clean_status or None
 
         try:
@@ -1327,13 +1421,13 @@ def create_app(
             )
             return JSONResponse({"ok": True, "annotation": ann})
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="save")
 
     async def api_subkb_create(request: Request) -> JSONResponse:
         try:
             _check_early_query_writable(request)
         except PermissionError as exc:
-            return _err(str(exc), 403)
+            return _err(exc, 403, action="save")
         body, err = await _read_json_dict(request)
         if err is not None:
             return err
@@ -1356,9 +1450,9 @@ def create_app(
             )
             return JSONResponse({"ok": True, "sub_kb": sub_kb, "setting": setting})
         except PermissionError as exc:
-            return _err(str(exc), 403)
+            return _err(exc, 403, action="save")
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="save")
 
     async def api_subkb_settings_put(request: Request) -> JSONResponse:
         body, err = await _read_json_dict(request)
@@ -1367,15 +1461,15 @@ def create_app(
         try:
             kb = _validate_kb(body.get("kb"), default="theory")
         except ValueError as exc:
-            return _err(str(exc), 400)
+            return _err(exc, 400, action="save")
         project = str(body.get("project", "")) if kb == "primary" else ""
         try:
             sub_kb = _sanitize_sub_kb(str(body.get("sub_kb", "")))
             if not sub_kb:
-                return _err("缺少 sub_kb")
+                return _err("请先选择一个子库。")
             desc_raw = body.get("description")
             if desc_raw is not None and isinstance(desc_raw, (dict, list)):
-                return _err("description 必须为文本。")
+                return _err("请用文字填写子库说明。")
             setting = active_engine.studio_store.upsert_sub_kb_setting(
                 kb=kb,
                 project=project,
@@ -1384,32 +1478,32 @@ def create_app(
             )
             return JSONResponse({"ok": True, "setting": setting})
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="save")
 
     async def api_subkb_rename(request: Request) -> JSONResponse:
         try:
             _check_early_query_writable(request)
         except PermissionError as exc:
-            return _err(str(exc), 403)
+            return _err(exc, 403, action="save")
         body, err = await _read_json_dict(request)
         if err is not None:
             return err
         try:
             kb = _validate_kb(body.get("kb"), default="theory")
         except ValueError as exc:
-            return _err(str(exc), 400)
+            return _err(exc, 400, action="save")
         project = str(body.get("project", ""))
         try:
             _resolve_scope_root(active_engine, kb, project, require_writable=True)
         except PermissionError as exc:
-            return _err(str(exc), 403, exc=exc)
+            return _err(exc, 403, action="save")
         except ValueError as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="save")
         try:
             old_sub = _sanitize_sub_kb(str(body.get("old_sub_kb", "")))
             new_sub = _sanitize_sub_kb(str(body.get("new_sub_kb", "")))
         except ValueError as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="save")
         if not old_sub or not new_sub:
             return _err("原名称和新名称均不能为空。")
         if old_sub == new_sub:
@@ -1428,7 +1522,7 @@ def create_app(
                 dst_path = root / new_sub
                 _assert_within_root(dst_path, root)
                 if not src_dir.exists() or not src_dir.is_dir():
-                    return _err("原子库目录不存在", 404)
+                    return _err("找不到原子库。请刷新后重新选择。", 404)
 
                 is_case_only = False
                 if dst_path.exists():
@@ -1449,7 +1543,7 @@ def create_app(
                     )
 
                 if dst_path.exists() and not is_case_only:
-                    return _err("目标子库名称已存在", 409)
+                    return _err("已有同名子库。请换个名称。", 409)
 
                 dst_path.parent.mkdir(parents=True, exist_ok=True)
                 if is_case_only:
@@ -1496,15 +1590,15 @@ def create_app(
         try:
             return await anyio.to_thread.run_sync(_do_subkb_rename)
         except PermissionError as exc:
-            return _err(str(exc), 403, exc=exc)
+            return _err(exc, 403, action="save")
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="save")
 
     async def api_subkb_delete(request: Request) -> JSONResponse:
         try:
             _check_early_query_writable(request)
         except PermissionError as exc:
-            return _err(str(exc), 403)
+            return _err(exc, 403, action="save")
         body, err = await _read_json_dict(request)
         if err is not None:
             return err
@@ -1514,7 +1608,7 @@ def create_app(
             root, _ = _resolve_scope_root(active_engine, kb, project, require_writable=True)
             sub_kb = _sanitize_sub_kb(str(body.get("sub_kb", "")))
             if not sub_kb:
-                return _err("缺少 sub_kb")
+                return _err("请先选择一个子库。")
             target_dir = _assert_within_root(root / sub_kb, root)
             if not target_dir.exists() or not target_dir.is_dir():
                 return _err("子库目录不存在", 404)
@@ -1546,9 +1640,9 @@ def create_app(
                 }
             )
         except PermissionError as exc:
-            return _err(str(exc), 403)
+            return _err(exc, 403, action="save")
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="save")
 
     async def api_project_create(request: Request) -> JSONResponse:
         body, err = await _read_json_dict(request)
@@ -1561,12 +1655,12 @@ def create_app(
             with active_engine._primary_sync_lock:
                 active_engine.reload_config_if_changed()
                 if proj in active_engine.config.mounted_primary_projects:
-                    return _err(f"项目「{proj}」已存在。", 409)
+                    return _err(InputProblem("这个项目名已存在，请换一个名称。", "project"), 409)
                 proj_dir = active_engine.config.primary_dir / proj
                 try:
                     proj_dir.mkdir(parents=True, exist_ok=False)
                 except FileExistsError:
-                    return _err(f"项目「{proj}」已存在。", 409)
+                    return _err(InputProblem("这个项目名已存在，请换一个名称。", "project"), 409)
                 created_subs = (
                     active_engine.seed_primary_project_templates(proj) if apply_template else []
                 )
@@ -1579,7 +1673,7 @@ def create_app(
                 }
             )
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="save")
 
     async def api_project_mount(request: Request) -> JSONResponse:
         body, err = await _read_json_dict(request)
@@ -1592,7 +1686,7 @@ def create_app(
         try:
             proj = validate_project_name(raw_name)
         except ValueError as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="mount")
 
         def _do_mount() -> JSONResponse:
             with active_engine._primary_sync_lock:
@@ -1612,7 +1706,7 @@ def create_app(
         try:
             return await anyio.to_thread.run_sync(_do_mount)
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="mount")
 
     async def api_system_pick_directory(request: Request) -> JSONResponse:
         body, err = await _read_json_dict(request, allow_empty=True)
@@ -1644,7 +1738,7 @@ def create_app(
                 }
             )
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="pick")
 
     async def api_project_rename(request: Request) -> JSONResponse:
         body, err = await _read_json_dict(request)
@@ -1656,7 +1750,7 @@ def create_app(
             old_proj = validate_project_name(raw_old)
             new_proj = validate_project_name(raw_new)
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="save")
 
         if old_proj == new_proj:
             return _err("新旧项目名称相同")
@@ -1666,12 +1760,12 @@ def create_app(
                 active_engine.reload_config_if_changed()
                 projects = active_engine.config.resolve_primary_projects()
                 if old_proj not in projects:
-                    return _err("未找到原一手资料项目", 404)
+                    return _err("找不到这个项目。请刷新后重新选择。", 404)
 
                 is_external = old_proj in active_engine.config.mounted_primary_projects
                 if is_external:
                     if new_proj in projects or (active_engine.config.primary_dir / new_proj).exists():
-                        return _err("目标项目名称已存在", 409)
+                        return _err("目标项目名称已存在，请换一个名称。", 409)
                     ext_dir = rename_mounted_primary_project(
                         active_engine.config.config_path, old_proj, new_proj
                     )
@@ -1696,10 +1790,10 @@ def create_app(
                 dst_path = primary_root / new_proj
                 _assert_within_root(dst_path, primary_root)
                 if not src_dir.exists() or not src_dir.is_dir():
-                    return _err("原一手项目目录不存在", 404)
+                    return _err("找不到项目文件夹。请检查文件夹位置，再刷新。", 404)
 
                 if new_proj in active_engine.config.mounted_primary_projects:
-                    return _err("目标项目名称或目录已存在", 409)
+                    return _err("已有同名的项目或文件夹，请换一个名称。", 409)
 
                 is_case_only = False
                 if dst_path.exists():
@@ -1709,7 +1803,7 @@ def create_app(
                         is_case_only = False
 
                 if (new_proj in projects or dst_path.exists()) and not is_case_only:
-                    return _err("目标项目名称或目录已存在", 409)
+                    return _err("已有同名的项目或文件夹，请换一个名称。", 409)
 
                 if is_case_only:
                     tmp_dir = (
@@ -1744,11 +1838,11 @@ def create_app(
         try:
             return await anyio.to_thread.run_sync(_do_project_rename)
         except FileExistsError as exc:
-            return _err(str(exc), 409, exc=exc)
+            return _err(exc, 409, action="save")
         except PermissionError as exc:
-            return _err(str(exc), 403, exc=exc)
+            return _err(exc, 403, action="save")
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="save")
 
     async def api_project_delete(request: Request) -> JSONResponse:
         body, err = await _read_json_dict(request, allow_empty=True)
@@ -1758,7 +1852,7 @@ def create_app(
         try:
             proj = validate_project_name(raw_proj)
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="save")
 
         def _do_delete() -> JSONResponse:
             with active_engine._primary_sync_lock:
@@ -1812,9 +1906,9 @@ def create_app(
         try:
             return await anyio.to_thread.run_sync(_do_delete)
         except PermissionError as exc:
-            return _err(str(exc), 403, exc=exc)
+            return _err(exc, 403, action="save")
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="save")
 
     async def api_gaps_get(request: Request) -> JSONResponse:
         kb_raw = request.query_params.get("kb")
@@ -1822,7 +1916,7 @@ def create_app(
             try:
                 kb_valid = _validate_kb(kb_raw, allow_all=True, default="all")
             except ValueError as exc:
-                return _err(str(exc), 400)
+                return _err(exc, 400, action="gap")
             kb = None if kb_valid == "all" else kb_valid
         else:
             kb = None
@@ -1848,21 +1942,27 @@ def create_app(
             sub_kb = _sanitize_sub_kb(sub_kb_raw) if sub_kb_raw.strip() else ""
             raw_proj = body.get("project", "")
             if raw_proj is not None and not isinstance(raw_proj, str):
-                return _err("project 必须为字符串。")
+                return _err("请重新选择一手资料项目。")
             # For theory KB, forcibly clear project to prevent orphan theory gaps.
             eff_project = str(raw_proj or "").strip() if kb == "primary" else ""
+            suggestion = body.get("suggestion_id")
+            if suggestion is not None and (raw_src != "ai" or not isinstance(suggestion, str)
+                                           or not re.fullmatch(r"[0-9]{1,20}-[0-9]{1,6}", suggestion)):
+                return _err("建议记录已失效，请重新打开诊断结果。")
+            if not str(body.get("title") or "").strip():
+                return _err(InputProblem("请填写缺少的资料。", "title"))
             item = active_engine.studio_store.add_gap(
+                import_key=suggestion,
                 kb=kb,
                 project=eff_project,
                 sub_kb=sub_kb,
                 title=str(body.get("title", "")),
                 note=str(body.get("note", "")),
-                priority=str(body.get("priority", "medium")),
                 source="ai" if raw_src == "ai" else "human",
             )
-            return JSONResponse({"ok": True, "item": item}, status_code=201)
+            return JSONResponse({"ok": True, "item": item}, status_code=200 if item.get("already_added") else 201)
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="gap")
 
     async def api_gaps_patch(request: Request) -> JSONResponse:
         gap_id = int(request.path_params["gap_id"])
@@ -1871,11 +1971,13 @@ def create_app(
             return err
         try:
             title_raw = body.get("title")
+            if title_raw is not None and (not isinstance(title_raw, str) or not title_raw.strip()):
+                return _err(InputProblem("请填写缺少的资料，标题不能留空。", "title"))
             note_raw = body.get("note")
             sub_kb_raw = body.get("sub_kb")
             for fname, val in (("title", title_raw), ("note", note_raw), ("sub_kb", sub_kb_raw)):
                 if val is not None and isinstance(val, (dict, list)):
-                    return _err(f"{fname} 必须为文本。")
+                    return _err("请检查缺口的内容和备注，再试一次。")
             clean_sub = (
                 _sanitize_sub_kb(str(sub_kb_raw))
                 if (sub_kb_raw is not None and str(sub_kb_raw).strip())
@@ -1885,21 +1987,20 @@ def create_app(
                 gap_id,
                 title=str(title_raw) if title_raw is not None else None,
                 note=str(note_raw) if note_raw is not None else None,
-                priority=str(body["priority"]) if body.get("priority") is not None else None,
                 status=str(body["status"]) if body.get("status") is not None else None,
                 sub_kb=clean_sub,
             )
             if not updated:
-                return _err("缺口条目不存在", 404)
+                return _err("这条缺口已不存在。请刷新清单。", 404)
             return JSONResponse({"ok": True, "item": updated})
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="gap")
 
     async def api_gaps_delete(request: Request) -> JSONResponse:
         gap_id = int(request.path_params["gap_id"])
         deleted = active_engine.studio_store.delete_gap(gap_id)
         if not deleted:
-            return _err("缺口条目不存在", 404)
+            return _err("这条缺口已不存在。请刷新清单。", 404)
         return JSONResponse({"ok": True, "deleted_id": gap_id})
 
     async def api_tasks_list(request: Request) -> JSONResponse:
@@ -1937,7 +2038,7 @@ def create_app(
         try:
             kb = _validate_kb(body.get("kb"), allow_all=True, default="all")
         except ValueError as exc:
-            return _err(str(exc), 400)
+            return _err(exc, 400, action="sync")
         project = body.get("project") or None
         force = bool(body.get("force", False))
         req_tid = _get_client_task_id(request, body)
@@ -1958,6 +2059,9 @@ def create_app(
         task_settled = False
 
         def _do_sync() -> dict[str, Any]:
+            if kb in ("all", "primary"):
+                active_engine.reload_config_if_changed()
+                active_engine.config.resolve_primary_projects()
             res: dict[str, Any] = {}
             if kb == "all":
                 cb_t = _make_sync_cb(tid, 2.0, 50.0, step_id="sync")
@@ -1986,17 +2090,22 @@ def create_app(
             added = sum(r.get("added_count", 0) for r in report.values())
             updated = sum(r.get("updated_count", 0) for r in report.values())
             deleted = sum(r.get("deleted_count", 0) for r in report.values())
-            task_tracker.finish_task(
-                tid,
-                summary=f"同步完成（+{added} / ~{updated} / -{deleted}）",
+            issues = [entry for rep in report.values() for entry in sync_issues(rep)]
+            failures = sum(1 for item in issues if item["kind"] == "errors")
+            feedback = _finish(
+                tid, issues=issues,
+                notice=(f"同步未完成，{failures} 份失败" if failures else "同步后有资料需要检查")
+                + f"。新增 {added} 份、更新 {updated} 份、清理 {deleted} 份"
+                + (f"，{len(issues) - failures} 条提醒" if len(issues) > failures else ""),
+                summary=f"已同步，新增 {added} 份、更新 {updated} 份、清理 {deleted} 份",
                 detail=f"新增 {added}，更新 {updated}，清理 {deleted}",
             )
             task_settled = True
-            return JSONResponse({"ok": True, "task_id": tid, "report": report})
+            return JSONResponse({"ok": True, "task_id": tid, "report": report, "feedback": feedback})
         except Exception as exc:
-            task_tracker.fail_task(tid, str(exc))
+            task_tracker.fail_task(tid, explain(exc, "sync"))
             task_settled = True
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="sync")
         finally:
             if not task_settled:
                 task_tracker.fail_task(tid, "任务已取消或异常中断")
@@ -2011,22 +2120,27 @@ def create_app(
         try:
             kb = _validate_kb(body.get("kb"), allow_all=True, default="theory")
         except ValueError as exc:
-            return _err(str(exc), 400)
+            return _err(exc, 400, action="search")
         query = str(body.get("query", "")).strip()
         mode = str(body.get("mode", "hybrid"))
         raw_top_k = body.get("top_k")
         try:
             top_k = int(raw_top_k) if raw_top_k is not None else 8
         except (TypeError, ValueError, OverflowError):
-            return _err("top_k 必须为正整数。")
+            return _err("检索条数应为大于零的整数，请重新填写。")
         if top_k < 1 or isinstance(raw_top_k, bool) or (
             isinstance(raw_top_k, float) and raw_top_k != top_k
         ):
-            return _err("top_k 必须为正整数。")
+            return _err("检索条数应为大于零的整数，请重新填写。")
+        top_k = min(top_k, 50)
         exact_phrase = body.get("exact_phrase")
         if exact_phrase is not None and not isinstance(exact_phrase, str):
             return _err("精确短语必须为文本。")
         exact_phrase = (exact_phrase or "").strip() or None
+        try:
+            validate_query(query, exact_phrase)
+        except InputProblem as exc:
+            return _err(exc, 400, action="search")
         if "rerank" in body:
             rerank_raw = body.get("rerank")
         elif "use_reranker" in body:
@@ -2227,6 +2341,10 @@ def create_app(
                             "sub_kb": h.sub_kb,
                             "section": h.section,
                             "location": h.location,
+                            "scan_pdf": h.relative_path.rsplit(".", 2)[0] + ".pdf"
+                            if h.relative_path.lower().endswith((".oxr.md", ".ocr.md"))
+                            and re.search(r"\bPDF p\.\d+", h.location)
+                            and Path(str(h.source_path).rsplit(".", 2)[0] + ".pdf").is_file() else None,
                             "content": h.content,
                             "score": h.score,
                             "vector_score": h.vector_score,
@@ -2238,9 +2356,9 @@ def create_app(
                 }
             )
         except Exception as exc:
-            task_tracker.fail_task(tid, str(exc))
+            task_tracker.fail_task(tid, explain(exc, "search"))
             task_settled = True
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="search")
         finally:
             if not task_settled:
                 task_tracker.fail_task(tid, "任务已取消或异常中断")
@@ -2250,7 +2368,7 @@ def create_app(
         if err is not None:
             return err
         if "enabled" not in body:
-            return _err("缺少 enabled 参数")
+            return _err("请重新选择是否开启精排。")
         enabled = bool(body.get("enabled"))
         try:
             set_reranker_enabled(active_engine.config.config_path, enabled)
@@ -2269,7 +2387,37 @@ def create_app(
                 }
             )
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="save")
+
+    async def api_settings_mcp(request: Request) -> JSONResponse:
+        """Build copyable snippets for this installation without exporting model credentials."""
+        mode = request.query_params.get("mode", "read")
+        if mode not in ("read", "full"):
+            return _err("不支持的 MCP 权限模式。")
+        bin_dir = Path(sys.executable).absolute().parent
+        command = bin_dir / ("paper-rag-mcp.exe" if sys.platform == "win32" else "paper-rag-mcp")
+        args = []
+        if not command.is_file():
+            command = bin_dir / "python.exe" if sys.platform == "win32" else Path(sys.executable)
+            args = ["-m", "paper_rag.mcp_server"]
+        env = {
+            "PAPER_RAG_CONFIG": str(active_engine.config.config_path.resolve()),
+            "HF_HUB_OFFLINE": "1",
+            "PAPER_RAG_MCP_READ_ONLY": "1" if mode == "read" else "0",
+        }
+        spec = {"command": str(command), "args": args, "env": env}
+        lines = [
+            "[mcp_servers.paper-rag]",
+            "command = " + json.dumps(str(command), ensure_ascii=False),
+            "args = " + json.dumps(args),
+            "",
+            "[mcp_servers.paper-rag.env]",
+            *(f"{key} = " + json.dumps(value, ensure_ascii=False) for key, value in env.items()),
+        ]
+        return JSONResponse({
+            "json": json.dumps({"mcpServers": {"paper-rag": spec}}, ensure_ascii=False, indent=2),
+            "toml": "\n".join(lines) + "\n",
+        }, headers={"Cache-Control": "no-store"})
 
     async def api_settings_llm_get(request: Request) -> JSONResponse:
         active_engine.reload_config_if_changed()
@@ -2282,7 +2430,12 @@ def create_app(
         provider = str(body.get("provider", "deepseek")).strip() or "deepseek"
         base_url = str(body.get("base_url", "")).strip()
         model = str(body.get("model", "")).strip()
-        clear_api_key = bool(body.get("clear_api_key", False))
+        if provider in PROVIDER_PRESETS:
+            base_url = base_url or PROVIDER_PRESETS[provider]["base_url"]
+            model = model or PROVIDER_PRESETS[provider]["model"]
+        clear_api_key = body.get("clear_api_key", False)
+        if not isinstance(clear_api_key, bool):
+            return _err("清除密钥必须明确选择是或否。")
         raw_key = body.get("api_key")
         api_key_arg: str | None
         if raw_key is None:
@@ -2290,12 +2443,13 @@ def create_app(
         elif isinstance(raw_key, str):
             api_key_arg = raw_key.strip() or None
         else:
-            return _err("api_key 必须为字符串。", 400)
+            return _err("密钥格式不对，请重新粘贴。", 400)
         try:
             timeout_sec = _parse_int_param(
                 body.get("timeout_seconds"), "timeout_seconds", default=120
             )
             assert timeout_sec is not None
+            model_endpoint(provider, base_url, model)
             updated_cfg = set_llm_config(
                 active_engine.config.config_path,
                 provider=provider,
@@ -2309,7 +2463,7 @@ def create_app(
             active_engine.config.llm = updated_cfg
             return JSONResponse({"ok": True, "llm": _llm_public_dict(updated_cfg)})
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="model")
 
     async def api_settings_llm_test(request: Request) -> JSONResponse:
         body, err = await _read_json_dict(request, allow_empty=True)
@@ -2318,15 +2472,19 @@ def create_app(
         active_engine.reload_config_if_changed()
         cur_llm = active_engine.config.llm
         provider = str(body.get("provider") or cur_llm.provider or "deepseek").strip()
-        base_url = str(body.get("base_url") or cur_llm.base_url or "").strip()
-        model = str(body.get("model") or cur_llm.model or "").strip()
+        preset = PROVIDER_PRESETS.get(provider)
+        if not preset:
+            return _err("不支持该 AI 接口类型。")
+        same_provider = provider == cur_llm.provider
+        base_url = str(body.get("base_url", cur_llm.base_url if same_provider else preset["base_url"])).strip()
+        model = str(body.get("model", cur_llm.model if same_provider else preset["model"])).strip()
         raw_key_val = body.get("api_key")
         if raw_key_val is not None and not isinstance(raw_key_val, str):
-            return _err("api_key 必须为字符串。", 400)
+            return _err("密钥格式不对，请重新粘贴。", 400)
         raw_key = (raw_key_val or "").strip()
         # Never send the stored key to an endpoint other than the one it was saved for.
-        if not raw_key and base_url.rstrip("/") != (cur_llm.base_url or "").strip().rstrip("/"):
-            return _err("测试新的接口地址时请重新填写 API Key。")
+        if not raw_key and (not same_provider or base_url.rstrip("/") != cur_llm.base_url.rstrip("/")):
+            return _err(InputProblem("服务地址已更改，请填写对应的密钥（API Key）后再测试。", "api_key"))
         final_key = raw_key or cur_llm.api_key
         try:
             timeout_sec = _parse_int_param(
@@ -2347,7 +2505,126 @@ def create_app(
             )
             return JSONResponse(res)
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="model")
+
+    async def _summarize_one(
+        kb: str, project: str, rel_path_raw: str, llm_cfg: LlmConfig, *,
+        indexed_map=None, overwrite: bool = True, expected_root: Path | None = None,
+    ) -> dict | None:
+        rel_in = _prepare_rel_path_for_fs(rel_path_raw)
+        root, _ = _resolve_scope_root(active_engine, kb, project)
+        if expected_root is not None and (root != expected_root or active_engine.config.llm != llm_cfg):
+            raise SummaryTargetChanged("资料范围或模型配置已更改。")
+        if any(part.startswith(".") for part in Path(rel_in).parts) or Path(rel_in).is_absolute():
+            raise PermissionError("请选择知识库内的资料。")
+        target = _assert_within_root(root / rel_in, root)
+        if not target.exists() or not target.is_file():
+            raise FileNotFoundError("文件不存在")
+        if target.suffix.lower() not in SUPPORTED_EXTENSIONS:
+            raise InputProblem("此格式无法生成摘要。请先转换为文档或文本。")
+        rel_path = _canonical_rel_path(target, root)
+
+        eff_proj = project if kb == "primary" else ""
+        ann = active_engine.studio_store.get_annotation(
+            kb=kb, relative_path=rel_path, project=eff_proj
+        )
+        if not overwrite and ann.get("ai_summary", "").strip():
+            return None
+        store = active_engine.get_store(kb)
+        if indexed_map is None:
+            indexed_map = store.get_indexed_documents(project=project or None)
+        effective_target = target
+        if target.suffix.lower() == ".pdf":
+            derived_rel = find_valid_derived_text(target, root)
+            if derived_rel:
+                effective_target = _assert_within_root(root / derived_rel, root)
+
+        def file_signature(path: Path) -> tuple[int, int, int]:
+            stat = path.stat()
+            return stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+        signature = file_signature(effective_target)
+        original = file_signature(target)
+        idx_rec = indexed_map.get(str(effective_target))
+        if idx_rec and (idx_rec.get("source_stamp") != source_stamp(effective_target.stat())
+                        if idx_rec.get("source_stamp") else float(idx_rec["file_mtime"]) != effective_target.stat().st_mtime):
+            # Unsynced edits must never send stale indexed text.
+            idx_rec = None
+        excerpt_text = ""
+        doc_title = ann.get("title") or target.stem
+        doc_author = ann.get("author_or_role", "")
+        sub_kb = Path(rel_path).parent.as_posix()
+        if sub_kb == ".":
+            sub_kb = ""
+
+        if idx_rec:
+            doc_title = ann.get("title") or str(idx_rec.get("title") or doc_title)
+            doc_author = doc_author or str(idx_rec.get("author") or "")
+            sub_kb = sub_kb or str(idx_rec.get("sub_kb") or "")
+            doc_id = int(idx_rec["doc_id"])
+            total_chunks = int(idx_rec.get("chunk_count") or 0)
+            ex1 = store.read_document_excerpt(doc_id=doc_id, start_chunk=0, limit=25)
+            parts = [c["content"] for c in (ex1 or {}).get("chunks", [])]
+            if total_chunks > 25:
+                tail_start = max(25, total_chunks - 10)
+                ex2 = store.read_document_excerpt(
+                    doc_id=doc_id, start_chunk=tail_start, limit=10
+                )
+                if ex2 and ex2.get("chunks"):
+                    parts.append("[……中略……]")
+                    parts.extend(c["content"] for c in ex2["chunks"])
+            excerpt_text = "\n\n".join(parts).strip()
+
+        if not excerpt_text:
+            if effective_target.suffix.lower() in (".md", ".markdown", ".txt"):
+                excerpt_text = await anyio.to_thread.run_sync(
+                    lambda: effective_target.read_text(encoding="utf-8", errors="ignore")
+                )
+            else:
+                parsed = await anyio.to_thread.run_sync(parse_document, effective_target)
+                doc_title = ann.get("title") or parsed.title or doc_title
+                doc_author = doc_author or parsed.author or ""
+                excerpt_text = "\n\n".join(b.text for b in parsed.blocks).strip()
+
+        if not excerpt_text:
+            raise InputProblem("没有读到正文。请先同步资料，若是扫描件请先识别文字。")
+
+        if file_signature(effective_target) != signature or file_signature(target) != original:
+            raise FileNotFoundError("资料已变化，请核对后重试。")
+        active_engine.reload_config_if_changed()
+        if active_engine.config.llm != llm_cfg:
+            raise SummaryTargetChanged("模型配置已变更，请重新确认。")
+        summary = await anyio.to_thread.run_sync(
+            lambda: generate_document_summary(
+                llm_cfg,
+                title=doc_title,
+                kb=kb,
+                sub_kb=sub_kb,
+                author=doc_author,
+                year=ann.get("year_or_date", ""),
+                excerpt_text=excerpt_text,
+                transport_fn=llm_transport_override,
+            )
+        )
+        if not summary.strip():
+            raise InputProblem("没有收到有效的摘要。请稍后重试或更换模型。")
+        if file_signature(target) != original or file_signature(effective_target) != signature:
+            raise FileNotFoundError("资料已变化，未写入旧版本摘要。")
+        if _resolve_scope_root(active_engine, kb, project)[0] != root:
+            raise SummaryTargetChanged("资料目录已更改，未存储摘要。")
+        if not overwrite and active_engine.studio_store.get_annotation(kb, rel_path, eff_proj)["ai_summary"]:
+            return None
+        now_iso = datetime.now(timezone.utc).isoformat()
+        updated_ann = active_engine.studio_store.upsert_annotation(
+            kb=kb,
+            project=eff_proj,
+            relative_path=rel_path,
+            ai_summary=summary,
+            ai_summary_model=llm_cfg.model,
+            ai_summary_updated_at=now_iso,
+        )
+        return {"ok": True, "ai_summary": summary, "model": llm_cfg.model,
+                "updated_at": now_iso, "annotation": updated_ann}
 
     async def api_ai_summarize_doc(request: Request) -> JSONResponse:
         body, err = await _read_json_dict(request, allow_empty=True)
@@ -2356,121 +2633,93 @@ def create_app(
         try:
             kb = _validate_kb(body.get("kb"), default="theory")
         except ValueError as exc:
-            return _err(str(exc), 400)
+            return _err(exc, 400, action="file")
         project = str(body.get("project", "")).strip()
         rel_path_raw = body.get("rel_path", "")
         if not isinstance(rel_path_raw, str) or not rel_path_raw.strip():
-            return _err("缺少 rel_path 参数")
+            return _err("请先选择要处理的资料。")
 
         active_engine.reload_config_if_changed()
         llm_cfg = active_engine.config.llm
         if not llm_cfg.is_configured:
             return _err(
-                "尚未配置 AI 模型接口，请先在左下角「扩展与设置 → AI 模型接口」中填写 DeepSeek 或 OpenAI 兼容接口。",
+                "尚未配置 AI 模型接口，请先在左下角「扩展与设置 → AI 模型接口」中配置服务和模型。",
                 400,
             )
 
+        if kb == "primary" and body.get("confirm_primary") is not True:
+            return _err("生成一手资料摘要前需确认发送正文节选。", 403)
         try:
-            rel_in = _prepare_rel_path_for_fs(rel_path_raw)
-            root, _ = _resolve_scope_root(active_engine, kb, project)
-            target = _assert_within_root(root / rel_in, root)
-            if not target.exists() or not target.is_file():
-                return _err("文件不存在", 404)
-            rel_path = _canonical_rel_path(target, root)
-
-            eff_proj = project if kb == "primary" else ""
-            ann = active_engine.studio_store.get_annotation(
-                kb=kb, relative_path=rel_path, project=eff_proj
-            )
-            store = active_engine.get_store(kb)
-            indexed_map = store.get_indexed_documents(
-                project=(project if kb == "primary" else None)
-            )
-            effective_target = target
-            if target.suffix.lower() == ".pdf":
-                derived_rel = find_valid_derived_text(target, root)
-                if derived_rel:
-                    effective_target = _assert_within_root(root / derived_rel, root)
-
-            idx_rec = indexed_map.get(str(effective_target.resolve())) or indexed_map.get(
-                str(target.resolve())
-            )
-            excerpt_text = ""
-            doc_title = target.stem
-            doc_author = ann.get("author_or_role", "")
-            sub_kb = Path(rel_path).parent.as_posix()
-            if sub_kb == ".":
-                sub_kb = ""
-
-            if idx_rec:
-                doc_title = str(idx_rec.get("title") or doc_title)
-                doc_author = doc_author or str(idx_rec.get("author") or "")
-                sub_kb = sub_kb or str(idx_rec.get("sub_kb") or "")
-                doc_id = int(idx_rec["doc_id"])
-                total_chunks = int(idx_rec.get("chunk_count") or 0)
-                ex1 = store.read_document_excerpt(doc_id=doc_id, start_chunk=0, limit=25)
-                parts = [c["content"] for c in (ex1 or {}).get("chunks", [])]
-                if total_chunks > 25:
-                    tail_start = max(25, total_chunks - 10)
-                    ex2 = store.read_document_excerpt(
-                        doc_id=doc_id, start_chunk=tail_start, limit=10
-                    )
-                    if ex2 and ex2.get("chunks"):
-                        parts.append("[……中略……]")
-                        parts.extend(c["content"] for c in ex2["chunks"])
-                excerpt_text = "\n\n".join(parts).strip()
-
-            if not excerpt_text:
-                if effective_target.suffix.lower() in (".md", ".markdown", ".txt"):
-                    excerpt_text = await anyio.to_thread.run_sync(
-                        lambda: effective_target.read_text(encoding="utf-8", errors="ignore")
-                    )
-                else:
-                    parsed = await anyio.to_thread.run_sync(parse_document, effective_target)
-                    doc_title = parsed.title or doc_title
-                    doc_author = doc_author or parsed.author or ""
-                    excerpt_text = "\n\n".join(b.text for b in parsed.blocks).strip()
-
-            if not excerpt_text:
-                return _err(
-                    "该文档暂未提取到可用文本内容（若为扫描件 PDF，请先使用本地 OCR 或 OXR 提取文字）。",
-                    400,
-                )
-
-            summary = await anyio.to_thread.run_sync(
-                lambda: generate_document_summary(
-                    llm_cfg,
-                    title=doc_title,
-                    kb=kb,
-                    sub_kb=sub_kb,
-                    author=doc_author,
-                    year=ann.get("year_or_date", ""),
-                    excerpt_text=excerpt_text,
-                    transport_fn=llm_transport_override,
-                )
-            )
-            now_iso = datetime.now(timezone.utc).isoformat()
-            updated_ann = active_engine.studio_store.upsert_annotation(
-                kb=kb,
-                project=eff_proj,
-                relative_path=rel_path,
-                ai_summary=summary,
-                ai_summary_model=llm_cfg.model,
-                ai_summary_updated_at=now_iso,
-            )
-            return JSONResponse(
-                {
-                    "ok": True,
-                    "ai_summary": summary,
-                    "model": llm_cfg.model,
-                    "updated_at": now_iso,
-                    "annotation": updated_ann,
-                }
-            )
+            return JSONResponse(await _summarize_one(kb, project if kb == "primary" else "", rel_path_raw, llm_cfg))
+        except FileNotFoundError:
+            return _err("文件可能已更改或移动。请刷新后重新选择资料。", 404)
         except PermissionError as exc:
-            return _err(str(exc), 403, exc=exc)
+            return _err(exc, 403, action="file")
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="file")
+
+    async def api_batch_summarize(request: Request) -> JSONResponse:
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        try:
+            kb = _validate_kb(body.get("kb"))
+            project = str(body.get("project", "")).strip() if kb == "primary" else ""
+            if kb == "primary" and body.get("confirm_primary") is not True:
+                return _err("批量生成一手资料摘要前需确认发送范围。", 403)
+            root, _ = _resolve_scope_root(active_engine, kb, project)
+            cfg = active_engine.config.llm
+            if not cfg.is_configured:
+                return _err("请先在「扩展与设置」配置 AI 模型。")
+            if "destination" in body and body["destination"] != {
+                "provider": cfg.provider, "base_url": cfg.base_url, "model": cfg.model
+            }:
+                return _err("AI 模型设置已更改，请刷新后重新确认发送范围。", 409)
+            model_endpoint(cfg.provider, cfg.base_url, cfg.model)
+            if batches.running:
+                return _err("已有批量摘要任务在执行，请稍后再试。", 409)
+            scope = body.get("sub_kb", "")
+            overwrite = body.get("overwrite", False)
+            all_in_scope = body.get("all_in_scope", False)
+            if not isinstance(scope, str) or type(overwrite) is not bool or type(all_in_scope) is not bool:
+                return _err("请核对批量范围和覆盖选项。")
+            concurrency = _parse_int_param(body.get("concurrency"), "concurrency", default=1, min_value=1, max_value=3)
+            selected = body.get("paths")
+            if all_in_scope:
+                if not scope.strip() or selected is not None:
+                    return _err("整库操作请选择一个明确的子库。")
+            elif not isinstance(selected, list) or not selected:
+                return _err("请先选择文献或子库。")
+            files = await anyio.to_thread.run_sync(
+                lambda: active_engine.list_live_files(kb=kb, project=project, sub_kb=scope)
+            )
+            allowed = {item["relative_path"] for item in files}
+            paths = ([item["relative_path"] for item in files] if all_in_scope else
+                     list(dict.fromkeys(_prepare_rel_path_for_fs(path) for path in selected)))
+            if not paths or not set(paths).issubset(allowed):
+                return _err("所选资料不存在或超出当前子库，请刷新后重新选择。")
+            indexed = await anyio.to_thread.run_sync(
+                lambda: active_engine.get_store(kb).get_indexed_documents(project=project or None)
+            )
+
+            async def summarize(path: str) -> bool:
+                result = await _summarize_one(kb, project, path, cfg, indexed_map=indexed,
+                                              overwrite=overwrite, expected_root=root)
+                return result is not None
+
+            task_id = batches.start(paths, concurrency, cfg.model, summarize)
+            return JSONResponse({"ok": True, "task_id": task_id, "total": len(paths)}, status_code=202)
+        except PermissionError as exc:
+            return _err(exc, 403, action="save")
+        except RuntimeError as exc:
+            return _err(exc, 409, action="save")
+        except ValueError as exc:
+            return _err(exc, 400, action="save")
+
+    async def api_cancel_batch(request: Request) -> JSONResponse:
+        if not batches.cancel(request.path_params["task_id"]):
+            return _err("该任务已结束或不存在。", 404)
+        return JSONResponse({"ok": True})
 
     async def api_ai_analyze_gaps(request: Request) -> JSONResponse:
         body, err = await _read_json_dict(request, allow_empty=True)
@@ -2479,7 +2728,7 @@ def create_app(
         try:
             kb = _validate_kb(body.get("kb"), allow_all=True, default="all")
         except ValueError as exc:
-            return _err(str(exc), 400)
+            return _err(exc, 400, action="model")
         project = str(body.get("project", "")).strip()
         sub_kb = str(body.get("sub_kb", "")).strip()
         research_topic = str(body.get("research_topic", "")).strip()
@@ -2488,7 +2737,7 @@ def create_app(
         llm_cfg = active_engine.config.llm
         if not llm_cfg.is_configured:
             return _err(
-                "尚未配置 AI 模型接口，请先在左下角「扩展与设置 → AI 模型接口」中填写 DeepSeek 或 OpenAI 兼容接口。",
+                "尚未配置 AI 模型接口，请先在左下角「扩展与设置 → AI 模型接口」中配置服务和模型。",
                 400,
             )
 
@@ -2589,13 +2838,13 @@ def create_app(
             report = await anyio.to_thread.run_sync(_prepare_and_analyze)
             return JSONResponse({"ok": True, "report": report})
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="model")
 
     async def api_ai_latest_report(request: Request) -> JSONResponse:
         try:
             kb = _validate_kb(request.query_params.get("kb"), allow_all=True, default="all")
         except ValueError as exc:
-            return _err(str(exc), 400)
+            return _err(exc, 400, action="save")
         project = request.query_params.get("project", "").strip()
         sub_kb = request.query_params.get("sub_kb", "").strip()
         report = active_engine.studio_store.get_latest_ai_report(
@@ -2607,7 +2856,7 @@ def create_app(
         try:
             _check_early_query_writable(request)
         except PermissionError as exc:
-            return _err(str(exc), 403, exc=exc)
+            return _err(exc, 403, action="cloud")
         body, err = await _read_json_dict(request)
         if err is not None:
             return err
@@ -2625,7 +2874,7 @@ def create_app(
             kb = _validate_kb(body.get("kb"), default="theory")
             root, _ = _resolve_scope_root(active_engine, kb, project, require_writable=True)
             if not isinstance(rel_path_raw, str) or not rel_path_raw.strip():
-                return _err("缺少 rel_path 参数")
+                return _err("请先选择要处理的资料。")
             rel_in = _prepare_rel_path_for_fs(rel_path_raw)
             parsed_batch_pages = _parse_int_param(
                 batch_pages, "batch_pages", allow_none=True, min_value=1
@@ -2635,9 +2884,9 @@ def create_app(
             )
             target = _assert_within_root(root / rel_in, root)
             if not target.exists() or not target.is_file():
-                return _err("PDF 文件不存在", 404)
+                return _err("找不到这份 PDF。请确认原文件还在，再刷新列表。", 404)
             if target.suffix.lower() != ".pdf":
-                return _err("SoMark OXR 深度解析仅适用于 PDF 文件。")
+                return _err("云端识别仅支持 PDF，请重新选择文件。")
             rel_path = _canonical_rel_path(target, root)
 
             steps = [("oxr", "云端 OXR 识别")]
@@ -2695,6 +2944,7 @@ def create_app(
                     printed_page_start=parsed_printed_start,
                     progress_cb=_oxr_cb,
                     transport_fn=oxr_transport_override,
+                    retry_unavailable=body.get('retry_unavailable') is True,
                 )
             )
             output_rel = res.output_md.relative_to(root).as_posix()
@@ -2709,20 +2959,12 @@ def create_app(
                     percent=oxr_ceiling,
                 )
                 sync_cb = _make_sync_cb(tid, oxr_ceiling, 100.0, step_id="sync")
-                if kb == "theory":
-                    rep = await anyio.to_thread.run_sync(
-                        lambda: active_engine.sync_theory(event_cb=sync_cb)
-                    )
-                else:
-                    rep = await anyio.to_thread.run_sync(
-                        lambda: active_engine.sync_primary(
-                            project=project, event_cb=sync_cb
-                        )
-                    )
-                sync_report = rep.to_dict()
+                sync_report = await _sync_saved(kb, project, [output_rel], sync_cb)
 
-            task_tracker.finish_task(
+            issues = sync_issues(sync_report, project=project, saved=[output_rel])
+            feedback = _finish(
                 tid,
+                issues=issues, notice="已生成云端识别稿，请检查同步结果",
                 summary=f"OXR 解析完成（{res.total_pages} 页 · {res.char_count} 字）",
                 detail=f"已生成 {output_rel}",
                 meta_update={
@@ -2743,19 +2985,20 @@ def create_app(
                     "recognized_batches": res.recognized_batches,
                     "char_count": res.char_count,
                     "endpoint": res.endpoint,
+                    "feedback": feedback,
                     "sync_report": sync_report,
                 }
             )
         except PermissionError as exc:
             if task_started and not task_settled:
-                task_tracker.fail_task(tid, str(exc))
+                task_tracker.fail_task(tid, explain(exc, "cloud"))
                 task_settled = True
-            return _err(str(exc), 403, exc=exc)
+            return _err(exc, 403, action="cloud")
         except Exception as exc:
             if task_started and not task_settled:
-                task_tracker.fail_task(tid, str(exc))
+                task_tracker.fail_task(tid, explain(exc, "cloud"))
                 task_settled = True
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="cloud")
         finally:
             if task_started and not task_settled:
                 task_tracker.fail_task(tid, "任务已取消或异常中断")
@@ -2764,7 +3007,7 @@ def create_app(
         try:
             _check_early_query_writable(request)
         except PermissionError as exc:
-            return _err(str(exc), 403, exc=exc)
+            return _err(exc, 403, action="ocr")
         body, err = await _read_json_dict(request)
         if err is not None:
             return err
@@ -2782,7 +3025,7 @@ def create_app(
             kb = _validate_kb(body.get("kb"), default="theory")
             root, _ = _resolve_scope_root(active_engine, kb, project, require_writable=True)
             if not isinstance(rel_path_raw, str) or not rel_path_raw.strip():
-                return _err("缺少 rel_path 参数")
+                return _err("请先选择要处理的资料。")
             rel_in = _prepare_rel_path_for_fs(rel_path_raw)
             parsed_dpi = _parse_int_param(dpi, "dpi", default=200, min_value=72, max_value=600)
             parsed_batch_pages = _parse_int_param(
@@ -2794,9 +3037,9 @@ def create_app(
             assert parsed_dpi is not None and parsed_batch_pages is not None
             target = _assert_within_root(root / rel_in, root)
             if not target.exists() or not target.is_file():
-                return _err("PDF 文件不存在", 404)
+                return _err("找不到这份 PDF。请确认原文件还在，再刷新列表。", 404)
             if target.suffix.lower() != ".pdf":
-                return _err("本地离线 OCR 仅适用于 PDF 文件。")
+                return _err("本地识别仅支持 PDF，请重新选择文件。")
             rel_path = _canonical_rel_path(target, root)
 
             steps = [("ocr", "本地离线 OCR")]
@@ -2884,20 +3127,12 @@ def create_app(
                     percent=ocr_ceiling,
                 )
                 sync_cb = _make_sync_cb(tid, ocr_ceiling, 100.0, step_id="sync")
-                if kb == "theory":
-                    rep = await anyio.to_thread.run_sync(
-                        lambda: active_engine.sync_theory(event_cb=sync_cb)
-                    )
-                else:
-                    rep = await anyio.to_thread.run_sync(
-                        lambda: active_engine.sync_primary(
-                            project=project, event_cb=sync_cb
-                        )
-                    )
-                sync_report = rep.to_dict()
+                sync_report = await _sync_saved(kb, project, [output_rel], sync_cb)
 
-            task_tracker.finish_task(
+            issues = sync_issues(sync_report, project=project, saved=[output_rel])
+            feedback = _finish(
                 tid,
+                issues=issues, notice="已生成本地识别稿，请检查同步结果",
                 summary=f"离线 OCR 完成（{res.recognized_pages}/{res.total_pages} 页）",
                 detail=f"已生成 {output_rel}",
                 meta_update={
@@ -2917,19 +3152,20 @@ def create_app(
                     "recognized_pages": res.recognized_pages,
                     "char_count": res.char_count,
                     "engine": res.engine,
+                    "feedback": feedback,
                     "sync_report": sync_report,
                 }
             )
         except PermissionError as exc:
             if task_started and not task_settled:
-                task_tracker.fail_task(tid, str(exc))
+                task_tracker.fail_task(tid, explain(exc, "ocr"))
                 task_settled = True
-            return _err(str(exc), 403, exc=exc)
+            return _err(exc, 403, action="ocr")
         except Exception as exc:
             if task_started and not task_settled:
-                task_tracker.fail_task(tid, str(exc))
+                task_tracker.fail_task(tid, explain(exc, "ocr"))
                 task_settled = True
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="ocr")
         finally:
             if task_started and not task_settled:
                 task_tracker.fail_task(tid, "任务已取消或异常中断")
@@ -2978,9 +3214,9 @@ def create_app(
         try:
             body = json.loads(raw_bytes.decode("utf-8")) if raw_bytes else {}
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise ValueError("请提交有效的 JSON 请求体。") from exc
+            raise ValueError("没有读到完整的操作信息。请刷新页面后再试。") from exc
         if not isinstance(body, dict):
-            raise ValueError("请求体必须为 JSON 对象。")
+            raise ValueError("操作信息不完整。请刷新页面后再试。")
         if require_writable:
             kb_chk = _validate_kb(body.get("kb"), default="theory")
             proj_chk = str(body.get("project", ""))
@@ -2998,7 +3234,7 @@ def create_app(
             info = await anyio.to_thread.run_sync(inspect_pdf_toc, src_path)
             return JSONResponse({"ok": True, **info, "filename": source_name})
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="pdf")
         finally:
             if tmp_cleanup and tmp_cleanup.exists():
                 tmp_cleanup.unlink(missing_ok=True)
@@ -3095,20 +3331,12 @@ def create_app(
                     percent=slice_ceiling,
                 )
                 sync_cb = _make_sync_cb(tid, slice_ceiling, 100.0, step_id="sync")
-                if kb == "theory":
-                    rep = await anyio.to_thread.run_sync(
-                        lambda: active_engine.sync_theory(event_cb=sync_cb)
-                    )
-                else:
-                    rep = await anyio.to_thread.run_sync(
-                        lambda: active_engine.sync_primary(
-                            project=project, event_cb=sync_cb
-                        )
-                    )
-                sync_report = rep.to_dict()
+                sync_report = await _sync_saved(kb, project, [saved_rel], sync_cb)
 
-            task_tracker.finish_task(
+            issues = sync_issues(sync_report, project=project, saved=[saved_rel])
+            feedback = _finish(
                 tid,
+                issues=issues, notice="切分文件已保存，请检查同步结果",
                 summary=f"切分导入完成（{slice_info['page_count']} 页）",
                 detail=f"已保存至 {saved_rel}",
             )
@@ -3119,19 +3347,20 @@ def create_app(
                     "task_id": tid,
                     "saved": saved_rel,
                     **slice_info,
+                    "feedback": feedback,
                     "sync_report": sync_report,
                 }
             )
         except PermissionError as exc:
             if task_started and not task_settled:
-                task_tracker.fail_task(tid, str(exc))
+                task_tracker.fail_task(tid, explain(exc, "pdf"))
                 task_settled = True
-            return _err(str(exc), 403, exc=exc)
+            return _err(exc, 403, action="pdf")
         except Exception as exc:
             if task_started and not task_settled:
-                task_tracker.fail_task(tid, str(exc))
+                task_tracker.fail_task(tid, explain(exc, "pdf"))
                 task_settled = True
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="pdf")
         finally:
             if task_started and not task_settled:
                 task_tracker.fail_task(tid, "任务已取消或异常中断")
@@ -3190,7 +3419,7 @@ def create_app(
                         chunks.append(chunk)
                     ris_text = decode_ris_bytes(b"".join(chunks))
                     if not ris_text.strip():
-                        raise ValueError("RIS 文件内容为空。")
+                        raise InputProblem("这份 RIS 文件没有内容。请重新导出题录后再选择。")
                     return ris_text, orig_name, base_dir, payload, attachment_pairs, form_handle
                 local_raw = str(payload.get("local_path", "")).strip()
                 if not local_raw:
@@ -3203,9 +3432,9 @@ def create_app(
             try:
                 payload = json.loads(raw_bytes.decode("utf-8")) if raw_bytes else {}
             except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-                raise ValueError("请提交有效的 JSON 请求体。") from exc
+                raise ValueError("没有读到完整的操作信息。请刷新页面后再试。") from exc
             if not isinstance(payload, dict):
-                raise ValueError("请求体必须为 JSON 对象。")
+                raise ValueError("操作信息不完整。请刷新页面后再试。")
             if require_writable:
                 kb_chk = _validate_kb(payload.get("kb"), default="theory")
                 proj_chk = str(payload.get("project", ""))
@@ -3217,12 +3446,12 @@ def create_app(
         try:
             ris_path = Path(local_raw).expanduser()
             if not ris_path.exists() or not ris_path.is_file():
-                raise ValueError(f"未找到 RIS 文件：{ris_path}")
+                raise InputProblem("找不到这份 RIS 文件。请重新选择导出的文件，或检查填写的位置。", "local_path")
             if ris_path.suffix.lower() not in {".ris", ".txt"}:
                 raise ValueError("仅支持导入 .ris（或 Zotero 导出的 .txt）书目文件。")
             ris_text = decode_ris_bytes(ris_path.read_bytes())
             if not ris_text.strip():
-                raise ValueError("RIS 文件内容为空。")
+                raise InputProblem("这份 RIS 文件没有内容。请重新导出题录后再选择。")
             raw_base = str(payload.get("base_dir", "")).strip()
             base_dir = Path(raw_base).expanduser() if raw_base else ris_path.parent
             return ris_text, ris_path.name, base_dir, payload, attachment_pairs, form_handle
@@ -3283,7 +3512,7 @@ def create_app(
                 }
             )
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="ris")
         finally:
             if form_handle is not None:
                 await form_handle.close()
@@ -3417,20 +3646,18 @@ def create_app(
                     percent=import_ceiling,
                 )
                 sync_cb = _make_sync_cb(tid, import_ceiling, 100.0, step_id="sync")
-                if kb == "theory":
-                    rep = await anyio.to_thread.run_sync(
-                        lambda: active_engine.sync_theory(event_cb=sync_cb)
-                    )
-                else:
-                    rep = await anyio.to_thread.run_sync(
-                        lambda: active_engine.sync_primary(
-                            project=project, event_cb=sync_cb
-                        )
-                    )
-                sync_report = rep.to_dict()
+                sync_report = await _sync_saved(kb, project, result["saved"] + result["skipped_duplicates"], sync_cb)
 
-            task_tracker.finish_task(
+            issues = sync_issues(sync_report, project=project, saved=result["saved"] + result["skipped_duplicates"])
+            sync_count = len(issues)
+            issues.extend({"file": item["title"], "reason": item["reason"], "kind": "import"} for item in result["errors"])
+            issues.extend({"file": name, "reason": "没有找到附件，可选择生成摘要卡。", "kind": "skipped"}
+                          for name in result["skipped_no_file"])
+            feedback = _finish(
                 tid,
+                issues=issues, notice=(f"已保存 {len(result['saved'])} 份，未完成 {len(result['errors'])} 条，"
+                 f"重复 {len(result['skipped_duplicates'])} 条，无附件跳过 {len(result['skipped_no_file'])} 条"
+                 + (f"，同步需检查 {sync_count} 份" if sync_count else "")),
                 summary=f"RIS 导入完成（{len(result['saved'])} 份）",
                 detail=(
                     f"附件 {len(result['imported_attachments'])} · 卡片 {len(result['imported_cards'])}"
@@ -3443,19 +3670,20 @@ def create_app(
                     "task_id": tid,
                     "source_name": source_name,
                     **result,
+                    "feedback": feedback,
                     "sync_report": sync_report,
                 }
             )
         except PermissionError as exc:
             if task_started and not task_settled:
-                task_tracker.fail_task(tid, str(exc))
+                task_tracker.fail_task(tid, explain(exc, "ris"))
                 task_settled = True
-            return _err(str(exc), 403, exc=exc)
+            return _err(exc, 403, action="ris")
         except Exception as exc:
             if task_started and not task_settled:
-                task_tracker.fail_task(tid, str(exc))
+                task_tracker.fail_task(tid, explain(exc, "ris"))
                 task_settled = True
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="ris")
         finally:
             if task_started and not task_settled:
                 task_tracker.fail_task(tid, "任务已取消或异常中断")
@@ -3509,9 +3737,9 @@ def create_app(
             if is_snapshot:
                 size = request.headers.get("content-length", "")
                 if content_type.split(";")[0].strip() != "application/json":
-                    return _err("网页快照仅接受 JSON。", 415)
+                    return _err("快照格式不受支持。请重新加载采集插件后再试。", 415)
                 if not re.fullmatch(r"[0-9]{1,8}", size) or int(size) > MAX_REQUEST:
-                    return _err("快照超过 8 MiB 或大小未知，未保存。", 413)
+                    return _err("快照过大或无法确认大小，未保存。请关闭联网补图，或打开单篇文章再试。", 413)
             if not is_snapshot and "multipart/form-data" in content_type:
                 async with request.form(
                     max_files=10,
@@ -3555,10 +3783,10 @@ def create_app(
                 trash_downloaded_source = bool(body.get("trash_downloaded_source", True))
                 meta = body.get("metadata") if isinstance(body.get("metadata"), dict) else body
                 if is_snapshot and (local_downloaded_path or not isinstance(body.get("snapshot"), dict)):
-                    return _err("快照请求无效，未保存。")
+                    return _err("快照内容不完整，未保存。请刷新文章页面后重新采集。")
 
             if kb not in ("theory", "primary"):
-                return _err("仅支持保存至 theory 或 primary 知识库。", 400)
+                return _err("请重新选择理论文献库或一手资料库中的子库。", 400)
 
             sub_kb = _sanitize_sub_kb(sub_kb)
             dest_dir = _assert_within_root(root / sub_kb, root) if sub_kb else root
@@ -3572,7 +3800,7 @@ def create_app(
 
             raw_authors = meta.get("authors")
             if isinstance(raw_authors, str):
-                authors_list = [a.strip() for a in re.split(r"[;；、,]+", raw_authors) if a.strip()]
+                authors_list = [a.strip() for a in re.split(r"[;；、,，]+", raw_authors) if a.strip()]
             elif isinstance(raw_authors, list):
                 authors_list = [str(a).strip() for a in raw_authors if str(a).strip()]
             else:
@@ -3629,16 +3857,9 @@ def create_app(
             req_tid = _get_client_task_id(request, meta if isinstance(meta, dict) else None)
             if auto_sync and not res.get("duplicate"):
                 if sync_mode == "inline":
-                    if kb == "theory":
-                        sync_report = (
-                            await anyio.to_thread.run_sync(active_engine.sync_theory)
-                        ).to_dict()
-                    else:
-                        sync_report = (
-                            await anyio.to_thread.run_sync(
-                                lambda: active_engine.sync_primary(project=project)
-                            )
-                        ).to_dict()
+                    sync_report = await _sync_saved(kb, project, [res["relative_path"]])
+                    if sync_issues(sync_report, project=project, saved=[res["relative_path"]]):
+                        res["sync_warning"] = "文件已保存，但检索内容需要检查。请在工作台中查看这份资料。"
                 else:
                     task = task_tracker.start_task(
                         "clipper_import",
@@ -3664,14 +3885,15 @@ def create_app(
                                 rep = active_engine.sync_primary(
                                     project=project, event_cb=sync_cb
                                 )
-                            task_tracker.finish_task(
-                                tid,
+                            _finish(
+                                tid, issues=sync_issues(rep.to_dict(), project=project, saved=[res["relative_path"]]),
+                                notice="浏览器采集已保存，请检查同步结果",
                                 summary=f"浏览器采集入库完成（{res['filename']}）",
                                 detail=f"新增 {len(rep.added)} · 警告 {len(rep.warnings)}",
                             )
                             bg_settled = True
                         except Exception as exc:
-                            task_tracker.fail_task(tid, str(exc))
+                            task_tracker.fail_task(tid, "采集文件已保存，同步未完成。" + explain(exc, "sync"))
                             bg_settled = True
                         finally:
                             if not bg_settled:
@@ -3680,9 +3902,10 @@ def create_app(
                     try:
                         clipper_sync_executor.submit(_bg_sync)
                     except BaseException as exc:
-                        task_tracker.fail_task(tid, f"无法提交后台同步任务：{exc}")
-                        raise
-                    sync_queued = True
+                        res["sync_warning"] = "文件已保存，后台同步未能启动。请在工作台点击「立即增量同步双库」。"
+                        task_tracker.fail_task(tid, res["sync_warning"])
+                    else:
+                        sync_queued = True
                     req_tid = tid
 
             return JSONResponse(
@@ -3697,16 +3920,16 @@ def create_app(
                 }
             )
         except PermissionError as exc:
-            return _err(str(exc), 403, exc=exc)
+            return _err(exc, 403, action="clip")
         except FileNotFoundError as exc:
-            return _err(str(exc), 404, exc=exc)
+            return _err(exc, 404, action="clip")
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="clip")
 
     async def api_clipper_reveal_extension(request: Request) -> JSONResponse:
         ext_dir = _resolve_extension_dir()
         if not ext_dir.exists() or not ext_dir.is_dir():
-            return _err(f"未找到浏览器插件目录：{ext_dir}", 404)
+            return _err("找不到采集插件。请重新解压完整安装包，再打开插件目录。", 404)
         try:
             if reveal_handler_override is not None:
                 reveal_handler_override(ext_dir)
@@ -3714,7 +3937,7 @@ def create_app(
                 reveal_in_file_manager(ext_dir, mode="open")
             return JSONResponse({"ok": True, "path": str(ext_dir)})
         except Exception as exc:
-            return _err(str(exc), 400, exc=exc)
+            return _err(exc, 400, action="open")
 
     routes = [
         Route("/", index_page, methods=["GET"]),
@@ -3754,10 +3977,13 @@ def create_app(
         Route("/api/sync/progress", api_sync_progress, methods=["GET"]),
         Route("/api/search", api_search, methods=["POST"]),
         Route("/api/settings/reranker", api_settings_reranker_put, methods=["PUT"]),
+        Route("/api/settings/mcp", api_settings_mcp, methods=["GET"]),
         Route("/api/settings/llm", api_settings_llm_get, methods=["GET"]),
         Route("/api/settings/llm", api_settings_llm_put, methods=["PUT"]),
         Route("/api/settings/llm/test", api_settings_llm_test, methods=["POST"]),
         Route("/api/ai/summarize-doc", api_ai_summarize_doc, methods=["POST"]),
+        Route("/api/ai/summarize-batch", api_batch_summarize, methods=["POST"]),
+        Route("/api/ai/summarize-batch/{task_id:str}/cancel", api_cancel_batch, methods=["POST"]),
         Route("/api/ai/analyze-gaps", api_ai_analyze_gaps, methods=["POST"]),
         Route("/api/ai/latest-report", api_ai_latest_report, methods=["GET"]),
         Route("/api/cleaning/overview", api_cleaning_overview, methods=["GET"]),
@@ -3777,11 +4003,12 @@ def create_app(
         try:
             yield
         finally:
+            await batches.close()
             clipper_sync_executor.shutdown(wait=False, cancel_futures=True)
             if owns_engine:
                 active_engine.close()
 
-    starlette_app = Starlette(routes=routes, lifespan=lifespan)
+    starlette_app = Starlette(routes=routes, lifespan=lifespan, middleware=[Middleware(_RequestFeedback)])
     starlette_app.state.clipper_sync_executor = clipper_sync_executor
     starlette_app.state.task_tracker = task_tracker
     return _ClipperCorsMiddleware(starlette_app, _resolve_extension_dir())
@@ -3822,7 +4049,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--config", default=None)
     args = parser.parse_args(argv)
 
-    cfg = load_config(args.config)
+    try:
+        cfg = load_config(args.config)
+    except Exception as exc:
+        print(explain(exc, "config"), file=sys.stderr)
+        raise SystemExit(1) from None
     if was_windowless:
         try:
             cfg.index_dir.mkdir(parents=True, exist_ok=True)
@@ -3860,8 +4091,8 @@ def main(argv: list[str] | None = None) -> None:
             use_colors=False,
         )
     except Exception:
-        logging.exception("Paper RAG Studio backend failed to start")
-        raise
+        logging.error("工作台启动未完成。请检查配置和安装文件，再重新启动。")
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

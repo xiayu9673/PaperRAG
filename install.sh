@@ -51,7 +51,10 @@ init_user_config() {
     err "缺少 config.example.toml，请重新解压完整安装包。"
     return 1
   else
-    cp -n "$template" "$cfg"
+    cp -n "$template" "$cfg" 2>/dev/null || {
+      err "无法创建设置文件。请确认安装文件夹可写，磁盘空间充足。"
+      return 1
+    }
     ok "已从 config.example.toml 生成默认配置文件 config.toml"
   fi
 }
@@ -141,10 +144,12 @@ install_chrome() {
     warn "Homebrew 安装未成功，尝试从 Google 官方直接下载安装包..."
   fi
 
-  local tmp_dmg tmp_mnt app_src dest_app
-  tmp_dmg="$(mktemp /tmp/googlechrome_XXXXXX.dmg)"
-  tmp_mnt="$(mktemp -d /tmp/chrome_mount_XXXXXX)"
-  TEMP_FILES+=("$tmp_dmg" "$tmp_mnt")
+  local tmp_root tmp_dmg tmp_mnt app_src dest_app
+  tmp_root="$(mktemp -d "${TMPDIR:-/tmp}/paper-chrome.XXXXXXXX")" || return 1
+  TEMP_FILES+=("$tmp_root")
+  tmp_dmg="$tmp_root/GoogleChrome.dmg"
+  tmp_mnt="$tmp_root/mount"
+  mkdir "$tmp_mnt" || return 1
 
   if ! curl -fL --progress-bar "https://dl.google.com/chrome/mac/universal/stable/GGRO/googlechrome.dmg" -o "$tmp_dmg"; then
     warn "Google Chrome 安装包下载失败"
@@ -252,9 +257,12 @@ else
   warn "未检测到 uv 包管理器"
   if [ "$CHECK_ONLY" -eq 0 ]; then
     log "正在下载安装 uv（自动托管 Python 3.12 与离线虚拟环境）..."
-    curl -LsSf https://astral.sh/uv/install.sh | sh
+    if ! curl -Lsf https://astral.sh/uv/install.sh | sh >/dev/null 2>&1; then
+      err "安装工具下载失败。请检查网络后重新运行安装程序。"
+      exit 1
+    fi
     export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
-    UV_BIN="$(find_uv)"
+    UV_BIN="$(find_uv)" || { err "安装工具还未就绪。请关闭窗口，重新双击安装。"; exit 1; }
     ok "uv 安装完成: $UV_BIN"
   fi
 fi
@@ -265,11 +273,14 @@ else
   warn "未检测到 Python 3.12+"
   if [ "$CHECK_ONLY" -eq 0 ]; then
     log "正在通过 uv 下载安装 Python 3.12..."
-    if ! "$UV_BIN" python install 3.12; then
+    if ! "$UV_BIN" python install 3.12 >/dev/null 2>&1; then
       warn "默认 Python 下载源连接异常，自动切换国内镜像重试..."
-      if ! UV_PYTHON_INSTALL_MIRROR="https://registry.npmmirror.com/-/binary/python-build-standalone" "$UV_BIN" python install 3.12; then
+      if ! UV_PYTHON_INSTALL_MIRROR="https://registry.npmmirror.com/-/binary/python-build-standalone" "$UV_BIN" python install 3.12 >/dev/null 2>&1; then
         warn "主镜像重试失败，尝试备用高校镜像..."
-        UV_PYTHON_INSTALL_MIRROR="https://mirror.nju.edu.cn/github-release/astral-sh/python-build-standalone" "$UV_BIN" python install 3.12
+        UV_PYTHON_INSTALL_MIRROR="https://mirror.nju.edu.cn/github-release/astral-sh/python-build-standalone" "$UV_BIN" python install 3.12 >/dev/null 2>&1 || {
+          err "运行环境下载未完成。请检查网络和磁盘空间后重试。"
+          exit 1
+        }
       fi
     fi
     ok "Python 3.12 安装完成"
@@ -325,9 +336,12 @@ init_user_config
 # ---- Step 4: uv sync virtual environment ----
 echo ""
 log "4/6 创建 Python 3.12 虚拟环境并安装核心依赖..."
-if ! "$UV_BIN" sync --python 3.12 --no-dev; then
-  warn "默认 PyPI 源连接异常，自动切换清华大学 PyPI 镜像重试..."
-  UV_INDEX_URL="https://pypi.tuna.tsinghua.edu.cn/simple" "$UV_BIN" sync --python 3.12 --no-dev
+if ! "$UV_BIN" sync --python 3.12 --no-dev >/dev/null 2>&1; then
+  warn "组件安装未完成，正在换一个下载地址重试…"
+  UV_INDEX_URL="https://pypi.tuna.tsinghua.edu.cn/simple" "$UV_BIN" sync --python 3.12 --no-dev >/dev/null 2>&1 || {
+    err "组件安装未完成。请检查网络、磁盘空间和安装目录的写入权限，再重新安装。"
+    exit 1
+  }
 fi
 ok "Python 运行环境与依赖包安装完成"
 
@@ -345,7 +359,7 @@ else
     warn "直连 Hugging Face 较慢/受限，已自动启用国内镜像: $HF_ENDPOINT"
   fi
   if ! "$PROJECT_DIR/.venv/bin/python" -m paper_rag.cli --config "$PROJECT_DIR/config.toml" warmup; then
-    err "离线模型预热失败，请检查网络后重新运行安装程序。"
+    err "本地检索模型尚未准备好。请检查网络后重试，或使用内置模型的 Full 完整包。"
     exit 1
   fi
   ok "本地 AI 模型预下载与校验完成"
@@ -353,8 +367,11 @@ fi
 
 # ---- Step 6: Seed starter folders, build .app, load LaunchAgent ----
 log "6/6 初始化知识库模板、生成桌面 App 并启动本地后台服务..."
-"$PROJECT_DIR/.venv/bin/python" -m paper_rag.cli --config "$PROJECT_DIR/config.toml" seed-templates --project default
-"$PROJECT_DIR/.venv/bin/python" "$PROJECT_DIR/scripts/build_macos_app.py"
+"$PROJECT_DIR/.venv/bin/python" -m paper_rag.cli --config "$PROJECT_DIR/config.toml" seed-templates --project default >/dev/null 2>&1 || { err "无法初始化知识库。请检查安装目录是否可写。"; exit 1; }
+"$PROJECT_DIR/.venv/bin/python" "$PROJECT_DIR/scripts/build_macos_app.py" >/dev/null 2>&1 || {
+  err "创建桌面应用未完成。请确认安装目录和桌面允许写入后再试。"
+  exit 1
+}
 
 VENV_PY="$PROJECT_DIR/.venv/bin/python"
 EXPECTED_VERSION="$("$VENV_PY" -c '
@@ -496,7 +513,7 @@ UID_NUM="$(/usr/bin/id -u)"
 /bin/launchctl bootout "gui/$UID_NUM/$LABEL" >/dev/null 2>&1 || true
 DETACHED_STOPPED="$(stop_detached_project_backend || true)"
 if [ -n "$DETACHED_STOPPED" ]; then
-  warn "已清理脱离 launchd 的本项目旧后台进程 (${DETACHED_STOPPED#STOPPED:})"
+  log "已停止本项目的旧版后台，正在更新。"
 fi
 
 for _ in $(seq 1 15); do
@@ -507,17 +524,15 @@ for _ in $(seq 1 15); do
 done
 
 if port_8765_in_use; then
-  CONFLICT_DETAIL="$(probe_project_health || true)"
-  HOLDER_INFO="$(/usr/sbin/lsof -nP -iTCP:8765 -sTCP:LISTEN 2>/dev/null | tail -n +2 | head -n 3 || true)"
-  err "端口 8765 已被其他程序占用，无法启动当前目录的 Paper RAG Studio 后台服务。"
-  [ -n "$CONFLICT_DETAIL" ] && err "健康探测详情: $CONFLICT_DETAIL"
-  [ -n "$HOLDER_INFO" ] && err "占用进程: $HOLDER_INFO"
-  err "请先关闭占用 8765 端口的程序（或另一份 PaperRAG）后重新运行安装程序。"
+  err "工作台的连接地址正被占用。请先关闭另一份 PaperRAG，再重新安装。"
   exit 1
 fi
 
-/bin/launchctl bootstrap "gui/$UID_NUM" "$PLIST_PATH"
-/bin/launchctl kickstart -k "gui/$UID_NUM/$LABEL"
+if ! /bin/launchctl bootstrap "gui/$UID_NUM" "$PLIST_PATH" 2>/dev/null ||
+   ! /bin/launchctl kickstart -k "gui/$UID_NUM/$LABEL" 2>/dev/null; then
+  err "工作台未能启动。请在系统设置中允许后台运行，然后重新安装。"
+  exit 1
+fi
 
 HEALTH_STATUS="UNREACHABLE"
 for _ in $(seq 1 30); do
@@ -530,13 +545,14 @@ done
 if [[ "$HEALTH_STATUS" == OK:* ]]; then
   ok "本地后台服务已启动 (http://127.0.0.1:8765, v${HEALTH_STATUS#OK:})"
 elif [[ "$HEALTH_STATUS" == CONFIG_MISMATCH:* || "$HEALTH_STATUS" == VERSION_MISMATCH:* || "$HEALTH_STATUS" == FOREIGN_HTTP:* ]]; then
-  err "端口 8765 响应的服务与当前项目或版本不匹配（${HEALTH_STATUS}），请关闭冲突进程后重试。"
+  err "检测到其他版本的工作台。请关闭另一份 PaperRAG 后重试。"
   exit 1
 elif port_8765_in_use; then
-  err "端口 8765 已被第三方程序占用且未响应当前项目的健康检查，请关闭冲突进程后重试。"
+  err "工作台暂时没有回应。请稍后重新打开，确认没有同时运行另一份 PaperRAG。"
   exit 1
 else
-  warn "后台服务启动稍慢，请查看日志: $HOME/Library/Logs/paper-rag-studio.log"
+  err "桌面应用已创建，但工作台还没有启动。请稍后双击桌面图标重新检查。"
+  exit 1
 fi
 
 APP_BUNDLE="/Applications/个人rag知识库.app"
@@ -558,5 +574,5 @@ echo ""
 
 if [ "$SKIP_LAUNCH" -eq 0 ] && [ -d "$APP_BUNDLE" ]; then
   log "正在为你打开「个人rag知识库」..."
-  /usr/bin/open "$APP_BUNDLE" || true
+  /usr/bin/open "$APP_BUNDLE" 2>/dev/null || warn "安装已完成，请双击桌面图标打开工作台。"
 fi

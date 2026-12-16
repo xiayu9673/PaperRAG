@@ -86,10 +86,9 @@ def default_cache_status(cache_dir: Path) -> dict[str, bool]:
 
 if __name__ == "__main__":
     # Support both `python -m paper_rag.model_cache` and direct script execution (e.g. Windows preflight).
-    try:
-        from paper_rag.config import load_config
-    except ImportError:
-        from config import load_config
+    if not __package__:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from paper_rag.config import load_config
 
     cfg = load_config(sys.argv[1] if len(sys.argv) > 1 else None)
     status = default_cache_status(cfg.model_cache_dir)

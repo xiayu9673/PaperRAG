@@ -99,7 +99,7 @@ shell.Run cmd, 0, False
     launcher_vbs.write_text(
         f'''Option Explicit
 Dim shell, fso, url, healthUrl, i, http, backendScript, profileDir
-Dim edgeCands, chromeCands, c, browserExe, args
+Dim edgeCands, chromeCands, c, browserExe, args, choice
 Set shell = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
 
@@ -115,21 +115,34 @@ Function IsServerHealthy()
   http.setTimeouts 400, 400, 400, 600
   http.open "GET", healthUrl, False
   http.send
-  If Err.Number = 0 And http.Status = 200 Then
-    IsServerHealthy = True
-  Else
-    IsServerHealthy = False
+  IsServerHealthy = False
+  If Err.Number = 0 Then
+    If http.Status = 200 And InStr(http.responseText, "Paper RAG Studio") > 0 Then
+      If Err.Number = 0 Then IsServerHealthy = True
+    End If
   End If
   Err.Clear
 End Function
 
 If Not IsServerHealthy() Then
+  If Not fso.FileExists(backendScript) Or Not fso.FileExists("{str(python_exe)}") Then
+    MsgBox "找不到工作台的启动文件。请确认安装文件夹没有被移动，再运行双击安装程序。", vbExclamation, "个人rag知识库"
+    WScript.Quit 1
+  End If
   shell.Run "wscript.exe """ & backendScript & """", 0, False
   For i = 1 To 40
     WScript.Sleep 300
     If IsServerHealthy() Then Exit For
   Next
 End If
+
+Do Until IsServerHealthy()
+  choice = MsgBox("工作台还没有启动。请稍等片刻，点「重试」重新检查。" & vbCrLf & _
+      "如果仍未启动，请关闭其他版本的工作台，检查磁盘空间后重新运行安装程序。", _
+      vbRetryCancel + vbExclamation, "个人rag知识库")
+  If choice <> vbRetry Then WScript.Quit 1
+  WScript.Sleep 1000
+Loop
 
 If Not fso.FolderExists(profileDir) Then
   shell.Run "cmd /c mkdir """ & profileDir & """", 0, True

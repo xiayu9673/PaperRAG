@@ -52,7 +52,7 @@ class TrackedTask:
     task_id: str
     kind: str
     title: str
-    status: str = "running"  # "running" | "done" | "error"
+    status: str = "running"  # "running" | "done" | "attention" | "error"
     stage: str = ""
     stage_label: str = ""
     percent: float | None = 0.0
@@ -292,7 +292,7 @@ class TaskTracker:
                     if st.status == "running" and st._started_mono > 0:
                         st.elapsed_ms = max(0, int((now_m - st._started_mono) * 1000))
                     st.status = "done"
-            task.status = "done"
+            task.status = "attention" if (meta_update or {}).get("issues") else "done"
             task.percent = 100.0
             task.eta_ms = 0
             task.finished_at = _utc_now_iso()
@@ -323,6 +323,7 @@ class TaskTracker:
                     st.detail = error_msg
                     break
             task.status = "error"
+            task.stage_label = "任务未完成"
             task.error = error_msg
             task.detail = error_msg
             task.eta_ms = None

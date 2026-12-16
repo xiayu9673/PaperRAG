@@ -50,6 +50,7 @@ class ParsedBlock:
     line_end: int | None = None
     para_start: int | None = None
     para_end: int | None = None
+    page_label: str = ""
 
 
 _JUNK_AUTHOR_EXACT = {
@@ -524,7 +525,7 @@ class PdfBatchResult:
 
 def is_indexable_file(path: Path) -> bool:
     """Return True if path is a supported document and not a hidden/temp/readme file."""
-    if not path.is_file():
+    if path.is_symlink() or not path.is_file():
         return False
     name = path.name
     if name.startswith(".") or name.startswith("~$"):
@@ -535,18 +536,94 @@ def is_indexable_file(path: Path) -> bool:
 
 
 def iter_indexable_files(root_dir: Path) -> Iterator[Path]:
-    """Recursively yield supported files under root_dir, skipping hidden folders."""
+    """Skip hidden directories and links before descending, including Windows junctions."""
     if not root_dir.exists():
         return
-    for path in sorted(root_dir.rglob("*")):
-        try:
-            rel_parts = path.relative_to(root_dir).parts
-        except ValueError:
-            continue
-        if any(part.startswith(".") for part in rel_parts):
-            continue
-        if is_indexable_file(path):
-            yield path
+    files = []
+    for folder, dirs, names in root_dir.walk():
+        dirs[:] = [d for d in dirs if not d.startswith(".") and not (folder / d).is_junction()
+                   and not (folder / d).is_symlink()]
+        files.extend(folder / name for name in names if is_indexable_file(folder / name))
+    yield from sorted(files)
+
+
+def _pdf_reading_order(page: pymupdf.Page) -> str:
+    """Order text in horizontal bands. Spanning headings separate two-column sections."""
+    flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+    blocks = page.get_text("dict", flags=flags, sort=True)["blocks"]
+    # A single MuPDF block can contain both columns. Retain line and paragraph boundaries.
+    lines = []
+    for block_id, block in enumerate(blocks):
+        for line in block.get("lines", []):
+            text = "".join(span["text"] for span in line["spans"]).rstrip()
+            if text.strip():
+                x0, y0, x1, y1 = line["bbox"]
+                lines.append((x0, y0, x1, y1, block_id, text))
+    width = page.cropbox.width
+    ordered = lines
+    if len(lines) >= 4 and width > 0:
+        # Accept a gutter only with repeated starts on both sides at overlapping heights.
+        best, split = 0, None
+        for fraction in (0.50, 0.48, 0.52, 0.46, 0.54, 0.44, 0.56):
+            x = width * fraction
+            left = [l for l in lines if l[2] <= x and l[0] < width * .32]
+            right = [l for l in lines if x < l[0] < x + width * .15]
+            if min(len(left), len(right)) < 2:
+                continue
+            overlap = min(max(l[3] for l in col) for col in (left, right)) - max(
+                min(l[1] for l in col) for col in (left, right))
+            if overlap <= 0 or max(l[2] for l in left) + width * .009 > min(l[0] for l in right):
+                continue
+            score = min(len(left), len(right))
+            if score > best:
+                best, split = score, x
+        if split is not None:
+            ordered = []
+            band = []
+
+            def flush_band():
+                a = [l for l in band if l[2] <= split]
+                b = [l for l in band if l[0] >= split]
+                # Preserve row order for tables and ambiguous, non-overlapping runs.
+                if (a and b and min(a[-1][3], b[-1][3]) > max(a[0][1], b[0][1])
+                        and not any(l[0] > split + width * .20 for l in b)):
+                    ordered.extend(a)
+                    ordered.extend(b)
+                else:
+                    ordered.extend(band)
+                band.clear()
+
+            for line in sorted(lines, key=lambda l: (l[1], l[0])):
+                if line[0] < split < line[2]:
+                    flush_band()
+                    ordered.append(line)
+                else:
+                    band.append(line)
+            flush_band()
+    parts = []
+    previous = None
+    for _, _, _, _, block_id, text in ordered:
+        if previous is not None and block_id != previous:
+            parts.append("")
+        parts.append(text)
+        previous = block_id
+    return "\n".join(parts).strip()
+
+
+def is_scan_page(page: pymupdf.Page, text: str) -> bool:
+    """A full-page image can have page numbers or a watermark but no usable text layer."""
+    if len(text) >= 160:
+        return False
+    images = page.get_image_info()
+    if not images:
+        return False
+    if len(text) < 20:
+        return True
+    area = page.cropbox.get_area()
+    coverage = max(pymupdf.Rect(i["bbox"]).get_area() for i in images) / max(1, area)
+    watermark = re.search(
+        r"水印|仅供|扫描全能王|中国知网|万方数据|维普资讯|downloaded (?:by|from)|watermark", text, re.I)
+    return bool((watermark and coverage >= .15) or (coverage >= .60 and len(text.splitlines()) <= 3))
 
 
 def _detect_heading(line: str) -> str | None:
@@ -646,26 +723,15 @@ def iter_pdf_page_batches(
                 page_num = idx + 1
                 try:
                     page = doc[idx]
-                    # Sort blocks in reading order to handle multi-column academic PDFs
-                    raw_blocks = page.get_text("blocks", sort=True)
-                    text_parts: list[str] = []
-                    for blk in raw_blocks:
-                        # blk tuple: (x0, y0, x1, y1, text, block_no, block_type)
-                        if len(blk) >= 7 and blk[6] != 0:
-                            continue
-                        blk_text = str(blk[4]).strip()
-                        if blk_text:
-                            text_parts.append(blk_text)
-
-                    page_text = "\n\n".join(text_parts).strip()
-                    if len(page_text) < 20 and len(page.get_images(full=False)) > 0:
+                    page_text = _pdf_reading_order(page)
+                    if is_scan_page(page, page_text):
                         batch_scanned_pages += 1
 
                     if not page_text:
                         continue
 
                     # Update section heading if top lines of page contain a clear heading
-                    for line in page_text.splitlines()[:8]:
+                    for line in page_text.splitlines():
                         maybe_heading = _detect_heading(line)
                         if maybe_heading:
                             current_section = maybe_heading
@@ -680,7 +746,7 @@ def iter_pdf_page_batches(
                         )
                     )
                 except Exception as exc:
-                    warnings.append(f"第 {page_num} 页解析异常已跳过：{exc}")
+                    warnings.append(f"第 {page_num} 页解析异常，已跳过。请查看原件。")
 
         try:
             pymupdf.TOOLS.store_shrink(100)
@@ -710,7 +776,7 @@ def _parse_pdf(
     page_count = get_pdf_page_count(path)
     effective_batch = (
         max(1, int(batch_pages))
-        if page_count > max(1, int(long_pdf_threshold))
+        if page_count >= max(1, int(long_pdf_threshold))
         else max(1, page_count)
     )
 
@@ -962,6 +1028,42 @@ def _is_fence_close(line: str, fence_char: str, fence_len: int) -> bool:
     return bool(stripped) and len(stripped) >= fence_len and set(stripped) == {fence_char}
 
 
+_DERIVED_PAGE = re.compile(
+    r"## \[(?:原书页码 p\.(\d{1,8})(?:-(\d{1,8}))? \| PDF |原文页码 )"
+    r"p\.(\d{1,8})(?:-(\d{1,8}))?\]"
+)
+
+
+def _mark_derived_pages(blocks: list[ParsedBlock]) -> int:
+    """Carry the OCR page across internal headings and preserve the original line range."""
+    label, start, end, highest = "", None, None, 0
+    for block in blocks:
+        marker = _DERIVED_PAGE.fullmatch(block.text.strip())
+        if marker and block.section == block.text.strip()[3:]:
+            p, q, a, b = marker.groups()
+            first, last = int(a), int(b or a)
+            start, end, label = None, None, ""
+            if 0 < first <= last and (not p or (int(p) > 0 and int(q or p) - int(p) == last - first)):
+                start, end = first, last
+                highest = max(highest, last)
+                label = block.section[1:-1].replace("原文页码 ", "PDF ")
+                if start != end:
+                    label += "（批次范围）"
+        block.page_start, block.page_end, block.page_label = start, end, label
+    return highest
+
+
+def needs_derived_page_index(path: Path, prev: dict) -> bool:
+    """On next sync re-index only old derived files that contain page markers."""
+    if not path.name.lower().endswith((".ocr.md", ".oxr.md")) or prev.get("page_count"):
+        return False
+    try:
+        with path.open(encoding="utf-8-sig", errors="replace") as f:
+            return any(_DERIVED_PAGE.fullmatch(line.strip()) for line in f.read(8192).splitlines())
+    except OSError:
+        return False
+
+
 def _parse_text(path: Path) -> ParsedDocument:
     """Parse Markdown or TXT preserving exact line numbers and verbatim text."""
     content, warnings = _read_text_with_fallback(path)
@@ -1037,7 +1139,7 @@ def _parse_text(path: Path) -> ParsedDocument:
             continue
 
         # Markdown heading starts a fresh logical block (never applied to plain .txt or fenced code)
-        if is_markdown and stripped.startswith("#"):
+        if is_markdown and re.match(r"^#{1,6}(?:\s|$)", stripped):
             flush(idx - 1)
             heading = stripped.lstrip("#").strip()
             if heading:
@@ -1063,11 +1165,12 @@ def _parse_text(path: Path) -> ParsedDocument:
         warnings.append("文本文件为空或仅包含空白字符。")
 
     front_meta = extract_front_page_metadata(content[:4096], filename=path.name)
+    pages = _mark_derived_pages(blocks) if path.name.lower().endswith((".ocr.md", ".oxr.md")) else 0
     return ParsedDocument(
         source_path=path,
         title=title,
         author=front_meta["author"],
-        page_count=0,
+        page_count=pages,
         blocks=blocks,
         warnings=warnings,
         year=front_meta["year"],

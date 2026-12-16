@@ -691,7 +691,7 @@ def test_p2_09_mcp_validation_gap_project_and_cli_config_error_handling(
         cli.main(["--config", str(cfg_path), "status"])
     assert exc_info2.value.code == 1
     captured2 = capsys.readouterr()
-    assert "模拟业务失败" in captured2.err
+    assert "模拟业务失败" not in captured2.err and "操作未完成" in captured2.err
     assert "Traceback" not in captured2.err
 
 
@@ -878,8 +878,10 @@ def test_p2_11_boundary_resilience_pdf_tools_local_ocr_oxr_llm(
         "run",
         lambda *a, **kw: SimpleNamespace(returncode=0, stdout="WARNING: powershell noise", stderr=""),
     )
-    with pytest.raises(RuntimeError, match="非 JSON"):
+    with pytest.raises(RuntimeError, match="没有返回可用的识别结果") as local_error:
         local_ocr._run_windows_winrt_ocr_on_images([tmp_path / "p1.png"])
+
+    assert "powershell noise" not in str(local_error.value)
 
     # 3. oxr_client: string code "200"/"0"/None + bounded 5xx retry
     monkeypatch.setattr(oxr_client.time, "sleep", lambda _s: None)
@@ -916,7 +918,7 @@ def test_p2_11_boundary_resilience_pdf_tools_local_ocr_oxr_llm(
         return httpx.Response(503, text="Service Unavailable")
 
     monkeypatch.setattr(httpx.Client, "post", fake_post_503)
-    with pytest.raises(RuntimeError, match="HTTP 503"):
+    with pytest.raises(RuntimeError, match="云端暂时无法识别") as cloud_error:
         oxr_client._default_transport_call(
             url="https://example.com/api/v1/parse/sync",
             api_key="sk-test",
@@ -925,6 +927,7 @@ def test_p2_11_boundary_resilience_pdf_tools_local_ocr_oxr_llm(
             timeout_seconds=10,
         )
     assert attempts_fail["n"] == oxr_client.OXR_MAX_5XX_RETRIES + 1
+    assert "503" not in str(cloud_error.value) and "Service Unavailable" not in str(cloud_error.value)
 
     # 4. llm_client: unclosed <think>, ReadTimeout friendly message, small max_chars, long inventory truncation
     assert llm_client._strip_thinking_tags("前置答案<think>未闭合思考过程...") == "前置答案"
@@ -935,7 +938,7 @@ def test_p2_11_boundary_resilience_pdf_tools_local_ocr_oxr_llm(
         raise httpx.ReadTimeout("timed out")
 
     monkeypatch.setattr(httpx.Client, "post", fake_post_timeout)
-    with pytest.raises(RuntimeError, match="响应超时"):
+    with pytest.raises(RuntimeError, match="没有及时回复"):
         llm_client._default_chat_transport(
             url="https://api.example.com/v1/chat/completions",
             api_key="sk-secret",

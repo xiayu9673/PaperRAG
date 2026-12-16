@@ -16,6 +16,7 @@ from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any, Callable
 
 from paper_rag.parsers import SUPPORTED_EXTENSIONS
+from paper_rag.feedback import InputProblem
 from paper_rag.platform_utils import get_downloads_dir, is_path_within
 from paper_rag.ris_importer import (
     RisRecord,
@@ -75,8 +76,8 @@ def _try_trash_source(
     try:
         return str(trash_fn(src)), ""
     except Exception as exc:
-        warning_msg = f"原下载文件移入废纸篓失败（文献已成功入库，可手动清理下载目录）：{exc}"
-        logger.warning("Failed to trash downloaded PDF %s after import: %s", src, exc)
+        warning_msg = "文献已保存。下载目录仍有一份副本，请核对后手动清理。"
+        logger.warning("Download cleanup failed (%s)", type(exc).__name__)
         return "", warning_msg
 
 
@@ -127,18 +128,15 @@ def validate_downloads_pdf_path(
     if not cand.exists() or not cand.is_file():
         raise FileNotFoundError(f"未在下载目录找到文件：{cand.name}")
     if cand.suffix.lower() != ".pdf":
-        raise ValueError(f"仅支持导入 PDF 文件，暂不支持 {cand.suffix or '该格式'}。")
+        raise InputProblem("只能自动导入 PDF。请在原站选择 PDF 下载，或先保存题录卡。")
     if cand.stat().st_size <= 0:
-        raise ValueError(f"下载文件为空，无法导入：{cand.name}")
+        raise InputProblem("文件为空，请在原站重新下载完整的 PDF。")
     return cand
 
 
 def _assert_pdf_magic(header: bytes) -> None:
     if not header.lstrip()[:5].startswith(b"%PDF-"):
-        raise ValueError(
-            "获取的内容不是有效 PDF 文件（可能遇到验证码或登录页拦截），"
-            "请改用「等待页面下载自动接管」或「仅存摘要卡」。"
-        )
+        raise InputProblem("没有读到有效的 PDF。请先在原站登录并完成下载，或先保存题录卡。")
 
 
 def _scan_dest_hashes(dest_dir: Path, resolved_root: Path) -> dict[str, str]:

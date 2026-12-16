@@ -21,6 +21,7 @@ from paper_rag.oxr_client import (
     _slice_pdf_bytes,
     parse_pdf_with_oxr,
 )
+from paper_rag.studio_db import StudioStore
 from paper_rag.web_server import create_app
 from tests.test_rag_pipeline import (
     DeterministicTestEmbedder,
@@ -276,6 +277,7 @@ def test_studio_web_api_subkb_upload_preview_move_trash_and_security(tmp_path: P
                 },
             )
             assert g_create.status_code == 201
+            assert "priority" not in g_create.json()["item"]  # Accept an older client's payload.
             gid = g_create.json()["item"]["id"]
 
             # Force reindex must NOT erase studio.db gaps
@@ -292,6 +294,38 @@ def test_studio_web_api_subkb_upload_preview_move_trash_and_security(tmp_path: P
             assert clean_ov["summary"]["status_breakdown"]["needs_review"] == 0
     finally:
         engine.close()
+
+
+def test_gap_checklist_preserves_legacy_records_without_ranking(tmp_path: Path) -> None:
+    store = StudioStore(tmp_path / "studio.db")
+    try:
+        # Simulate existing entries and a saved diagnosis from an older installation.
+        with store._conn:
+            store._conn.executemany(
+                """INSERT INTO gap_items(kb,title,note,priority,status,source,created_at,updated_at)
+                   VALUES ('theory', ?, '原有备注', ?, ?, ?, 'then', 'then')""",
+                [("甲", "high", "open", "human"), ("乙", "medium", "open", "ai"),
+                 ("丙", "low", "open", "human"), ("丁", "high", "done", "ai")],
+            )
+        store.save_ai_report(gaps=[{"title": "历史建议", "priority": "high", "note": "依据"}])
+    finally:
+        store.close()
+
+    store = StudioStore(tmp_path / "studio.db")
+    try:
+        gaps = store.list_gaps()
+        assert [g["title"] for g in gaps] == ["丙", "乙", "甲", "丁"]
+        assert all("priority" not in g and g["note"] == "原有备注" for g in gaps)
+        assert gaps[-1]["status"] == "done" and gaps[-1]["source"] == "ai"
+        assert store.get_latest_ai_report()["gaps"] == [{"title": "历史建议", "note": "依据"}]
+        first = gaps[0]["id"]
+        updated = store.update_gap(first, status="done")
+        assert updated["status"] == "done" and "priority" not in updated
+        assert [g["title"] for g in store.list_gaps(status="open")] == ["乙", "甲"]
+        assert store.update_gap(first, status="open")["note"] == "原有备注"
+        assert store._conn.execute("SELECT priority FROM gap_items WHERE id=?", (first,)).fetchone()[0] == "low"
+    finally:
+        store.close()
 
 
 def test_mcp_v2_gap_collaboration_and_subkb_filtering(tmp_path: Path) -> None:
@@ -320,9 +354,10 @@ def test_mcp_v2_gap_collaboration_and_subkb_filtering(tmp_path: Path) -> None:
         async with stdio_client(params) as (r, w):
             async with ClientSession(r, w) as session:
                 await session.initialize()
-                tools = {t.name for t in (await session.list_tools()).tools}
+                tools = {t.name: t for t in (await session.list_tools()).tools}
                 assert len(tools) == 12
                 assert {"list_kb_overview", "list_kb_gaps", "add_kb_gap"}.issubset(tools)
+                assert "priority" not in tools["add_kb_gap"].input_schema["properties"]
 
                 # AI writes a gap item back to studio.db (works without ONNX cache)
                 add_res = await session.call_tool(
@@ -337,12 +372,14 @@ def test_mcp_v2_gap_collaboration_and_subkb_filtering(tmp_path: Path) -> None:
                 )
                 add_data = json.loads(add_res.content[0].text)
                 assert add_data["item"]["source"] == "ai"
+                assert "priority" not in add_data["item"]
 
                 # Overview & gap listing confirm visibility
                 gaps_res = await session.call_tool("list_kb_gaps", {"kb": "primary", "project": "rural_2026"})
                 gaps_data = json.loads(gaps_res.content[0].text)
                 assert gaps_data["count"] == 1
                 assert gaps_data["gaps"][0]["source"] == "ai"
+                assert "priority" not in gaps_data["gaps"][0]
 
                 ov_res = await session.call_tool("list_kb_overview", {})
                 ov_data = json.loads(ov_res.content[0].text)
@@ -2190,7 +2227,9 @@ def test_llm_settings_doc_summary_and_gap_analysis(tmp_path: Path) -> None:
             report = rep_resp.json()["report"]
             assert "组织整合度" in report["writing_advice"]
             assert len(report["gaps"]) == 1
-            assert report["gaps"][0]["priority"] == "high"
+            assert "priority" not in captured_calls[-1]["messages"][0]["content"]
+            assert "priority" not in report["gaps"][0]
+            assert report["gaps"][0]["note"] == "用于与国际农村发展文献对话"
 
             latest = client.get("/api/ai/latest-report", params={"kb": "all"}).json()["report"]
             assert latest["id"] == report["id"]
@@ -2584,7 +2623,8 @@ def test_bad_search_payload_duplicate_project_and_pdf_upload_name(tmp_path: Path
             bad_json = client.post(
                 "/api/search", content="{", headers={"Content-Type": "application/json"}
             )
-            assert bad_json.status_code == 400 and "JSON" in bad_json.json()["error"]
+            assert bad_json.status_code == 400 and "刷新" in bad_json.json()["error"]
+            assert "JSON" not in bad_json.json()["error"]
 
             created = client.post("/api/project/create", json={"project": "同名项目"})
             assert created.status_code == 200

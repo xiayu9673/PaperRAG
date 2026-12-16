@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from paper_rag.config import add_mounted_primary_project, load_config, validate_project_name
+from paper_rag.feedback import InputProblem, explain
 from paper_rag.indexer import DualKnowledgeEngine
 from paper_rag.platform_utils import ensure_utf8_console
 from paper_rag.store import normalize_nfc
@@ -19,9 +20,7 @@ def _load_cli_config(config_arg: str | None):
     if config_arg is not None:
         cfg_path = Path(config_arg).expanduser()
         if not cfg_path.exists() or not cfg_path.is_file():
-            raise FileNotFoundError(
-                f"指定的配置文件不存在：{cfg_path}（请检查 --config 路径是否正确）"
-            )
+            raise InputProblem("指定的配置文件不存在。请检查文件位置后再试。")
     return load_config(config_arg)
 
 
@@ -33,7 +32,6 @@ def _cmd_warmup(args: argparse.Namespace) -> int:
     engine = DualKnowledgeEngine(cfg)
     try:
         print(f"正在加载/预热本地离线向量模型: {cfg.embedding.model_name}")
-        print(f"模型缓存目录: {cfg.model_cache_dir}")
         dim = engine.embedder.warmup()  # type: ignore[attr-defined]
         print(f"向量模型预热成功！维度: {dim}")
         if not args.skip_reranker:
@@ -50,6 +48,8 @@ def _cmd_sync(args: argparse.Namespace) -> int:
     cfg = _load_cli_config(args.config)
     engine = DualKnowledgeEngine(cfg)
     try:
+        if args.kb in {"all", "primary"}:
+            engine.config.resolve_primary_projects()
         resolved_project = args.project
         if args.kb in {"all", "primary"} and args.project is not None:
             all_projects = engine.config.resolve_primary_projects()
@@ -59,9 +59,7 @@ def _cmd_sync(args: argparse.Namespace) -> int:
                 None,
             )
             if not norm_proj or matched is None:
-                raise ValueError(
-                    f"未找到一手资料项目 {args.project!r}，可用项目：{list(all_projects.keys())}"
-                )
+                raise InputProblem("找不到指定的一手资料项目。请先核对工作台中的项目名称。")
             resolved_project = matched
         output: dict = {}
         if args.kb in {"all", "theory"}:
@@ -71,6 +69,9 @@ def _cmd_sync(args: argparse.Namespace) -> int:
             rep = engine.sync_primary(project=resolved_project, force_reindex=args.force)
             output["primary"] = rep.to_dict()
         print(json.dumps(output, ensure_ascii=False, indent=2))
+        if any(report.get("errors") for report in output.values()):
+            print("部分资料未同步。请核对失败的文件，再重新同步。", file=sys.stderr)
+            return 1
         return 0
     finally:
         engine.close()
@@ -85,7 +86,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
             hits = engine.search_theory(
                 query=args.query,
                 top_k=safe_top_k,
-                topic=args.topic,
+                topic=args.sub_kb or args.topic,
                 doc_filter=args.doc_filter,
                 mode=args.mode,
                 exact_phrase=args.exact,
@@ -95,6 +96,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
             hits = engine.search_primary(
                 query=args.query,
                 project=args.project,
+                sub_kb=args.sub_kb,
                 top_k=safe_top_k,
                 doc_filter=args.doc_filter,
                 mode=args.mode,
@@ -140,6 +142,9 @@ def _cmd_mount_primary(args: argparse.Namespace) -> int:
         try:
             rep = engine.sync_primary(project=args.project_name)
             print(json.dumps(rep.to_dict(), ensure_ascii=False, indent=2))
+            if rep.errors:
+                print("文件夹已挂载，部分资料未同步。请检查相关文件后重新同步。", file=sys.stderr)
+                return 1
         finally:
             engine.close()
     else:
@@ -216,6 +221,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("query", help="检索问题或关键词")
     p_search.add_argument("--kb", choices=["theory", "primary"], required=True)
     p_search.add_argument("--project", default=None, help="一手库项目分区名")
+    p_search.add_argument("--sub-kb", default=None, help="仅检索指定子库，可填写二级子库路径")
     p_search.add_argument("--topic", default=None, help="理论库主题目录过滤")
     p_search.add_argument("--doc-filter", default=None, help="文件名或标题过滤")
     p_search.add_argument("--mode", choices=["hybrid", "semantic", "keyword"], default="hybrid")
@@ -259,11 +265,9 @@ def main(argv: list[str] | None = None) -> None:
     except KeyboardInterrupt:
         print("操作已取消。", file=sys.stderr)
         sys.exit(130)
-    except (ValueError, PermissionError, FileNotFoundError, RuntimeError, OSError) as exc:
-        print(f"错误：{exc}", file=sys.stderr)
-        sys.exit(1)
     except Exception as exc:
-        print(f"错误：{exc}", file=sys.stderr)
+        action = {"mount-primary": "mount", "studio": "config"}.get(args.command, args.command)
+        print(explain(exc, action), file=sys.stderr)
         sys.exit(1)
     sys.exit(rc)
 

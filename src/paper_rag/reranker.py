@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from typing import Any, Callable, Protocol
 
 from paper_rag.embedder import _redirect_stdout_to_stderr
+from paper_rag.feedback import validate_query
 from paper_rag.model_cache import (
     BGE_MODEL_NAME,
     BGE_ONNX_REPO,
@@ -214,6 +215,7 @@ class LocalReranker:
     ) -> list[float]:
         if not documents:
             return []
+        validate_query(query)
         bs = max(1, int(batch_size))
         total = len(documents)
         with self._lock:

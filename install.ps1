@@ -23,20 +23,36 @@ function Write-Ok([string]$Msg)   { Write-Host "  [OK] $Msg" -ForegroundColor Gr
 function Write-Warn([string]$Msg) { Write-Host "  [!] $Msg" -ForegroundColor Yellow }
 function Write-Err([string]$Msg)  { Write-Host "  [X] $Msg" -ForegroundColor Red }
 
+# A failed setup must return a nonzero exit code, without printing the PowerShell stack.
+$script:SetupHint = $null
+function Stop-PaperRagSetup([string]$Hint) {
+    $script:SetupHint = $Hint
+    throw "PaperRAG setup stopped"
+}
+
+trap {
+    if ($script:SetupHint) {
+        Write-Err $script:SetupHint
+    } else {
+        Write-Err "当前步骤未完成。请检查网络、磁盘空间和安装目录的写入权限，然后重试。"
+    }
+    exit 1
+}
+
 function Initialize-UserConfig {
     if (Test-Path -LiteralPath $cfgToml -PathType Leaf) {
         Write-Ok "保留已有配置 config.toml"
         return
     }
     if (-not (Test-Path -LiteralPath $cfgExample -PathType Leaf)) {
-        throw "缺少 config.example.toml，请重新解压完整安装包。"
+        Stop-PaperRagSetup "缺少 config.example.toml，请重新解压完整安装包。"
     }
     [System.IO.File]::Copy($cfgExample, $cfgToml, $false)
     Write-Ok "已从 config.example.toml 生成默认配置文件 config.toml"
 }
 
 if ($InitConfigOnly) {
-    if ($CheckOnly) { throw "-CheckOnly 与 -InitConfigOnly 不能同时使用。" }
+    if ($CheckOnly) { Stop-PaperRagSetup "-CheckOnly 与 -InitConfigOnly 不能同时使用。" }
     Initialize-UserConfig
     exit 0
 }
@@ -45,12 +61,12 @@ function Get-ModelCacheStatus([string]$PythonExe) {
     if ($PythonExe) {
         try {
             $configPath = if (Test-Path -LiteralPath $cfgToml -PathType Leaf) { $cfgToml } else { $cfgExample }
-            $result = & $PythonExe (Join-Path $ProjectDir "src\paper_rag\model_cache.py") $configPath
+            $result = & $PythonExe (Join-Path $ProjectDir "src\paper_rag\model_cache.py") $configPath 2>$null
             if ($LASTEXITCODE -eq 0) {
                 return ($result | ConvertFrom-Json)
             }
         } catch {
-            Write-Warn "无法检查本地模型缓存：$($_.Exception.Message)"
+            Write-Warn "暂时无法确认检索模型是否完整，安装时会重新检查。"
         }
     }
     return @{qwen = $false; bge = $false}
@@ -140,6 +156,28 @@ function Stop-ProjectBackend {
     return $stopped
 }
 
+function Wait-InstalledBackend([System.Diagnostics.Process]$Started, [int]$WaitSeconds = 60) {
+    # Only the handle returned to this installation can be stopped on timeout.
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $probe = Get-ProjectBackendHealth
+        if ($null -ne $probe -and (-not $expectedVersion -or $probe.version -eq $expectedVersion)) {
+            return $true
+        }
+        if ($Started.HasExited) { break }
+        Start-Sleep -Milliseconds 500
+    } while ($clock.Elapsed.TotalSeconds -lt $WaitSeconds)
+    if (-not $Started.HasExited) {
+        try {
+            $Started.Kill()
+            $null = $Started.WaitForExit(5000)
+        } catch {
+            Write-Warn "未能确认本次启动是否已退出，请稍后检查工作台。"
+        }
+    }
+    return $false
+}
+
 function Find-Browser {
     $candidates = @(
         "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
@@ -174,7 +212,6 @@ function Find-Uv {
 Write-Host "================================================================"
 Write-Host "  个人rag知识库 (Paper RAG Studio) — Windows 环境检测与一键部署"
 Write-Host "================================================================"
-Write-Host "工作目录: $ProjectDir"
 Write-Host ""
 
 $osCaption = (Get-CimInstance Win32_OperatingSystem).Caption
@@ -183,7 +220,7 @@ Write-Ok "操作系统: $osCaption ($env:PROCESSOR_ARCHITECTURE)"
 $driveRoot = ([System.IO.Path]::GetPathRoot($ProjectDir)).TrimEnd('\')
 $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$driveRoot'" -ErrorAction SilentlyContinue
 if ($disk -and $disk.FreeSpace) {
-    $availGb = [math]::Round($disk.FreeSpace / 1GB, 1)
+    $availGb = [math]::Round($disk.FreeSpace / 1073741824, 1)  # bytes per GiB
     Write-Ok "当前磁盘可用空间: $availGb GB（建议预留 >= 3 GB）"
 }
 Write-Host ""
@@ -192,7 +229,7 @@ Write-Host ""
 Write-Log "1/6 检测独立窗口浏览器与 Microsoft Visual C++ 运行库..."
 $browserExe = Find-Browser
 if ($browserExe) {
-    Write-Ok "已就绪独立窗口浏览器: $browserExe"
+    Write-Ok "浏览器已就绪"
 } else {
     Write-Warn "未检测到 Edge 或 Chrome（如系统缺失，运行前请安装 Chrome 或 Edge 以获得最佳单窗体验）"
 }
@@ -226,10 +263,9 @@ if ((Test-Path $vcDll) -and (Test-Path $msvcpDll)) {
                 Start-Process -FilePath $vcInstaller -ArgumentList "/install /passive /norestart" -Wait -Verb RunAs
             } catch [System.ComponentModel.Win32Exception] {
                 if ($_.Exception.NativeErrorCode -eq 1223) {
-                    Write-Warn "已取消管理员权限授权（UAC），Visual C++ 运行库未能自动安装。"
-                    throw "您取消了管理员权限提示（UAC）。请重新运行安装程序并在弹窗中点击「是」，或手动下载安装：$vcUrl"
+                    Stop-PaperRagSetup "安装系统组件的授权已取消。如需继续，请重新运行安装程序，或从微软下载安装 $vcUrl 。"
                 }
-                throw "启动 Visual C++ 运行库安装程序失败：$($_.Exception.Message)。请手动下载安装：$vcUrl"
+                Stop-PaperRagSetup "无法启动系统组件安装程序。请从微软下载并安装 $vcUrl 后重试。"
             }
         } finally {
             if (Test-Path $vcInstaller) {
@@ -239,7 +275,7 @@ if ((Test-Path $vcDll) -and (Test-Path $msvcpDll)) {
         if ((Test-Path $vcDll) -and (Test-Path $msvcpDll)) {
             Write-Ok "Microsoft Visual C++ 运行库安装完成"
         } else {
-            throw "Visual C++ 运行库安装未完成，请手动安装 $vcUrl 后重新运行本脚本。"
+            Stop-PaperRagSetup "Visual C++ 运行库安装未完成，请手动安装 $vcUrl 后重新运行本脚本。"
         }
     }
 }
@@ -249,7 +285,7 @@ Write-Log "2/6 检测 uv 与 Python 3.12+..."
 $uvBin = Find-Uv
 if ($uvBin) {
     $uvVer = & $uvBin --version
-    Write-Ok "已安装 uv: $uvBin ($uvVer)"
+    Write-Ok "安装工具已就绪"
 } else {
     Write-Warn "未检测到 uv 包管理器"
     if (-not $CheckOnly) {
@@ -258,9 +294,9 @@ if ($uvBin) {
         $env:Path = "$env:USERPROFILE\.local\bin;$env:USERPROFILE\.cargo\bin;$env:Path"
         $uvBin = Find-Uv
         if (-not $uvBin) {
-            throw "uv 安装失败，请检查网络连接或手动执行 irm https://astral.sh/uv/install.ps1 | iex"
+            Stop-PaperRagSetup "安装工具未能下载，请检查网络后重新运行安装程序。"
         }
-        Write-Ok "uv 安装完成: $uvBin"
+        Write-Ok "安装工具已就绪"
     }
 }
 
@@ -273,14 +309,14 @@ if ($uvBin) {
     }
 }
 if ($pyFound) {
-    Write-Ok "已就绪 Python >= 3.12: $pyFound"
+    Write-Ok "Python 运行环境已就绪"
 } else {
     Write-Warn "未检测到 Python 3.12+"
     if (-not $CheckOnly) {
         Write-Log "正在通过 uv 下载安装 Python 3.12..."
-        & $uvBin python install 3.12
+        & $uvBin python install 3.12 *> $null
         if ($LASTEXITCODE -ne 0) {
-            throw "Python 3.12 自动下载安装失败（退出码 $LASTEXITCODE），请检查网络连接或代理设置后重试。"
+            Stop-PaperRagSetup "运行环境下载未完成。请检查网络和磁盘空间后重试。"
         }
         Write-Ok "Python 3.12 安装完成"
     }
@@ -307,13 +343,13 @@ Initialize-UserConfig
 # ---- Step 3: uv sync ----
 Write-Host ""
 Write-Log "3/6 创建 Python 3.12 虚拟环境并安装核心依赖（含 Windows 离线 OCR）..."
-& $uvBin sync --python 3.12 --no-dev --extra win-ocr
+& $uvBin sync --python 3.12 --no-dev --extra win-ocr *> $null
 if ($LASTEXITCODE -ne 0) {
-    Write-Warn "默认 PyPI 源连接异常，自动切换清华大学 PyPI 镜像重试..."
+    Write-Warn "组件安装未完成，正在换一个下载地址重试…"
     $env:UV_INDEX_URL = "https://pypi.tuna.tsinghua.edu.cn/simple"
-    & $uvBin sync --python 3.12 --no-dev --extra win-ocr
+    & $uvBin sync --python 3.12 --no-dev --extra win-ocr *> $null
     if ($LASTEXITCODE -ne 0) {
-        throw "Python 依赖安装失败，请检查网络或 PyPI 镜像。"
+        Stop-PaperRagSetup "组件安装未完成。请检查网络和安装目录写入权限，再重新运行安装程序。"
     }
 }
 Write-Ok "Python 运行环境与依赖包安装完成"
@@ -346,7 +382,7 @@ if ($cacheStatus.qwen -and $cacheStatus.bge) {
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
         try {
-            & $venvPy -m paper_rag.cli --config $cfgToml warmup
+            & $venvPy -m paper_rag.cli --config $cfgToml warmup 2>$null
             $warmupExit = $LASTEXITCODE
         } finally {
             $ErrorActionPreference = $prevEap
@@ -359,34 +395,33 @@ if ($cacheStatus.qwen -and $cacheStatus.bge) {
             $remainingAfter = $maxAttempts - $attempt
             if ($attempt -eq 1 -and $env:HF_ENDPOINT -ne "https://hf-mirror.com") {
                 $env:HF_ENDPOINT = "https://hf-mirror.com"
-                Write-Warn "第 1 次模型下载失败（退出码 $warmupExit），已自动强制切换国内镜像 $($env:HF_ENDPOINT) 准备重试（剩余 $remainingAfter 次）..."
+                Write-Warn "第 1 次模型下载失败，正在换一个下载地址重试（剩余 $remainingAfter 次）..."
             } else {
-                Write-Warn "第 $attempt 次模型下载未完成（退出码 $warmupExit），3 秒后自动断点续传重试（剩余 $remainingAfter 次）..."
+                Write-Warn "第 $attempt 次模型下载未完成，3 秒后自动断点续传重试（剩余 $remainingAfter 次）..."
             }
             Start-Sleep -Seconds 3
         }
     }
     if (-not $warmupOk) {
-        throw "离线模型预热连续 $maxAttempts 次失败，请检查网络连接（或改用内置模型的 Full 完整离线安装包）后重试。"
+        Stop-PaperRagSetup "本地检索模型下载连续 $maxAttempts 次失败，请检查网络连接（或改用内置模型的 Full 完整离线安装包）后重试。"
     }
     Write-Ok "本地 AI 模型预下载与校验完成"
 }
 
 # ---- Step 5: Seed templates + build Windows shortcuts & startup ----
 Write-Log "5/6 初始化知识库模板、生成桌面快捷方式与开机自启..."
-& $venvPy -m paper_rag.cli --config $cfgToml seed-templates --project default
+& $venvPy -m paper_rag.cli --config $cfgToml seed-templates --project default *> $null
 if ($LASTEXITCODE -ne 0) {
-    throw "初始化知识库模板失败。"
+    Stop-PaperRagSetup "未能初始化知识库。请确认安装文件夹可以写入后重试。"
 }
-& $venvPy (Join-Path $ProjectDir "scripts\build_windows_app.py")
+& $venvPy (Join-Path $ProjectDir "scripts\build_windows_app.py") *> $null
 if ($LASTEXITCODE -ne 0) {
-    throw "生成 Windows 桌面快捷方式失败。"
+    Stop-PaperRagSetup "未能创建桌面快捷方式。请确认桌面允许写入后重试。"
 }
 Write-Ok "桌面快捷方式、开始菜单及开机静默后台启动项创建完成"
 
 # ---- Step 6: Start hidden backend & health check ----
 Write-Log "6/6 启动本地后台服务..."
-$backendVbs = Join-Path $ProjectDir "scripts\start_backend_hidden.vbs"
 $launcherVbs = Join-Path $ProjectDir "scripts\launch_studio_windows.vbs"
 $expectedVersion = Get-ProjectVersion
 $runningHealth = Get-ProjectBackendHealth
@@ -406,20 +441,19 @@ if (-not $reuseRunning) {
     $port = ([uri]$backendUrl).Port
     $listeners = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
     if ($listeners | Where-Object { $_.Port -eq $port -and $_.Address.ToString() -in @("127.0.0.1", "0.0.0.0", "::", "::1") }) {
-        throw "端口 $port 已被占用，请先关闭使用该端口的程序或另一份 PaperRAG，再重试安装。"
+        Stop-PaperRagSetup "工作台的连接地址正被占用。请先关闭另一份 PaperRAG，再重新安装。"
     }
-    Start-Process -FilePath "wscript.exe" -ArgumentList "`"$backendVbs`"" -WindowStyle Hidden
-    $healthy = $false
-    for ($i = 0; $i -lt 30; $i++) {
-        $probe = Get-ProjectBackendHealth
-        if ($null -ne $probe) {
-            $healthy = $true
-            break
-        }
-        Start-Sleep -Milliseconds 300
-    }
-    if (-not $healthy) {
-        throw "后台服务未能启动，请查看 knowledge_base\.index\studio.log 后重试。"
+    $serverExe = Join-Path $ProjectDir ".venv\Scripts\pythonw.exe"
+    if (-not (Test-Path -LiteralPath $serverExe -PathType Leaf)) { $serverExe = $venvPy }
+    $env:PAPER_RAG_CONFIG = $cfgToml
+    $env:HF_HUB_OFFLINE = "1"
+    $env:HF_HUB_DISABLE_PROGRESS_BARS = "1"
+    $env:HF_HUB_DISABLE_XET = "1"
+    $started = Start-Process -FilePath $serverExe -WindowStyle Hidden -PassThru -WorkingDirectory $ProjectDir -ArgumentList @(
+        "-m", "paper_rag.web_server", "--host", "127.0.0.1", "--port", "$port", "--config", "`"$cfgToml`""
+    )
+    if (-not (Wait-InstalledBackend $started)) {
+        Stop-PaperRagSetup "快捷方式已创建，但工作台还未启动。请稍后双击桌面图标重新检查。"
     }
     Write-Ok "本地后台服务已启动 ($backendUrl)"
 }

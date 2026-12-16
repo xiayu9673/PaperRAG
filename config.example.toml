@@ -48,6 +48,9 @@ timeout_seconds = 180
 
 [llm]
 # 可选：用于 AI 辅助总结/整理的大模型接口（默认留空，不影响纯本地检索）
+# 支持 deepseek、openai_compatible、gemini、anthropic。建议在工作台切换以同步填写地址与模型。
+# Gemini 使用 https://generativelanguage.googleapis.com/v1beta
+# Anthropic 使用 https://api.anthropic.com/v1
 provider = "deepseek"
 base_url = "https://api.deepseek.com/v1"
 api_key = ""

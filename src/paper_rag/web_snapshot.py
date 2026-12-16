@@ -10,6 +10,7 @@ from html import escape
 from pathlib import Path
 from urllib.parse import unquote_plus, urlsplit, urlunsplit
 
+from paper_rag.feedback import InputProblem
 from paper_rag.platform_utils import is_path_within
 from paper_rag.ris_importer import sanitize_stem
 from paper_rag.studio_db import StudioStore
@@ -40,12 +41,12 @@ PRIVATE_KEY = re.compile(
 
 def _public_url(raw: str) -> str:
     if not isinstance(raw, str) or len(raw) > 4096 or re.search(r"[\x00-\x20\\]", raw):
-        raise ValueError("无效的网页地址。")
+        raise InputProblem("网页地址不完整，请重新打开原文后再试。")
     parts = urlsplit(raw)
     if (parts.scheme not in {"http", "https"} or not parts.hostname or parts.username is not None
             or parts.hostname.rstrip(".") in {"localhost", "::1", "0.0.0.0"}
             or parts.hostname.startswith("127.")):
-        raise ValueError("请打开公开的 HTTP 或 HTTPS 文章网页。")
+        raise InputProblem("请在浏览器打开公开文章的正文页再试。")
     query = "&".join(item for item in parts.query.split("&")
                      if not PRIVATE_KEY.search(unquote_plus(item.partition("=")[0])))
     return urlunsplit((parts.scheme, parts.netloc, parts.path, query, ""))
@@ -66,16 +67,16 @@ def _render_tree(tree: dict) -> tuple[str, str, int]:
         nonlocal count, chars, image_chars, missing
         count += 1
         if count > 14000 or depth > 60:
-            raise ValueError("网页结构过大，未保存。")
+            raise InputProblem("页面内容太多，未保存。请打开单篇文章后重试。")
         if isinstance(node, str):
             chars += len(node)
             if chars > 500000:
-                raise ValueError("网页正文过长，未保存。")
+                raise InputProblem("正文过长，未保存。请打开单篇文章后重试。")
             html.append(escape(node))
             text.append(node)
             return
         if not isinstance(node, dict) or not isinstance(node.get("tag"), str) or node["tag"] not in TAGS:
-            raise ValueError("不支持的快照元素。")
+            raise InputProblem("网页含有无法保存的内容。请切换到文章正文页再试。")
         tag = node["tag"]
         if tag == "img":
             alt = escape(_line(node.get("alt"), 200) or "图片")
@@ -85,17 +86,17 @@ def _render_tree(tree: dict) -> tuple[str, str, int]:
                 html.append(f'<span class="missing">[未保存图片 · {alt}]</span>')
                 return
             if not isinstance(data, str) or not re.fullmatch(r"data:image/jpeg;base64,[A-Za-z0-9+/]+={0,2}", data):
-                raise ValueError("仅支持内嵌静态图片。")
+                raise InputProblem("这张图片无法离线保存。请关闭联网补图后重试。")
             image_chars += len(data)
             if image_chars > 3_000_000:
-                raise ValueError("快照图片过大，未保存。")
+                raise InputProblem("图片太大，未保存快照。请关闭联网补图后重试。")
             width = node.get("width", 800)
             size = min(1600, max(1, width)) if type(width) is int else 800
             html.append(f'<img width="{size}" alt="{alt}" src="{data}">')
             return
         style, children = node.get("css", {}), node.get("children", [])
         if not isinstance(style, dict) or not isinstance(children, list):
-            raise ValueError("快照结构无效。")
+            raise InputProblem("无法读取网页内容。请刷新文章页面后重试。")
         css = ";".join(
             f"{key}:{val}" for key, val in style.items()
             if key in STYLE_KEYS and isinstance(val, str) and len(val) <= 68 and SAFE_VALUE.fullmatch(val)
@@ -125,18 +126,18 @@ def _render_tree(tree: dict) -> tuple[str, str, int]:
     lines = "".join(focus or text).splitlines()
     body = "\n\n".join(line.strip() for line in lines if line.strip())
     if len("".join(body.split())) < 20:
-        raise ValueError("正文过短或网页尚未加载完成，未保存快照。")
+        raise InputProblem("没有读到足够的正文。请等页面加载完成，或打开单篇文章后再保存。")
     return "".join(html), body, missing
 
 
 def save_snapshot(*, root: Path, dest_dir: Path, kb: str, project: str, studio_store: StudioStore,
                   snapshot: dict, metadata: dict) -> dict:
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get("tree"), dict):
-        raise ValueError("缺少网页快照内容。")
+        raise InputProblem("没有读到正文。请等待文章加载完成后重试。")
     url = _public_url(snapshot.get("url", ""))
     title = _line(metadata.get("title"), 300)
     if not title:
-        raise ValueError("请填写网页标题。")
+        raise InputProblem("请填写网页标题。")
     source = _line(metadata.get("journal"), 200) or urlsplit(url).hostname
     published = _line(metadata.get("published"), 80)
     captured = datetime.now(timezone.utc)
@@ -145,8 +146,9 @@ def save_snapshot(*, root: Path, dest_dir: Path, kb: str, project: str, studio_s
     info = [
         ("来源", source), ("发布时间", published or "未知"), ("采集时间", stamp), ("原始网址", url),
     ]
-    if missing:
-        info.append(("图片", f"{missing} 张图片未能离线保存"))
+    saved_images = view.count("<img ")
+    if missing or saved_images:
+        info.append(("图片", f"已保存 {saved_images} 张" + (f"，{missing} 张图片未能离线保存" if missing else "")))
     details = "".join(f"<div>{key}　{escape(value)}</div>" for key, value in info)
     page = (
         '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
@@ -160,7 +162,7 @@ def save_snapshot(*, root: Path, dest_dir: Path, kb: str, project: str, studio_s
         f'{view}</body></html>'
     ).encode()
     if len(page) > MAX_ARCHIVE:
-        raise ValueError("网页快照超过 12 MiB，未保存。")
+        raise InputProblem("这份网页太大，未保存。请关闭联网补图，或打开单篇文章后再试。")
     digest = hashlib.sha256(page).hexdigest()
     # Keep active markup from becoming embedded resources in Markdown readers.
     def plain(value: str) -> str:
@@ -194,7 +196,7 @@ def save_snapshot(*, root: Path, dest_dir: Path, kb: str, project: str, studio_s
         raise
     return {"ok": True, "kind": "snapshot", "duplicate": False, "relative_path": rel,
             "filename": name, "title": title, "captured_at": stamp, "omitted_images": missing,
-            "sha256": digest}
+            "saved_images": saved_images, "sha256": digest}
 
 
 def snapshot_companion(doc: Path) -> Path | None:
@@ -213,5 +215,5 @@ def read_snapshot(doc: Path, root: Path) -> bytes:
     with page.open("rb") as fh:
         data = fh.read(MAX_ARCHIVE + 1)
     if len(data) > MAX_ARCHIVE or f"\n- 快照 SHA-256：{hashlib.sha256(data).hexdigest()}\n" not in header:
-        raise ValueError("快照校验失败，文件可能被修改，请核对原件。")
+        raise InputProblem("快照校验失败，文件可能被修改，请核对原件。")
     return data

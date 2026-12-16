@@ -17,7 +17,9 @@ from typing import Literal
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
+from paper_rag import __version__
 from paper_rag.config import load_config, validate_project_name
+from paper_rag.feedback import explain
 from paper_rag.indexer import DualKnowledgeEngine
 from paper_rag.store import SearchHit, normalize_nfc
 
@@ -125,9 +127,18 @@ def _format_hits(hits: list[SearchHit], kb: str) -> str:
 
 
 def create_server() -> MCPServer:
+    retrieval_only = os.environ.get("PAPER_RAG_MCP_READ_ONLY") == "1"
+    instructions = SERVER_INSTRUCTIONS
+    if retrieval_only:
+        instructions = re.sub(
+            r"(?m)^3\. 资料覆盖度.*$",
+            "3. 只读模式可查询盘点和缺口，新增缺口或同步请在工作台操作。",
+            instructions,
+        )
     mcp = MCPServer(
         name="paper-rag",
-        instructions=SERVER_INSTRUCTIONS,
+        version=__version__,
+        instructions=instructions,
         log_level="ERROR",
     )
 
@@ -172,7 +183,7 @@ def create_server() -> MCPServer:
             )
             return _format_hits(hits, kb="theory")
         except Exception as exc:
-            return f"检索理论文献库失败：{exc}"
+            return explain(exc, "search")
 
     @mcp.tool(annotations=read_only)
     def search_primary(
@@ -217,7 +228,7 @@ def create_server() -> MCPServer:
             )
             return _format_hits(hits, kb="primary")
         except Exception as exc:
-            return f"检索一手资料库失败：{exc}"
+            return explain(exc, "search")
 
     @mcp.tool(annotations=read_only)
     def get_chunk_context(
@@ -228,26 +239,23 @@ def create_server() -> MCPServer:
     ) -> str:
         """展开某个检索命中片段的前后相邻切片，还原完整语境，防止引用断章取义。"""
         if doc_id <= 0:
-            return f"参数无效：doc_id 必须为正整数（收到 {doc_id}）。"
+            return "资料编号无效。请重新检索并选择一份资料。"
         if chunk_index < 0:
-            return f"参数无效：chunk_index 不能为负数（收到 {chunk_index}）。"
+            return "片段编号不能为负数。请从第 0 段开始。"
         if window < 0 or window > 10:
-            return f"参数无效：window 必须在 0 到 10 之间（收到 {window}）。"
+            return "前后各读几段（window）请填写 0 到 10 之间的整数。"
         try:
             store = get_engine().get_store(kb)
             ctx = store.get_chunk_context(doc_id=doc_id, chunk_index=chunk_index, window=window)
         except Exception as exc:
-            return f"读取上下文失败：{exc}"
+            return explain(exc, "file")
         if ctx is None:
-            return f"未在 `{kb}` 知识库中找到 doc_id={doc_id}。"
+            return "没有找到这份资料。请核对知识库并重新检索。"
         total_chunks = int(ctx["total_chunks"])
         if total_chunks == 0:
-            return f"文档 doc_id={doc_id}（{ctx['title']}）暂无已索引切片（共 0 片）。"
+            return "这份资料还没有可检索的正文。请先同步，若为扫描件请先识别文字。"
         if chunk_index >= total_chunks:
-            return (
-                f"参数越界：chunk_index={chunk_index} 超出文档范围，"
-                f"文档 doc_id={doc_id}（{ctx['title']}）共有 {total_chunks} 个切片（合法范围 0..{total_chunks - 1}）。"
-            )
+            return f"选择的片段超出文档范围，请改选第 0 至 {total_chunks - 1} 段。"
 
         lines = [
             f"# 上下文展开：{ctx['title']} (`{ctx['relative_path']}`)",
@@ -280,28 +288,25 @@ def create_server() -> MCPServer:
     ) -> str:
         """按顺序分页读取指定文献或一手文档的连续区段全文。"""
         if doc_id <= 0:
-            return f"参数无效：doc_id 必须为正整数（收到 {doc_id}）。"
+            return "资料编号无效。请重新检索并选择一份资料。"
         if start_chunk < 0:
-            return f"参数无效：start_chunk 不能为负数（收到 {start_chunk}）。"
+            return "起始片段编号不能为负数。请从第 0 段开始。"
         if limit < 1 or limit > 30:
-            return f"参数无效：limit 必须在 1 到 30 之间（收到 {limit}）。"
+            return "每次读取的段数（limit）请填写 1 到 30 之间的整数。"
         try:
             store = get_engine().get_store(kb)
             data = store.read_document_excerpt(
                 doc_id=doc_id, start_chunk=start_chunk, limit=limit
             )
         except Exception as exc:
-            return f"读取文档片段失败：{exc}"
+            return explain(exc, "file")
         if data is None:
-            return f"未在 `{kb}` 知识库中找到 doc_id={doc_id}。"
+            return "没有找到这份资料。请核对知识库并重新检索。"
         total_chunks = int(data["total_chunks"])
         if total_chunks == 0:
-            return f"文档 doc_id={doc_id}（{data['title']}）暂无已索引切片（共 0 片）。"
+            return "这份资料还没有可检索的正文。请先同步，若为扫描件请先识别文字。"
         if start_chunk >= total_chunks:
-            return (
-                f"参数越界：start_chunk={start_chunk} 超出文档范围，"
-                f"文档 doc_id={doc_id}（{data['title']}）共有 {total_chunks} 个切片（合法范围 0..{total_chunks - 1}）。"
-            )
+            return f"选择的片段超出文档范围，请改选第 0 至 {total_chunks - 1} 段。"
 
         lines = [
             f"# 文档顺序阅读：{data['title']} (`{data['relative_path']}`)",
@@ -334,9 +339,9 @@ def create_server() -> MCPServer:
     ) -> str:
         """列出全局【理论文献库】中已入库的文献清单（支持 limit/offset 分页，含所属理论子库、页数、扫描预警与标注）。"""
         if offset < 0:
-            return _json_error(f"参数无效：offset 不能为负数（收到 {offset}）。")
+            return _json_error("跳过的条数不能为负数。请从头开始查看。")
         if limit < 1:
-            return _json_error(f"参数无效：limit 必须为正整数（收到 {limit}）。")
+            return _json_error("每次查看的条数必须大于零。请重新选择数量。")
         safe_limit = min(int(limit), 500)
         safe_offset = int(offset)
         try:
@@ -386,7 +391,7 @@ def create_server() -> MCPServer:
                 indent=2,
             )
         except Exception as exc:
-            return _json_error(f"列出理论文献失败：{exc}")
+            return _json_error(explain(exc, "file"))
 
     @mcp.tool(annotations=read_only)
     def list_primary_projects() -> str:
@@ -399,7 +404,7 @@ def create_server() -> MCPServer:
                 indent=2,
             )
         except Exception as exc:
-            return _json_error(f"列出项目分区失败：{exc}")
+            return _json_error(explain(exc, "file"))
 
     @mcp.tool(annotations=read_only)
     def list_primary_sources(
@@ -411,9 +416,9 @@ def create_server() -> MCPServer:
     ) -> str:
         """列出【一手资料库】指定论文项目/子库下的全部一手文件清单（支持 limit/offset 分页，含清洗状态、标签与扫描警告）。"""
         if offset < 0:
-            return _json_error(f"参数无效：offset 不能为负数（收到 {offset}）。")
+            return _json_error("跳过的条数不能为负数。请从头开始查看。")
         if limit < 1:
-            return _json_error(f"参数无效：limit 必须为正整数（收到 {limit}）。")
+            return _json_error("每次查看的条数必须大于零。请重新选择数量。")
         safe_limit = min(int(limit), 500)
         safe_offset = int(offset)
         try:
@@ -469,7 +474,7 @@ def create_server() -> MCPServer:
                 indent=2,
             )
         except Exception as exc:
-            return _json_error(f"列出一手资料失败：{exc}")
+            return _json_error(explain(exc, "file"))
 
     @mcp.tool(annotations=read_only)
     def list_kb_overview() -> str:
@@ -479,7 +484,7 @@ def create_server() -> MCPServer:
                 get_engine().get_studio_overview(), ensure_ascii=False, indent=2
             )
         except Exception as exc:
-            return _json_error(f"获取知识库全景失败：{exc}")
+            return _json_error(explain(exc, "file"))
 
     @mcp.tool(annotations=read_only)
     def list_kb_gaps(
@@ -498,7 +503,7 @@ def create_server() -> MCPServer:
                 {"count": len(gaps), "gaps": gaps}, ensure_ascii=False, indent=2
             )
         except Exception as exc:
-            return _json_error(f"读取缺口清单失败：{exc}")
+            return _json_error(explain(exc, "gap"))
 
     @mcp.tool(annotations=write_ann)
     def add_kb_gap(
@@ -507,7 +512,6 @@ def create_server() -> MCPServer:
         project: str = "",
         sub_kb: str = "",
         note: str = "",
-        priority: Literal["high", "medium", "low"] = "medium",
     ) -> str:
         """向桌面工作台的【缺口待补清单】追加一条建议补充项（自动标注来源为 AI 建议）。
 
@@ -520,7 +524,7 @@ def create_server() -> MCPServer:
             elif kb == "primary":
                 if not (project or "").strip():
                     return _json_error(
-                        "当 kb='primary' 时必须指定已存在的 project 项目名（可先调用 list_primary_projects 查看）。"
+                        "添加一手资料缺口前，请先查看项目列表并选择已有项目。"
                     )
                 validated = validate_project_name(project)
                 engine.reload_config_if_changed()
@@ -533,19 +537,20 @@ def create_server() -> MCPServer:
                 if matched is None:
                     return _json_error(
                         f"一手资料项目 {project!r} 不存在，无法添加缺口。"
-                        f"当前可用项目：{list(all_projects.keys())}"
+                        "请先查看项目列表再选择。"
                     )
                 clean_project = normalize_nfc(matched)
             else:
-                return _json_error(f"无效的知识库类型：{kb!r}，仅支持 'theory' 或 'primary'。")
+                return _json_error("请选择理论文献库或一手资料库。")
 
+            if not title.strip():
+                return _json_error("请写明需要补充的资料，再加入清单。")
             item = engine.studio_store.add_gap(
                 kb=kb,
                 title=title,
                 project=clean_project,
                 sub_kb=sub_kb,
                 note=note,
-                priority=priority,
                 source="ai",
             )
             return json.dumps(
@@ -554,7 +559,7 @@ def create_server() -> MCPServer:
                 indent=2,
             )
         except Exception as exc:
-            return _json_error(f"添加缺口建议失败：{exc}")
+            return _json_error(explain(exc, "gap"))
 
     @mcp.tool(annotations=sync_ann)
     def sync_knowledge_base(
@@ -565,11 +570,14 @@ def create_server() -> MCPServer:
         """增量扫描磁盘目录并同步更新本地知识库索引（绝不修改原文件）。"""
         try:
             engine = get_engine()
+            if kb in {"all", "primary"}:
+                engine.reload_config_if_changed()
+                engine.config.resolve_primary_projects()
             resolved_project = project
             if kb in {"all", "primary"} and project is not None:
                 engine.reload_config_if_changed()
                 all_projects = engine.config.resolve_primary_projects()
-                clean_proj = normalize_nfc(project.strip())
+                clean_proj = normalize_nfc(validate_project_name(project))
                 matched = next(
                     (k for k in all_projects if normalize_nfc(k) == clean_proj),
                     None,
@@ -577,7 +585,7 @@ def create_server() -> MCPServer:
                 if not clean_proj or matched is None:
                     return _json_error(
                         f"未找到一手资料项目 {project!r}，已取消同步以避免部分同步。"
-                        f"当前可用项目：{list(all_projects.keys())}"
+                        "请先查看项目列表再选择。"
                     )
                 resolved_project = matched
 
@@ -590,7 +598,7 @@ def create_server() -> MCPServer:
                 ).to_dict()
             return json.dumps(results, ensure_ascii=False, indent=2)
         except Exception as exc:
-            return _json_error(f"同步知识库失败：{exc}")
+            return _json_error(explain(exc, "sync"))
 
     @mcp.tool(annotations=read_only)
     def kb_status() -> str:
@@ -598,8 +606,11 @@ def create_server() -> MCPServer:
         try:
             return json.dumps(get_engine().status(), ensure_ascii=False, indent=2)
         except Exception as exc:
-            return _json_error(f"获取运行状态失败：{exc}")
+            return _json_error(explain(exc, "file"))
 
+    if retrieval_only:
+        mcp.remove_tool("add_kb_gap")
+        mcp.remove_tool("sync_knowledge_base")
     return mcp
 
 

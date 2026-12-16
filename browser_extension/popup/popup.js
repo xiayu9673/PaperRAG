@@ -1,6 +1,6 @@
 const TARGET_PREF_KEY = "paperRagLastClipperTarget";
 const OFFLINE_BANNER_MSG =
-  "未连接到本地「个人rag知识库」（127.0.0.1:8765），请先打开桌面软件后再保存。";
+  "未连接到本地「个人rag知识库」。请先打开桌面软件，再重新点击插件。";
 const $ = (id) => document.getElementById(id);
 
 let currentTabId = null;
@@ -49,11 +49,18 @@ let currentExtracted = {
   has_caj_only: false,
 };
 
+class PopupProblem extends Error {}
+function reportProblem(err) {
+  const msg = err instanceof PopupProblem ? err.message :
+    "操作未完成。请打开本机工作台，核对保存结果后再试。";
+  showBanner(msg, "err");
+}
+
 function sendMessage(msg) {
   return new Promise((resolve, reject) => {
     chrome.runtime.sendMessage(msg, (resp) => {
       if (chrome.runtime.lastError) {
-        reject(new Error(chrome.runtime.lastError.message));
+        reject(new PopupProblem("插件连接中断。请重新打开插件，先检查上次是否已保存。"));
         return;
       }
       resolve(resp);
@@ -332,18 +339,25 @@ function getSelectedTarget() {
   };
 }
 
-function setBusy(busy, label = "") {
+function setBusy(busy, label = "", activeButton = "btn-save-direct") {
   const effectiveDisabled = Boolean(busy || backendOffline);
   if ($("field-record")) $("field-record").disabled = effectiveDisabled;
   $("btn-save-direct").disabled = effectiveDisabled;
   $("btn-arm-handover").disabled = effectiveDisabled;
   $("btn-save-card").disabled = effectiveDisabled;
   $("btn-save-snapshot").disabled = effectiveDisabled;
+  const button = $(activeButton);
   if (busy && label) {
-    $("btn-save-direct").dataset.orig = $("btn-save-direct").textContent;
-    $("btn-save-direct").textContent = label;
-  } else if (!busy && $("btn-save-direct").dataset.orig) {
-    $("btn-save-direct").textContent = $("btn-save-direct").dataset.orig;
+    button.dataset.orig = button.textContent;
+    button.textContent = label;
+  } else if (!busy) {
+    for (const id of ["btn-save-direct", "btn-save-card"]) {
+      const item = $(id);
+      if (item.dataset.orig) {
+        item.textContent = item.dataset.orig;
+        delete item.dataset.orig;
+      }
+    }
   }
 }
 
@@ -367,18 +381,17 @@ async function refreshHandoverBanner() {
       !backendOffline &&
       st &&
       st.lastResult &&
-      Date.now() - Number(st.lastResult.finishedAt || 0) < 30000
+      (!st.lastResult.ok || Date.now() - Number(st.lastResult.finishedAt || 0) < 30000)
     ) {
       if (st.lastResult.ok) {
         const r = st.lastResult.result || {};
-        showBanner(
-          r.duplicate
-            ? `上次自动接管：库中已存在相同文件（${r.filename}），下载目录副本已移入${getTrashLabel()}。`
-            : `自动接管成功：已保存「${r.filename}」并清理下载目录副本。`,
-          "ok"
-        );
+        const saved = r.duplicate ? "库里已有相同文献。" : "文献已保存。";
+        const cleaned = r.trashed_download ? "下载副本已移入" + getTrashLabel() + "。" : "";
+        showBanner([r.trash_warning || (saved + cleaned), r.sync_warning].filter(Boolean).join(""),
+          r.trash_warning || r.sync_warning ? "warn" : "ok");
       } else {
-        showBanner(`上次自动接管失败：${st.lastResult.error}`, "err");
+        showBanner(`上次自动导入未完成。${st.lastResult.error} 请核对下载文件，也可以直接拖入工作台。`, "err");
+        await sendMessage({ type: "CLIPPER_CONFIRM_HANDOVER_ERROR", finishedAt: st.lastResult.finishedAt });
       }
     }
   } catch {
@@ -576,14 +589,17 @@ if (typeof document !== "undefined") {
         const res = await sendMessage({
           type: "CLIPPER_SAVE_SNAPSHOT",
           payload: { tabId: currentTabId, pageUrl: currentTabUrl, target: getSelectedTarget(),
+            completeImages: $("snapshot-images").checked,
             metadata: getMetadataFromForm() },
         });
-        if (!res?.ok) throw new Error(res?.error || "网页归档失败。");
+        if (!res?.ok) throw new PopupProblem(res?.error || "网页归档失败。");
+        if (res.sync_warning) return showBanner(res.sync_warning, "warn");
         const missing = res.omitted_images ? "有 " + res.omitted_images + " 张图片未保存。" : "";
-        showBanner("网页快照已保存。" + (res.sync_queued ? "正文正在入库。" : "") + missing,
+        const saved = res.saved_images ? "已存 " + res.saved_images + " 张图片。" : "";
+        showBanner("网页快照已保存。" + saved + (res.sync_queued ? "正文正在入库。" : "") + missing,
           missing ? "warn" : "ok");
       } catch (err) {
-        showBanner(err.message, "err");
+        reportProblem(err);
       } finally {
         button.textContent = "保存网页快照";
         setBusy(false);
@@ -603,7 +619,8 @@ if (typeof document !== "undefined") {
         setBusy(true, "保存摘要卡中…");
         try {
           const res = await sendMessage({ type: "CLIPPER_SAVE_CARD", payload: { target, metadata } });
-          if (!res || !res.ok) throw new Error(res?.error || "保存失败");
+          if (!res || !res.ok) throw new PopupProblem(res?.error || "保存失败");
+          if (res.sync_warning) return showBanner(res.sync_warning, "warn");
           showBanner(
             res.duplicate
               ? `库中已存在相同摘要卡（${res.filename}）`
@@ -611,7 +628,7 @@ if (typeof document !== "undefined") {
             "ok"
           );
         } catch (err) {
-          showBanner(err.message, "err");
+          reportProblem(err);
         } finally {
           setBusy(false);
         }
@@ -637,16 +654,17 @@ if (typeof document !== "undefined") {
           return;
         }
         if (!res || !res.ok) {
-          throw new Error(res?.error || "保存失败");
+          throw new PopupProblem(res?.error || "保存失败");
         }
+        if (res.sync_warning) return showBanner(res.sync_warning, "warn");
         showBanner(
           res.duplicate
             ? `库中已存在相同 PDF（${res.filename}），已合并更新题录标注。`
-            : `已保存「${res.filename}」${res.sync_queued ? "，正在后台向量化入库。" : "。"}`,
+            : `已保存「${res.filename}」${res.sync_queued ? "，正在准备检索。" : "。"}`,
           "ok"
         );
       } catch (err) {
-        showBanner(err.message, "err");
+        reportProblem(err);
       } finally {
         setBusy(false);
       }
@@ -663,10 +681,10 @@ if (typeof document !== "undefined") {
           type: "CLIPPER_ARM_HANDOVER",
           payload: { target, metadata, pageUrl: currentTabUrl },
         });
-        if (!status?.ok) throw new Error(status?.error || "等待下载失败");
+        if (!status?.ok) throw new PopupProblem(status?.error || "等待下载失败");
         await refreshHandoverBanner();
       } catch (err) {
-        showBanner(err.message, "err");
+        reportProblem(err);
       }
     });
 
@@ -675,7 +693,7 @@ if (typeof document !== "undefined") {
         await sendMessage({ type: "CLIPPER_CANCEL_HANDOVER" });
         await refreshHandoverBanner();
       } catch (err) {
-        showBanner(err.message, "err");
+        reportProblem(err);
       }
     });
 
@@ -686,18 +704,19 @@ if (typeof document !== "undefined") {
       const target = getSelectedTarget();
       chrome.storage.local.set({ [TARGET_PREF_KEY]: $("field-target").value });
       const cardLabel = metadata.platform && !metadata.abstract ? "题录卡" : "摘要卡";
-      setBusy(true, "保存" + cardLabel + "中…");
+      setBusy(true, "保存" + cardLabel + "中…", "btn-save-card");
       try {
         const res = await sendMessage({ type: "CLIPPER_SAVE_CARD", payload: { target, metadata } });
-        if (!res || !res.ok) throw new Error(res?.error || "保存失败");
+        if (!res || !res.ok) throw new PopupProblem(res?.error || "保存失败");
+        if (res.sync_warning) return showBanner(res.sync_warning, "warn");
         showBanner(
           res.duplicate
             ? `库中已存在相同${cardLabel}（${res.filename}）。`
-            : `已保存${cardLabel}「${res.filename}」${res.sync_queued ? "，正在后台向量化入库。" : "。"}`,
+            : `已保存${cardLabel}「${res.filename}」${res.sync_queued ? "，正在准备检索。" : "。"}`,
           "ok"
         );
       } catch (err) {
-        showBanner(err.message, "err");
+        reportProblem(err);
       } finally {
         setBusy(false);
       }

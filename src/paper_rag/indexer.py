@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import os
 import re
 import threading
 import time
@@ -16,7 +17,7 @@ import numpy as np
 
 from paper_rag.chunker import TextChunk, chunk_primary_document, chunk_theory_document
 from paper_rag.cleaning import CleaningWorkbenchService
-from paper_rag.config import RagConfig, load_config, validate_project_name
+from paper_rag.config import MountConflict, RagConfig, load_config, validate_project_name
 from paper_rag.embedder import EmbedderProtocol, LocalEmbedder
 from paper_rag.parsers import (
     ParsedBlock,
@@ -27,8 +28,10 @@ from paper_rag.parsers import (
     is_junk_author,
     iter_indexable_files,
     iter_pdf_page_batches,
+    needs_derived_page_index,
     parse_document,
 )
+from paper_rag.feedback import document_issue, explain, validate_query
 from paper_rag.platform_utils import is_path_within
 from paper_rag.reranker import LocalReranker, RerankerProtocol
 from paper_rag.store import KnowledgeBaseStore, SearchHit, normalize_nfc
@@ -51,11 +54,15 @@ class SyncReport:
     errors: list[dict[str, str]] = field(default_factory=list)
     batched_files: list[dict[str, Any]] = field(default_factory=list)
     model_reset: bool = False
+    # Includes unchanged documents. A saved file or a document row alone is not searchable.
+    searchable: set[str] = field(default_factory=set, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "kb": self.kb,
             "project": self.project,
+            "searchable_count": len(self.searchable),
+            "failed_count": len(self.errors),
             "added_count": len(self.added),
             "updated_count": len(self.updated),
             "skipped_count": self.skipped,
@@ -154,7 +161,7 @@ def find_valid_derived_text(pdf_path: Path, root_dir: Path) -> str | None:
         return None
     for suffix in (".oxr.md", ".ocr.md"):
         cand = pdf_path.with_name(f"{pdf_path.stem}{suffix}")
-        if not is_path_within(cand, root_dir):
+        if cand.is_symlink() or not is_path_within(cand, root_dir):
             continue
         if _has_real_ocr_body(cand):
             try:
@@ -170,7 +177,7 @@ def _companion_parent_pdf(path: Path) -> Path | None:
     for suffix in (".oxr.md", ".ocr.md"):
         if lower.endswith(suffix):
             parent_pdf = path.with_name(path.name[: -len(suffix)] + ".pdf")
-            if parent_pdf.is_file():
+            if not parent_pdf.is_symlink() and parent_pdf.is_file():
                 return parent_pdf
     return None
 
@@ -294,6 +301,18 @@ def _discover_sub_kb_dirs(root_dir: Path, max_depth: int = 2) -> list[str]:
 
     _walk(root_dir, 1)
     return found
+
+
+def source_stamp(stat: os.stat_result) -> str:
+    # Preserve nanoseconds without rounding to a SQLite float. Hash verification remains in sync.
+    return f"{stat.st_size}:{stat.st_mtime_ns}:{stat.st_ctime_ns}"
+
+
+def _logical_file(path: str) -> str:
+    for suffix in (".ocr.md", ".oxr.md"):
+        if path.lower().endswith(suffix):
+            return path[:-len(suffix)] + ".pdf"
+    return path
 
 
 class DualKnowledgeEngine:
@@ -1033,8 +1052,7 @@ class DualKnowledgeEngine:
                 {
                     "file": f"[{scoped_project}]",
                     "warnings": [
-                        f"检测到全局 Embedding 模型/维度变更（{stored_model or '未知'} -> {current_model}），"
-                        "已对 primary 知识库执行库级重置；其他项目请随后执行同步以重建索引。"
+                        "检索模型已更换，已完成库级重置。请同步其他项目，恢复其检索功能。"
                     ],
                 }
             )
@@ -1061,7 +1079,7 @@ class DualKnowledgeEngine:
         annotations = _normalize_annotations_map(self.studio_store.list_annotations("theory"))
         current_files = list(iter_indexable_files(self.config.theory_dir))
         seen_sources: set[str] = set()
-        dirty_items: list[tuple[Path, str, str, str, str, float, dict[str, Any] | None]] = []
+        dirty_items: list[tuple[Path, str, str, str, str, os.stat_result, dict[str, Any] | None]] = []
         zero_chunk_upserts: list[dict[str, Any]] = []
 
         for file_path in current_files:
@@ -1073,9 +1091,9 @@ class DualKnowledgeEngine:
 
             try:
                 file_hash = compute_file_sha256(file_path)
-                file_mtime = file_path.stat().st_mtime
+                file_stat = file_path.stat()
             except OSError as exc:
-                report.errors.append({"file": rel_path, "error": str(exc)})
+                report.errors.append({"file": rel_path, "error": explain(exc, "index")})
                 continue
 
             prev = existing.get(source_str)
@@ -1084,12 +1102,13 @@ class DualKnowledgeEngine:
                 not force_reindex
                 and prev is not None
                 and prev["file_hash"] == file_hash
+                and not needs_derived_page_index(file_path, prev)
                 and prev["topic"] == topic
                 and prev["relative_path"] == rel_path
                 and (not imported_title or prev["title"] == imported_title)
             ):
-                if abs(float(prev["file_mtime"]) - file_mtime) > 0.5:
-                    self.theory_store.update_document_mtime(source_str, file_mtime)
+                if prev.get("source_stamp") != source_stamp(file_stat):
+                    self.theory_store.update_document_mtime(source_str, file_stat.st_mtime, source_stamp(file_stat))
                 self._maybe_backfill_front_metadata(
                     kb="theory",
                     project="",
@@ -1097,11 +1116,13 @@ class DualKnowledgeEngine:
                     file_path=file_path,
                     rel_path=rel_path,
                 )
+                if prev["chunk_count"]:
+                    report.searchable.add(rel_path)
                 report.skipped += 1
                 continue
 
             dirty_items.append(
-                (file_path, source_str, rel_path, topic, file_hash, file_mtime, prev)
+                (file_path, source_str, rel_path, topic, file_hash, file_stat, prev)
             )
 
         file_total = len(dirty_items)
@@ -1121,7 +1142,7 @@ class DualKnowledgeEngine:
             rel_path,
             topic,
             file_hash,
-            file_mtime,
+            file_stat,
             prev,
         ) in enumerate(dirty_items, 1):
             try:
@@ -1179,7 +1200,8 @@ class DualKnowledgeEngine:
                     "source_path": source_str,
                     "relative_path": rel_path,
                     "file_hash": file_hash,
-                    "file_mtime": file_mtime,
+                    "file_mtime": file_stat.st_mtime,
+                    "source_stamp": source_stamp(file_stat),
                     "title": annotations.get(("", rel_path), {}).get("title") or title,
                     "author": author,
                     "topic": topic,
@@ -1191,6 +1213,8 @@ class DualKnowledgeEngine:
                     "embeddings": embeddings,
                 }
                 self.theory_store.upsert_document(**upsert_kwargs)
+                if chunks:
+                    report.searchable.add(rel_path)
                 if not chunks and not model_checked:
                     zero_chunk_upserts.append(upsert_kwargs)
                 if batch_meta is not None:
@@ -1232,9 +1256,9 @@ class DualKnowledgeEngine:
             except RuntimeError as exc:
                 if "was indexed with model" in str(exc):
                     raise
-                report.errors.append({"file": rel_path, "error": str(exc)})
+                report.errors.append({"file": rel_path, "error": explain(exc, "index")})
             except Exception as exc:
-                report.errors.append({"file": rel_path, "error": str(exc)})
+                report.errors.append({"file": rel_path, "error": explain(exc, "index")})
 
         for old_source, old_rec in existing.items():
             if old_source not in seen_sources:
@@ -1318,7 +1342,7 @@ class DualKnowledgeEngine:
         seen_sources: set[str] = set()
         unavailable_projects: set[str] = set()
         dirty_items: list[
-            tuple[Path, Path, str, str, str, str, str, str, float, dict[str, Any] | None]
+            tuple[Path, Path, str, str, str, str, str, str, os.stat_result, dict[str, Any] | None]
         ] = []
         zero_chunk_upserts: list[dict[str, Any]] = []
 
@@ -1329,7 +1353,7 @@ class DualKnowledgeEngine:
                 report.warnings.append(
                     {
                         "file": f"[{proj_name}]",
-                        "warnings": [f"挂载目录不存在或暂不可访问（已保留原有索引）：{proj_dir}"],
+                        "warnings": ["挂载目录不可用。请检查硬盘连接后再同步，已有索引已保留。"],
                     }
                 )
                 continue
@@ -1344,9 +1368,9 @@ class DualKnowledgeEngine:
 
                 try:
                     file_hash = compute_file_sha256(file_path)
-                    file_mtime = file_path.stat().st_mtime
+                    file_stat = file_path.stat()
                 except OSError as exc:
-                    report.errors.append({"file": display_name, "error": str(exc)})
+                    report.errors.append({"file": display_name, "error": explain(exc, "index")})
                     continue
 
                 prev = existing.get(source_str)
@@ -1355,13 +1379,14 @@ class DualKnowledgeEngine:
                     not force_reindex
                     and prev is not None
                     and prev["file_hash"] == file_hash
+                    and not needs_derived_page_index(file_path, prev)
                     and prev["project"] == proj_name
                     and prev.get("sub_kb", "") == sub_kb
                     and prev["relative_path"] == rel_path
                     and (not imported_title or prev["title"] == imported_title)
                 ):
-                    if abs(float(prev["file_mtime"]) - file_mtime) > 0.5:
-                        self.primary_store.update_document_mtime(source_str, file_mtime)
+                    if prev.get("source_stamp") != source_stamp(file_stat):
+                        self.primary_store.update_document_mtime(source_str, file_stat.st_mtime, source_stamp(file_stat))
                     self._maybe_backfill_front_metadata(
                         kb="primary",
                         project=proj_name,
@@ -1369,6 +1394,8 @@ class DualKnowledgeEngine:
                         file_path=file_path,
                         rel_path=rel_path,
                     )
+                    if prev["chunk_count"]:
+                        report.searchable.add(display_name)
                     report.skipped += 1
                     continue
 
@@ -1382,7 +1409,7 @@ class DualKnowledgeEngine:
                         sub_kb,
                         display_name,
                         file_hash,
-                        file_mtime,
+                        file_stat,
                         prev,
                     )
                 )
@@ -1407,7 +1434,7 @@ class DualKnowledgeEngine:
             sub_kb,
             display_name,
             file_hash,
-            file_mtime,
+            file_stat,
             prev,
         ) in enumerate(dirty_items, 1):
             try:
@@ -1449,8 +1476,7 @@ class DualKnowledgeEngine:
                                     {
                                         "file": f"[{project}]",
                                         "warnings": [
-                                            f"检测到全局 Embedding 维度变更（当前模型：{self.embedder.model_name}，dim={actual_dim}），"
-                                            "已对 primary 知识库执行库级重置；其他项目请随后执行同步以重建索引。"
+                                            "检索模型已更换，已完成库级重置。请同步其他项目，恢复其检索功能。"
                                         ],
                                     }
                                 )
@@ -1475,7 +1501,8 @@ class DualKnowledgeEngine:
                     "source_path": source_str,
                     "relative_path": rel_path,
                     "file_hash": file_hash,
-                    "file_mtime": file_mtime,
+                    "file_mtime": file_stat.st_mtime,
+                    "source_stamp": source_stamp(file_stat),
                     "title": annotations.get((proj_name, rel_path), {}).get("title") or title,
                     "author": author,
                     "topic": "",
@@ -1487,6 +1514,8 @@ class DualKnowledgeEngine:
                     "embeddings": embeddings,
                 }
                 self.primary_store.upsert_document(**upsert_kwargs)
+                if chunks:
+                    report.searchable.add(display_name)
                 if not chunks and not model_checked:
                     zero_chunk_upserts.append(upsert_kwargs)
                 if batch_meta is not None:
@@ -1530,9 +1559,9 @@ class DualKnowledgeEngine:
             except RuntimeError as exc:
                 if "was indexed with model" in str(exc):
                     raise
-                report.errors.append({"file": display_name, "error": str(exc)})
+                report.errors.append({"file": display_name, "error": explain(exc, "index")})
             except Exception as exc:
-                report.errors.append({"file": display_name, "error": str(exc)})
+                report.errors.append({"file": display_name, "error": explain(exc, "index")})
 
         for old_source, old_rec in existing.items():
             if old_rec.get("project") in unavailable_projects:
@@ -1651,6 +1680,7 @@ class DualKnowledgeEngine:
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
         timing_out: dict[str, Any] | None = None,
     ) -> list[SearchHit]:
+        validate_query(query, exact_phrase)
         t_all = time.perf_counter()
         self.reload_config_if_changed()
         top_k = max(1, min(int(top_k), 50))
@@ -1728,9 +1758,11 @@ class DualKnowledgeEngine:
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
         timing_out: dict[str, Any] | None = None,
     ) -> list[SearchHit]:
+        validate_query(query, exact_phrase)
         t_all = time.perf_counter()
         self.reload_config_if_changed()
         top_k = max(1, min(int(top_k), 50))
+        self.config.resolve_primary_projects()
         project = normalize_nfc(project) if project else project
         sub_kb = normalize_nfc(sub_kb) if sub_kb else sub_kb
         doc_filter = normalize_nfc(doc_filter) if doc_filter else doc_filter
@@ -1806,7 +1838,7 @@ class DualKnowledgeEngine:
     ) -> tuple[list[dict[str, Any]], int]:
         records: list[dict[str, Any]] = []
         seen_sources: set[str] = set()
-        pending_count = 0
+        pending: set[str] = set()
         norm_annotations = _normalize_annotations_map(annotations)
         norm_project = normalize_nfc(project)
 
@@ -1822,13 +1854,14 @@ class DualKnowledgeEngine:
 
                 if idx_rec is None:
                     sync_status = "pending_new"
-                    pending_count += 1
-                elif abs(float(idx_rec["file_mtime"]) - stat.st_mtime) > 1.0:
+                elif (idx_rec.get("source_stamp") != source_stamp(stat)
+                      if idx_rec.get("source_stamp") else float(idx_rec["file_mtime"]) != stat.st_mtime):
                     sync_status = "pending_modified"
-                    pending_count += 1
                 else:
                     sync_status = "synced"
 
+                if sync_status != "synced":
+                    pending.add(_logical_file(src))
                 parent_pdf = _companion_parent_pdf(file_path)
                 if parent_pdf is not None:
                     companions_by_pdf.setdefault(str(parent_pdf.resolve()), []).append(
@@ -1912,8 +1945,9 @@ class DualKnowledgeEngine:
                         "page_count": int(idx_rec["page_count"]) if idx_rec else 0,
                         "chunk_count": pdf_chunks if pdf_chunks > 0 else derived_chunks,
                         "derived_chunk_count": derived_chunks,
-                        "warnings": warnings,
-                        "suppressed_warnings": suppressed_warnings,
+                        "warning_kind": document_issue(warnings)[0],
+                        "warnings": document_issue(warnings)[1],
+                        "suppressed_warnings": document_issue(suppressed_warnings)[1],
                         "has_warning": bool(warnings),
                         "derived_text_rel_path": derived_rel,
                         "derived_text_kind": derived_kind,
@@ -1921,6 +1955,7 @@ class DualKnowledgeEngine:
                         "author_or_role": ann["author_or_role"],
                         "tags": ann["tags"],
                         "clean_status": ann["clean_status"],
+                        "has_ai_summary": bool((ann.get("ai_summary") or "").strip()),
                         "note": ann["note"],
                     }
                 )
@@ -1928,9 +1963,11 @@ class DualKnowledgeEngine:
         # Detect deleted files still lingering in SQLite index
         for src in indexed_by_source:
             if src not in seen_sources:
-                pending_count += 1
-
-        return records, pending_count
+                pending.add(_logical_file(src))
+        for item in records:
+            if item["sync_status"] == "synced" and _logical_file(item["source_path"]) in pending:
+                item["sync_status"] = "pending_modified"
+        return records, len(pending)
 
     def get_studio_overview(self) -> dict[str, Any]:
         """Return full live dual-KB hierarchy, sub-KB coverage, gaps, and sync health."""
@@ -1989,7 +2026,13 @@ class DualKnowledgeEngine:
         t_root_files = [f for f in t_files if not f["sub_kb"]]
 
         # --- 2. Primary KB (Projects -> Sub-KBs) ---
-        projects_map = self.config.resolve_primary_projects()
+        conflict = ""
+        try:
+            projects_map = self.config.resolve_primary_projects()
+        except MountConflict as exc:
+            # Keep Studio and the theory library usable; never silently choose a winner.
+            projects_map = {}
+            conflict = str(exc)
         p_all_gaps = self.studio_store.list_gaps(kb="primary")
         primary_projects: list[dict[str, Any]] = []
         total_p_files = 0
@@ -2009,7 +2052,8 @@ class DualKnowledgeEngine:
             )
             total_p_files += len(p_files)
             total_p_pending += p_pending
-            total_p_warnings += sum(1 for f in p_files if f["has_warning"])
+            if not is_ext:
+                total_p_warnings += sum(1 for f in p_files if f["has_warning"])
 
             p_settings = {
                 s["sub_kb"]: s
@@ -2112,6 +2156,7 @@ class DualKnowledgeEngine:
             "primary": {
                 "directory": str(self.config.primary_dir),
                 "project_count": len(primary_projects),
+                "mount_conflict": conflict,
                 "file_count": total_p_files,
                 "pending_sync_count": total_p_pending,
                 "projects": primary_projects,

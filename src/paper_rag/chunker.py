@@ -20,7 +20,7 @@ SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？；!?])\s*|(?<=\.)\s+(?=[A-Z0-9\"
 
 # Speaker turn / timestamp line markers commonly seen in fieldwork transcripts
 SPEAKER_LINE_RE = re.compile(
-    r"^(?:"
+    r"^(?![A-Za-z][A-Za-z0-9+.-]*://)(?:"
     r"(?:访谈员|受访者|采访者|研究者|调查员|记录员|主持|提问|回答|问|答)[^:：\n]{0,12}[:：]"
     r"|[QA]\d*\s*[:：]"
     r"|\[\d{1,2}:\d{2}(?::\d{2})?\]"
@@ -52,6 +52,7 @@ class _AtomicUnit:
     line_end: int | None = None
     para_start: int | None = None
     para_end: int | None = None
+    page_label: str = ""
 
 
 def _format_location(units: list[_AtomicUnit]) -> tuple[str, int | None, int | None, int | None, int | None]:
@@ -64,7 +65,11 @@ def _format_location(units: list[_AtomicUnit]) -> tuple[str, int | None, int | N
     line_start = min(lines) if lines else None
     line_end = max(lines) if lines else None
 
-    if page_start is not None:
+    if units and units[0].page_label:
+        loc = units[0].page_label
+        if line_start is not None:
+            loc += f" · L{line_start}" + (f"-L{line_end}" if line_end != line_start else "")
+    elif page_start is not None:
         loc = f"p.{page_start}" if page_start == page_end else f"p.{page_start}-{page_end}"
     elif line_start is not None:
         loc = f"L{line_start}" if line_start == line_end else f"L{line_start}-L{line_end}"
@@ -229,6 +234,8 @@ def _pack_units(
         for u in buf:
             if u.section:
                 section = u.section
+        if buf[0].page_label and section.startswith(("[原书页码 ", "[原文页码 ")):
+            section = ""
         chunks.append(
             TextChunk(
                 chunk_index=len(chunks),
@@ -243,6 +250,11 @@ def _pack_units(
         )
 
     for unit in units:
+        # Never carry an overlapping paragraph across separate OCR pages or batches.
+        if buf and unit.page_label != buf[-1].page_label:
+            emit()
+            buf = []
+            buf_len = 0
         u_len = len(unit.text)
         added_len = u_len if not buf else u_len + len(joiner)
 
@@ -359,7 +371,10 @@ def chunk_theory_document(
     is_pdf = doc.source_path.suffix.lower() == ".pdf"
     units: list[_AtomicUnit] = []
     for block in doc.blocks:
-        units.extend(_theory_block_to_units(block, is_pdf=is_pdf, max_len=chunk_size))
+        parts = _theory_block_to_units(block, is_pdf=is_pdf, max_len=chunk_size)
+        for part in parts:
+            part.page_label = block.page_label
+        units.extend(parts)
     return _pack_units(units, chunk_size=chunk_size, chunk_overlap=chunk_overlap, joiner="\n\n")
 
 
@@ -370,5 +385,8 @@ def chunk_primary_document(
     chunk_size, chunk_overlap = _validate_chunk_params(chunk_size, chunk_overlap)
     units: list[_AtomicUnit] = []
     for block in doc.blocks:
-        units.extend(_primary_block_to_units(block, max_len=chunk_size))
+        parts = _primary_block_to_units(block, max_len=chunk_size)
+        for part in parts:
+            part.page_label = block.page_label
+        units.extend(parts)
     return _pack_units(units, chunk_size=chunk_size, chunk_overlap=chunk_overlap, joiner="\n\n")

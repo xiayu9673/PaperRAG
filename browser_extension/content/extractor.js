@@ -41,13 +41,13 @@
   const firstMeta = (names) => metaValues(names)[0] || "";
 
   const extractYear = (raw) => {
-    const m = String(raw || "").match(/\b(1\d{3}|20\d{2})\b/);
+    const m = String(raw || "").match(/(?:^|\D)(1\d{3}|20\d{2})(?:(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))?(?!\d)/);
     return m ? m[1] : "";
   };
 
   const splitList = (raw) =>
     String(raw || "")
-      .split(/[;；、,]+/)
+      .split(/[;；、,，]+/)
       .map((s) => cleanText(s))
       .filter(Boolean);
 
@@ -132,7 +132,7 @@
   };
 
   const resolveAbsUrl = (raw) => {
-    if (!raw || raw.trim().startsWith("#")) return "";
+    if (!raw || /^(?:#|javascript:|data:|mailto:)/i.test(raw.trim())) return "";
     try {
       const url = new URL(raw, location.href);
       return /^https?:$/.test(url.protocol) && !url.username && !url.password ? url.href : "";
@@ -500,10 +500,12 @@
       cleanText(document.title).replace(/[-_]\s*中国知网.*$/i, "");
 
     const authorElements = journalPortal
-      ? journalPortal.parentElement.querySelector(".paperDetail_author")?.querySelectorAll("a") || []
+      ? journalPortal.parentElement?.querySelector(".paperDetail_author")?.querySelectorAll("a") || []
       : document.querySelectorAll("#authorpart a, .author span a, .author a, #authorpart span");
     let authors = [];
     authorElements.forEach((el) => {
+      if (el.matches?.("span") && (el.querySelector?.("a, span") || el.closest?.("a") ||
+          /单位|基金|学院|大学|通讯作者|作者简介/.test(el.textContent))) return;
       const t = cleanText(el.textContent).replace(/[\d,，;；]+$/g, "").trim();
       if (t && t.length <= 24 && !/更多|展开|收起/.test(t)) {
         authors.push(t);

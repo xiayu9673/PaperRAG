@@ -69,7 +69,7 @@ if (typeof globalThis.URL === 'undefined') {
       let raw = String(input || '').trim();
       const absRe = /^([a-zA-Z][a-zA-Z0-9+.-]*):\\/\\/([^/?#]*)([^?#]*)(\\?[^#]*)?(#.*)?$/;
       let m = raw.match(absRe);
-      if (!m && base) {
+      if (!m && base && !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw)) {
         const bm = String(base).match(absRe);
         if (!bm) throw new TypeError('Invalid base URL: ' + base);
         if (raw.startsWith('//')) {
@@ -374,6 +374,7 @@ def test_p2_15_warning_only_banner_opens_warnings_without_sync(tmp_path: Path) -
                     sync_status: 'synced',
                     has_warning: true,
                     warnings: ['疑似扫描件'],
+          warning_kind: '扫描件',
                     tags: [],
                     year_or_date: '2025',
                     author: '',
@@ -449,7 +450,7 @@ def test_p2_15_warning_only_banner_opens_warnings_without_sync(tmp_path: Path) -
         setup_js=_make_app_dom_setup_js(),
         preload_files=[APP_JS],
     )
-    assert res["warnBtnText"] == "查看扫描件"
+    assert res["warnBtnText"] == "查看需检查的资料"
     assert res["warnBtnMode"] == "warning"
     assert res["syncCalledOnWarning"] is False
     assert res["filterStatusAfterClick"] == "warning"
@@ -465,18 +466,20 @@ def test_p2_16_async_guards_escape_layering_filter_reset_and_nav_history(tmp_pat
     res = _run_js_harness(
         """
         let gapPostCount = 0;
+        let gapPostBody;
         let resolveFirstGap = null;
         let failNextAnnotation = true;
 
         globalThis.fetch = async (url, opts = {}) => {
           if (url === '/api/gaps' && opts.method === 'POST') {
             gapPostCount += 1;
+            gapPostBody = JSON.parse(opts.body);
             await new Promise((r) => { resolveFirstGap = r; });
-            return { ok: false, status: 500, json: async () => ({ error: '磁盘只读' }) };
+            return { ok: false, status: 500, json: async () => ({ user_message: '磁盘只读' }) };
           }
           if (url === '/api/annotations' && opts.method === 'PUT') {
             if (failNextAnnotation) {
-              return { ok: false, status: 400, json: async () => ({ error: '标注格式无效' }) };
+              return { ok: false, status: 400, json: async () => ({ user_message: '标注格式无效' }) };
             }
             return { ok: true, status: 200, json: async () => ({ ok: true }) };
           }
@@ -510,7 +513,6 @@ def test_p2_16_async_guards_escape_layering_filter_reset_and_nav_history(tmp_pat
         const quickSubmitBtn = makeNode('quick-submit-btn', 'BUTTON');
         $('form-quick-gap')._q = { 'button[type="submit"]': quickSubmitBtn };
         $('input-quick-gap-title').value = '缺一篇核心文献';
-        $('input-quick-gap-priority').value = 'high';
 
         const p1 = $('form-quick-gap').dispatchEvent('submit');
         // Second click while first is in flight must be ignored
@@ -577,6 +579,7 @@ def test_p2_16_async_guards_escape_layering_filter_reset_and_nav_history(tmp_pat
 
         __out({
           gapPostCount,
+          gapPostBody,
           disabledDuringQuickGap,
           reenabledAfterQuickGapFail,
           quickGapErrorToasted,
@@ -599,6 +602,8 @@ def test_p2_16_async_guards_escape_layering_filter_reset_and_nav_history(tmp_pat
         preload_files=[APP_JS],
     )
     assert res["gapPostCount"] == 1
+    assert res["gapPostBody"]["title"] == "缺一篇核心文献"
+    assert "priority" not in res["gapPostBody"]
     assert res["disabledDuringQuickGap"] is True
     assert res["reenabledAfterQuickGapFail"] is True
     assert res["quickGapErrorToasted"] is True
@@ -712,7 +717,7 @@ def test_p2_17_modal_title_scope_project_gsearch_race_and_sync_isolation(tmp_pat
         const gsearchQueryAfterRace = state.gsearch.fulltextQuery;
         const gsearchHitTitleAfterRace = state.gsearch.fulltextHits?.[0]?.title || '';
 
-        // Error clears progress bar completely
+        // A failed search replaces progress with a persistent explanation
         failNextSearch = true;
         $('global-search-input').value = 'err_q';
         await runGlobalFulltextSearch();
@@ -775,8 +780,8 @@ def test_p2_17_modal_title_scope_project_gsearch_race_and_sync_isolation(tmp_pat
     assert res["moveHasSidebarSub"] is False
     assert res["gsearchQueryAfterRace"] == "new_q"
     assert res["gsearchHitTitleAfterRace"] == "NewHit"
-    assert res["gbarHiddenOnErr"] is True
-    assert res["gbarTextOnErr"] == ""
+    assert res["gbarHiddenOnErr"] is False
+    assert "本次检索未完成" in res["gbarTextOnErr"]
     assert res["loadingFalseOnErr"] is True
     assert res["sidebarClobbered"] is False
     assert res["cacheClearedAfterSync"] is True
@@ -1138,6 +1143,7 @@ def test_p2_20_dynamic_local_ocr_engine_and_cross_platform_trash_label(tmp_path:
           extension: '.pdf',
           page_count: 10,
           warnings: ['疑似扫描件'],
+          warning_kind: '扫描件',
           vision_ocr_available: true,
           local_ocr_engine: 'RapidOCR ONNX',
           chunks: [],
@@ -1206,7 +1212,7 @@ def test_p2_20_dynamic_local_ocr_engine_and_cross_platform_trash_label(tmp_path:
                 lastResult: {
                   ok: true,
                   finishedAt: Date.now(),
-                  result: { duplicate: true, filename: 'dup.pdf' },
+                  result: { duplicate: true, filename: 'dup.pdf', trashed_download: 'dup.pdf' },
                 },
               });
               return;

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import unquote, urlparse
 
+from paper_rag.feedback import explain
 from paper_rag.parsers import SUPPORTED_EXTENSIONS
 from paper_rag.platform_utils import is_path_within
 from paper_rag.studio_db import StudioStore
@@ -243,6 +244,7 @@ class _UploadLookups:
     base_paths: dict[str, Path | None] = field(default_factory=dict)
     exact_keys: dict[str, str] = field(default_factory=dict)
     base_keys: dict[str, str | None] = field(default_factory=dict)
+    suffixes: dict[str, str | None] = field(default_factory=dict)
 
 
 def _build_upload_lookups(
@@ -277,6 +279,15 @@ def _build_upload_lookups(
                     lk.base_keys[base] = None
             else:
                 lk.base_keys[base] = raw_key
+    # Only use an unambiguous multi-component suffix; never guess between two attachments.
+    for key in lk.exact_keys:
+        parts = key.split("/")
+        for n in range(2, min(len(parts), 16) + 1):
+            suffix = "/".join(parts[-n:])
+            if suffix in lk.suffixes and lk.suffixes[suffix] != key:
+                lk.suffixes[suffix] = None
+            else:
+                lk.suffixes[suffix] = key
     return lk
 
 
@@ -290,6 +301,13 @@ def _match_uploaded_candidate(
     if not norm:
         return None, ""
 
+    if norm not in lk.exact_keys and ".." not in norm.split("/"):
+        parts = norm.split("/")
+        for n in range(min(len(parts), 16), 1, -1):
+            matched = lk.suffixes.get("/".join(parts[-n:]))
+            if matched:
+                norm = matched
+                break
     if norm in lk.exact_paths:
         p = lk.exact_paths[norm]
         try:
@@ -473,7 +491,7 @@ def parse_ris_text(
             cur_tags = {}
         last_tag = None
 
-    for raw_line in text.splitlines():
+    for raw_line in text.lstrip("\ufeff").splitlines():
         line = raw_line.rstrip("\r\n")
         m = RIS_TAG_RE.match(line)
         if m:
@@ -689,7 +707,8 @@ def import_ris_records(
     imported_cards: list[str] = []
     skipped_duplicates: list[str] = []
     skipped_no_file: list[str] = []
-    errors: list[dict[str, str]] = []
+    skipped_indices: list[int] = []
+    errors: list[dict[str, Any]] = []
 
     target_records = [
         rec
@@ -719,6 +738,7 @@ def import_ris_records(
                         studio_store, kb=kb, project=project, rel_path=dup_rel, record=rec
                     )
                     skipped_duplicates.append(dup_rel)
+                    skipped_indices.append(rec.index)
                     continue
 
                 fname = choose_attachment_filename(rec, rec.resolved_attachment)
@@ -731,7 +751,7 @@ def import_ris_records(
                     studio_store, kb=kb, project=project, rel_path=rel_path, record=rec
                 )
             except Exception as exc:
-                errors.append({"title": display_title, "reason": str(exc)})
+                errors.append({"index": rec.index, "title": display_title, "reason": explain(exc, "save")})
         elif create_md_cards:
             try:
                 md_text = render_ris_markdown_card(rec)
@@ -743,6 +763,7 @@ def import_ris_records(
                         studio_store, kb=kb, project=project, rel_path=dup_rel, record=rec
                     )
                     skipped_duplicates.append(dup_rel)
+                    skipped_indices.append(rec.index)
                     continue
 
                 card_name = f"{sanitize_stem(display_title)}.md"
@@ -755,9 +776,10 @@ def import_ris_records(
                     studio_store, kb=kb, project=project, rel_path=rel_path, record=rec
                 )
             except Exception as exc:
-                errors.append({"title": display_title, "reason": str(exc)})
+                errors.append({"index": rec.index, "title": display_title, "reason": explain(exc, "save")})
         else:
             skipped_no_file.append(display_title)
+            skipped_indices.append(rec.index)
 
     saved = [*imported_attachments, *imported_cards]
     return {
@@ -766,5 +788,6 @@ def import_ris_records(
         "saved": saved,
         "skipped_duplicates": skipped_duplicates,
         "skipped_no_file": skipped_no_file,
+        "skipped_indices": skipped_indices,
         "errors": errors,
     }

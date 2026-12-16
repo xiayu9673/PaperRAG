@@ -11,6 +11,7 @@ Design principles:
 from __future__ import annotations
 
 import html
+from functools import partial
 from html.parser import HTMLParser
 import os
 import re
@@ -27,13 +28,16 @@ import certifi
 import httpx
 import pymupdf
 
+from paper_rag.platform_utils import check_unlinked, write_recognition
+
 from paper_rag.config import OxrConfig, mask_api_key
+from paper_rag.feedback import OperationProblem
 
 DEFAULT_MAX_BATCH_BYTES = 8 * 1024 * 1024  # 8 MB, safely under SoMark ~10 MB Nginx cap
 _CTRL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
-class OxrPayloadTooLargeError(RuntimeError):
+class OxrPayloadTooLargeError(OperationProblem):
     """Raised when a single OXR upload batch exceeds the server payload limit (HTTP 413)."""
 
 
@@ -265,12 +269,13 @@ def _default_transport_call(
     filename: str,
     pdf_bytes: bytes,
     timeout_seconds: int,
+    retry_unavailable: bool = True,
 ) -> dict[str, Any]:
     clean_url = _normalize_http_base_url(url, label="OXR 接口地址")
     clean_key = _reject_control_chars(api_key, "OXR API Key")
     verify = _build_httpx_verify()
     resp: httpx.Response | None = None
-    max_attempts = max(1, int(OXR_MAX_5XX_RETRIES) + 1)
+    max_attempts = max(1, int(OXR_MAX_5XX_RETRIES) + 1) if retry_unavailable else 1
 
     with httpx.Client(
         timeout=httpx.Timeout(timeout_seconds, connect=20.0),
@@ -286,10 +291,8 @@ def _default_transport_call(
                         "output_formats": "markdown",
                     },
                 )
-            except httpx.HTTPError as exc:
-                raise RuntimeError(
-                    f"连接 SoMark OXR 接口失败：{_redact_secret(str(exc), clean_key)}"
-                ) from None
+            except httpx.HTTPError:
+                raise OperationProblem("无法连接云端识别服务。请检查网络后再试，或使用本地文字识别。") from None
 
             if 500 <= resp.status_code < 600 and attempt + 1 < max_attempts:
                 delay = OXR_RETRY_BASE_DELAY * (2**attempt)
@@ -300,34 +303,48 @@ def _default_transport_call(
 
     assert resp is not None
     if resp.status_code == 413:
-        raise OxrPayloadTooLargeError("单批 PDF 体积超出云端 OXR 接口上传上限（HTTP 413）")
-    if resp.status_code >= 400:
-        clean_msg = _redact_secret(
-            _sanitize_http_error_text(resp.text, resp.reason_phrase or ""),
-            clean_key,
-        )
-        raise RuntimeError(
-            f"SoMark OXR 接口返回错误 HTTP {resp.status_code}: {clean_msg or resp.reason_phrase}"
-        )
+        raise OxrPayloadTooLargeError("这批页面太大，请减少每批提交的页数。")
+    if resp.status_code in (401, 403):
+        raise OperationProblem("云端识别服务拒绝了请求。请核对账户权限和识别密钥。")
+    if resp.status_code == 429:
+        raise OperationProblem("云端识别次数已达上限。请稍后重试，或检查账户额度。")
+    if not resp.is_success:
+        raise OperationProblem("云端暂时无法识别这份文件。请稍后重试，或使用本地文字识别。")
     try:
         data = resp.json()
-    except Exception as exc:
-        clean_msg = _redact_secret(
-            _sanitize_http_error_text(resp.text, "非 JSON 响应"),
-            clean_key,
-        )
-        raise RuntimeError(f"SoMark OXR 返回非 JSON 响应：{clean_msg}") from exc
-    if (
-        isinstance(data, dict)
-        and not _is_oxr_success_code(data.get("code"))
-        and not _extract_markdown_from_payload(data)
+    except (ValueError, RecursionError):
+        raise OperationProblem("没有收到可用的识别结果。请稍后重试，或使用本地文字识别。") from None
+    if not isinstance(data, dict) or (
+        not _is_oxr_success_code(data.get("code")) and not _extract_markdown_from_payload(data)
     ):
-        msg = _redact_secret(
-            str(data.get("message") or data.get("msg") or data.get("error") or str(data)[:200]),
-            clean_key,
-        )
-        raise RuntimeError(f"SoMark OXR 解析失败：{msg}")
+        raise OperationProblem("云端未能完成文字识别。请检查文件，或使用本地文字识别。")
     return data
+
+
+def _page_texts(payload: Any, start: int, count: int) -> list[str] | None:
+    """Only map complete, explicitly separated pages. Never infer breaks by text length."""
+    if not isinstance(payload, dict):
+        return None
+    data = payload.get("data", payload)
+    result = data.get("result", data) if isinstance(data, dict) else None
+    output = result.get("outputs", result) if isinstance(result, dict) else None
+    pages = output.get("pages") if isinstance(output, dict) else None
+    if not isinstance(pages, list) or len(pages) != count:
+        return None
+    texts, numbers = [], []
+    for page in pages:
+        if isinstance(page, dict):
+            numbers.append(page.get("page_number", page.get("page")))
+            page = page.get("markdown", page.get("text"))
+        else:
+            numbers.append(None)
+        if not isinstance(page, str):
+            return None
+        texts.append(page.strip())
+    if any(n is not None for n in numbers):
+        if numbers not in (list(range(1, count + 1)), list(range(start, start + count))):
+            return None
+    return texts if any(texts) else None
 
 
 def _format_oxr_page_label(
@@ -399,6 +416,7 @@ def parse_pdf_with_oxr(
     printed_page_start: int | None = None,
     progress_cb: Callable[[dict[str, Any]], None] | None = None,
     transport_fn: Callable[..., dict[str, Any]] | None = None,
+    retry_unavailable: bool = True,
 ) -> OxrParseResult:
     """Parse a scanned/complex PDF via SoMark OXR into a sibling `.oxr.md` file.
 
@@ -410,6 +428,8 @@ def parse_pdf_with_oxr(
     entry_dir = entry_pdf.parent.resolve()
     entry_path = entry_dir / entry_pdf.name
     resolved_pdf = entry_pdf.resolve()
+    output_md = entry_dir / f"{entry_path.stem}.oxr.md"
+    check_unlinked(output_md)
     if (
         not resolved_pdf.exists()
         or not resolved_pdf.is_file()
@@ -426,7 +446,7 @@ def parse_pdf_with_oxr(
     byte_limit = DEFAULT_MAX_BATCH_BYTES if max_batch_bytes is None else max(0, int(max_batch_bytes))
     clean_api_key = _reject_control_chars(cfg.api_key, "OXR API Key")
     endpoint = _build_oxr_endpoint(cfg.base_url)
-    caller = transport_fn or _default_transport_call
+    caller = transport_fn or partial(_default_transport_call, retry_unavailable=retry_unavailable)
 
     batch_sections: list[str] = []
     recognized_batches = 0
@@ -486,21 +506,23 @@ def parse_pdf_with_oxr(
                         continue
                     size_mb = len(sub_bytes) / (1024 * 1024)
                     raise OxrPayloadTooLargeError(
-                        f"第 {page_start} 页单页体积达 {size_mb:.1f} MB，超出云端 OXR 单次上传上限（HTTP 413），建议改用「🔒 本地离线 OCR」或先压缩该 PDF。"
+                        f"第 {page_start} 页单页体积达 {size_mb:.1f} MB，超出云端识别的大小限制。请改用「🔒 本地离线 OCR」或先压缩该 PDF。"
                     ) from exc
                 raise
 
             completed_batches += 1
-            md_text = _extract_markdown_from_payload(payload)
-            heading_label = _format_oxr_page_label(start_idx, end_idx, printed_page_start)
+            pages = _page_texts(payload, page_start, end_idx - start_idx + 1)
+            md_text = "\n".join(pages) if pages else _extract_markdown_from_payload(payload)
             if md_text:
                 recognized_batches += 1
                 total_chars += len(md_text)
-                batch_sections.append(f"## [{heading_label}]\n\n{md_text}")
-            else:
-                batch_sections.append(
-                    f"## [{heading_label}]\n\n<!-- OXR 未识别到文本内容 -->"
-                )
+            sections = []
+            for offset, text in enumerate(pages or [md_text]):
+                first = start_idx + offset
+                last = first if pages else end_idx
+                label = _format_oxr_page_label(first, last, printed_page_start)
+                sections.append(f"## [{label}]\n\n" + (text or "<!-- OXR 未识别到文本内容 -->"))
+            batch_sections.append("\n\n".join(sections))
 
             if progress_cb is not None:
                 progress_cb(
@@ -539,8 +561,7 @@ def parse_pdf_with_oxr(
     )
     full_markdown = header + "\n\n".join(batch_sections).strip() + "\n"
 
-    output_md = entry_dir / f"{entry_path.stem}.oxr.md"
-    output_md.write_text(full_markdown, encoding="utf-8")
+    write_recognition(output_md, full_markdown)
 
     return OxrParseResult(
         source_pdf=entry_path,

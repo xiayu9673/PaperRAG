@@ -142,30 +142,46 @@ UID_NUM="$(/usr/bin/id -u)"
 
 mkdir -p "$(dirname "$LOG_FILE")"
 
+studio_ready() {{
+  /usr/bin/curl --noproxy '*' -fsS --max-time 1 "$HEALTH_URL" 2>/dev/null |
+    /usr/bin/grep -Eq '"app"[[:space:]]*:[[:space:]]*"Paper RAG Studio"'
+}}
+
 # Start local lightweight Paper RAG Studio backend if not already running (100% offline)
-if ! /usr/bin/curl --noproxy '*' -fsS --max-time 1 "$HEALTH_URL" >/dev/null 2>&1; then
+if ! studio_ready; then
   /bin/launchctl kickstart -k "gui/$UID_NUM/$LABEL" >/dev/null 2>&1 || true
   for _ in $(seq 1 15); do
-    if /usr/bin/curl --noproxy '*' -fsS --max-time 1 "$HEALTH_URL" >/dev/null 2>&1; then
+    if studio_ready; then
       break
     fi
     sleep 0.2
   done
 fi
 
-if ! /usr/bin/curl --noproxy '*' -fsS --max-time 1 "$HEALTH_URL" >/dev/null 2>&1; then
+if ! studio_ready; then
   export PAPER_RAG_CONFIG="$CONFIG_PATH"
   export HF_HUB_OFFLINE=1
   export HF_HUB_DISABLE_PROGRESS_BARS=1
   export HF_HUB_DISABLE_XET=1
   nohup "$STUDIO_BIN" --host 127.0.0.1 --port {PORT} --config "$CONFIG_PATH" >>"$LOG_FILE" 2>&1 </dev/null &
   for _ in $(seq 1 40); do
-    if /usr/bin/curl --noproxy '*' -fsS --max-time 1 "$HEALTH_URL" >/dev/null 2>&1; then
+    if studio_ready; then
       break
     fi
     sleep 0.2
   done
 fi
+
+# Do not show a browser connection error when startup did not complete.
+while ! studio_ready; do
+  choice="$(/usr/bin/osascript -e 'button returned of (display dialog "工作台还没有启动。请稍等片刻再检查。若仍未启动，请关闭其他版本的工作台并重新运行安装程序。" with title "个人rag知识库" buttons {{"关闭", "查看详情", "重新检查"}} default button "重新检查")' 2>/dev/null)" || exit 1
+  case "$choice" in
+    "重新检查") sleep 1 ;;
+    "查看详情")
+      /usr/bin/osascript -e 'display dialog "这台电脑上的知识库服务没有回应。请确认安装文件夹没有被移动，并检查磁盘空间。若需要重新安装，请保留原配置和知识库文件夹。" with title "启动检查" buttons {{"返回"}}' >/dev/null 2>&1 || exit 1 ;;
+    *) exit 1 ;;
+  esac
+done
 
 # Open in standalone Chrome App window with an isolated profile so Chrome never pops up an extra search tab
 CHROME_APP=""

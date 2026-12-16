@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Callable, TypeVar
@@ -56,6 +57,43 @@ def ensure_utf8_console() -> None:
                 reconfig(encoding="utf-8", errors="replace")
             except Exception:
                 pass
+
+
+class LinkedPathError(PermissionError):
+    """Reject link operations before mutating the source or its metadata."""
+
+
+def check_unlinked(path: Path, root: Path | None = None) -> Path:
+    """Check the directory entry before resolving it, including broken links and junctions."""
+    if root is None:
+        parts = (path,)
+    else:
+        try:
+            rel = path.absolute().relative_to(root.absolute())
+        except ValueError:
+            raise LinkedPathError() from None
+        if ".." in rel.parts:
+            raise LinkedPathError()
+        parts = (root.joinpath(*rel.parts[:i]) for i in range(1, len(rel.parts) + 1))
+    for item in parts:
+        if item.is_symlink() or item.is_junction():
+            raise LinkedPathError()
+    if root is not None and not is_path_within(path, root):
+        raise LinkedPathError()
+    return path
+
+
+def write_recognition(path: Path, text: str) -> None:
+    """Replace a regular sidecar atomically, never writing through a link."""
+    check_unlinked(path)
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".recognition-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        check_unlinked(path)
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
 
 
 def is_path_within(candidate: Path, root: Path) -> bool:
@@ -120,7 +158,11 @@ def _retry_on_windows_lock(op: Callable[[], _T], attempts: int = 4) -> _T:
 
 def safe_move(src: Path, dest: Path) -> Path:
     """Move `src` to `dest`, retrying briefly if Windows holds a transient file lock."""
-    _retry_on_windows_lock(lambda: shutil.move(str(src), str(dest)))
+    def move():
+        check_unlinked(src)
+        check_unlinked(dest)
+        return shutil.move(str(src), str(dest))
+    _retry_on_windows_lock(move)
     return dest
 
 
@@ -182,7 +224,8 @@ def _unique_trash_dest(trash_dir: Path, resolved: Path) -> Path:
 
 def move_to_trash(path: Path, trash_dir_override: Path | None = None) -> Path:
     """Safely move a file or directory to the system Trash / Recycle Bin."""
-    resolved = path.resolve()
+    check_unlinked(path)
+    resolved = path.parent.resolve() / path.name
     if not resolved.exists():
         raise FileNotFoundError(f"File does not exist: {resolved}")
 
@@ -262,15 +305,14 @@ def reveal_in_file_manager(target: Path, mode: str = "reveal") -> None:
 
 def _pick_directory_windows(prompt: str, default_dir: str) -> Path | None:
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    esc_prompt = prompt.replace("'", "''")
-    esc_default = default_dir.replace("'", "''")
+    # The script is fixed. Windows transmits Unicode through the subprocess environment.
     ps_script = (
         "Add-Type -AssemblyName System.Windows.Forms; "
         "$dlg = New-Object System.Windows.Forms.FolderBrowserDialog; "
-        f"$dlg.Description = '{esc_prompt}'; "
+        "$dlg.Description = $env:PAPERRAG_FOLDER_PROMPT; "
         "$dlg.ShowNewFolderButton = $false; "
-        + (f"$dlg.SelectedPath = '{esc_default}'; " if default_dir else "")
-        + "if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) "
+        "if ($env:PAPERRAG_FOLDER_START) { $dlg.SelectedPath = $env:PAPERRAG_FOLDER_START }; "
+        "if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) "
         "{ Write-Output ([Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($dlg.SelectedPath))) }"
     )
     encoded_script = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
@@ -278,6 +320,7 @@ def _pick_directory_windows(prompt: str, default_dir: str) -> Path | None:
     try:
         res = subprocess.run(
             ["powershell", "-NoProfile", "-STA", "-EncodedCommand", encoded_script],
+            env={**os.environ, "PAPERRAG_FOLDER_PROMPT": prompt, "PAPERRAG_FOLDER_START": default_dir},
             capture_output=True,
             text=True,
             encoding="ascii",

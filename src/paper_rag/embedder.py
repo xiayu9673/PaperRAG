@@ -19,6 +19,7 @@ from typing import Any, Callable, Iterable, Protocol
 
 import numpy as np
 
+from paper_rag.feedback import validate_query
 from paper_rag.model_cache import (
     QWEN3_FILES,
     QWEN3_ONNX_REPO,
@@ -379,6 +380,7 @@ class LocalEmbedder:
         query: str,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> np.ndarray:
+        validate_query(query)
         with self._lock:
             model = self._ensure_loaded(progress_cb=progress_cb)
             prepared = self._prepare_query(query)

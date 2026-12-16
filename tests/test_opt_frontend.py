@@ -219,6 +219,7 @@ def test_opt04_minimalist_copy_and_gap_badge_restraint(tmp_path: Path) -> None:
 
     # Principle 3: #browser-gap-count starts neutral (not warn)
     assert '<span class="badge badge-neutral" id="browser-gap-count">0</span>' in html
+    assert "input-quick-gap-priority" not in html
 
     # Principle 2: unified search title and removed jargon
     assert "<span>文献与资料检索</span>" in html
@@ -337,6 +338,8 @@ def test_opt04_minimalist_copy_and_gap_badge_restraint(tmp_path: Path) -> None:
           sliceTheoryHtml,
           slicePrimaryHtml,
           gapModalTitle,
+          gapModalHtml: $('modal-body').innerHTML,
+          gapListHtml: $('browser-gap-list').innerHTML,
         });
         """,
         tmp_path,
@@ -370,6 +373,10 @@ def test_opt04_minimalist_copy_and_gap_badge_restraint(tmp_path: Path) -> None:
     assert "<code>primary" not in res["slicePrimaryHtml"]
 
     assert res["gapModalTitle"] == "记录待补资料缺口"
+    assert 'name="priority"' not in res["gapModalHtml"]
+    assert "补访谈" in res["gapListHtml"]
+    for label in ("优先级", "高优先", "中优先", "低优先"):
+        assert label not in html and label not in res["gapModalHtml"] and label not in res["gapListHtml"]
 
 
 def test_opt04_loading_feedback_browser_and_drawer(tmp_path: Path) -> None:

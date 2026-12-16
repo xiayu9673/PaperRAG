@@ -17,7 +17,6 @@ from typing import Any
 
 VALID_READ_STATUSES = ("unread", "reading", "read", "core", "counterexample")
 VALID_CLEAN_STATUSES = ("raw", "needs_review", "cleaned", "verified")
-VALID_PRIORITIES = ("high", "medium", "low")
 VALID_GAP_STATUSES = ("open", "done")
 VALID_GAP_SOURCES = ("human", "ai")
 
@@ -89,7 +88,7 @@ class StudioStore:
                     sub_kb TEXT NOT NULL DEFAULT '',
                     title TEXT NOT NULL,
                     note TEXT NOT NULL DEFAULT '',
-                    priority TEXT NOT NULL DEFAULT 'medium',
+                    priority TEXT NOT NULL DEFAULT 'medium',  -- retained for older Studio versions
                     status TEXT NOT NULL DEFAULT 'open',
                     source TEXT NOT NULL DEFAULT 'human',
                     created_at TEXT NOT NULL,
@@ -186,6 +185,10 @@ class StudioStore:
                     self._conn.execute(
                         "ALTER TABLE doc_annotations ADD COLUMN metadata_probed INTEGER NOT NULL DEFAULT 0"
                     )
+                gap_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(gap_items)")}
+                if "import_key" not in gap_cols:
+                    self._conn.execute("ALTER TABLE gap_items ADD COLUMN import_key TEXT")
+                self._conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_gap_import ON gap_items(import_key)")
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
@@ -567,6 +570,14 @@ class StudioStore:
     # ------------------------------------------------------------------
     # Gap Checklist Items (Human + AI Collaborative)
     # ------------------------------------------------------------------
+    @staticmethod
+    def _decode_gap(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+        # Keep old rows and saved reports intact without exposing the retired field.
+        gap = dict(row)
+        gap.pop("priority", None)
+        gap.pop("import_key", None)
+        return gap
+
     def list_gaps(
         self,
         *,
@@ -598,12 +609,11 @@ class StudioStore:
                 {where}
                 ORDER BY
                     CASE status WHEN 'open' THEN 0 ELSE 1 END,
-                    CASE priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
                     id DESC
                 """,
                 params,
             ).fetchall()
-            return [dict(r) for r in rows]
+            return [self._decode_gap(r) for r in rows]
 
     def add_gap(
         self,
@@ -613,8 +623,8 @@ class StudioStore:
         project: str = "",
         sub_kb: str = "",
         note: str = "",
-        priority: str = "medium",
         source: str = "human",
+        import_key: str | None = None,
     ) -> dict[str, Any]:
         if kb not in {"theory", "primary"}:
             raise ValueError("kb must be 'theory' or 'primary'")
@@ -623,22 +633,23 @@ class StudioStore:
             raise ValueError("Gap title cannot be empty")
         clean_project = "" if kb == "theory" else str(project or "").strip()
         clean_sub = normalize_relative_path(sub_kb) if str(sub_kb or "").strip() else ""
-        prio = priority if priority in VALID_PRIORITIES else "medium"
         src = source if source in VALID_GAP_SOURCES else "human"
         now = _utc_now()
-        with self._lock:
+        # A lost response can leave a committed item. Replaying this suggestion is safe.
+        with self._lock, self._conn:
             cur = self._conn.execute(
                 """
-                INSERT INTO gap_items(kb, project, sub_kb, title, note, priority, status, source, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)
+                INSERT INTO gap_items(kb, project, sub_kb, title, note, status, source, created_at, updated_at, import_key)
+                VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)
+                ON CONFLICT(import_key) DO NOTHING
                 """,
-                (kb, clean_project, clean_sub, clean_title, note.strip(), prio, src, now, now),
+                (kb, clean_project, clean_sub, clean_title, note.strip(), src, now, now, import_key),
             )
-            self._conn.commit()
-            row = self._conn.execute(
-                "SELECT * FROM gap_items WHERE id = ?", (int(cur.lastrowid),)
-            ).fetchone()
-            return dict(row)
+            if cur.rowcount:
+                row = self._conn.execute("SELECT * FROM gap_items WHERE id = ?", (cur.lastrowid,)).fetchone()
+                return self._decode_gap(row)
+            row = self._conn.execute("SELECT * FROM gap_items WHERE import_key = ?", (import_key,)).fetchone()
+            return {**self._decode_gap(row), "already_added": True}
 
     def update_gap(
         self,
@@ -646,7 +657,6 @@ class StudioStore:
         *,
         title: str | None = None,
         note: str | None = None,
-        priority: str | None = None,
         status: str | None = None,
         sub_kb: str | None = None,
     ) -> dict[str, Any] | None:
@@ -654,13 +664,10 @@ class StudioStore:
             row = self._conn.execute("SELECT * FROM gap_items WHERE id = ?", (gap_id,)).fetchone()
             if not row:
                 return None
+            if title is not None and not title.strip():
+                raise ValueError("标题不能留空。")
             new_title = title.strip() if title is not None else str(row["title"])
             new_note = note.strip() if note is not None else str(row["note"])
-            new_prio = (
-                priority
-                if (priority in VALID_PRIORITIES)
-                else str(row["priority"])
-            )
             new_status = (
                 status
                 if (status in VALID_GAP_STATUSES)
@@ -671,16 +678,16 @@ class StudioStore:
             self._conn.execute(
                 """
                 UPDATE gap_items
-                SET title = ?, note = ?, priority = ?, status = ?, sub_kb = ?, updated_at = ?
+                SET title = ?, note = ?, status = ?, sub_kb = ?, updated_at = ?
                 WHERE id = ?
                 """,
-                (new_title, new_note, new_prio, new_status, new_sub, now, gap_id),
+                (new_title, new_note, new_status, new_sub, now, gap_id),
             )
             self._conn.commit()
             updated = self._conn.execute(
                 "SELECT * FROM gap_items WHERE id = ?", (gap_id,)
             ).fetchone()
-            return dict(updated)
+            return self._decode_gap(updated)
 
     def delete_gap(self, gap_id: int) -> bool:
         with self._lock:
@@ -1100,6 +1107,7 @@ class StudioStore:
     # Optional LLM Analysis Reports
     # ------------------------------------------------------------------
     def _decode_ai_report(self, row: sqlite3.Row) -> dict[str, Any]:
+        gaps = json.loads(row["gaps_json"] or "[]")
         return {
             "id": int(row["id"]),
             "report_type": str(row["report_type"]),
@@ -1109,7 +1117,7 @@ class StudioStore:
             "research_topic": str(row["research_topic"]),
             "model": str(row["model"]),
             "writing_advice": str(row["writing_advice"]),
-            "gaps": json.loads(str(row["gaps_json"])) if row["gaps_json"] else [],
+            "gaps": [self._decode_gap(g) for g in gaps if isinstance(g, dict)],
             "created_at": str(row["created_at"]),
         }
 

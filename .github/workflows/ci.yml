@@ -2,7 +2,7 @@ name: Cross-Platform CI
 
 on:
   push:
-    branches: ["main", "master"]
+    branches: ["main", "master", "codex/audit-fixes-20261216"]
   pull_request:
   workflow_dispatch:
 
@@ -30,13 +30,36 @@ jobs:
       - name: Set up Python 3.12 and sync dependencies
         run: uv sync --python 3.12
 
+      - name: Check shell entry points
+        shell: bash
+        run: |
+          bash -n install.sh
+          bash -n 双击安装.command
+
       - name: Run full offline test suite
         run: uv run pytest -v
 
-      - name: Exercise local Clipper access and offline snapshots in Chromium
+      - name: Exercise installer readiness on Windows PowerShell
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: .\tests\windows_readiness.ps1
+
+      - name: Run frontend suite without Node on macOS
+        if: runner.os == 'macOS'
+        run: |
+          python_bin="$(pwd)/.venv/bin/python"
+          if [ -x /System/Library/Frameworks/JavaScriptCore.framework/Versions/Current/Helpers/jsc ]; then
+            PATH=/usr/bin:/bin:/usr/sbin:/sbin "$python_bin" -m pytest -q tests/test_*frontend*.py
+          else
+            echo "JavaScriptCore CLI is unavailable on this image"
+          fi
+
+      - name: Exercise Studio, failure recovery and Clipper in Chromium
         timeout-minutes: 8
         run: |
           uv run --with playwright==1.56.0 python -m playwright install chromium --no-shell
+          uv run --with playwright==1.56.0 python -m tests.browser_research_e2e
+          uv run --with playwright==1.56.0 python -m tests.browser_feedback_e2e
           uv run --with playwright==1.56.0 python -m tests.browser_clipper_e2e
 
       - name: Verify macOS & Windows packaging guardrails

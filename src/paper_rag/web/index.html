@@ -131,7 +131,7 @@
       <!-- Bottom Sync Bar -->
       <div class="sidebar-footer">
         <button class="btn btn-primary btn-full sidebar-sync-btn" id="btn-sync-all" title="正在读取索引状态…">立即增量同步双库</button>
-        <button type="button" class="footer-settings-btn" id="btn-open-settings" title="网页快照、学术文献采集、AI 模型接口与本地精排设置">
+        <button type="button" class="footer-settings-btn" id="btn-open-settings" title="网页快照、文献采集、AI 模型接口、本地精排与 MCP 接入">
           <span class="footer-settings-left">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="12" cy="12" r="3" />
@@ -146,9 +146,17 @@
 
     <!-- Main Workspace Area -->
     <main class="main-canvas">
+      <div id="offline-notice" class="model-issue hidden" role="status">
+        <div>暂时无法连接工作台，页面内容可能不是最新的。连接恢复后会自动继续。</div>
+        <button class="btn btn-xs btn-secondary" type="button" id="btn-check-connection">重新连接</button>
+        <button class="icon-btn" id="dismiss-offline" type="button" aria-label="关闭连接提醒">✕</button>
+      </div>
+      <div id="mount-issue" class="model-issue hidden" role="alert"></div>
+      <div id="refresh-issue" class="model-issue hidden" role="alert"></div>
       <div id="pending-banner" class="alert-banner hidden">
         <span id="pending-banner-text">检测到本地文件有新增或变动，尚未更新向量索引。</span>
         <button class="btn btn-sm btn-amber" id="btn-banner-sync" data-mode="sync">立即同步索引</button>
+        <button class="icon-btn" type="button" id="dismiss-pending" aria-label="关闭本次提醒">✕</button>
       </div>
 
       <!-- View 1: Global Overview Dashboard -->
@@ -171,7 +179,6 @@
           <div class="card">
             <div class="card-header">
               <h2><span class="section-dot dot-theory"></span>理论文献库 · 子库覆盖度</h2>
-              <button class="btn btn-xs btn-ghost" id="btn-dash-new-theory-sub">+ 新建子库</button>
             </div>
             <div id="dash-theory-matrix" class="coverage-list"></div>
           </div>
@@ -283,7 +290,7 @@
             <select id="filter-status" class="select-sm">
               <option value="all">全部状态</option>
               <option value="pending">仅看未同步</option>
-              <option value="warning">仅看扫描件/异常预警</option>
+              <option value="warning">仅看需检查的资料</option>
             </select>
             <select id="filter-clean-status" class="select-sm hidden">
               <option value="all">全部清洗状态</option>
@@ -292,6 +299,7 @@
               <option value="cleaned">已校对</option>
               <option value="verified">已核验</option>
             </select>
+            <button type="button" class="btn btn-sm btn-secondary" id="btn-batch-summary" disabled>批量 AI 摘要</button>
             <span class="table-count" id="table-count-label">0 份资料</span>
           </div>
 
@@ -333,11 +341,6 @@
           </div>
           <form id="form-quick-gap" class="quick-gap-form">
             <input type="text" id="input-quick-gap-title" placeholder="记一条当前还缺的文献或一手访谈（如：缺 2023 年后英文制度缝隙综述 / 缺镇分管领导反面访谈）…" required />
-            <select id="input-quick-gap-priority" aria-label="优先级">
-              <option value="high">高优先</option>
-              <option value="medium" selected>中优先</option>
-              <option value="low">低优先</option>
-            </select>
             <button type="submit" class="btn btn-secondary">添加缺口</button>
           </form>
           <div id="browser-gap-list" class="gap-list compact"></div>
@@ -422,60 +425,62 @@
   <!-- Right Slide-Over Document Detail Drawer -->
   <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
   <aside id="doc-drawer" class="doc-drawer hidden" aria-label="资料详情与预览">
-    <div class="drawer-header">
-      <div class="drawer-title-group">
-        <div class="drawer-badges" id="drawer-badges"></div>
-        <h2 id="drawer-title">文档标题</h2>
-        <div class="drawer-path mono" id="drawer-path"></div>
+    <div class="drawer-inspector">
+      <div class="drawer-header">
+        <div class="drawer-title-group">
+          <div class="drawer-badges" id="drawer-badges"></div>
+          <h2 id="drawer-title">文档标题</h2>
+          <div class="drawer-path mono" id="drawer-path"></div>
+        </div>
+        <div class="drawer-header-actions">
+          <button class="btn btn-xs btn-ghost" id="btn-drawer-reveal">定位原件</button>
+          <button class="btn btn-xs btn-ghost" id="btn-drawer-open">系统打开</button>
+          <button class="btn btn-xs btn-ghost" id="btn-drawer-expand">宽屏</button>
+          <button class="icon-btn" id="btn-drawer-close" title="关闭">✕</button>
+        </div>
       </div>
-      <div class="drawer-header-actions">
-        <button class="btn btn-xs btn-ghost" id="btn-drawer-reveal">定位原件</button>
-        <button class="btn btn-xs btn-ghost" id="btn-drawer-open">系统打开</button>
-        <button class="btn btn-xs btn-ghost" id="btn-drawer-expand">宽屏</button>
-        <button class="icon-btn" id="btn-drawer-close" title="关闭">✕</button>
-      </div>
+
+      <div id="drawer-warning" class="drawer-warning hidden"></div>
+      <div id="drawer-oxr-bar" class="drawer-oxr-bar hidden"></div>
+
+      <div id="drawer-ai-summary" class="drawer-ai-summary"></div>
+
+      <!-- Compact Metadata & Annotation Editor -->
+      <form id="form-annotation" class="annotation-box">
+        <div class="ann-grid">
+          <label>
+            <span>年份 / 日期</span>
+            <input type="text" id="ann-year" placeholder="如 2025 或 2026-03" />
+          </label>
+          <label>
+            <span id="ann-author-label">作者 / 受访者角色</span>
+            <input type="text" id="ann-author" placeholder="如 周雪光 / 村支书A-03" />
+          </label>
+          <label id="ann-clean-wrap">
+            <span>清洗状态（一手）</span>
+            <select id="ann-clean-status">
+              <option value="raw">原始未洗</option>
+              <option value="needs_review">待校对</option>
+              <option value="cleaned">已校对</option>
+              <option value="verified">已核验</option>
+            </select>
+          </label>
+        </div>
+        <div class="ann-row">
+          <label class="flex-1">
+            <span>自由标签（逗号分隔，AI 检索可按标签过滤）</span>
+            <input type="text" id="ann-tags" placeholder="制度缝隙, 基层减负, 关键引语" />
+          </label>
+        </div>
+        <div class="ann-row">
+          <label class="flex-1">
+            <span>人工备忘 / 缺口说明</span>
+            <input type="text" id="ann-note" placeholder="记录核心论点、引语页码或待核实处…" />
+          </label>
+          <button type="submit" class="btn btn-sm btn-primary" id="btn-save-annotation">保存标注</button>
+        </div>
+      </form>
     </div>
-
-    <div id="drawer-warning" class="drawer-warning hidden"></div>
-    <div id="drawer-oxr-bar" class="drawer-oxr-bar hidden"></div>
-
-    <!-- Compact Metadata & Annotation Editor -->
-    <form id="form-annotation" class="annotation-box">
-      <div class="ann-grid">
-        <label>
-          <span>年份 / 日期</span>
-          <input type="text" id="ann-year" placeholder="如 2025 或 2026-03" />
-        </label>
-        <label>
-          <span id="ann-author-label">作者 / 受访者角色</span>
-          <input type="text" id="ann-author" placeholder="如 周雪光 / 村支书A-03" />
-        </label>
-        <label id="ann-clean-wrap">
-          <span>清洗状态（一手）</span>
-          <select id="ann-clean-status">
-            <option value="raw">原始未洗</option>
-            <option value="needs_review">待校对</option>
-            <option value="cleaned">已校对</option>
-            <option value="verified">已核验</option>
-          </select>
-        </label>
-      </div>
-      <div class="ann-row">
-        <label class="flex-1">
-          <span>自由标签（逗号分隔，AI 检索可按标签过滤）</span>
-          <input type="text" id="ann-tags" placeholder="制度缝隙, 基层减负, 关键引语" />
-        </label>
-      </div>
-      <div class="ann-row">
-        <label class="flex-1">
-          <span>人工备忘 / 缺口说明</span>
-          <input type="text" id="ann-note" placeholder="记录核心论点、引语页码或待核实处…" />
-        </label>
-        <button type="submit" class="btn btn-sm btn-primary" id="btn-save-annotation">保存标注</button>
-      </div>
-    </form>
-
-    <div id="drawer-ai-summary" class="drawer-ai-summary"></div>
 
     <!-- Preview vs OCR vs Chunks Tabs -->
     <div class="drawer-tabs">
