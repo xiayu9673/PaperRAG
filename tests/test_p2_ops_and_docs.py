@@ -297,7 +297,8 @@ def test_p2_23_release_yml_version_gate_and_gitattributes() -> None:
         assert expected_rule in ga_lines, f"Missing .gitattributes rule: {expected_rule}"
 
 
-def test_p2_23_package_for_sharing_permissions_and_exclusions(tmp_path: Path) -> None:
+@pytest.mark.parametrize("mode", ["lite", "with-models"])
+def test_p2_23_package_for_sharing_permissions_and_exclusions(tmp_path: Path, mode: str) -> None:
     from scripts.package_for_sharing import build_package
 
     root = tmp_path / "repo"
@@ -318,13 +319,15 @@ def test_p2_23_package_for_sharing_permissions_and_exclusions(tmp_path: Path) ->
     (root / "scripts" / "ok.py").write_text("print('ok')\n", encoding="utf-8")
 
     out_zip = tmp_path / "share.zip"
-    count, size_bytes = build_package(mode="lite", output_path=out_zip, project_root=root)
+    (root / "config.toml").write_text("private_setting = true", encoding="utf-8")
+    count, size_bytes = build_package(mode=mode, output_path=out_zip, project_root=root)
     assert count > 0 and size_bytes > 0
 
     with ZipFile(out_zip) as zf:
         names = set(zf.namelist())
         assert "PaperRAG/LICENSE" in names
-        assert "PaperRAG/config.toml" in names
+        assert "PaperRAG/config.toml" not in names
+        assert zf.namelist().count("PaperRAG/config.example.toml") == 1
         assert "PaperRAG/browser_extension/manifest.json" in names
         assert "PaperRAG/scripts/ok.py" in names
         assert not any(n.endswith((".vbs", ".log", ".tmp")) for n in names), f"Unexpected junk in share zip: {names}"
@@ -336,7 +339,8 @@ def test_p2_23_package_for_sharing_permissions_and_exclusions(tmp_path: Path) ->
             assert (info.external_attr >> 16) == (0o100000 | 0o755)
             assert b"\r\n" not in zf.read(exe_name)
 
-        cfg = zf.read("PaperRAG/config.toml").decode("utf-8")
+        cfg = zf.read("PaperRAG/config.example.toml").decode("utf-8")
+        assert "private_setting" not in cfg
         assert 'api_key = ""' in cfg
 
 

@@ -1,4 +1,4 @@
-"""Build a Windows development handover ZIP (non-git assets only: sanitized config + offline models).
+"""Build a Windows development handover ZIP with offline models and no runtime config.
 
 Code itself is synced via `git clone`; this archive carries what `.gitignore` excludes so a
 Windows dev machine can skip the ~1.1 GB model download. HuggingFace cache symlinks are
@@ -8,7 +8,6 @@ dereferenced into real files (Windows-friendly layout) and the duplicate `blobs/
 from __future__ import annotations
 
 import argparse
-import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -28,7 +27,7 @@ README_TXT = """================================================================
   PaperRAG — Windows 适配开发移交包（{date}）
 ================================================================
 
-本包只包含 Git 仓库之外的文件：清理过的 config.toml + 两个本地离线模型（约 1.1 GB）。
+本包提供两个本地离线模型（约 1.1 GB）。首次安装时从 Git 仓库中的 config.example.toml 生成配置。
 代码请一律通过 Git 同步，不要用压缩包来回拷贝。
 
 一、在 Windows 上拉取代码
@@ -36,10 +35,9 @@ README_TXT = """================================================================
 
 二、放入本包内容（务必在运行 install.ps1 之前）
   把「{into}」文件夹里的【全部内容】复制到 D:\\PaperRAG\\ 下，合并后应为：
-    D:\\PaperRAG\\config.toml
     D:\\PaperRAG\\knowledge_base\\.cache\\qwen3-onnx\\onnx\\model_int8.onnx
     D:\\PaperRAG\\knowledge_base\\.cache\\fastembed\\models--onnx-community--bge-reranker-v2-m3-ONNX\\...
-  （config.toml 与 knowledge_base\\ 已被 .gitignore 排除，不会污染 git status。）
+  安装脚本保留已有 config.toml。请合并目录内容，避免整夹替换。
 
 三、安装与启动
   cd D:\\PaperRAG
@@ -58,26 +56,12 @@ README_TXT = """================================================================
   复制到 %USERPROFILE%\\.gemini\\config\\rules\\ 。只做开发可忽略。
 
 六、注意
-  - config.toml 中 [primary_projects] 的 Mac 外部挂载路径已移除；如需挂载 Windows 目录，
+  - 本包不含其他机器的挂载路径。如需挂载 Windows 目录，
     可在软件「挂载外部目录」中重新添加。
   - API 密钥（SoMark OXR / DeepSeek 等）未随包携带，请在软件「扩展与设置」中重新填写。
   - 知识库资料与索引（knowledge_base\\theory、primary、.index）未包含：
     Mac 索引存的是 Mac 绝对路径，到 Windows 需重新同步；测试资料请自行放几份进去。
 """
-
-
-def _sanitize_config(src: Path) -> str:
-    out: list[str] = []
-    in_pp = False
-    for line in src.read_text(encoding="utf-8").splitlines():
-        s = line.strip()
-        if s.startswith("[") and s.endswith("]"):
-            in_pp = s == "[primary_projects]"
-        elif in_pp and s and not s.startswith("#"):
-            continue
-        line = re.sub(r'^(\s*api_key\s*=\s*)(["\']).*\2', r'\1""', line)
-        out.append(re.sub(r"/Users/[^/\s\"']+", "/Users/你的用户名", line))
-    return "\n".join(out) + "\n"
 
 
 def _crlf_bom(text: str) -> bytes:
@@ -117,8 +101,6 @@ def build_handover_zip(output_zip: Path, project_root: Path = PROJECT_ROOT) -> d
             count += 1
 
         put("必读_Windows开发移交说明.txt", _crlf_bom(README_TXT.format(date=date, into=INTO_REPO, rules=RULES_DIR)))
-        cfg_src = root / "config.toml" if (root / "config.toml").is_file() else root / "config.example.toml"
-        put(f"{INTO_REPO}/config.toml", _sanitize_config(cfg_src).encode("utf-8"))
         if GLOBAL_RULE.is_file():
             put(f"{RULES_DIR}/paper-rag-writing.md", GLOBAL_RULE.read_bytes())
         for real, arc in _model_files(root):
@@ -130,7 +112,7 @@ def build_handover_zip(output_zip: Path, project_root: Path = PROJECT_ROOT) -> d
 
 def main(argv: list[str] | None = None) -> None:
     default = Path.home() / "Desktop" / f"PaperRAG_Windows_Dev_Handover_{datetime.now():%Y%m%d}.zip"
-    parser = argparse.ArgumentParser(description="Build Windows dev handover ZIP (config + offline models).")
+    parser = argparse.ArgumentParser(description="Build Windows dev handover ZIP with offline models.")
     parser.add_argument("-o", "--output", default=str(default))
     args = parser.parse_args(argv)
     res = build_handover_zip(Path(args.output).expanduser())

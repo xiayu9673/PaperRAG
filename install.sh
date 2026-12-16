@@ -6,24 +6,27 @@ set -euo pipefail
 # 用法:
 #   ./install.sh              # 检测必备环境（缺则自动下载安装），建库并启动桌面软件
 #   ./install.sh --check-only # 仅检测当前电脑环境与模型缓存，不做任何安装或修改
+#   ./install.sh --init-config-only # 仅补齐缺失的本机配置
 # ==============================================================================
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$PROJECT_DIR"
 
 CHECK_ONLY=0
+INIT_CONFIG_ONLY=0
 SKIP_LAUNCH=0
 for arg in "$@"; do
   case "$arg" in
     --check-only) CHECK_ONLY=1 ;;
+    --init-config-only) INIT_CONFIG_ONLY=1 ;;
     --no-launch) SKIP_LAUNCH=1 ;;
     -h|--help)
-      echo "用法: ./install.sh [--check-only] [--no-launch]"
+      echo "用法: ./install.sh [--check-only | --init-config-only] [--no-launch]"
       exit 0
       ;;
     *)
       echo "错误: 未知参数 '$arg'" >&2
-      echo "用法: ./install.sh [--check-only] [--no-launch]" >&2
+      echo "用法: ./install.sh [--check-only | --init-config-only] [--no-launch]" >&2
       exit 2
       ;;
   esac
@@ -36,6 +39,31 @@ log()  { printf "\033[1;34m[PaperRAG]\033[0m %s\n" "$*"; }
 ok()   { printf "\033[1;32m  ✓\033[0m %s\n" "$*"; }
 warn() { printf "\033[1;33m  !\033[0m %s\n" "$*"; }
 err()  { printf "\033[1;31m  ✕\033[0m %s\n" "$*" >&2; }
+
+init_user_config() {
+  local cfg="$PROJECT_DIR/config.toml" template="$PROJECT_DIR/config.example.toml"
+  if [ -f "$cfg" ]; then
+    ok "保留已有配置 config.toml"
+  elif [ -e "$cfg" ] || [ -L "$cfg" ]; then
+    err "config.toml 不是有效文件，请检查原配置。"
+    return 1
+  elif [ ! -f "$template" ]; then
+    err "缺少 config.example.toml，请重新解压完整安装包。"
+    return 1
+  else
+    cp -n "$template" "$cfg"
+    ok "已从 config.example.toml 生成默认配置文件 config.toml"
+  fi
+}
+
+if [ "$INIT_CONFIG_ONLY" -eq 1 ]; then
+  if [ "$CHECK_ONLY" -eq 1 ]; then
+    err "--check-only 与 --init-config-only 不能同时使用。"
+    exit 2
+  fi
+  init_user_config
+  exit 0
+fi
 
 TEMP_FILES=()
 MOUNTED_VOLS=()
@@ -292,10 +320,7 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
   exit 0
 fi
 
-if [ ! -f "$PROJECT_DIR/config.toml" ] && [ -f "$PROJECT_DIR/config.example.toml" ]; then
-  cp "$PROJECT_DIR/config.example.toml" "$PROJECT_DIR/config.toml"
-  ok "已从 config.example.toml 生成默认配置文件 config.toml"
-fi
+init_user_config
 
 # ---- Step 4: uv sync virtual environment ----
 echo ""
