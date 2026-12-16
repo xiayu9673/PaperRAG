@@ -356,13 +356,17 @@
     };
   }
 
+  const published = firstMeta(["article:published_time", "publication_date", "PubDate",
+    "publishdate", "datePublished", "date"]) ||
+    cleanText(document.querySelector('time[datetime]')?.getAttribute?.("datetime"));
   return {
     page_kind: "web_page",
     page_label: "普通网页",
     title: firstMeta(["og:title"]) || cleanText(document.title),
     authors: uniqueList(splitList(firstMeta(["author"]))),
-    year: extractYear(firstMeta(["article:published_time", "date"])),
-    journal: location.hostname,
+    year: extractYear(published),
+    published,
+    journal: firstMeta(["source", "ContentSource", "og:site_name", "publisher", "application-name"]) || location.hostname,
     keywords: extractMetaKeywords(false),
     abstract: firstMeta(["description", "og:description"]),
     doi: "",

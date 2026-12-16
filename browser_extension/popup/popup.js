@@ -6,6 +6,7 @@ const $ = (id) => document.getElementById(id);
 let currentTabId = null;
 let currentTabUrl = "";
 let backendOffline = false;
+let manualPairing = false;
 
 function getTrashLabel() {
   try {
@@ -56,6 +57,7 @@ function sendMessage(msg) {
         reject(new Error(chrome.runtime.lastError.message));
         return;
       }
+      if (msg.type !== "CLIPPER_CONNECT" && requiresPairing(resp)) showPairing(resp);
       resolve(resp);
     });
   });
@@ -205,7 +207,16 @@ function applyExtractedMeta(meta) {
 
   $("field-title").value = meta.title || "";
   $("field-authors").value = (meta.authors || []).join(", ");
-  $("field-year").value = meta.year || "";
+  const webPage = meta.page_kind === "web_page";
+  const canArchive = webPage || meta.page_kind === "academic_meta";
+  $("btn-save-snapshot").classList.toggle("hidden", !canArchive);
+  $("snapshot-note").classList.toggle("hidden", !canArchive);
+  $("btn-save-direct").classList.toggle("hidden", webPage && !meta.pdf_url);
+  $("btn-arm-handover").classList.toggle("hidden", webPage && !meta.pdf_url);
+  $("date-label").textContent = webPage ? "发布时间" : "年份";
+  $("source-label").textContent = webPage ? "发布机构 / 来源" : "出处 / 期刊";
+  $("field-year").placeholder = webPage ? "未知可留空" : "如 2026";
+  $("field-year").value = meta.published || meta.year || "";
   $("field-journal").value = meta.journal || "";
   $("field-keywords").value = (meta.keywords || []).join(", ");
 
@@ -230,7 +241,8 @@ function getMetadataFromForm() {
       .value.split(/[,，;；、]+/)
       .map((s) => s.trim())
       .filter(Boolean),
-    year: $("field-year").value.trim(),
+    year: $("field-year").value.trim().match(/\d{4}/)?.[0] || "",
+    published: $("field-year").value.trim(),
     journal: $("field-journal").value.trim(),
     keywords: $("field-keywords")
       .value.split(/[,，;；]+/)
@@ -252,6 +264,7 @@ function setBusy(busy, label = "") {
   $("btn-save-direct").disabled = effectiveDisabled;
   $("btn-arm-handover").disabled = effectiveDisabled;
   $("btn-save-card").disabled = effectiveDisabled;
+  $("btn-save-snapshot").disabled = effectiveDisabled;
   if (busy && label) {
     $("btn-save-direct").dataset.orig = $("btn-save-direct").textContent;
     $("btn-save-direct").textContent = label;
@@ -299,19 +312,85 @@ async function refreshHandoverBanner() {
   }
 }
 
+function requiresPairing(resp) {
+  return ["pairing_required", "manual_token_required"].includes(resp?.code);
+}
+
+function showPairing(resp) {
+  backendOffline = true;
+  manualPairing = resp.code === "manual_token_required";
+  hideBanner({ force: true });
+  setBusy(false);
+  $("clipper-form").classList.add("hidden");
+  $("meta-bar").classList.add("hidden");
+  $("handover-box").classList.add("hidden");
+  $("field-target").innerHTML = "";
+  $("conn-pill").className = "conn-pill waiting";
+  $("conn-text").textContent = manualPairing ? "待验证" : resp.revoked ? "授权已失效" : "未配对";
+  $("pair-form").classList.remove("hidden");
+  $("pair-title").textContent = resp.revoked ? "授权已失效，请重新连接" : "连接这台电脑上的工作台";
+  $("pair-help").textContent = manualPairing
+    ? "工作台正在使用管理员设置的采集口令。请向管理员获取口令。"
+    : "在工作台「扩展与设置 → 浏览器文献采集」生成配对码。回到文献页面，再点插件输入，5 分钟内有效。";
+  const field = $("pair-code");
+  field.type = manualPairing ? "password" : "text";
+  field.inputMode = manualPairing ? "text" : "numeric";
+  field.maxLength = manualPairing ? 512 : 9;
+  field.value = "";
+  field.placeholder = manualPairing ? "输入管理员口令" : "8 位数字";
+  $("pair-label").textContent = manualPairing ? "采集口令" : "一次性配对码";
+  $("btn-pair").textContent = manualPairing ? "连接工作台" : "确认配对";
+  $("pair-error").classList.add("hidden");
+  field.focus();
+}
+
+async function submitPairing(event) {
+  event.preventDefault();
+  const btn = $("btn-pair");
+  if (btn.disabled) return;
+  const field = $("pair-code");
+  const code = manualPairing ? field.value.trim() : field.value.replace(/\s/g, "");
+  const error = $("pair-error");
+  error.classList.add("hidden");
+  btn.disabled = true;
+  try {
+    const res = await sendMessage({ type: "CLIPPER_CONNECT", payload: { code, manual: manualPairing } });
+    if (!res?.ok) {
+      if (requiresPairing(res) && (res.code === "manual_token_required") !== manualPairing) showPairing(res);
+      throw new Error(res?.error || "连接失败，请重试。");
+    }
+    field.value = "";
+    if (await loadTargets()) {
+      showBanner("已连接，可以保存文献。", "ok");
+      await extractCurrentTab();
+    }
+  } catch (err) {
+    error.textContent = err.message || "无法连接工作台，请确认后台正在运行。";
+    error.classList.remove("hidden");
+    field.select();
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function loadTargets() {
   const pill = $("conn-pill");
   const connText = $("conn-text");
   try {
     const data = await sendMessage({ type: "CLIPPER_GET_TARGETS" });
+    if (requiresPairing(data)) return false;
     if (!data || !data.ok) {
-      throw new Error(data?.error || "连接失败");
+      throw Object.assign(new Error(data?.error || "连接失败"), { code: data?.code });
     }
     const wasOffline = backendOffline;
     backendOffline = false;
     if (wasOffline) hideBanner({ force: true });
     pill.className = "conn-pill online";
-    connText.textContent = "已连接";
+    connText.textContent = data.deviceId && data.deviceId !== "manual"
+      ? "已连接 · " + data.deviceId.slice(-4) : "已连接";
+    $("pair-form").classList.add("hidden");
+    $("clipper-form").classList.remove("hidden");
+    $("meta-bar").classList.remove("hidden");
 
     const sel = $("field-target");
     sel.innerHTML = "";
@@ -381,12 +460,18 @@ async function loadTargets() {
       sel.value = options[0];
     }
     setBusy(false);
-  } catch {
+    return true;
+  } catch (err) {
     backendOffline = true;
     pill.className = "conn-pill offline";
-    connText.textContent = "未启动";
-    showBanner(OFFLINE_BANNER_MSG, "err", { force: true });
+    const oldServer = err.code === "upgrade_required";
+    connText.textContent = oldServer ? "请升级" : "未连接";
+    showBanner(oldServer ? "请先将工作台升级到 v1.0.4 或更高版本，再重新打开插件。" : OFFLINE_BANNER_MSG,
+      "err", { force: true });
+    $("pair-form").classList.add("hidden");
+    $("clipper-form").classList.remove("hidden");
     setBusy(true);
+    return false;
   }
 }
 
@@ -437,15 +522,42 @@ async function extractCurrentTab() {
 if (typeof document !== "undefined") {
   document.addEventListener("DOMContentLoaded", async () => {
     updateHandoverSubText();
-    await Promise.all([loadTargets(), extractCurrentTab(), refreshHandoverBanner()]);
+    $("pair-form").addEventListener("submit", submitPairing);
+    const connected = await loadTargets();
+    if (connected) await Promise.all([extractCurrentTab(), refreshHandoverBanner()]);
 
     $("field-target").addEventListener("change", () => {
       chrome.storage.local.set({ [TARGET_PREF_KEY]: $("field-target").value });
     });
 
+    $("btn-save-snapshot").addEventListener("click", async () => {
+      const button = $("btn-save-snapshot");
+      if (backendOffline || button.disabled || !$("clipper-form").reportValidity()) return;
+      hideBanner();
+      setBusy(true);
+      button.textContent = "正在保存快照…";
+      try {
+        const res = await sendMessage({
+          type: "CLIPPER_SAVE_SNAPSHOT",
+          payload: { tabId: currentTabId, pageUrl: currentTabUrl, target: getSelectedTarget(),
+            metadata: getMetadataFromForm() },
+        });
+        if (!res?.ok) throw new Error(res?.error || "网页归档失败。");
+        const missing = res.omitted_images ? "有 " + res.omitted_images + " 张图片未保存。" : "";
+        showBanner("网页快照已保存。" + (res.sync_queued ? "正文正在入库。" : "") + missing,
+          missing ? "warn" : "ok");
+      } catch (err) {
+        showBanner(err.message, "err");
+      } finally {
+        button.textContent = "保存网页快照";
+        setBusy(false);
+      }
+    });
+
     $("clipper-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       if (backendOffline || $("btn-save-direct").disabled) return;
+      if ($("btn-save-direct").classList.contains("hidden")) return;
       hideBanner();
       const metadata = getMetadataFromForm();
       const target = getSelectedTarget();
@@ -508,10 +620,11 @@ if (typeof document !== "undefined") {
       const target = getSelectedTarget();
       chrome.storage.local.set({ [TARGET_PREF_KEY]: $("field-target").value });
       try {
-        await sendMessage({
+        const status = await sendMessage({
           type: "CLIPPER_ARM_HANDOVER",
           payload: { target, metadata, pageUrl: currentTabUrl },
         });
+        if (!status?.ok) throw new Error(status?.error || "等待下载失败");
         await refreshHandoverBanner();
       } catch (err) {
         showBanner(err.message, "err");

@@ -217,6 +217,7 @@ def test_p2_22_install_ps1_single_bom_uac_arm64_and_cleanup() -> None:
 
 def test_p2_23_dynamic_changelogs_in_both_packers(tmp_path: Path) -> None:
     from scripts.pack_macos_lite import build_macos_lite_zip
+    from scripts.pack_windows_dev_handover import handover_readme
     from scripts.pack_windows_lite import build_windows_lite_zip
 
     root = tmp_path / "repo"
@@ -242,6 +243,7 @@ def test_p2_23_dynamic_changelogs_in_both_packers(tmp_path: Path) -> None:
 
     (root / "docs" / "CHANGELOG_2026-12-09.md").write_text("# 12-09\n", encoding="utf-8")
     (root / "docs" / "CHANGELOG_2099-01-01.md").write_text("# Future dynamic changelog\n", encoding="utf-8")
+    assert "docs/CHANGELOG_2099-01-01.md" in handover_readme(root, "2099-01-02")
 
     mac_zip = tmp_path / "mac.zip"
     win_zip = tmp_path / "win.zip"
@@ -390,6 +392,8 @@ def test_p2_23_pyproject_declares_direct_runtime_imports() -> None:
 
 
 def test_p2_24_docs_consistency_and_changelog_compliance() -> None:
+    from scripts.pack_windows_dev_handover import handover_readme
+
     usage = (PROJECT_ROOT / "USAGE.md").read_text(encoding="utf-8")
     assert "⛓" not in usage
     assert "精读状态" not in usage
@@ -401,7 +405,7 @@ def test_p2_24_docs_consistency_and_changelog_compliance() -> None:
     assert "paper-rag-mcp.exe" in guide
     assert r"\\.venv\\Scripts\\paper-rag-mcp.exe" in guide
 
-    handover = (PROJECT_ROOT / "scripts" / "pack_windows_dev_handover.py").read_text(encoding="utf-8")
+    handover = handover_readme(PROJECT_ROOT, "2026-12-16")
     assert "第 4 步" in handover
     assert "第 5 步" not in handover
     assert "studio.log" in handover
@@ -409,15 +413,17 @@ def test_p2_24_docs_consistency_and_changelog_compliance() -> None:
     assert latest_changelog_path.name in handover
 
     changelog = latest_changelog_path.read_text(encoding="utf-8")
-    for heading in (
+    required = (
         "## 一、新功能与核心能力升级",
         "## 二、界面与交互精简",
         "## 三、稳定性与问题修复",
         "## 四、快速验收清单",
         "## 五、待后续更新内容（Roadmap）",
-    ):
-        assert heading in changelog, f"Missing required CHANGELOG section: {heading}"
+    )
+    sections = re.split(r"(?m)^(## [^\n]+)$", changelog)
+    assert tuple(sections[1::2]) == required
+    for heading, body in zip(sections[1::2], sections[2::2], strict=True):
+        assert body.strip(" \t\n-"), f"Empty CHANGELOG section: {heading}"
     assert "/Users/" not in changelog
     assert re.search(r"[A-Za-z]:\\Users\\[A-Za-z0-9._-]+", changelog) is None
-    assert "Full" in changelog and "Lite" in changelog
-    assert "7 项 P0" in changelog and "25 项 P1" in changelog
+    assert not re.search(r"sk-[A-Za-z0-9]{20,}", changelog)

@@ -1,4 +1,5 @@
 const API_BASE = "http://127.0.0.1:8765";
+const DEVICE_KEY = "paperRagClipperDevice";
 const HANDOVER_KEY = "paperRagPendingHandover";
 const HANDOVER_RESULT_KEY = "paperRagLastHandoverResult";
 const HANDOVER_TTL_MS = 5 * 60 * 1000;
@@ -257,14 +258,26 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = LOCAL_API_TIMEOUT
   }
 }
 
-async function fetchJson(path, options = {}) {
+async function savedDevice() {
+  await chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
+  return (await chrome.storage.local.get([DEVICE_KEY]))[DEVICE_KEY] || null;
+}
+
+async function fetchJson(path, options = {}, candidate = null) {
   const headers = { ...(options.headers || {}) };
   if (String(path || "").startsWith("/api/clipper/")) {
     headers["X-PaperRAG-Clipper"] = "1";
   }
+  const isImport = path === "/api/clipper/import" || path === "/api/clipper/snapshot";
+  const protectedPath = path === "/api/clipper/targets" || isImport;
+  const device = protectedPath ? candidate || await savedDevice() : null;
+  if (protectedPath && device?.token) headers["X-PaperRAG-Token"] = device.token;
+  if (isImport && !device?.token) {
+    throw Object.assign(new Error("请先在工作台配对浏览器。"), { code: "pairing_required" });
+  }
   const timeoutMs =
     options.timeoutMs ||
-    (String(path || "").startsWith("/api/clipper/import")
+    (isImport
       ? LOCAL_IMPORT_TIMEOUT_MS
       : LOCAL_API_TIMEOUT_MS);
   const res = await fetchWithTimeout(
@@ -272,14 +285,55 @@ async function fetchJson(path, options = {}) {
     {
       ...options,
       headers,
+      credentials: "omit",
+      redirect: "error",
+      cache: "no-store",
     },
     timeoutMs
   );
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `本地服务返回错误 (${res.status})`);
+    const error = new Error(data.error || `本地服务返回错误 (${res.status})`);
+    error.code = data.code;
+    if (protectedPath && device && !candidate &&
+        ["pairing_required", "manual_token_required"].includes(data.code)) {
+      if ((await savedDevice())?.token === device.token) {
+        await chrome.storage.local.remove([DEVICE_KEY]);
+        await cancelHandover();
+      }
+      error.revoked = true;
+    }
+    if (path === "/api/clipper/targets" && [404, 405].includes(res.status)) {
+      error.code = "upgrade_required";
+    }
+    throw error;
   }
   return data;
+}
+
+async function connectClipper({ code, manual }) {
+  const input = String(code || "").trim();
+  if (!input || (!manual && !/^\d{8}$/.test(input))) {
+    throw new Error(manual ? "请输入管理员口令。" : "请输入 8 位数字配对码。");
+  }
+  let device;
+  if (manual) {
+    device = { token: input, id: "manual" };
+    await fetchJson("/api/clipper/targets", { method: "POST" }, device);
+  } else {
+    const res = await fetchJson("/api/clipper/pair", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: input }),
+    });
+    if (!res.ok || !res.id || !res.token) throw new Error("请升级工作台后重新配对。");
+    device = { id: res.id, token: res.token };
+  }
+  await chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
+  await cancelHandover();
+  await chrome.storage.session.remove([HANDOVER_RESULT_KEY]);
+  await chrome.storage.local.set({ [DEVICE_KEY]: device });
+  return { ok: true };
 }
 
 async function fetchPdfInTabContext(tabId, pdfUrl, timeoutMs = PDF_FETCH_TIMEOUT_MS) {
@@ -494,6 +548,46 @@ async function saveMetadataCardOnly({ target, metadata }) {
   return imported;
 }
 
+async function saveSnapshot({ tabId, pageUrl, target, metadata }) {
+  const url = parseHttpUrl(pageUrl);
+  if (!tabId || !url || !/^https?:\/\//i.test(pageUrl) ||
+      /^(localhost\.?|127\..*|0\.0\.0\.0|\[::1\])$/i.test(url.hostname)) {
+    throw new Error("请在公开的新闻、公告或文章正文页保存快照。");
+  }
+  await fetchJson("/api/clipper/targets", { method: "POST" });
+  const tab = await chrome.tabs.get(tabId);
+  if (tab.url !== pageUrl) throw new Error("页面已切换，请重新打开插件。");
+  let captured;
+  try {
+    [captured] = await chrome.scripting.executeScript({
+      target: { tabId }, files: ["content/snapshot.js"],
+    });
+  } catch {
+    throw new Error("无法读取此页。请确认页面允许扩展访问，且已加载正文。");
+  }
+  const snapshot = captured?.result;
+  if (snapshot?.error) throw new Error(snapshot.error);
+  if (!snapshot?.tree || !snapshot.url || (await chrome.tabs.get(tabId)).url !== pageUrl) {
+    throw new Error("页面已变化或无法归档，未保存快照。");
+  }
+  const body = JSON.stringify({
+    kb: target.kb, project: target.project, sub_kb: target.sub_kb,
+    auto_sync: target.auto_sync, sync_mode: "background",
+    metadata: {
+      title: metadata.title, journal: metadata.journal, published: metadata.published,
+      keywords: metadata.keywords,
+    },
+    snapshot,
+  });
+  if (new Blob([body]).size > 8 * 1024 * 1024) throw new Error("快照超过 8 MiB，未保存。");
+  const result = await fetchJson("/api/clipper/snapshot", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body,
+  });
+  await setBadge("✓", "#047857");
+  await scheduleBadgeClear(3500);
+  return result;
+}
+
 async function armHandover({ target, metadata, pageUrl }) {
   const now = Date.now();
   const sourceUrl = String(pageUrl || metadata?.url || "").trim();
@@ -658,7 +752,9 @@ if (typeof chrome !== "undefined") {
     handleAlarm(alarm);
   });
 
-  chrome.runtime?.onMessage?.addListener((msg, _sender, sendResponse) => {
+  chrome.runtime?.onMessage?.addListener((msg, sender, sendResponse) => {
+    if (sender.id !== chrome.runtime.id ||
+        sender.url !== chrome.runtime.getURL("popup/popup.html")) return false;
     (async () => {
       switch (msg?.type) {
         case "CLIPPER_CHECK_HEALTH": {
@@ -666,14 +762,21 @@ if (typeof chrome !== "undefined") {
           return { ok: true, data };
         }
         case "CLIPPER_GET_TARGETS": {
-          const data = await fetchJson("/api/clipper/targets");
-          return data;
+          // POST includes the extension Origin even when a privileged GET may omit it.
+          const data = await fetchJson("/api/clipper/targets", { method: "POST" });
+          const device = await savedDevice();
+          return { ...data, deviceId: device?.id };
         }
+        case "CLIPPER_CONNECT":
+          return await connectClipper(msg.payload || {});
         case "CLIPPER_DIRECT_SAVE":
           return await directFetchPdfAndImport(msg.payload || {});
         case "CLIPPER_SAVE_CARD":
           return await saveMetadataCardOnly(msg.payload || {});
+        case "CLIPPER_SAVE_SNAPSHOT":
+          return await saveSnapshot(msg.payload || {});
         case "CLIPPER_ARM_HANDOVER":
+          await fetchJson("/api/clipper/targets", { method: "POST" });
           return await armHandover(msg.payload || {});
         case "CLIPPER_CANCEL_HANDOVER":
           return await cancelHandover();
@@ -686,7 +789,9 @@ if (typeof chrome !== "undefined") {
       }
     })()
       .then((res) => sendResponse(res))
-      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+      .catch((err) => sendResponse({
+        ok: false, error: err?.message || String(err), code: err?.code, revoked: err?.revoked,
+      }));
     return true;
   });
 }
