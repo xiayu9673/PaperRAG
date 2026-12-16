@@ -33,7 +33,7 @@ jobs:
       - name: Run full offline test suite
         run: uv run pytest -v
 
-      - name: Exercise browser pairing and offline snapshots in Chromium
+      - name: Exercise local Clipper access and offline snapshots in Chromium
         timeout-minutes: 8
         run: |
           uv run --with playwright==1.56.0 python -m playwright install chromium --no-shell

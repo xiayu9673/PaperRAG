@@ -2266,9 +2266,9 @@ def test_clipper_targets_import_downloads_handover_dedup_and_cors(tmp_path: Path
             )
             assert evil.status_code == 403
 
-            from tests.clipper_support import EXT_ORIGIN, paired_headers
+            from tests.clipper_support import clipper_headers
 
-            ext_origin = EXT_ORIGIN
+            ext_origin = clipper_headers(mock_ext_dir)["Origin"]
             preflight = client.options(
                 "/api/clipper/import",
                 headers={"Origin": ext_origin},
@@ -2277,7 +2277,7 @@ def test_clipper_targets_import_downloads_handover_dedup_and_cors(tmp_path: Path
             assert preflight.headers.get("access-control-allow-origin") == ext_origin
 
             # 2. Targets endpoint lists theory sub-KBs and omits read-only primary mounts
-            client.headers.update(paired_headers(client))
+            client.headers.update(clipper_headers(mock_ext_dir))
             targets_resp = client.get(
                 "/api/clipper/targets",
                 headers={"Origin": ext_origin},

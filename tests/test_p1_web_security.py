@@ -26,7 +26,7 @@ from paper_rag.config import (
 from paper_rag.indexer import DualKnowledgeEngine
 from paper_rag.task_tracker import TaskTracker
 from paper_rag.web_server import create_app
-from tests.clipper_support import EXT_ORIGIN, paired_headers
+from tests.clipper_support import clipper_headers
 from tests.test_rag_pipeline import (
     DeterministicTestEmbedder,
     DeterministicTestReranker,
@@ -43,8 +43,8 @@ def _make_pdf_bytes(text: str) -> bytes:
     return data
 
 
-def test_p1_10_middleware_host_ipv6_reveal_and_token(tmp_path: Path, monkeypatch) -> None:
-    """P1-10: strict Host format, IPv6 Origin, strict same-origin reveal-extension, optional clipper token."""
+def test_p1_10_middleware_host_ipv6_reveal_and_origin(tmp_path: Path) -> None:
+    """P1-10: strict Host format, IPv6 Origin, strict same-origin reveal-extension and local Clipper access."""
     cfg_path = _write_test_config(tmp_path)
     cfg = load_config(cfg_path)
     cfg.ensure_directories()
@@ -98,10 +98,10 @@ def test_p1_10_middleware_host_ipv6_reveal_and_token(tmp_path: Path, monkeypatch
                 headers={"Host": "[::1]:8765", "Origin": "http://[::1]:8765"},
             )
             assert ipv6_targets.status_code == 403
-            assert ipv6_targets.headers.get("access-control-allow-origin") == "http://[::1]:8765"
+            assert "access-control-allow-origin" not in ipv6_targets.headers
 
             # 3. /api/clipper/reveal-extension rejects browser-extension origins (strict same-origin)
-            ext_origin = EXT_ORIGIN
+            ext_origin = clipper_headers(mock_ext)["Origin"]
             ext_rev = client.post(
                 "/api/clipper/reveal-extension",
                 headers={"Host": "127.0.0.1:8765", "Origin": ext_origin},
@@ -109,56 +109,21 @@ def test_p1_10_middleware_host_ipv6_reveal_and_token(tmp_path: Path, monkeypatch
             assert ext_rev.status_code == 403
             assert len(revealed) == 1
 
-            # 4. Preflight on /api/clipper/import exposes X-PaperRAG-Token & X-PaperRAG-Clipper
+            # 4. Preflight on /api/clipper/import exposes the marker but no secret
             preflight = client.options(
                 "/api/clipper/import",
                 headers={"Host": "127.0.0.1:8765", "Origin": ext_origin},
             )
             assert preflight.status_code == 204
             allow_hdrs = preflight.headers.get("access-control-allow-headers", "")
-            assert "X-PaperRAG-Token" in allow_hdrs
+            assert "X-PaperRAG-Token" not in allow_hdrs
             assert "X-PaperRAG-Clipper" in allow_hdrs
 
-            # 5. Optional PAPER_RAG_CLIPPER_TOKEN enforcement
-            monkeypatch.setenv("PAPER_RAG_CLIPPER_TOKEN", "secret-clipper-token-999")
-            # Preflight still succeeds without token
-            pf_tok = client.options(
-                "/api/clipper/import",
-                headers={"Host": "127.0.0.1:8765", "Origin": ext_origin},
-            )
-            assert pf_tok.status_code == 204
-
-            # Missing or wrong token rejected with 403
-            assert (
-                client.get(
-                    "/api/clipper/targets",
-                    headers={"Host": "127.0.0.1:8765", "Origin": ext_origin},
-                ).status_code
-                == 403
-            )
-            assert (
-                client.get(
-                    "/api/clipper/targets",
-                    headers={
-                        "Host": "127.0.0.1:8765",
-                        "Origin": ext_origin,
-                        "X-PaperRAG-Token": "wrong-token",
-                    },
-                ).status_code
-                == 403
-            )
-            # Valid token succeeds
-            ok_tok = client.get(
-                "/api/clipper/targets",
-                headers={
-                    "Host": "127.0.0.1:8765",
-                    "Origin": ext_origin,
-                    "X-PaperRAG-Token": "secret-clipper-token-999",
-                    "X-PaperRAG-Clipper": "1",
-                },
-            )
-            assert ok_tok.status_code == 200
-            assert ok_tok.headers.get("access-control-allow-origin") == ext_origin
+            # 5. Only requests from the directory actually used by this installation pass.
+            response = client.post("/api/clipper/targets", headers=clipper_headers(mock_ext))
+            assert response.status_code == 200
+            assert response.headers["access-control-allow-origin"] == ext_origin
+            assert client.post("/api/clipper/targets", headers=clipper_headers()).status_code == 403
     finally:
         engine.close()
 
@@ -438,7 +403,7 @@ def test_p1_15_clipper_sanitize_subkb_dedup_race_broken_symlink_and_trash_fallba
     mock_downloads.mkdir()
     try:
         with TestClient(create_app(engine=engine, downloads_dir_override=mock_downloads)) as client:
-            client.headers.update(paired_headers(client))
+            client.headers.update(clipper_headers())
             # 1. Invalid sub_kb rejected with 400 (must not create directories)
             for bad_sub in (".hidden/a/b/c", ".hidden", "a/b/c", "../evil"):
                 resp = client.post(
@@ -600,7 +565,7 @@ def test_p1_17_bad_json_param_types_and_llm_base_url_key_guard(tmp_path: Path) -
                 ("POST", "/api/ris/preview"),
                 ("POST", "/api/clipper/import"),
             ]
-            ext_headers = paired_headers(client)
+            ext_headers = clipper_headers()
             for method, path in bad_json_routes:
                 headers = {"Content-Type": "application/json"}
                 if path == "/api/clipper/import":

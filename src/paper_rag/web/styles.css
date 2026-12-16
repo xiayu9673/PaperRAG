@@ -2866,19 +2866,17 @@ html, body {
 }
 
 summary.settings-card-title { cursor: pointer; }
-#clipper-code-row { align-items: center; }
-#clipper-code {
-  font: 600 21px var(--font-mono);
-  color: var(--theory);
-  letter-spacing: .15em;
-  user-select: all;
-}
-#clipper-devices:empty { display: none; }
-.clipper-device {
-  font-size: 12px;
-  padding: 6px 0 0;
+.clipper-guide section {
+  padding-top: 10px;
+  margin-top: 10px;
   border-top: 1px solid var(--border-hairline);
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  line-height: 1.65;
 }
+.clipper-guide h4 { color: var(--theory); font-size: 13px; margin: 0 0 5px; }
+.clipper-guide p { margin: 5px 0 0; }
+.clipper-guide strong { font-weight: 600; color: var(--ink); }
 
 .settings-status-row {
   display: flex;

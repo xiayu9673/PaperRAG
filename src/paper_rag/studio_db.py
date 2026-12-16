@@ -131,14 +131,6 @@ class StudioStore:
                 CREATE INDEX IF NOT EXISTS idx_ai_reports_scope
                     ON ai_reports(kb, project, sub_kb, id DESC);
 
-                CREATE TABLE IF NOT EXISTS clipper_devices (
-                    id TEXT PRIMARY KEY,
-                    origin TEXT NOT NULL,
-                    browser TEXT NOT NULL,
-                    token_hash TEXT NOT NULL UNIQUE,
-                    created_at TEXT NOT NULL
-                );
-
                 -- ============================================================
                 -- Reserved v2 Extension Tables: Primary Source Cleaning Workbench
                 -- Non-destructive architecture: raw files remain permanently read-only;
@@ -198,34 +190,6 @@ class StudioStore:
             except Exception:
                 self._conn.rollback()
                 raise
-
-    def register_clipper(self, device_id: str, origin: str, browser: str, token_hash: str) -> None:
-        with self._lock, self._conn:
-            self._conn.execute(
-                "INSERT INTO clipper_devices (id, origin, browser, token_hash, created_at) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (device_id, origin, browser, token_hash, _utc_now()),
-            )
-
-    def list_clippers(self) -> list[dict[str, str]]:
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT id, browser, created_at FROM clipper_devices ORDER BY created_at DESC"
-            ).fetchall()
-            return [dict(r) for r in rows]
-
-    def is_paired_clipper(self, origin: str, token_hash: str) -> bool:
-        with self._lock:
-            return self._conn.execute(
-                "SELECT 1 FROM clipper_devices WHERE origin = ? AND token_hash = ?",
-                (origin, token_hash),
-            ).fetchone() is not None
-
-    def revoke_clipper(self, device_id: str) -> bool:
-        with self._lock, self._conn:
-            return self._conn.execute(
-                "DELETE FROM clipper_devices WHERE id = ?", (device_id,)
-            ).rowcount == 1
 
     # ------------------------------------------------------------------
     # Sub-KB Settings (Targets & Descriptions)

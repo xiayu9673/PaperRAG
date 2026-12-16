@@ -37,21 +37,8 @@
 
     <div id="status-banner" class="banner hidden"></div>
 
-    <form id="pair-form" class="pair-panel hidden">
-      <h1 id="pair-title">连接这台电脑上的工作台</h1>
-      <p id="pair-help">打开工作台的「扩展与设置 → 浏览器文献采集」，生成配对码后回到这里输入。</p>
-      <label class="field">
-        <span id="pair-label">一次性配对码</span>
-        <input id="pair-code" type="text" inputmode="numeric" autocomplete="off" spellcheck="false"
-               maxlength="9" placeholder="8 位数字" required />
-      </label>
-      <p id="pair-error" role="alert" class="hidden"></p>
-      <div class="actions-sub">
-        <a href="http://127.0.0.1:8765/#clipper" target="_blank" rel="noopener noreferrer"
-           id="pair-link" class="btn btn-ghost link-btn">打开配对页</a>
-        <button type="submit" class="btn btn-primary" id="btn-pair">确认配对</button>
-      </div>
-    </form>
+    <a href="http://127.0.0.1:8765/#clipper" target="_blank" rel="noopener noreferrer"
+       id="open-help" class="btn btn-ghost link-btn hidden">查看采集说明</a>
 
     <div id="meta-bar" class="meta-bar hidden">
       <span class="kind-pill" id="page-kind-pill">识别中…</span>

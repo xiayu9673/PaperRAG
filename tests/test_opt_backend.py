@@ -934,9 +934,9 @@ def test_opt03_readonly_mount_early_403_before_body_or_temp(
             assert ris_mp_res.status_code == 403
 
             # 6. Clipper import returns 403 BEFORE reading PDF bytes or touching disk
-            from tests.clipper_support import paired_headers
+            from tests.clipper_support import clipper_headers
 
-            client.headers.update(paired_headers(client))
+            client.headers.update(clipper_headers())
             clip_mp_res = client.post(
                 "/api/clipper/import",
                 data={"kb": "primary", "project": "ext_ro", "metadata": "not-json"},
@@ -971,9 +971,9 @@ def test_opt03_clipper_bounded_executor_and_lifespan_shutdown(tmp_path: Path) ->
 
     try:
         with TestClient(app) as client:
-            from tests.clipper_support import paired_headers
+            from tests.clipper_support import clipper_headers
 
-            client.headers.update(paired_headers(client))
+            client.headers.update(clipper_headers())
             res = client.post(
                 "/api/clipper/import",
                 json={

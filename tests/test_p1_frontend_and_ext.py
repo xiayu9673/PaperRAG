@@ -355,10 +355,6 @@ def test_p1_18_same_origin_tab_fetch_public_fallback_and_clipper_header(tmp_path
             onAlarm: {{ addListener() {{}} }},
           }},
           storage: {{
-            local: {{
-              async setAccessLevel() {{}},
-              async get() {{ return {{ paperRagClipperDevice: {{ token: 'browser-test' }} }}; }},
-            }},
             session: {{
               _data: {{}},
               async get(keys) {{ const o = {{}}; for (const k of keys) o[k] = this._data[k]; return o; }},
@@ -453,6 +449,7 @@ def test_p1_18_same_origin_tab_fetch_public_fallback_and_clipper_header(tmp_path
           corsHasHandoverHint: String(resCors.message || '').includes('等待页面下载并自动入库'),
           cardOk: resCard.ok,
           cardClipperHeader: cardReq.opts.headers['X-PaperRAG-Clipper'],
+          noToken: [sameImportReq, crossImportReq, cardReq].every(r => !('X-PaperRAG-Token' in r.opts.headers)),
           badgeAlarmCreated: alarmsLog.some((a) => a.op === 'create' && a.name === 'paperRagClearBadge'),
         }});
         """,
@@ -460,6 +457,7 @@ def test_p1_18_same_origin_tab_fetch_public_fallback_and_clipper_header(tmp_path
     )
 
     assert res["sameOk"] is True
+    assert res["noToken"] is True
     assert res["sameExecCalled"] is True
     assert res["sameInnerCreds"] == "include"
     assert res["swDidNotFetchSameOrigin"] is True
@@ -518,10 +516,6 @@ def test_p1_19_handover_timestamp_domain_retention_and_alarms(tmp_path: Path) ->
             onAlarm: { addListener(cb) { onAlarmCb = cb; } },
           },
           storage: {
-            local: {
-              async setAccessLevel() {},
-              async get() { return { paperRagClipperDevice: { token: 'browser-test' } }; },
-            },
             session: {
               async get(keys) {
                 const o = {};
@@ -674,7 +668,7 @@ def test_p1_20_cnki_pdf_btn_vs_caj_only_and_pdf_tab_catch_fallback(tmp_path: Pat
         };
         for (const id of [
           'status-banner', 'page-kind-pill', 'pdf-detected-pill', 'caj-only-pill',
-          'btn-save-snapshot', 'snapshot-note', 'date-label', 'source-label',
+          'btn-save-snapshot', 'snapshot-note', 'date-label', 'source-label', 'open-help', 'meta-bar',
           'field-title', 'field-authors', 'field-year', 'field-journal', 'field-keywords',
           'field-target', 'field-autosync', 'btn-save-direct', 'btn-arm-handover', 'btn-save-card',
           'handover-box', 'handover-msg', 'conn-pill', 'conn-text', 'clipper-form', 'btn-cancel-handover',
@@ -838,7 +832,32 @@ def test_p1_20_cnki_pdf_btn_vs_caj_only_and_pdf_tab_catch_fallback(tmp_path: Pat
           bannerText: domMap['status-banner'].textContent,
         }};
 
+        // Restricted pages must keep the connection and suppress misleading capture actions.
+        const unavailable = [];
+        probePdfResult = false;
+        for (const [url, err] of [
+          ['https://chromewebstore.google.com/detail/demo', 'must not inject'],
+          ['https://microsoftedge.microsoft.com/addons/detail/demo', 'must not inject'],
+          ['chrome://settings/', 'must not inject'],
+          ['https://example.org/restricted', 'Blocked'],
+          ['https://example.org/extension-gallery', 'The extensions gallery cannot be scripted.'],
+        ]) {{
+          activeTab = {{ id: 11, url }};
+          let calls = 0;
+          chrome.scripting.executeScript = async () => {{ calls++; throw new Error(err); }};
+          await extractCurrentTab();
+          unavailable.push({{
+            calls, text: domMap['status-banner'].textContent,
+            hidden: domMap['clipper-form'].classList.contains('hidden'),
+            help: !domMap['open-help'].classList.contains('hidden'),
+            status: domMap['page-kind-pill'].textContent,
+          }});
+        }}
+        applyExtractedMeta({{ title:'公开公告', page_kind:'web_page' }});
         __out({{
+          unavailable,
+          resumed: !domMap['clipper-form'].classList.contains('hidden') &&
+            !domMap['btn-save-snapshot'].classList.contains('hidden'),
           cnkiJsPdf: {{
             pdf_url: cnkiJsPdf.pdf_url,
             has_pdf_btn: cnkiJsPdf.has_pdf_btn,
@@ -865,6 +884,11 @@ def test_p1_20_cnki_pdf_btn_vs_caj_only_and_pdf_tab_catch_fallback(tmp_path: Pat
         preload_files=[POPUP_JS],
     )
 
+    assert [v["calls"] for v in res["unavailable"]] == [0, 0, 0, 1, 1]
+    assert all(v["hidden"] and v["help"] and v["status"] == "此页无法采集" for v in res["unavailable"])
+    assert "扩展商店" in res["unavailable"][-1]["text"]
+    assert "浏览器禁止" in res["unavailable"][-2]["text"]
+    assert res["resumed"] is True
     assert res["cnkiJsPdf"]["pdf_url"] == ""
     assert res["cnkiJsPdf"]["has_pdf_btn"] is True
     assert res["cnkiJsPdf"]["has_caj_only"] is False

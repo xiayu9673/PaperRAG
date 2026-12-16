@@ -9,7 +9,7 @@ from paper_rag.config import add_mounted_primary_project, load_config
 from paper_rag.indexer import DualKnowledgeEngine
 from paper_rag.web_server import create_app
 from paper_rag.web_snapshot import MAX_REQUEST
-from tests.clipper_support import EXT_ORIGIN, paired_headers, studio_action
+from tests.clipper_support import clipper_headers
 from tests.test_rag_pipeline import (
     DeterministicTestEmbedder, DeterministicTestReranker, _write_test_config,
 )
@@ -19,8 +19,7 @@ BODY = "关于农业用水分配的公告，片区议事联席会议决定优先
 
 
 @pytest.fixture
-def studio(tmp_path: Path, monkeypatch):
-    monkeypatch.delenv("PAPER_RAG_CLIPPER_TOKEN", raising=False)
+def studio(tmp_path: Path):
     cfg = _write_test_config(tmp_path)
     mount = tmp_path / "external"
     mount.mkdir()
@@ -58,7 +57,7 @@ def sample():
 @pytest.mark.parametrize("kb", ["theory", "primary"])
 def test_capture_index_read_move_and_trash(studio, tmp_path, kb):
     client, engine = studio
-    headers = paired_headers(client)
+    headers = clipper_headers()
     body = sample()
     if kb == "theory":
         body.update(kb=kb, project="", sub_kb="政策研究")
@@ -101,12 +100,11 @@ def test_capture_index_read_move_and_trash(studio, tmp_path, kb):
     assert (tmp_path / "trash" / md.name).is_file()
 
 
-def test_snapshot_requires_authentication_and_checks_scope(studio, tmp_path):
+def test_snapshot_requires_local_extension_and_checks_scope(studio, tmp_path):
     client, engine = studio
     body = sample()
-    assert client.post(SAVE, headers={"Origin": EXT_ORIGIN}, json=body).status_code == 403
-    headers = paired_headers(client)
-    device = studio_action(client, "status").json()["devices"][0]
+    assert client.post(SAVE, headers={"Origin": clipper_headers()["Origin"]}, json=body).status_code == 403
+    headers = clipper_headers()
     assert client.post(SAVE, headers=headers, json={**body, "project": "external"}).status_code == 403
     assert not list((tmp_path / "external").iterdir())
     assert client.post(SAVE, headers=headers, json={**body, "sub_kb": "../other"}).status_code == 400
@@ -119,14 +117,14 @@ def test_snapshot_requires_authentication_and_checks_scope(studio, tmp_path):
         body = sample()
         body["snapshot"]["tree"]["children"].append(node)
         assert client.post(SAVE, headers=headers, json=body).status_code == 400
-    studio_action(client, "revoke", id=device["id"])
+    headers["Origin"] = "chrome-extension://" + "b" * 32
     assert client.post(SAVE, headers=headers, json=sample()).status_code == 403
     assert not list(engine.config.primary_dir.rglob("*.snapshot.*"))
 
 
 def test_archive_integrity_and_failed_write_rollback(studio, tmp_path, monkeypatch):
     client, engine = studio
-    headers = paired_headers(client)
+    headers = clipper_headers()
     body = {**sample(), "auto_sync": False}
     root = engine.config.primary_dir / "survey"
     with monkeypatch.context() as patch:

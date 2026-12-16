@@ -1,17 +1,10 @@
-"""Exercise the same pairing handshake in import tests as a real extension."""
+"""Simulate headers sent by the local unpacked Chromium extension."""
 
-STUDIO = "/api/settings/clipper"
-EXT_ORIGIN = "chrome-extension://" + "a" * 32
+from pathlib import Path
 
-
-def studio_action(client, action, **fields):
-    return client.post(
-        STUDIO, headers={"Origin": "http://testserver"}, json={"action": action, **fields}
-    )
+from paper_rag.clipper import unpacked_clipper_origin
 
 
-def paired_headers(client, origin=EXT_ORIGIN):
-    code = studio_action(client, "issue").json()["code"]
-    response = client.post("/api/clipper/pair", headers={"Origin": origin}, json={"code": code})
-    assert response.status_code == 200, response.text
-    return {"Origin": origin, "X-PaperRAG-Token": response.json()["token"]}
+def clipper_headers(directory: Path | None = None) -> dict[str, str]:
+    ext = directory or Path(__file__).resolve().parents[1] / "browser_extension"
+    return {"Origin": unpacked_clipper_origin(ext.resolve()), "X-PaperRAG-Clipper": "1"}

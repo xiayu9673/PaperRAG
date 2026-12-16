@@ -7,11 +7,12 @@ manually downloaded PDFs (such as CNKI CAPTCHA / WebVPN downloads).
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import shutil
 import threading
-from pathlib import Path
+from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any, Callable
 
 from paper_rag.parsers import SUPPORTED_EXTENSIONS
@@ -31,6 +32,25 @@ logger = logging.getLogger("paper_rag.clipper")
 
 _DEST_LOCKS_GUARD = threading.Lock()
 _DEST_LOCKS: dict[str, threading.Lock] = {}
+
+
+def unpacked_clipper_origin(directory: PurePath) -> str:
+    """Match Chromium's GenerateIdForPath for our unpacked, keyless extension.
+
+    Chrome and Edge use the native absolute path bytes (UTF-16LE on Windows).
+    This narrows browser origins; it is not authentication of native processes.
+    """
+    path = str(directory)
+    if isinstance(directory, PureWindowsPath):
+        if path[1:2] == ":":
+            path = path[0].upper() + path[1:]
+        raw = path.encode("utf-16-le")
+    else:
+        raw = os.fsencode(path)
+    digest = hashlib.sha256(raw).hexdigest()[:32]
+    return "chrome-extension://" + digest.translate(
+        str.maketrans("0123456789abcdef", "abcdefghijklmnop")
+    )
 
 
 def _get_dest_lock(dest_dir: Path) -> threading.Lock:

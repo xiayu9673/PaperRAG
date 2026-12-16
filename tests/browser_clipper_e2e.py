@@ -37,7 +37,7 @@ ARTICLE = """<!doctype html><html><head><meta charset="utf-8"><title>试点村�
 </article></body></html>"""
 
 
-def exercise(root, base, engine):
+def prepare_extension(root, base):
     ext = root / "extension"
     shutil.copytree(Path(__file__).resolve().parents[1] / "browser_extension", ext)
     manifest = ext / "manifest.json"
@@ -47,7 +47,10 @@ def exercise(root, base, engine):
     for rel in ("background/service_worker.js", "popup/popup.html"):
         file = ext / rel
         file.write_text(file.read_text(encoding="utf-8").replace("http://127.0.0.1:8765", base), encoding="utf-8")
+    return ext
 
+
+def exercise(root, base, engine, ext):
     with sync_playwright() as pw:
         context = pw.chromium.launch_persistent_context(
             str(root / "profile"), headless=True, channel="chromium",
@@ -60,9 +63,19 @@ def exercise(root, base, engine):
                 status=200, content_type="text/html; charset=utf-8", body=ARTICLE))
             studio = context.new_page()
             studio.goto(base + "/#clipper", wait_until="domcontentloaded")
-            studio.locator("#clipper-issue").click()
-            code = studio.locator("#clipper-code")
-            expect(code).to_be_visible()
+            guide = studio.locator(".clipper-guide")
+            expect(guide.get_by_text("网页快照与知网采集说明", exact=True)).to_be_visible()
+            expect(guide.locator("section")).to_have_count(3)
+            expect(guide).to_contain_text("下载离线网页")
+            expect(guide).to_contain_text("只有 CAJ")
+            expect(guide).to_contain_text("扩展商店")
+            expect(studio.locator("#clipper-issue, #clipper-pairing")).to_have_count(0)
+            expect(studio.locator("#modal-body")).not_to_contain_text("配对")
+            guide.locator("summary").click()
+            expect(guide.locator("section").first).not_to_be_visible()
+            guide.locator("summary").click()
+            expect(guide.locator("section").first).to_be_visible()
+            print("PASS: Studio guide opens, collapses and covers offline snapshots, CNKI and site restrictions", flush=True)
             news = context.new_page()
             news.goto(NEWS + "?id=37&token=discard-query")
 
@@ -75,11 +88,10 @@ def exercise(root, base, engine):
                 return event.value
 
             panel = popup()
-            expect(panel.locator("#pair-form")).to_be_visible()
-            panel.locator("#pair-code").fill(code.inner_text())
-            panel.locator("#btn-pair").click()
-            expect(panel.locator("#conn-text")).to_contain_text("已连接")
-            expect(studio.locator("#clipper-devices")).to_contain_text("Chrome")
+            expect(panel.locator("#pair-form, #pair-code")).to_have_count(0)
+            expect(panel.locator("#conn-text")).to_have_text("已连接")
+            expect(panel.locator("#btn-save-snapshot")).to_be_visible()
+            expect(panel.locator("#field-target option").first).to_have_text("理论库 · 核心理论")
             panel.close()
             panel = popup()
             expect(panel.locator("#btn-save-snapshot")).to_be_visible()
@@ -102,7 +114,7 @@ def exercise(root, base, engine):
                     break
                 time.sleep(0.1)
             assert hits and hits[0].relative_path.endswith(".snapshot.md")
-            print("PASS: extension paired, re-opened, captured and indexed a filtered article", flush=True)
+            print("PASS: fresh install connected directly, re-opened, captured and indexed a filtered article", flush=True)
 
             reader = context.new_page()
             reader.goto(base, wait_until="domcontentloaded")
@@ -140,14 +152,8 @@ def exercise(root, base, engine):
             news.locator("article").evaluate("el => el.textContent = 'a'.repeat(500001)")
             panel.locator("#btn-save-snapshot").click()
             expect(panel.locator("#status-banner")).to_contain_text("过大")
-            studio.once("dialog", lambda dialog: dialog.accept())
-            studio.get_by_text("撤销授权", exact=True).click()
-            expect(studio.locator(".clipper-device")).to_have_count(0)
-            panel.locator("#btn-save-snapshot").click()
-            expect(panel.locator("#pair-form")).to_be_visible()
-            expect(panel.locator("#conn-text")).to_contain_text("授权已失效")
             assert list(engine.config.theory_dir.rglob("*.snapshot.md")) == files
-            print("PASS: restricted page, size limit and revocation all blocked further imports", flush=True)
+            print("PASS: restricted pages and size limits blocked further imports", flush=True)
         finally:
             context.close()
 
@@ -162,7 +168,10 @@ def main():
         engine.seed_theory_templates()
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-        server = uvicorn.Server(uvicorn.Config(create_app(engine=engine), log_level="warning"))
+        base = f"http://127.0.0.1:{port}"
+        ext = prepare_extension(root, base)
+        app = create_app(engine=engine, extension_dir_override=ext)
+        server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
         thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
         thread.start()
         try:
@@ -171,7 +180,7 @@ def main():
                     break
                 time.sleep(0.05)
             assert server.started
-            exercise(root, f"http://127.0.0.1:{port}", engine)
+            exercise(root, base, engine, ext)
         finally:
             server.should_exit = True
             thread.join(timeout=10)

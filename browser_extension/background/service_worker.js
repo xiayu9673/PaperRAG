@@ -1,5 +1,4 @@
 const API_BASE = "http://127.0.0.1:8765";
-const DEVICE_KEY = "paperRagClipperDevice";
 const HANDOVER_KEY = "paperRagPendingHandover";
 const HANDOVER_RESULT_KEY = "paperRagLastHandoverResult";
 const HANDOVER_TTL_MS = 5 * 60 * 1000;
@@ -258,23 +257,12 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = LOCAL_API_TIMEOUT
   }
 }
 
-async function savedDevice() {
-  await chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
-  return (await chrome.storage.local.get([DEVICE_KEY]))[DEVICE_KEY] || null;
-}
-
-async function fetchJson(path, options = {}, candidate = null) {
+async function fetchJson(path, options = {}) {
   const headers = { ...(options.headers || {}) };
   if (String(path || "").startsWith("/api/clipper/")) {
     headers["X-PaperRAG-Clipper"] = "1";
   }
   const isImport = path === "/api/clipper/import" || path === "/api/clipper/snapshot";
-  const protectedPath = path === "/api/clipper/targets" || isImport;
-  const device = protectedPath ? candidate || await savedDevice() : null;
-  if (protectedPath && device?.token) headers["X-PaperRAG-Token"] = device.token;
-  if (isImport && !device?.token) {
-    throw Object.assign(new Error("请先在工作台配对浏览器。"), { code: "pairing_required" });
-  }
   const timeoutMs =
     options.timeoutMs ||
     (isImport
@@ -295,45 +283,14 @@ async function fetchJson(path, options = {}, candidate = null) {
   if (!res.ok) {
     const error = new Error(data.error || `本地服务返回错误 (${res.status})`);
     error.code = data.code;
-    if (protectedPath && device && !candidate &&
-        ["pairing_required", "manual_token_required"].includes(data.code)) {
-      if ((await savedDevice())?.token === device.token) {
-        await chrome.storage.local.remove([DEVICE_KEY]);
-        await cancelHandover();
+    if (path === "/api/clipper/targets") {
+      if ((res.status === 403 && data.code !== "wrong_extension") || [404, 405].includes(res.status)) {
+        error.code = "upgrade_required";
       }
-      error.revoked = true;
-    }
-    if (path === "/api/clipper/targets" && [404, 405].includes(res.status)) {
-      error.code = "upgrade_required";
     }
     throw error;
   }
   return data;
-}
-
-async function connectClipper({ code, manual }) {
-  const input = String(code || "").trim();
-  if (!input || (!manual && !/^\d{8}$/.test(input))) {
-    throw new Error(manual ? "请输入管理员口令。" : "请输入 8 位数字配对码。");
-  }
-  let device;
-  if (manual) {
-    device = { token: input, id: "manual" };
-    await fetchJson("/api/clipper/targets", { method: "POST" }, device);
-  } else {
-    const res = await fetchJson("/api/clipper/pair", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code: input }),
-    });
-    if (!res.ok || !res.id || !res.token) throw new Error("请升级工作台后重新配对。");
-    device = { id: res.id, token: res.token };
-  }
-  await chrome.storage.local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
-  await cancelHandover();
-  await chrome.storage.session.remove([HANDOVER_RESULT_KEY]);
-  await chrome.storage.local.set({ [DEVICE_KEY]: device });
-  return { ok: true };
 }
 
 async function fetchPdfInTabContext(tabId, pdfUrl, timeoutMs = PDF_FETCH_TIMEOUT_MS) {
@@ -744,6 +701,11 @@ async function handleAlarm(alarm) {
 }
 
 if (typeof chrome !== "undefined") {
+  // Retire the old per-profile credential. Never read it or send it to Studio.
+  chrome.runtime?.onInstalled?.addListener(() => {
+    chrome.storage.local.remove("paperRagClipperDevice").catch(() => {});
+  });
+
   chrome.downloads?.onChanged?.addListener((delta) => {
     handleDownloadChanged(delta);
   });
@@ -761,14 +723,9 @@ if (typeof chrome !== "undefined") {
           const data = await fetchJson("/api/health");
           return { ok: true, data };
         }
-        case "CLIPPER_GET_TARGETS": {
-          // POST includes the extension Origin even when a privileged GET may omit it.
-          const data = await fetchJson("/api/clipper/targets", { method: "POST" });
-          const device = await savedDevice();
-          return { ...data, deviceId: device?.id };
-        }
-        case "CLIPPER_CONNECT":
-          return await connectClipper(msg.payload || {});
+        case "CLIPPER_GET_TARGETS":
+          // POST carries Chromium's extension Origin even if a privileged GET omits it.
+          return await fetchJson("/api/clipper/targets", { method: "POST" });
         case "CLIPPER_DIRECT_SAVE":
           return await directFetchPdfAndImport(msg.payload || {});
         case "CLIPPER_SAVE_CARD":
@@ -790,7 +747,7 @@ if (typeof chrome !== "undefined") {
     })()
       .then((res) => sendResponse(res))
       .catch((err) => sendResponse({
-        ok: false, error: err?.message || String(err), code: err?.code, revoked: err?.revoked,
+        ok: false, error: err?.message || String(err), code: err?.code,
       }));
     return true;
   });

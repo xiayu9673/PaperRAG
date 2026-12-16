@@ -409,9 +409,9 @@ def test_p2_14_kb_validation_reveal_403_no_dup_except_and_windows_platform_utils
                 assert r.status_code == 400, f"GET {url} returned {r.status_code}"
 
             # Invalid kb across POST/PUT endpoints
-            from tests.clipper_support import paired_headers
+            from tests.clipper_support import clipper_headers
 
-            ext_headers = paired_headers(client)
+            ext_headers = clipper_headers()
             for method, url, payload in (
                 ("POST", "/api/sync", {"kb": "bogus_kb"}),
                 ("POST", "/api/search", {"kb": "bogus_kb", "query": "理论"}),

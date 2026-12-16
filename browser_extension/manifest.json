@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "个人rag知识库 Clipper",
-  "version": "1.0.4",
-  "description": "从知网详情页（含高校 WebVPN）、PDF 标签页及学术网页一键保存文献与题录至本地「个人rag知识库」。",
+  "version": "1.0.5",
+  "description": "在 Chrome 或 Edge 直接连接本机工作台，保存网页快照、知网文献、PDF 和题录摘要卡。",
   "permissions": [
     "activeTab",
     "scripting",
@@ -14,7 +14,7 @@
     "http://127.0.0.1:8765/*"
   ],
   "action": {
-    "default_title": "保存当前文献到 个人rag知识库",
+    "default_title": "保存网页快照或文献到个人rag知识库",
     "default_popup": "popup/popup.html",
     "default_icon": {
       "16": "icons/icon16.png",

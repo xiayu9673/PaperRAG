@@ -37,8 +37,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from paper_rag.clipper import import_clipped_item, validate_downloads_pdf_path
-from paper_rag.clipper_pairing import ClipperPairing
+from paper_rag.clipper import import_clipped_item, unpacked_clipper_origin, validate_downloads_pdf_path
 from paper_rag.config import (
     LlmConfig,
     RagConfig,
@@ -111,12 +110,8 @@ _WINDOWS_RESERVED_NAMES = frozenset(
 )
 _IGNORABLE_SUBKB_PLACEHOLDERS = frozenset({".DS_Store", ".gitkeep", "Thumbs.db"})
 UPLOAD_CHUNK_BYTES = 1024 * 1024
-_CLIPPER_ORIGIN_RE = re.compile(
-    r"(?:chrome-extension://[a-p]{32}|moz-extension://[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})"
-)
-_PAIR_PATH = "/api/clipper/pair"
 _SNAPSHOT_PATH = "/api/clipper/snapshot"
-_CLIPPER_EXTENSION_PATHS = frozenset({"/api/clipper/targets", "/api/clipper/import", _SNAPSHOT_PATH, _PAIR_PATH})
+_CLIPPER_EXTENSION_PATHS = frozenset({"/api/clipper/targets", "/api/clipper/import", _SNAPSHOT_PATH})
 
 
 # Hostnames the local studio answers to. Anything else (e.g. an attacker domain that
@@ -163,12 +158,13 @@ class _ClipperCorsMiddleware:
       (including `/api/clipper/reveal-extension`) must be same-origin (or carry no
       Origin, e.g. curl / MCP tooling); browsers always send Origin on cross-site POSTs,
       including `no-cors` text/plain and multipart forms that skip CORS preflight.
-    - Only Studio may issue codes. Extensions must pair before reading targets or importing.
+    - Only the extension loaded from this installation's directory may use
+      Clipper routes. No device registration or saved browser secret is needed.
     """
 
-    def __init__(self, app: Any, pairing: ClipperPairing) -> None:
+    def __init__(self, app: Any, extension_dir: Path) -> None:
         self.app = app
-        self.pairing = pairing
+        self.clipper_origin = unpacked_clipper_origin(extension_dir)
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope.get("type") != "http":
@@ -177,11 +173,11 @@ class _ClipperCorsMiddleware:
 
         origin = ""
         host = ""
-        clipper_token = ""
+        clipper_marker = ""
         seen = set()
         for k, v in scope.get("headers", []):
             key = k.lower()
-            if key in (b"host", b"origin", b"x-paperrag-token"):
+            if key in (b"host", b"origin", b"x-paperrag-clipper"):
                 if key in seen:
                     await JSONResponse({"error": "请求头重复"}, status_code=400)(scope, receive, send)
                     return
@@ -190,8 +186,8 @@ class _ClipperCorsMiddleware:
                 origin = v.decode("latin-1").strip()
             elif key == b"host":
                 host = v.decode("latin-1").strip()
-            elif key == b"x-paperrag-token":
-                clipper_token = v.decode("latin-1").strip()
+            elif key == b"x-paperrag-clipper":
+                clipper_marker = v.decode("latin-1").strip()
 
         if not _is_valid_host(host):
             resp = JSONResponse({"error": "不允许的访问主机"}, status_code=403)
@@ -203,59 +199,50 @@ class _ClipperCorsMiddleware:
         same_origin = origin.lower() == f"http://{host.lower()}"
 
         if path not in _CLIPPER_EXTENSION_PATHS:
-            if not same_origin and (path == "/api/settings/clipper" or (origin and method in _UNSAFE_METHODS)):
+            if origin and method in _UNSAFE_METHODS and not same_origin:
                 resp = JSONResponse({"error": "不允许的跨站来源"}, status_code=403)
                 await resp(scope, receive, send)
                 return
             await self.app(scope, receive, send)
             return
 
-        is_extension = bool(_CLIPPER_ORIGIN_RE.fullmatch(origin))
-        if (origin and not (is_extension or same_origin)) or (path == _PAIR_PATH and not is_extension):
-            await JSONResponse({"error": "不允许的跨站来源"}, status_code=403)(scope, receive, send)
+        if origin != self.clipper_origin:
+            resp = JSONResponse(
+                {"error": "请加载当前工作台目录中的采集插件。", "code": "wrong_extension"},
+                status_code=403,
+            )
+            await resp(scope, receive, send)
             return
 
-        cors_headers: dict[str, str] = {"Cache-Control": "no-store"}
-        if origin:
-            cors_headers.update({
-                "Access-Control-Allow-Origin": origin,
+        cors_headers = {
+            "Access-Control-Allow-Origin": self.clipper_origin,
+            "Vary": "Origin",
+            "Cache-Control": "no-store",
+        }
+        if method == "OPTIONS":
+            resp = Response(status_code=204, headers={
+                **cors_headers,
                 "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-                "Access-Control-Allow-Headers": "Content-Type, X-Task-Id, X-PaperRAG-Token, X-PaperRAG-Clipper",
-                "Vary": "Origin",
+                "Access-Control-Allow-Headers": "Content-Type, X-Task-Id, X-PaperRAG-Clipper",
             })
-            if method == "OPTIONS":
-                resp = Response(status_code=204, headers=cors_headers)
-                await resp(scope, receive, send)
-                return
-
-        if path != _PAIR_PATH and not self.pairing.authorized(origin, clipper_token):
-            manual = bool(self.pairing.manual_token())
+            await resp(scope, receive, send)
+            return
+        if clipper_marker != "1":
             resp = JSONResponse(
-                {"error": "请使用管理员口令连接。" if manual else "请先在工作台配对浏览器。",
-                 "code": "manual_token_required" if manual else "pairing_required"},
+                {"error": "缺少采集插件标识，请重新加载插件。", "code": "wrong_extension"},
                 status_code=403, headers=cors_headers,
             )
             await resp(scope, receive, send)
             return
 
-        if origin:
-            async def _send_with_cors(message: dict[str, Any]) -> None:
-                if message.get("type") == "http.response.start":
-                    hdrs = list(message.get("headers") or [])
-                    hdrs.extend(
-                        [
-                            (b"access-control-allow-origin", origin.encode("latin-1")),
-                            (b"vary", b"Origin"),
-                            (b"cache-control", b"no-store"),
-                        ]
-                    )
-                    message = {**message, "headers": hdrs}
-                await send(message)
+        async def _send_with_cors(message: dict[str, Any]) -> None:
+            if message.get("type") == "http.response.start":
+                hdrs = list(message.get("headers") or [])
+                hdrs.extend((k.lower().encode("ascii"), v.encode("ascii")) for k, v in cors_headers.items())
+                message = {**message, "headers": hdrs}
+            await send(message)
 
-            await self.app(scope, receive, _send_with_cors)
-            return
-
-        await self.app(scope, receive, send)
+        await self.app(scope, receive, _send_with_cors)
 
 
 class _NoCacheStaticFiles(StaticFiles):
@@ -472,7 +459,6 @@ def create_app(
     _sanitize_stale_ssl_env()
     owns_engine = engine is None
     active_engine = engine or DualKnowledgeEngine(config or load_config())
-    pairing = ClipperPairing(active_engine.studio_store)
     task_tracker = TaskTracker()
     clipper_sync_executor = ThreadPoolExecutor(
         max_workers=2,
@@ -3483,49 +3469,6 @@ def create_app(
         data = active_engine.cleaning.get_workbench_overview(project=project)
         return JSONResponse(data)
 
-    async def api_clipper_settings(request: Request) -> JSONResponse:
-        # This endpoint is limited to explicit same-origin Studio POSTs by the middleware.
-        body, error = await _read_json_dict(request)
-        if error:
-            return error
-        action = body.get("action")
-        if action == "issue":
-            try:
-                data = pairing.issue()
-            except ValueError as exc:
-                return _err(str(exc), 409)
-        else:
-            if action == "revoke":
-                device_id = body.get("id")
-                if not isinstance(device_id, str) or not re.fullmatch(r"[a-f0-9]{16}", device_id):
-                    return _err("请选择已配对的浏览器。")
-                active_engine.studio_store.revoke_clipper(device_id)
-            elif action == "cancel":
-                pairing.cancel(body.get("challenge"))
-            elif action != "status":
-                return _err("未知配对操作。")
-            data = pairing.status()
-        return JSONResponse(data, headers={"Cache-Control": "no-store"})
-
-    async def api_clipper_pair(request: Request) -> JSONResponse:
-        if pairing.manual_token():
-            return JSONResponse({"error": "请使用管理员口令连接。", "code": "manual_token_required"}, 403)
-        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
-            return _err("请以 JSON 提交配对码。", 415)
-        size = request.headers.get("content-length", "")
-        if not re.fullmatch(r"[0-9]{1,4}", size) or int(size) > 512:
-            return _err("配对请求大小无效。", 413)
-        body, error = await _read_json_dict(request)
-        if error:
-            return error
-        code = body.get("code")
-        if not isinstance(code, str) or not re.fullmatch(r"[0-9]{8}", code):
-            return _err("请输入 8 位数字配对码。")
-        device = pairing.exchange(code, request.headers["origin"], request.headers.get("user-agent", ""))
-        if not device:
-            return JSONResponse({"error": "配对码有误或已失效，请核对或在工作台重新生成。"}, 403)
-        return JSONResponse({"ok": True, **device})
-
     async def api_clipper_targets(request: Request) -> JSONResponse:
         active_engine.reload_config_if_changed()
         ov = await anyio.to_thread.run_sync(active_engine.get_studio_overview)
@@ -3813,8 +3756,6 @@ def create_app(
         Route("/api/ai/analyze-gaps", api_ai_analyze_gaps, methods=["POST"]),
         Route("/api/ai/latest-report", api_ai_latest_report, methods=["GET"]),
         Route("/api/cleaning/overview", api_cleaning_overview, methods=["GET"]),
-        Route("/api/settings/clipper", api_clipper_settings, methods=["POST"]),
-        Route(_PAIR_PATH, api_clipper_pair, methods=["POST"]),
         Route("/api/clipper/targets", api_clipper_targets, methods=["GET", "POST"]),
         Route("/api/clipper/import", api_clipper_import, methods=["POST"]),
         Route(_SNAPSHOT_PATH, api_clipper_import, methods=["POST"]),
@@ -3838,7 +3779,7 @@ def create_app(
     starlette_app = Starlette(routes=routes, lifespan=lifespan)
     starlette_app.state.clipper_sync_executor = clipper_sync_executor
     starlette_app.state.task_tracker = task_tracker
-    return _ClipperCorsMiddleware(starlette_app, pairing)
+    return _ClipperCorsMiddleware(starlette_app, _resolve_extension_dir())
 
 
 def _ensure_stdio_for_windowless(log_file: Path | None = None) -> None:
