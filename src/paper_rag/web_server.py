@@ -455,7 +455,8 @@ def _max_subdir_depth(directory: Path) -> int:
     """Return maximum depth of non-hidden subdirectories nested inside `directory` (0 if flat)."""
     max_d = 0
     for dirpath, dirnames, _filenames in os.walk(directory):
-        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+        dirnames[:] = [d for d in dirnames if not d.startswith(".")
+                       and not (Path(dirpath) / d).is_symlink() and not (Path(dirpath) / d).is_junction()]
         rel = Path(dirpath).relative_to(directory)
         depth = 0 if rel == Path(".") else len(rel.parts)
         if depth > max_d:
@@ -1455,7 +1456,7 @@ def create_app(
             sub_kb = _sanitize_sub_kb(sub_kb_raw)
             if not sub_kb:
                 return _err("子知识库名称不能为空。")
-            target_dir = _assert_within_root(root / sub_kb, root)
+            target_dir = check_unlinked(root / sub_kb, root)
             target_dir.mkdir(parents=True, exist_ok=True)
             setting = active_engine.studio_store.upsert_sub_kb_setting(
                 kb=kb,
@@ -1533,9 +1534,9 @@ def create_app(
         def _do_subkb_rename() -> JSONResponse:
             with sync_lock:
                 root, _ = _resolve_scope_root(active_engine, kb, project, require_writable=True)
-                src_dir = _assert_within_root(root / old_sub, root)
+                src_dir = check_unlinked(root / old_sub, root)
                 dst_path = root / new_sub
-                _assert_within_root(dst_path, root)
+                check_unlinked(dst_path, root)
                 if not src_dir.exists() or not src_dir.is_dir():
                     return _err("找不到原子库。请刷新后重新选择。", 404)
 
@@ -1624,7 +1625,7 @@ def create_app(
             sub_kb = _sanitize_sub_kb(str(body.get("sub_kb", "")))
             if not sub_kb:
                 return _err("请先选择一个子库。")
-            target_dir = _assert_within_root(root / sub_kb, root)
+            target_dir = check_unlinked(root / sub_kb, root)
             if not target_dir.exists() or not target_dir.is_dir():
                 return _err("子库目录不存在", 404)
             placeholders: list[Path] = []

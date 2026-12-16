@@ -290,7 +290,7 @@ def _discover_sub_kb_dirs(root_dir: Path, max_depth: int = 2) -> list[str]:
         if depth > max_depth:
             return
         for child in sorted(cur.iterdir()):
-            if not child.is_dir():
+            if child.is_symlink() or child.is_junction() or not child.is_dir():
                 continue
             if child.name.startswith(".") or child.name.startswith("__"):
                 continue
@@ -308,10 +308,11 @@ def source_stamp(stat: os.stat_result) -> str:
     return f"{stat.st_size}:{stat.st_mtime_ns}:{stat.st_ctime_ns}"
 
 
-def _logical_file(path: str) -> str:
+def _logical_file(path: str, pdfs: dict[str, str]) -> str:
+    """Associate a sidecar with its real PDF spelling, leaving standalone files separate."""
     for suffix in (".ocr.md", ".oxr.md"):
         if path.lower().endswith(suffix):
-            return path[:-len(suffix)] + ".pdf"
+            return pdfs.get(path[:-len(suffix)], path)
     return path
 
 
@@ -1842,12 +1843,22 @@ class DualKnowledgeEngine:
         norm_annotations = _normalize_annotations_map(annotations)
         norm_project = normalize_nfc(project)
 
-        if root_dir.exists():
+        files = [(p, str(p.resolve())) for p in iter_indexable_files(root_dir)]
+        # Include removed sources when counting pending deletions. Prefer the
+        # literal .pdf when two case-distinct PDFs exist on a case-sensitive disk.
+        pdfs = {}
+        for src in indexed_by_source:
+            if src.lower().endswith(".pdf"):
+                pdfs[src[:-4]] = src
+        live_pdfs = {src for _, src in files if src.lower().endswith(".pdf")}
+        for src in sorted(live_pdfs):
+            if src.endswith(".pdf") or pdfs.get(src[:-4]) not in live_pdfs:
+                pdfs[src[:-4]] = src
+        if files:
             primary_items: list[tuple[Path, str, Any, dict[str, Any] | None, str]] = []
             companions_by_pdf: dict[str, list[tuple[Path, str, dict[str, Any] | None]]] = {}
 
-            for file_path in iter_indexable_files(root_dir):
-                src = str(file_path.resolve())
+            for file_path, src in files:
                 seen_sources.add(src)
                 stat = file_path.stat()
                 idx_rec = indexed_by_source.get(src)
@@ -1860,11 +1871,11 @@ class DualKnowledgeEngine:
                 else:
                     sync_status = "synced"
 
+                logical = _logical_file(src, pdfs)
                 if sync_status != "synced":
-                    pending.add(_logical_file(src))
-                parent_pdf = _companion_parent_pdf(file_path)
-                if parent_pdf is not None:
-                    companions_by_pdf.setdefault(str(parent_pdf.resolve()), []).append(
+                    pending.add(logical)
+                if logical != src and logical in live_pdfs:
+                    companions_by_pdf.setdefault(logical, []).append(
                         (file_path, sync_status, idx_rec)
                     )
                 else:
@@ -1963,9 +1974,9 @@ class DualKnowledgeEngine:
         # Detect deleted files still lingering in SQLite index
         for src in indexed_by_source:
             if src not in seen_sources:
-                pending.add(_logical_file(src))
+                pending.add(_logical_file(src, pdfs))
         for item in records:
-            if item["sync_status"] == "synced" and _logical_file(item["source_path"]) in pending:
+            if item["sync_status"] == "synced" and _logical_file(item["source_path"], pdfs) in pending:
                 item["sync_status"] = "pending_modified"
         return records, len(pending)
 

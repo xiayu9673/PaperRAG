@@ -4,8 +4,8 @@ import io
 import os
 from pathlib import Path
 import subprocess
-import tempfile
 import sys
+import tempfile
 
 import pymupdf
 import pytest
@@ -75,6 +75,27 @@ def test_linked_companion_blocks_whole_group(studio, tmp_path, action, ext):
     assert str(original) not in engine.theory_store.get_indexed_documents()
 
 
+def test_directory_alias_is_not_a_sub_library(studio):
+    client, engine = studio
+    root = engine.config.theory_dir
+    actual = root / "original"
+    actual.mkdir()
+    alias = root / "folder-alias"
+    if sys.platform == "win32":
+        subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", alias.name, actual.name],
+                       cwd=root, capture_output=True, check=True)
+        assert alias.is_junction()
+    else:
+        alias.symlink_to(actual, target_is_directory=True)
+    assert alias.name not in str(client.get("/api/overview").json())
+    rename = client.post("/api/subkb/rename", json={
+        "kb": "theory", "old_sub_kb": alias.name, "new_sub_kb": "elsewhere",
+    })
+    assert rename.status_code == 403
+    delete = client.post("/api/subkb/delete", json={"kb": "theory", "sub_kb": alias.name})
+    assert delete.status_code == 403 and actual.is_dir() and alias.is_dir()
+
+
 def test_same_or_nested_mount_is_refused_across_entry_points(studio, tmp_path):
     client, engine = studio
     cfg = engine.config
@@ -142,6 +163,7 @@ def test_picker_data_is_separate_from_powershell(monkeypatch, tmp_path):
     folder.mkdir()
     prompt = "选择 ‘访谈’ 或 O'Brien 的材料"
     calls = []
+    native_run = subprocess.run
 
     def run(args, **options):
         script = base64.b64decode(args[-1]).decode("utf-16-le")
@@ -149,6 +171,20 @@ def test_picker_data_is_separate_from_powershell(monkeypatch, tmp_path):
         assert prompt not in script and str(folder) not in script
         assert options["env"]["PAPERRAG_FOLDER_PROMPT"] == prompt
         assert options["env"]["PAPERRAG_FOLDER_START"] == str(folder)
+        if sys.platform == "win32":
+            # Use the actual Windows Forms object and PowerShell 5.1 invocation.
+            # Replace only the interactive acceptance of the folder dialog.
+            assert script.count("$dlg.ShowDialog()") == 1
+            script = script.replace("$dlg.ShowDialog()", "[System.Windows.Forms.DialogResult]::OK")
+            script = "$ErrorActionPreference='Stop'; " + script.replace(
+                "if ([System.Windows.Forms.DialogResult]::OK",
+                "if ($dlg.Description -cne $env:PAPERRAG_FOLDER_PROMPT) { exit 2 }; "
+                "if ([System.Windows.Forms.DialogResult]::OK",
+            )
+            command = args[:-1] + [base64.b64encode(script.encode("utf-16-le")).decode()]
+            result = native_run(command, **options)
+            assert result.returncode == 0, result.stderr
+            return result
         return subprocess.CompletedProcess(args, 0, base64.b64encode(str(folder).encode()).decode(), "")
 
     monkeypatch.setattr(platform_utils.subprocess, "run", run)
@@ -262,6 +298,27 @@ def test_one_pending_per_paper_and_subsecond_edits(studio, kb):
     copy.unlink()
     assert overview()["pending_sync_count"] == 1
     (root / "publication.pdf").unlink()
+    assert overview()["pending_sync_count"] == 1
+
+
+def test_uppercase_pdf_and_independent_recognition_texts(studio):
+    _, engine = studio
+    root = engine.config.theory_dir
+    pdf = root / "UPPER.PDF"
+    make_pdf(pdf)
+    for stem in ("UPPER", "separate"):
+        for ext in (".ocr.md", ".oxr.md"):
+            (root / (stem + ext)).write_text("单独保存的材料", encoding="utf-8")
+    overview = lambda: engine.get_studio_overview()["summary"]
+    assert overview()["pending_sync_count"] == len(engine.list_live_files(kb="theory")) == 3
+    assert not engine.sync_theory().errors
+    assert overview()["pending_sync_count"] == 0
+    pdf.with_suffix(".ocr.md").unlink()
+    assert overview()["pending_sync_count"] == 1
+    rows = engine.list_live_files(kb="theory")
+    assert next(r for r in rows if r["filename"] == pdf.name)["sync_status"] == "pending_modified"
+    pdf.unlink()
+    pdf.with_suffix(".oxr.md").unlink()
     assert overview()["pending_sync_count"] == 1
 
 

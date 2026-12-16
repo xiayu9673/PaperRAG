@@ -150,6 +150,15 @@ def exercise_reading_layout(page, engine):
     print(f"PASS: 1024x768 preview heights {before}/{after}, IME Enter left untouched", flush=True)
 
 
+def expect_clipboard(page, expected):
+    # Windows' native clipboard may use CRLF. Preserve every other character,
+    # including the quoting, drive separators and final newline in TOML/JSON.
+    page.wait_for_function(
+        r"async value => (await navigator.clipboard.readText()).replace(/\r\n/g, '\n') === value",
+        arg=expected,
+    )
+
+
 def exercise(page, engine, base, requests):
     page.goto(base + "/#mcp", wait_until="domcontentloaded")
     cards = page.locator('[data-settings-pane="mcp"] > details')
@@ -169,13 +178,13 @@ def exercise(page, engine, base, requests):
     page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=base)
     prompt_copy.click()
     expect(page.get_by_text("已复制接入指令，请粘贴到助手的新对话中", exact=True)).to_be_visible()
-    assert page.evaluate("navigator.clipboard.readText()") == text
+    expect_clipboard(page, text)
     attach.check()
     extended = prompt.input_value()
     assert json.dumps(str(engine.config.config_path.resolve()), ensure_ascii=False) in extended
     assert "PAPER_RAG_MCP_READ_ONLY=0" in extended and "api_key" not in extended.lower()
     prompt_copy.click()
-    page.wait_for_function("async text => (await navigator.clipboard.readText()) === text", arg=extended)
+    expect_clipboard(page, extended)
     cards.nth(1).locator("summary").click()
     expect(copy).to_be_visible()
     expect(copy).to_be_enabled()
@@ -183,7 +192,7 @@ def exercise(page, engine, base, requests):
     assert tomllib.loads(preview.input_value())["mcp_servers"]["paper-rag"]["env"]["PAPER_RAG_MCP_READ_ONLY"] == "1"
     copy.click()
     expect(page.get_by_text("已复制本机 MCP 配置", exact=True)).to_be_visible()
-    assert page.evaluate("navigator.clipboard.readText()") == preview.input_value()
+    expect_clipboard(page, preview.input_value())
     page.locator("#mcp-mode").select_option("full")
     page.locator("#mcp-format").select_option("json")
     expect(copy).to_be_enabled()
