@@ -1,5 +1,4 @@
 """Exercise the v2 Studio using only fabricated transcript/recording data."""
-import io
 import os
 from pathlib import Path
 import wave
@@ -54,29 +53,40 @@ def exercise(page, engine, base, requests):
     loc("#review-preview").click()
     expect(loc(".rv-diff")).to_contain_text("青河村")
     assert not requests
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as wav:
+    # Exercise the real disk-backed File/Blob seek path for long recordings.
+    recording = engine.config.config_path.parent / "合成访谈.wav"
+    with wave.open(str(recording), "wb") as wav:
         wav.setnchannels(1)
         wav.setsampwidth(1)
         wav.setframerate(8000)
         wav.writeframes(bytes([128])*8000*3650)
-    loc("#review-audio-file").set_input_files(
-        {"name":"合成访谈.wav", "mimeType":"audio/wav", "buffer":buf.getvalue()})
+    loc("#review-audio-file").set_input_files(recording)
     audio = loc("#review-audio")
     expect(loc("#review-play")).to_be_visible()
     loc(".rv-turn [data-play]").nth(1).click()
-    page.wait_for_function("() => !document.querySelector('audio').paused")
+    def playback_ready():
+        page.wait_for_function("""() => {
+            const a = document.querySelector('#review-audio');
+            return !a.paused && !a.seeking && a.readyState >= 2 && a.currentTime > 5.1 && a.currentTime < 10;
+        }""", polling=50)
+
+    playback_ready()
     loc("#review-play").click()
     assert 4.8 <= audio.evaluate("el=>el.currentTime") < 10
     assert audio.evaluate("el=>el.src").startswith("blob:")
     loc("#review-rate").select_option("1.5")
     assert audio.evaluate("el=>el.playbackRate") == 1.5
     loc("#review-ahead").click()
+    page.wait_for_function("() => !document.querySelector('#review-audio').seeking")
     assert 9.8 <= audio.evaluate("el=>el.currentTime") < 15
     loc("#review-back").click()
+    page.wait_for_function("() => !document.querySelector('#review-audio').seeking")
     loc("#review-repeat").click()
     expect(loc("#review-repeat")).to_have_attribute("aria-pressed", "true")
-    page.wait_for_function("() => document.querySelector('audio').currentTime > 5.3")
+    playback_ready()
+    # Verify that the next turn is actually excluded, not just a toggled button.
+    audio.evaluate("a => { a.currentTime = 13.93; }")
+    playback_ready()
     loc("#review-repeat").click()
     loc("#review-play").click()
     assert not uploads
