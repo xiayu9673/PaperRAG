@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import hmac
 import json
 import logging
 import os
@@ -39,6 +38,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from paper_rag.clipper import import_clipped_item, validate_downloads_pdf_path
+from paper_rag.clipper_pairing import ClipperPairing
 from paper_rag.config import (
     LlmConfig,
     RagConfig,
@@ -91,6 +91,7 @@ from paper_rag.studio_db import (
     normalize_relative_path,
 )
 from paper_rag.task_tracker import TaskTracker
+from paper_rag.web_snapshot import MAX_REQUEST, PAGE_POLICY, read_snapshot, save_snapshot, snapshot_companion
 from paper_rag import __version__
 
 logger = logging.getLogger("paper_rag.studio")
@@ -111,10 +112,11 @@ _WINDOWS_RESERVED_NAMES = frozenset(
 _IGNORABLE_SUBKB_PLACEHOLDERS = frozenset({".DS_Store", ".gitkeep", "Thumbs.db"})
 UPLOAD_CHUNK_BYTES = 1024 * 1024
 _CLIPPER_ORIGIN_RE = re.compile(
-    r"^(?:chrome-extension://[a-z0-9_-]+|moz-extension://[a-z0-9_-]+|http://127\.0\.0\.1(?::\d+)?|http://localhost(?::\d+)?|http://\[::1\](?::\d+)?)$",
-    re.IGNORECASE,
+    r"(?:chrome-extension://[a-p]{32}|moz-extension://[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})"
 )
-_CLIPPER_EXTENSION_PATHS = frozenset({"/api/clipper/targets", "/api/clipper/import"})
+_PAIR_PATH = "/api/clipper/pair"
+_SNAPSHOT_PATH = "/api/clipper/snapshot"
+_CLIPPER_EXTENSION_PATHS = frozenset({"/api/clipper/targets", "/api/clipper/import", _SNAPSHOT_PATH, _PAIR_PATH})
 
 
 # Hostnames the local studio answers to. Anything else (e.g. an attacker domain that
@@ -157,16 +159,16 @@ class _ClipperCorsMiddleware:
     """Guard the local API against cross-site requests and DNS rebinding.
 
     - Every HTTP request must carry a strictly valid loopback `Host` header.
-    - State-changing requests outside `/api/clipper/targets` and `/api/clipper/import`
+    - State-changing requests outside the extension routes
       (including `/api/clipper/reveal-extension`) must be same-origin (or carry no
       Origin, e.g. curl / MCP tooling); browsers always send Origin on cross-site POSTs,
       including `no-cors` text/plain and multipart forms that skip CORS preflight.
-    - `/api/clipper/targets` and `/api/clipper/import` additionally allow browser-extension
-      origins with scoped CORS and optional `PAPER_RAG_CLIPPER_TOKEN` enforcement.
+    - Only Studio may issue codes. Extensions must pair before reading targets or importing.
     """
 
-    def __init__(self, app: Any) -> None:
+    def __init__(self, app: Any, pairing: ClipperPairing) -> None:
         self.app = app
+        self.pairing = pairing
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope.get("type") != "http":
@@ -176,8 +178,14 @@ class _ClipperCorsMiddleware:
         origin = ""
         host = ""
         clipper_token = ""
+        seen = set()
         for k, v in scope.get("headers", []):
             key = k.lower()
+            if key in (b"host", b"origin", b"x-paperrag-token"):
+                if key in seen:
+                    await JSONResponse({"error": "请求头重复"}, status_code=400)(scope, receive, send)
+                    return
+                seen.add(key)
             if key == b"origin":
                 origin = v.decode("latin-1").strip()
             elif key == b"host":
@@ -192,44 +200,43 @@ class _ClipperCorsMiddleware:
 
         path = str(scope.get("path", ""))
         method = str(scope.get("method", "")).upper()
+        same_origin = origin.lower() == f"http://{host.lower()}"
 
         if path not in _CLIPPER_EXTENSION_PATHS:
-            if origin and method in _UNSAFE_METHODS and origin.lower() != f"http://{host.lower()}":
+            if not same_origin and (path == "/api/settings/clipper" or (origin and method in _UNSAFE_METHODS)):
                 resp = JSONResponse({"error": "不允许的跨站来源"}, status_code=403)
                 await resp(scope, receive, send)
                 return
             await self.app(scope, receive, send)
             return
 
-        cors_headers: dict[str, str] = {}
-        if origin:
-            same_origin = origin.lower() == f"http://{host.lower()}"
-            if not same_origin and not _CLIPPER_ORIGIN_RE.match(origin):
-                resp = JSONResponse({"error": "不允许的跨站来源"}, status_code=403)
-                await resp(scope, receive, send)
-                return
+        is_extension = bool(_CLIPPER_ORIGIN_RE.fullmatch(origin))
+        if (origin and not (is_extension or same_origin)) or (path == _PAIR_PATH and not is_extension):
+            await JSONResponse({"error": "不允许的跨站来源"}, status_code=403)(scope, receive, send)
+            return
 
-            cors_headers = {
+        cors_headers: dict[str, str] = {"Cache-Control": "no-store"}
+        if origin:
+            cors_headers.update({
                 "Access-Control-Allow-Origin": origin,
                 "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
                 "Access-Control-Allow-Headers": "Content-Type, X-Task-Id, X-PaperRAG-Token, X-PaperRAG-Clipper",
                 "Vary": "Origin",
-            }
+            })
             if method == "OPTIONS":
                 resp = Response(status_code=204, headers=cors_headers)
                 await resp(scope, receive, send)
                 return
 
-        expected_token = os.environ.get("PAPER_RAG_CLIPPER_TOKEN", "").strip()
-        if expected_token and method != "OPTIONS":
-            if not clipper_token or not hmac.compare_digest(clipper_token, expected_token):
-                resp = JSONResponse(
-                    {"error": "剪藏访问令牌无效或缺失"},
-                    status_code=403,
-                    headers=cors_headers or None,
-                )
-                await resp(scope, receive, send)
-                return
+        if path != _PAIR_PATH and not self.pairing.authorized(origin, clipper_token):
+            manual = bool(self.pairing.manual_token())
+            resp = JSONResponse(
+                {"error": "请使用管理员口令连接。" if manual else "请先在工作台配对浏览器。",
+                 "code": "manual_token_required" if manual else "pairing_required"},
+                status_code=403, headers=cors_headers,
+            )
+            await resp(scope, receive, send)
+            return
 
         if origin:
             async def _send_with_cors(message: dict[str, Any]) -> None:
@@ -239,6 +246,7 @@ class _ClipperCorsMiddleware:
                         [
                             (b"access-control-allow-origin", origin.encode("latin-1")),
                             (b"vary", b"Origin"),
+                            (b"cache-control", b"no-store"),
                         ]
                     )
                     message = {**message, "headers": hdrs}
@@ -268,8 +276,11 @@ def _sanitize_stale_ssl_env() -> None:
             os.environ.pop(env_key, None)
 
 
-def _find_companion_md_paths(pdf_path: Path) -> list[Path]:
-    """Return existing sibling `.oxr.md` / `.ocr.md` companion paths for a PDF."""
+def _find_companions(pdf_path: Path) -> list[Path]:
+    """Keep an offline page with its Markdown and OCR text with its PDF."""
+    page = snapshot_companion(pdf_path)
+    if page:
+        return [page]
     if pdf_path.suffix.lower() != ".pdf":
         return []
     found: list[Path] = []
@@ -461,6 +472,7 @@ def create_app(
     _sanitize_stale_ssl_env()
     owns_engine = engine is None
     active_engine = engine or DualKnowledgeEngine(config or load_config())
+    pairing = ClipperPairing(active_engine.studio_store)
     task_tracker = TaskTracker()
     clipper_sync_executor = ThreadPoolExecutor(
         max_workers=2,
@@ -682,7 +694,7 @@ def create_app(
         return Response(
             html,
             media_type="text/html; charset=utf-8",
-            headers={"Cache-Control": "no-store, max-age=0"},
+            headers={"Cache-Control": "no-store, max-age=0", "X-Frame-Options": "DENY"},
         )
 
     async def api_health(request: Request) -> JSONResponse:
@@ -896,6 +908,8 @@ def create_app(
                     "preview_text": preview_text,
                     "preview_truncated": preview_truncated,
                     "raw_url": raw_url,
+                    "snapshot_url": raw_url.replace("/api/file/raw?", "/api/file/snapshot?", 1)
+                    if snapshot_companion(target) else None,
                     "oxr_derived_rel_path": oxr_derived_rel,
                     "ocr_derived_rel_path": ocr_derived_rel,
                     "derived_text_rel_path": derived_text_rel,
@@ -913,6 +927,30 @@ def create_app(
             return _err(str(exc), 403)
         except Exception as exc:
             return _err(str(exc), 400, exc=exc)
+
+    async def api_file_snapshot(request: Request) -> Response:
+        try:
+            kb = _validate_kb(request.query_params.get("kb"))
+            root, _ = _resolve_scope_root(active_engine, kb, request.query_params.get("project", ""))
+            rel = _prepare_rel_path_for_fs(request.query_params.get("rel_path"))
+            doc = _assert_within_root(root / rel, root)
+            if any(part.startswith(".") for part in doc.relative_to(root).parts):
+                return _err("不允许访问隐藏文件。", 403)
+            data = await anyio.to_thread.run_sync(read_snapshot, doc, root)
+            disposition = "attachment" if request.query_params.get("download") == "1" else "inline"
+            return Response(data, media_type="text/html", headers={
+                "Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(doc.with_suffix('.html').name)}",
+                "Content-Security-Policy": f"sandbox; {PAGE_POLICY}; frame-ancestors 'none'",
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer",
+                "Cache-Control": "no-store",
+            })
+        except PermissionError:
+            return _err("无权读取此快照。", 403)
+        except FileNotFoundError:
+            return _err("未找到对应快照。", 404)
+        except ValueError as exc:
+            return _err(str(exc), 400)
 
     async def api_file_raw(request: Request) -> Response:
         kb_raw = request.query_params.get("kb", "theory")
@@ -1131,7 +1169,9 @@ def create_app(
             if dest.exists():
                 return _err(f"目标子库已存在同名文件：{src.name}", 409)
 
-            companions = _find_companion_md_paths(src)
+            companions = _find_companions(src)
+            if any((dest_dir / comp.name).exists() or (dest_dir / comp.name).is_symlink() for comp in companions):
+                return _err("目标子库已存在同名关联文件，请先检查。", 409)
             safe_move(src, dest)
             new_rel = _canonical_rel_path(dest, root)
             active_engine.studio_store.move_annotation(
@@ -1194,7 +1234,7 @@ def create_app(
                 return _err("文件不存在", 404)
             canonical_rel = _canonical_rel_path(target, root)
             eff_project = project if kb == "primary" else ""
-            companions = _find_companion_md_paths(target)
+            companions = _find_companions(target)
             trashed_to = move_to_macos_trash(target, trash_dir_override=trash_dir_override)
             active_engine.get_store(kb).delete_document_by_source(str(target))
             active_engine.studio_store.delete_annotation(
@@ -3443,6 +3483,49 @@ def create_app(
         data = active_engine.cleaning.get_workbench_overview(project=project)
         return JSONResponse(data)
 
+    async def api_clipper_settings(request: Request) -> JSONResponse:
+        # This endpoint is limited to explicit same-origin Studio POSTs by the middleware.
+        body, error = await _read_json_dict(request)
+        if error:
+            return error
+        action = body.get("action")
+        if action == "issue":
+            try:
+                data = pairing.issue()
+            except ValueError as exc:
+                return _err(str(exc), 409)
+        else:
+            if action == "revoke":
+                device_id = body.get("id")
+                if not isinstance(device_id, str) or not re.fullmatch(r"[a-f0-9]{16}", device_id):
+                    return _err("请选择已配对的浏览器。")
+                active_engine.studio_store.revoke_clipper(device_id)
+            elif action == "cancel":
+                pairing.cancel(body.get("challenge"))
+            elif action != "status":
+                return _err("未知配对操作。")
+            data = pairing.status()
+        return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+    async def api_clipper_pair(request: Request) -> JSONResponse:
+        if pairing.manual_token():
+            return JSONResponse({"error": "请使用管理员口令连接。", "code": "manual_token_required"}, 403)
+        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+            return _err("请以 JSON 提交配对码。", 415)
+        size = request.headers.get("content-length", "")
+        if not re.fullmatch(r"[0-9]{1,4}", size) or int(size) > 512:
+            return _err("配对请求大小无效。", 413)
+        body, error = await _read_json_dict(request)
+        if error:
+            return error
+        code = body.get("code")
+        if not isinstance(code, str) or not re.fullmatch(r"[0-9]{8}", code):
+            return _err("请输入 8 位数字配对码。")
+        device = pairing.exchange(code, request.headers["origin"], request.headers.get("user-agent", ""))
+        if not device:
+            return JSONResponse({"error": "配对码有误或已失效，请核对或在工作台重新生成。"}, 403)
+        return JSONResponse({"ok": True, **device})
+
     async def api_clipper_targets(request: Request) -> JSONResponse:
         active_engine.reload_config_if_changed()
         ov = await anyio.to_thread.run_sync(active_engine.get_studio_overview)
@@ -3476,10 +3559,17 @@ def create_app(
         pdf_bytes: bytes | None = None
         fallback_filename = ""
         meta: dict[str, Any] = {}
+        is_snapshot = request.scope["path"] == _SNAPSHOT_PATH
 
         try:
             _check_early_query_writable(request)
-            if "multipart/form-data" in content_type:
+            if is_snapshot:
+                size = request.headers.get("content-length", "")
+                if content_type.split(";")[0].strip() != "application/json":
+                    return _err("网页快照仅接受 JSON。", 415)
+                if not re.fullmatch(r"[0-9]{1,8}", size) or int(size) > MAX_REQUEST:
+                    return _err("快照超过 8 MiB 或大小未知，未保存。", 413)
+            if not is_snapshot and "multipart/form-data" in content_type:
                 async with request.form(
                     max_files=10,
                     max_fields=100,
@@ -3521,6 +3611,8 @@ def create_app(
                 local_downloaded_path = str(body.get("local_downloaded_path", "")).strip()
                 trash_downloaded_source = bool(body.get("trash_downloaded_source", True))
                 meta = body.get("metadata") if isinstance(body.get("metadata"), dict) else body
+                if is_snapshot and (local_downloaded_path or not isinstance(body.get("snapshot"), dict)):
+                    return _err("快照请求无效，未保存。")
 
             if kb not in ("theory", "primary"):
                 return _err("仅支持保存至 theory 或 primary 知识库。", 400)
@@ -3551,30 +3643,38 @@ def create_app(
             else:
                 kw_list = []
 
-            res = await anyio.to_thread.run_sync(
-                lambda: import_clipped_item(
-                    root=root,
-                    dest_dir=dest_dir,
-                    kb=kb,
-                    project=(project if kb == "primary" else ""),
-                    studio_store=active_engine.studio_store,
-                    title=str(meta.get("title", "")),
-                    authors=authors_list,
-                    year=str(meta.get("year", "")),
-                    journal=str(meta.get("journal", "")),
-                    doi=str(meta.get("doi", "")),
-                    url=str(meta.get("url", "")),
-                    keywords=kw_list,
-                    abstract=str(meta.get("abstract", "")),
-                    pdf_bytes=pdf_bytes,
-                    downloaded_pdf_path=validated_dl,
-                    trash_downloaded_source=trash_downloaded_source,
-                    trash_fn=lambda p: move_to_macos_trash(
-                        p, trash_dir_override=trash_dir_override
-                    ),
-                    fallback_filename=fallback_filename,
+            if is_snapshot:
+                res = await anyio.to_thread.run_sync(
+                    lambda: save_snapshot(
+                        root=root, dest_dir=dest_dir, kb=kb, project=project if kb == "primary" else "",
+                        studio_store=active_engine.studio_store, snapshot=body["snapshot"], metadata=meta,
+                    )
                 )
-            )
+            else:
+                res = await anyio.to_thread.run_sync(
+                    lambda: import_clipped_item(
+                        root=root,
+                        dest_dir=dest_dir,
+                        kb=kb,
+                        project=(project if kb == "primary" else ""),
+                        studio_store=active_engine.studio_store,
+                        title=str(meta.get("title", "")),
+                        authors=authors_list,
+                        year=str(meta.get("year", "")),
+                        journal=str(meta.get("journal", "")),
+                        doi=str(meta.get("doi", "")),
+                        url=str(meta.get("url", "")),
+                        keywords=kw_list,
+                        abstract=str(meta.get("abstract", "")),
+                        pdf_bytes=pdf_bytes,
+                        downloaded_pdf_path=validated_dl,
+                        trash_downloaded_source=trash_downloaded_source,
+                        trash_fn=lambda p: move_to_macos_trash(
+                            p, trash_dir_override=trash_dir_override
+                        ),
+                        fallback_filename=fallback_filename,
+                    )
+                )
 
             sync_report = None
             sync_queued = False
@@ -3675,6 +3775,7 @@ def create_app(
         Route("/api/files", api_files, methods=["GET"]),
         Route("/api/file/preview", api_file_preview, methods=["GET"]),
         Route("/api/file/raw", api_file_raw, methods=["GET"]),
+        Route("/api/file/snapshot", api_file_snapshot, methods=["GET"]),
         Route("/api/file/reveal", api_file_reveal, methods=["POST"]),
         Route("/api/file/upload", api_file_upload, methods=["POST"]),
         Route("/api/file/move", api_file_move, methods=["POST"]),
@@ -3712,8 +3813,11 @@ def create_app(
         Route("/api/ai/analyze-gaps", api_ai_analyze_gaps, methods=["POST"]),
         Route("/api/ai/latest-report", api_ai_latest_report, methods=["GET"]),
         Route("/api/cleaning/overview", api_cleaning_overview, methods=["GET"]),
-        Route("/api/clipper/targets", api_clipper_targets, methods=["GET"]),
+        Route("/api/settings/clipper", api_clipper_settings, methods=["POST"]),
+        Route(_PAIR_PATH, api_clipper_pair, methods=["POST"]),
+        Route("/api/clipper/targets", api_clipper_targets, methods=["GET", "POST"]),
         Route("/api/clipper/import", api_clipper_import, methods=["POST"]),
+        Route(_SNAPSHOT_PATH, api_clipper_import, methods=["POST"]),
         Route("/api/clipper/reveal-extension", api_clipper_reveal_extension, methods=["POST"]),
     ]
 
@@ -3734,7 +3838,7 @@ def create_app(
     starlette_app = Starlette(routes=routes, lifespan=lifespan)
     starlette_app.state.clipper_sync_executor = clipper_sync_executor
     starlette_app.state.task_tracker = task_tracker
-    return _ClipperCorsMiddleware(starlette_app)
+    return _ClipperCorsMiddleware(starlette_app, pairing)
 
 
 def _ensure_stdio_for_windowless(log_file: Path | None = None) -> None:

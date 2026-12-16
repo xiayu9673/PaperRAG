@@ -328,18 +328,9 @@ def test_opt08_ci_workflow_yaml_and_packaging_guardrails(tmp_path: Path) -> None
 # ---------------------------------------------------------------------------
 
 
-def test_opt_docs_changelog_and_project_context_closure() -> None:
-    latest_changelog_path = sorted((PROJECT_ROOT / "docs").glob("CHANGELOG_*.md"))[-1]
-    changelog = latest_changelog_path.read_text(encoding="utf-8")
-    for heading in (
-        "## 一、新功能与核心能力升级",
-        "## 二、界面与交互精简",
-        "## 三、稳定性与问题修复",
-        "## 四、快速验收清单",
-        "## 五、待后续更新内容（Roadmap）",
-    ):
-        assert heading in changelog
-
+def test_opt_docs_dec12_audit_and_project_context_closure() -> None:
+    # These counts and resolved roadmap items belong to the v1.0.3 release only.
+    changelog = (PROJECT_ROOT / "docs" / "CHANGELOG_2026-12-12.md").read_text(encoding="utf-8")
     for required_phrase in (
         "7 项 P0",
         "25 项 P1",

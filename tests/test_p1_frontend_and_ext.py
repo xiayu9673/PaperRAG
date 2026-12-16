@@ -355,6 +355,10 @@ def test_p1_18_same_origin_tab_fetch_public_fallback_and_clipper_header(tmp_path
             onAlarm: {{ addListener() {{}} }},
           }},
           storage: {{
+            local: {{
+              async setAccessLevel() {{}},
+              async get() {{ return {{ paperRagClipperDevice: {{ token: 'browser-test' }} }}; }},
+            }},
             session: {{
               _data: {{}},
               async get(keys) {{ const o = {{}}; for (const k of keys) o[k] = this._data[k]; return o; }},
@@ -514,6 +518,10 @@ def test_p1_19_handover_timestamp_domain_retention_and_alarms(tmp_path: Path) ->
             onAlarm: { addListener(cb) { onAlarmCb = cb; } },
           },
           storage: {
+            local: {
+              async setAccessLevel() {},
+              async get() { return { paperRagClipperDevice: { token: 'browser-test' } }; },
+            },
             session: {
               async get(keys) {
                 const o = {};
@@ -666,6 +674,7 @@ def test_p1_20_cnki_pdf_btn_vs_caj_only_and_pdf_tab_catch_fallback(tmp_path: Pat
         };
         for (const id of [
           'status-banner', 'page-kind-pill', 'pdf-detected-pill', 'caj-only-pill',
+          'btn-save-snapshot', 'snapshot-note', 'date-label', 'source-label',
           'field-title', 'field-authors', 'field-year', 'field-journal', 'field-keywords',
           'field-target', 'field-autosync', 'btn-save-direct', 'btn-arm-handover', 'btn-save-card',
           'handover-box', 'handover-msg', 'conn-pill', 'conn-text', 'clipper-form', 'btn-cancel-handover',

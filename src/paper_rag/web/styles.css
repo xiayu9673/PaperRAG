@@ -2865,6 +2865,21 @@ html, body {
   color: var(--ink);
 }
 
+summary.settings-card-title { cursor: pointer; }
+#clipper-code-row { align-items: center; }
+#clipper-code {
+  font: 600 21px var(--font-mono);
+  color: var(--theory);
+  letter-spacing: .15em;
+  user-select: all;
+}
+#clipper-devices:empty { display: none; }
+.clipper-device {
+  font-size: 12px;
+  padding: 6px 0 0;
+  border-top: 1px solid var(--border-hairline);
+}
+
 .settings-status-row {
   display: flex;
   align-items: center;
@@ -2889,6 +2904,18 @@ html, body {
   flex-wrap: wrap;
   gap: 8px;
 }
+
+.snapshot-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px;
+  background: var(--theory-soft);
+  font-size: 13px;
+}
+
+.snapshot-tools a { text-decoration: none; }
 
 .settings-steps {
   margin: 0;

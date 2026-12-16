@@ -26,6 +26,7 @@ from paper_rag.config import (
 from paper_rag.indexer import DualKnowledgeEngine
 from paper_rag.task_tracker import TaskTracker
 from paper_rag.web_server import create_app
+from tests.clipper_support import EXT_ORIGIN, paired_headers
 from tests.test_rag_pipeline import (
     DeterministicTestEmbedder,
     DeterministicTestReranker,
@@ -84,7 +85,7 @@ def test_p1_10_middleware_host_ipv6_reveal_and_token(tmp_path: Path, monkeypatch
                 resp = client.get("/api/health", headers={"Host": good_host})
                 assert resp.status_code == 200, f"Expected 200 for Host={good_host!r}, got {resp.status_code}"
 
-            # 2. IPv6 same-origin works on both reveal-extension and clipper targets
+            # 2. IPv6 same-origin works, but targets still require authorization.
             ipv6_rev = client.post(
                 "/api/clipper/reveal-extension",
                 headers={"Host": "[::1]:8765", "Origin": "http://[::1]:8765"},
@@ -96,11 +97,11 @@ def test_p1_10_middleware_host_ipv6_reveal_and_token(tmp_path: Path, monkeypatch
                 "/api/clipper/targets",
                 headers={"Host": "[::1]:8765", "Origin": "http://[::1]:8765"},
             )
-            assert ipv6_targets.status_code == 200
+            assert ipv6_targets.status_code == 403
             assert ipv6_targets.headers.get("access-control-allow-origin") == "http://[::1]:8765"
 
             # 3. /api/clipper/reveal-extension rejects browser-extension origins (strict same-origin)
-            ext_origin = "chrome-extension://abcdefghijklmnop"
+            ext_origin = EXT_ORIGIN
             ext_rev = client.post(
                 "/api/clipper/reveal-extension",
                 headers={"Host": "127.0.0.1:8765", "Origin": ext_origin},
@@ -437,6 +438,7 @@ def test_p1_15_clipper_sanitize_subkb_dedup_race_broken_symlink_and_trash_fallba
     mock_downloads.mkdir()
     try:
         with TestClient(create_app(engine=engine, downloads_dir_override=mock_downloads)) as client:
+            client.headers.update(paired_headers(client))
             # 1. Invalid sub_kb rejected with 400 (must not create directories)
             for bad_sub in (".hidden/a/b/c", ".hidden", "a/b/c", "../evil"):
                 resp = client.post(
@@ -598,13 +600,17 @@ def test_p1_17_bad_json_param_types_and_llm_base_url_key_guard(tmp_path: Path) -
                 ("POST", "/api/ris/preview"),
                 ("POST", "/api/clipper/import"),
             ]
+            ext_headers = paired_headers(client)
             for method, path in bad_json_routes:
+                headers = {"Content-Type": "application/json"}
+                if path == "/api/clipper/import":
+                    headers.update(ext_headers)
                 r1 = client.request(
-                    method, path, content="{bad json", headers={"Content-Type": "application/json"}
+                    method, path, content="{bad json", headers=headers
                 )
                 assert r1.status_code == 400, f"{method} {path} returned {r1.status_code} on bad JSON"
                 r2 = client.request(
-                    method, path, content="[1, 2, 3]", headers={"Content-Type": "application/json"}
+                    method, path, content="[1, 2, 3]", headers=headers
                 )
                 assert r2.status_code == 400, f"{method} {path} returned {r2.status_code} on JSON array"
 

@@ -2,7 +2,7 @@ name: Cross-Platform CI
 
 on:
   push:
-    branches: ["main", "master"]
+    branches: ["main", "master", "codex/v1.0.4"]
   pull_request:
   workflow_dispatch:
 
@@ -32,6 +32,12 @@ jobs:
 
       - name: Run full offline test suite
         run: uv run pytest -v
+
+      - name: Exercise browser pairing and offline snapshots in Chromium
+        timeout-minutes: 8
+        run: |
+          uv run --with playwright==1.56.0 python -m playwright install chromium --no-shell
+          uv run --with playwright==1.56.0 python -m tests.browser_clipper_e2e
 
       - name: Verify macOS & Windows packaging guardrails
         shell: bash

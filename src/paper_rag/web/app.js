@@ -1995,6 +1995,11 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview") {
       prevPane.innerHTML = `<iframe class="pdf-frame" src="${esc(doc.raw_url)}" title="PDF 预览"></iframe>`;
     } else {
       prevPane.innerHTML = `
+        ${doc.snapshot_url ? `<div class="snapshot-tools">
+          <strong>网页快照</strong>
+          <a class="btn btn-sm btn-secondary" href="${esc(doc.snapshot_url)}" target="_blank" rel="noopener noreferrer">查看采集时的页面</a>
+          <a class="btn btn-sm btn-ghost" href="${esc(doc.snapshot_url)}&amp;download=1" download>下载离线网页</a>
+        </div>` : doc.filename?.endsWith(".snapshot.md") ? '<div class="readonly-banner">关联网页快照缺失，以下为保存的正文。</div>' : ""}
         ${doc.preview_truncated ? '<div class="readonly-banner">文档较长，预览区展示前 12 万字；完整内容可点击「系统打开」查看。</div>' : ""}
         <pre class="text-preview">${esc(doc.preview_text || "(空文本)")}</pre>
       `;
@@ -3872,6 +3877,92 @@ function renderDrawerAiSummary(doc) {
   });
 }
 
+function setupClipperPairing(root) {
+  const panel = root.querySelector("#clipper-pairing");
+  const button = panel.querySelector("#clipper-issue");
+  const hint = panel.querySelector("#clipper-hint");
+  const box = panel.querySelector("#clipper-code-row");
+  const output = panel.querySelector("#clipper-code");
+  const devices = panel.querySelector("#clipper-devices");
+  let challenge = "";
+  let timer;
+  let busy = false;
+  let known = new Set();
+
+  async function update(action = "status", fields = {}) {
+    if (busy || !panel.isConnected) return;
+    clearTimeout(timer);
+    busy = true;
+    button.disabled = true;
+    try {
+      const data = await api("/api/settings/clipper", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, ...fields }),
+      });
+      if (!panel.isConnected) return;
+      const added = data.devices.find((d) => !known.has(d.id));
+      if (challenge && added) toast(added.browser + " 已配对", "success");
+      known = new Set(data.devices.map((d) => d.id));
+      if (data.code) {
+        challenge = data.challenge;
+        output.textContent = data.code;
+      }
+      if (!data.remaining || challenge !== data.challenge) {
+        challenge = "";
+        output.textContent = "";
+      }
+      box.classList.toggle("hidden", !challenge);
+      button.classList.toggle("hidden", data.manual);
+      button.textContent = data.remaining ? "重新生成" : "生成配对码";
+      if (challenge) {
+        hint.textContent = "在浏览器插件中输入此码，仅限一次。剩余 " + data.remaining + " 秒。";
+      } else if (data.manual) {
+        hint.textContent = "已启用管理员口令。请在插件中输入口令，设备配对暂时停用。";
+      } else if (data.remaining) {
+        hint.textContent = "已有待使用的配对码。重新生成后，旧码立即失效。";
+      } else {
+        hint.textContent = data.devices.length ? "可为其他浏览器单独生成配对码。" :
+          "首次连接时生成配对码，在 Chrome 或 Edge 的插件弹窗内输入。";
+      }
+      const rows = data.devices.map((device) => {
+        const row = document.createElement("div");
+        row.className = "settings-status-row clipper-device";
+        const label = document.createElement("span");
+        label.textContent = device.browser + " · " + device.id.slice(-4) + "　" +
+          new Date(device.created_at).toLocaleString("zh-CN", { hour12: false });
+        const revoke = document.createElement("button");
+        revoke.type = "button";
+        revoke.className = "btn btn-xs btn-danger-text";
+        revoke.textContent = "撤销授权";
+        revoke.addEventListener("click", () => {
+          if (confirm("撤销 " + device.browser + " · " + device.id.slice(-4) + " 的采集权限？原有资料会保留。")) {
+            update("revoke", { id: device.id });
+          }
+        });
+        row.append(label, revoke);
+        return row;
+      });
+      devices.replaceChildren(...rows);
+      if (data.remaining) timer = setTimeout(() => update(), 2000);
+    } catch (err) {
+      challenge = "";
+      output.textContent = "";
+      box.classList.add("hidden");
+      hint.textContent = "配对状态读取失败，请重试。" + err.message;
+      button.textContent = "重试";
+    } finally {
+      busy = false;
+      button.disabled = false;
+    }
+  }
+  button.addEventListener("click", () => update(button.textContent === "重试" ? "status" : "issue"));
+  panel.querySelector("#clipper-cancel").addEventListener("click", () => update("cancel", { challenge }));
+  panel.querySelector("#clipper-copy").addEventListener("click", () =>
+    copyPlainText(output.textContent, "配对码已复制，请在采集插件里粘贴")
+  );
+  update();
+}
+
 function openLlmSettingsModal() {
   return openSettingsModal("llm");
 }
@@ -3914,13 +4005,26 @@ async function openSettingsModal(initialTab = "clipper") {
 
     <!-- Tab 1: Browser Literature Clipper -->
     <div class="settings-pane ${validTab === "clipper" ? "" : "hidden"}" data-settings-pane="clipper">
+      <div class="settings-card" id="clipper-pairing">
+        <div class="settings-status-row">
+          <strong class="settings-card-title">浏览器配对</strong>
+          <button type="button" class="btn btn-sm btn-primary" id="clipper-issue" disabled>生成配对码</button>
+        </div>
+        <p class="settings-note" id="clipper-hint">正在读取配对状态…</p>
+        <div class="settings-action-row hidden" id="clipper-code-row">
+          <output id="clipper-code" aria-label="一次性配对码"></output>
+          <button type="button" class="btn btn-sm btn-secondary" id="clipper-copy">复制配对码</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="clipper-cancel">作废</button>
+        </div>
+        <div id="clipper-devices" aria-live="polite"></div>
+      </div>
       <div class="settings-card">
         <div class="settings-status-row">
-          <span class="settings-card-title">知网 / 学术网页一键保存（类似 Zotero Connector）</span>
-          <span class="badge ${extReady ? "badge-success" : "badge-warn"}">${extReady ? "本地服务与扩展已就绪" : "请检查扩展目录"}</span>
+          <span class="settings-card-title">安装采集插件</span>
+          <span class="badge ${extReady ? "badge-muted" : "badge-warn"}">${extReady ? "扩展目录可用" : "请检查扩展目录"}</span>
         </div>
         <p style="margin:0;font-size:12.5px;line-height:1.6;color:var(--ink-secondary)">
-          在 Chrome / Edge 浏览论文时点一下工具栏图标，即可自动提取标题、作者、年份、期刊与关键词，将 PDF 精准存入选定子库并后台向量化入库。
+          升级后请在浏览器扩展管理页重新加载插件，再完成配对。不同浏览器和用户配置可独立授权。
         </p>
         <div style="font-size:12px;color:var(--ink-muted)">本机接收服务：<code>${esc(endpoint)}</code></div>
         <div class="settings-path-code">${esc(extDir)}</div>
@@ -3931,24 +4035,24 @@ async function openSettingsModal(initialTab = "clipper") {
         </div>
       </div>
 
-      <div class="settings-card">
-        <div class="settings-card-title">3 步完成安装（Chrome / Edge 通用）</div>
+      <details class="settings-card">
+        <summary class="settings-card-title">首次安装说明（Chrome / Edge 通用）</summary>
         <ol class="settings-steps">
           <li>点击上方「复制 Chrome 扩展页地址」（或 Edge 地址），粘贴到浏览器地址栏回车；</li>
           <li>打开浏览器扩展页右上角的 <strong>「开发者模式」</strong>；</li>
           <li>点击 <strong>「加载已解压的扩展程序」</strong>，选择通过上方「在 ${esc(pUi.file_manager)} 打开扩展目录」定位到的文件夹，并将扩展固定到工具栏即可。</li>
         </ol>
-      </div>
+      </details>
 
-      <div class="settings-card">
-        <div class="settings-card-title">支持场景与知网验证码使用说明</div>
+      <details class="settings-card">
+        <summary class="settings-card-title">网页快照与知网采集说明</summary>
         <div class="settings-tips-list">
           <div class="settings-tip-item"><strong>1. 校园网免验证码直存：</strong>在知网详情页（含高校 WebVPN）或任意 PDF 标签页点「保存到知识库（含 PDF）」，直接抓取全文并归档入库。</div>
           <div class="settings-tip-item"><strong>2. 遇知网滑块验证码自动接管：</strong>点插件里的「等待页面下载并自动入库（过验证码）」，正常点下载并滑完验证码，PDF 落盘后会自动归档进子库，并把「下载」目录副本安全移入${esc(pUi.trash_name)}。</div>
           <div class="settings-tip-item"><strong>3. 旧文献仅有 CAJ：</strong>可点「仅存摘要卡 (.md)」，保留完整题录、关键词与摘要供后续检索。</div>
         </div>
-        <p class="settings-note">当前已支持知网详情页 / 高校 WebVPN / 任意 PDF 标签页 / 标准学术元标签网页；后续将逐步扩展万方、维普、Google Scholar 与网页快照保存。</p>
-      </div>
+        <p class="settings-note">浏览新闻或政策公告时可选「保存网页快照」，保留静态排版和可检索正文。动态组件、表单、受限图片可能无法保存。</p>
+      </details>
 
       <div class="modal-footer">
         <button type="button" class="btn btn-ghost" onclick="closeModal()">关闭</button>
@@ -4054,6 +4158,7 @@ async function openSettingsModal(initialTab = "clipper") {
       });
 
       // Tab 1: Clipper actions
+      setupClipperPairing(root);
       const revealBtn = root.querySelector("#btn-clipper-reveal-dir");
       revealBtn?.addEventListener("click", async () => {
         if (revealBtn.disabled) return;
@@ -5638,6 +5743,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   try {
     await refreshOverview();
     pushNavHistory();
+    if (window.location?.hash === "#clipper") await openSettingsModal("clipper");
   } catch (err) {
     toast(`初始化失败：${err.message}`, "error");
   }

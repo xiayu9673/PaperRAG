@@ -114,6 +114,9 @@ jobs:
                   with ZipFile(path) as zf:
                       assert zf.namelist().count(f"{name}/config.example.toml") == 1, path
                       assert not any(PurePosixPath(n).name.casefold() == "config.toml" for n in zf.namelist()), path
+                      for rel in ("src/paper_rag/clipper_pairing.py", "src/paper_rag/web_snapshot.py",
+                                  "browser_extension/content/snapshot.js", "browser_extension/README.md"):
+                          assert f"{name}/{rel}" in zf.namelist(), (path, rel)
           PY
 
       - name: Publish GitHub Release
@@ -127,6 +130,8 @@ jobs:
 
           写论文、做调研专用的纯本地双知识库：理论文献库 + 按课题分区的一手资料库，句句有出处，可通过 MCP 接入各类 AI 助手。
 
+          **升级提醒**　合并目录内容并保留原有配置和知识库。使用浏览器采集的用户请重新加载插件，在「扩展与设置 → 浏览器文献采集」中生成配对码。配对后可采集新闻、政策公告等网页快照，离线回看并检索正文。
+
           ### 一、完整离线版 Full（推荐新手，含约 1.1 GB 双离线模型，解压安装 1~2 分钟）
           已内置经校验完整的 Qwen3-Embedding-0.6B INT8 向量模型与 BGE-Reranker-v2-m3 INT8 重排模型，首次安装自动跳过大模型下载，避免国内网络下载慢或超时。
 
@@ -135,7 +140,7 @@ jobs:
           | macOS | \`PaperRAG_${TAG}_macOS_Full.zip\` | 解压到常驻目录（如「文稿」），右键 \`双击安装.command\` →「打开」 |
           | Windows 10 / 11 | \`PaperRAG_${TAG}_Windows_Full.zip\` | 解压到常驻目录（如 \`D:\\PaperRAG_Windows_Full\`），双击 \`双击安装_Windows.bat\`（SmartScreen 选「更多信息 → 仍要运行」） |
 
-          ### 二、轻量版 Lite（约 380 KB，老用户升级专用）
+          ### 二、轻量版 Lite（老用户升级推荐）
           仅含程序源码与安装向导，不含预置模型（首次在全新目录安装时会自动联网下载约 1.1 GB 模型，支持国内镜像自动切换与 3 次断点续传重试）。
 
           升级请合并目录内容，保留原有的 \`config.toml\` 和 \`knowledge_base\`。请勿整夹替换。首次安装由安装脚本从 \`config.example.toml\` 生成本机配置。

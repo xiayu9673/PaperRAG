@@ -49,7 +49,7 @@ README_TXT = """================================================================
 
 四、让新电脑上的 AI 助手接续上下文
   新对话开头引用：@docs/PROJECT_CONTEXT.md
-  并让其先读：docs/DESIGN_PRINCIPLES.md、docs/WINDOWS_TEST_GUIDE.md、docs/CHANGELOG_2026-12-12.md（以及 docs/CHANGELOG_*.md 最新更新日志）
+  建议先读 docs/DESIGN_PRINCIPLES.md、docs/WINDOWS_TEST_GUIDE.md 和 {changelog}。
 
 五、（可选）Antigravity 全局写作规则
   若该电脑也用 Antigravity 借知识库写论文，把「{rules}」里的 paper-rag-writing.md
@@ -66,6 +66,12 @@ README_TXT = """================================================================
 
 def _crlf_bom(text: str) -> bytes:
     return b"\xef\xbb\xbf" + text.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")
+
+
+def handover_readme(root: Path, date: str) -> str:
+    latest = max((root / "docs").glob("CHANGELOG_*.md"), default=None)
+    changelog = f"docs/{latest.name}" if latest else "docs/ 下最新的更新日志"
+    return README_TXT.format(date=date, into=INTO_REPO, rules=RULES_DIR, changelog=changelog)
 
 
 def _model_files(root: Path) -> list[tuple[Path, str]]:
@@ -100,7 +106,7 @@ def build_handover_zip(output_zip: Path, project_root: Path = PROJECT_ROOT) -> d
             zf.writestr(arc, data, compress_type=ZIP_DEFLATED, compresslevel=6)
             count += 1
 
-        put("必读_Windows开发移交说明.txt", _crlf_bom(README_TXT.format(date=date, into=INTO_REPO, rules=RULES_DIR)))
+        put("必读_Windows开发移交说明.txt", _crlf_bom(handover_readme(root, date)))
         if GLOBAL_RULE.is_file():
             put(f"{RULES_DIR}/paper-rag-writing.md", GLOBAL_RULE.read_bytes())
         for real, arc in _model_files(root):

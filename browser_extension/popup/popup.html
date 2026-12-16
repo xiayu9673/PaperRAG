@@ -37,13 +37,29 @@
 
     <div id="status-banner" class="banner hidden"></div>
 
-    <div class="meta-bar">
+    <form id="pair-form" class="pair-panel hidden">
+      <h1 id="pair-title">连接这台电脑上的工作台</h1>
+      <p id="pair-help">打开工作台的「扩展与设置 → 浏览器文献采集」，生成配对码后回到这里输入。</p>
+      <label class="field">
+        <span id="pair-label">一次性配对码</span>
+        <input id="pair-code" type="text" inputmode="numeric" autocomplete="off" spellcheck="false"
+               maxlength="9" placeholder="8 位数字" required />
+      </label>
+      <p id="pair-error" role="alert" class="hidden"></p>
+      <div class="actions-sub">
+        <a href="http://127.0.0.1:8765/#clipper" target="_blank" rel="noopener noreferrer"
+           id="pair-link" class="btn btn-ghost link-btn">打开配对页</a>
+        <button type="submit" class="btn btn-primary" id="btn-pair">确认配对</button>
+      </div>
+    </form>
+
+    <div id="meta-bar" class="meta-bar hidden">
       <span class="kind-pill" id="page-kind-pill">识别中…</span>
       <span class="pdf-pill hidden" id="pdf-detected-pill">已检测到 PDF 链接</span>
       <span class="caj-pill hidden" id="caj-only-pill">仅见 CAJ · 可存摘要卡</span>
     </div>
 
-    <form id="clipper-form" class="form">
+    <form id="clipper-form" class="form hidden">
       <label class="field">
         <span>标题</span>
         <input type="text" id="field-title" required placeholder="论文标题" />
@@ -55,14 +71,14 @@
           <input type="text" id="field-authors" placeholder="逗号分隔" />
         </label>
         <label class="field">
-          <span>年份</span>
+          <span id="date-label">年份</span>
           <input type="text" id="field-year" placeholder="如 2026" />
         </label>
       </div>
 
       <div class="grid-2">
         <label class="field">
-          <span>出处 / 期刊</span>
+          <span id="source-label">出处 / 期刊</span>
           <input type="text" id="field-journal" placeholder="期刊或学位单位" />
         </label>
         <label class="field">
@@ -82,6 +98,8 @@
       </label>
 
       <div class="actions">
+        <button type="button" class="btn btn-primary hidden" id="btn-save-snapshot">保存网页快照</button>
+        <div class="snapshot-note hidden" id="snapshot-note">保存可见内容和静态排版，不含表单与脚本。请确认正文可以归档。</div>
         <button type="submit" class="btn btn-primary" id="btn-save-direct">保存到知识库（含 PDF）</button>
         <button type="button" class="btn btn-secondary" id="btn-arm-handover">等待页面下载并自动入库（过验证码）</button>
         <div class="actions-sub">
