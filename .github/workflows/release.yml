@@ -157,7 +157,18 @@ jobs:
 
           先备份，等待任务完成。将新包内容合并到原安装目录，保留 \`config.toml\` 和 \`knowledge_base\`，请勿整夹替换。重新运行原目录里的安装脚本。Chrome 和 Edge 请分别重新加载采集插件。新版直接连接本机，**无需配对码**。
 
-          ### 1.1 更新
+          ### 一手资料清洗
+
+          关联录音按时间码回听，核对项目词表和发言人，逐条审批。忠实校对稿确认后用于研究检索与摘要。原始转录稿可对照，易读整理稿供阅读。支持导出 Word、Markdown 和修改记录。
+
+          外部 API 需先填单价再确认费用。智能助手可通过清洗专用 MCP 领取，按客户端回报展示用量。两条路径均会分批发送所选访谈全文及获准词条，可以停止后续请求。录音留在本机。
+
+          ### 缺口诊断与阅读
+
+          - **AI 缺口诊断**　全面诊断按题录长度分批汇总，快速诊断均衡抽样一次。确认前核对模型、服务地址和预计请求次数。中断可重试未完成的步骤。
+          - **原文定位**　两种全文检索入口都可以从命中段落阅读前后文，并「复制原文及出处」。PDF 在摘录中高亮，原件不变。
+
+          ### 1.1 系列其他功能
 
           - **浏览器采集**　知网之外，新增万方、维普、Google Scholar。列表中逐篇核对题录和可用的 PDF。新闻、政策与公告可保存网页快照，同步后可检索正文，补图需主动勾选。
           - **阅读与引用**　改进双栏论文阅读顺序，长摘要默认折叠。地方志可记录印刷页码，对照影印页核实。只有批次范围时请逐页核对。
@@ -174,7 +185,7 @@ jobs:
           | macOS | [Full](${BASE}/releases/download/${TAG}/PaperRAG_${TAG}_macOS_Full.zip) | [Lite](${BASE}/releases/download/${TAG}/PaperRAG_${TAG}_macOS_Lite.zip) | \`双击安装.command\` |
           | Windows 10 / 11 | [Full](${BASE}/releases/download/${TAG}/PaperRAG_${TAG}_Windows_Full.zip) | [Lite](${BASE}/releases/download/${TAG}/PaperRAG_${TAG}_Windows_Lite.zip) | \`双击安装_Windows.bat\` |
 
-          本地检索与本地离线 OCR 可以离线使用。云端 OXR 会上传整份 PDF，摘要会发送题录及正文节选，缺口诊断会发送选题、题录、标签、摘要或备注与已有缺口。使用前请核对授权与费用。
+          本地检索与本地离线 OCR 可以离线使用。云端 OXR 会上传整份 PDF，摘要会发送题录及正文节选，缺口诊断发送选题、题录、标签和已有缺口标题，默认附上已有 AI 摘要，手写备注需另行勾选。使用前请核对授权与费用。
 
           [完整更新日志](${BASE}/blob/${TAG}/${LATEST_CHANGELOG}) · [安装与升级](${BASE}/blob/${TAG}/安装与体验指南.md) · [使用指南](${BASE}/blob/${TAG}/USAGE.md) · [浏览器采集](${BASE}/blob/${TAG}/browser_extension/README.md)
           EOF
@@ -193,6 +204,6 @@ jobs:
             gh release create "$TAG" \
               "${ASSETS[@]}" \
               --verify-tag \
-              --title "${TAG} · 浏览器采集、批量摘要与原文核对" \
+              --title "${TAG} · 一手资料清洗工作台" \
               --notes-file release_notes.md
           fi

@@ -541,6 +541,7 @@ function renderTaskDock() {
   let headerLabel = "";
   let headerTitle = "";
   const formatSingleDocSummary = (t, extraSuffix = "") => {
+    if (t.kind === "gap_analysis") return t.stage_label;
     const st = extractTaskDocStats(t);
     if (st.syncTotal > 0 && st.uploadedTotal > st.syncTotal) {
       const dedupCount = st.uploadedTotal - st.syncTotal;
@@ -606,6 +607,10 @@ function renderTaskDock() {
             ${t.title && t.stage_label ? `<div class="tiny-meta" style="margin-bottom:3px;color:var(--ink-muted)">${esc(t.title)}</div>` : ""}
             ${renderTaskProgressHtml(t, { compact: true, showSteps: t.status === "running", isQueued: queued })}
             ${t.kind === "summary_batch" ? batchTaskActions(t) : ""}
+            ${t.kind === "review" && t.meta?.project ? '<button type="button" class="btn btn-xs btn-ghost review-show">查看清洗任务</button>' : ""}
+            ${t.kind === "gap_analysis" ? `
+              <button type="button" class="btn btn-xs btn-ghost gap-open">查看诊断</button>
+              ${t.status === "running" && !t.meta?.stopping ? '<button type="button" class="btn btn-xs btn-secondary gap-stop">停止后续请求</button>' : ""}` : ""}
             ${t.meta?.issues?.length ? `<details class="batch-failures">
               <summary>查看详情和处理办法（${t.meta.issues.length}）</summary>
               ${t.meta.issues.map(item => `<div><strong>${esc(item.file)}</strong> · ${esc(item.reason)}</div>`).join("")}
@@ -630,6 +635,16 @@ function renderTaskDock() {
       btn.disabled = false;
     }
   }));
+  dock.querySelectorAll?.(".review-show").forEach(btn => btn.onclick = () => {
+    const job = items.find(t => t.task_id === btn.closest(".task-card").dataset.taskId);
+    if (job) window.openReview(job.meta.project);
+  });
+  dock.querySelectorAll?.(".gap-open, .gap-stop").forEach(btn => btn.onclick = async () => {
+    const job = items.find(t => t.task_id === btn.closest(".task-card").dataset.taskId);
+    if (!job) return;
+    if (btn.classList.contains("gap-open")) return openAiGapAnalysisModal(job.meta.scope);
+    try { await stopDiagnosis(job.task_id); } catch (err) { toast(issueMessage(err), "error"); }
+  });
   dock.querySelector("#btn-task-toggle")?.addEventListener("click", () => {
     state.tasks.collapsed = !state.tasks.collapsed;
     renderTaskDock();
@@ -1030,6 +1045,9 @@ function selectPrimaryProject(projectName, opts = {}) {
     }
   } else if (state.activeView === "browser" && state.browserScope.kb === "primary") {
     openBrowserScope("primary", state.selectedProject, "", opts);
+  } else if (state.activeView === "cleaning") {
+    refreshCleaningView();
+    if (changed && opts.recordHistory !== false) pushNavHistory();
   }
 }
 
@@ -1574,6 +1592,7 @@ async function navigateHistory(delta) {
 }
 
 function switchView(viewName, opts = {}) {
+  if (state.activeView === "cleaning" && viewName !== "cleaning") window.ReviewUI?.leave();
   state.activeView = viewName;
   if (viewName !== "browser") {
     state.browserReqSeq += 1;
@@ -2053,9 +2072,123 @@ function renderFileTable() {
 /* =========================================================================
    Slide-Over Document Detail Drawer
    ========================================================================= */
-async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfPage = 0) {
+function focusedUrl(hit, offset) {
+  const qs = new URLSearchParams({kb: hit.kb, project: hit.project || "", rel_path: hit.relative_path,
+    doc_id: hit.doc_id, chunk_id: hit.chunk_id, chunk_index: hit.chunk_index});
+  if (offset !== undefined) qs.set("offset", offset);
+  if (hit.review_version) qs.set("review_version", hit.review_version);
+  return "/api/file/preview?" + qs;
+}
+
+function highlightText(text, phrase) {
+  if (!phrase) return esc(text);
+  const term = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text.split(new RegExp("(" + term + ")", "giu")).map((part, i) =>
+    i % 2 ? "<mark>" + esc(part) + "</mark>" : esc(part)).join("");
+}
+
+async function openHit(hit) {
+  return openDocDrawer(hit.kb, hit.project || "", hit.relative_path, "preview", 0, hit);
+}
+
+function renderFocus(pane, doc, hit) {
+  const f = doc.focus;
+  const pdf = doc.preview_kind === "pdf";
+  const phrase = hit.phrase || "";
+  const label = f.location || "相关段落";
+  const page = f.page_spans?.find(s => phrase && s.text.toLowerCase().includes(
+    phrase.replace(/\s/g, "").toLowerCase()))?.page || f.page;
+  const frame = pane.querySelector(".pdf-frame");
+  if (frame && page) frame.src = doc.raw_url + "#page=" + page;
+  const section = document.createElement("section");
+  section.className = "reading-window";
+  section.innerHTML = `
+    <div class="reading-actions">
+      <strong>${f.review_version ? "忠实校对稿" : pdf ? "文字摘录" : f.excerpt ? "检索摘录" : "命中位置"} · ${esc(label)}</strong>
+      <div>
+      ${hit.scan_pdf && f.page ? `<button class="btn btn-xs btn-secondary check-scan">${f.page !== f.end_page ? "核对起始页" : "核对影印页"}</button>` : ""}
+      ${f.review_version ? `
+        <button type="button" class="btn btn-xs btn-ghost check-recording">校对与回听</button>
+        <button type="button" class="btn btn-xs btn-secondary copy-original">复制原始转录及出处</button>` : ""}
+      <button type="button" class="btn btn-xs btn-secondary copy-passage">${f.review_version ? "复制校对稿及出处" : "复制原文及出处"}</button>
+      </div>
+    </div>
+    <div role="status" class="reading-notice"></div>
+    <div class="reading-context">
+      ${f.review_version ? `<details class="original-comparison"><summary>对照原始转录稿</summary><div class="text-preview">${esc(f.original)}</div></details>` : ""}
+      <button class="btn btn-xs btn-ghost earlier" ${f.earlier ? "" : "hidden"}>向前阅读</button>
+      <div class="text-preview"><span class="preceding">${esc(f.before)}</span><span class="matched-passage">${highlightText(f.text, phrase)}</span><span class="following">${esc(f.after)}</span></div>
+      <button class="btn btn-xs btn-ghost later" ${f.later ? "" : "hidden"}>继续向后阅读</button>
+    </div>`;
+  if (pdf) {
+    const layout = document.createElement("div");
+    layout.className = "reading-pdf";
+    layout.append(section, frame);
+    pane.appendChild(layout);
+  } else {
+    pane.querySelector(".text-preview")?.remove();
+    pane.appendChild(section);
+  }
+  const notice = section.querySelector(".reading-notice");
+  if (f.review_version) {
+    const compare = section.querySelector(".original-comparison");
+    section.querySelector(".reading-context").before(compare);
+    section.querySelector(".check-recording").onclick = () => {
+      closeDocDrawer();
+      window.openReview(doc.project, doc.relative_path, f.segment_id);
+    };
+    section.querySelector(".copy-original").onclick = () => read(0, async fresh => {
+      await copyPlainText(fresh.original + "\n\n出处　" +
+        [doc.filename, "原始转录稿", fresh.location].filter(Boolean).join(" · "), "已复制原始转录及出处");
+    });
+  }
+  const read = async (offset, action) => {
+    try {
+      const {focus} = await api(focusedUrl(hit, offset));
+      if (doc !== state.drawerDoc || !section.isConnected) return;
+      if (!focus || focus.text !== f.text) throw new StudioProblem("原文已变化，请同步后重新检索。");
+      notice.textContent = "";
+      await action(focus);
+    } catch (err) {
+      notice.textContent = issueMessage(err);
+    }
+  };
+  section.querySelector(".copy-passage").onclick = () => read(0, async () => {
+    const source = [doc.title || hit.title, doc.filename, f.review_version ? "忠实校对稿" : "", f.location].filter(Boolean);
+    await copyPlainText(f.text + "\n\n出处　" + [...new Set(source)].join(" · "), "已复制原文及出处");
+  });
+  const scan = section.querySelector(".check-scan");
+  if (scan) scan.onclick = () => read(0, () => openDocDrawer(doc.kb, doc.project, hit.scan_pdf, "preview", f.page));
+  const area = section.querySelector(".reading-context");
+  for (const direction of ["earlier", "later"]) {
+    const prior = direction === "earlier";
+    const button = area.querySelector("." + direction);
+    let offset = 0;
+    button.onclick = async () => {
+      button.disabled = true;
+      const next = offset + (prior ? -1 : 1);
+      await read(next, part => {
+        const oldHeight = area.scrollHeight;
+        if (prior) area.querySelector(".preceding").prepend(part.before);
+        else area.querySelector(".following").append(part.after);
+        button.hidden = !part[direction];
+        if (prior) area.scrollTop += area.scrollHeight - oldHeight;
+        offset = next;
+      });
+      button.disabled = false;
+    };
+  }
+  requestAnimationFrame(() => {
+    if (state.drawerDoc !== doc) return;
+    const target = area.querySelector("mark") || area.querySelector(".matched-passage");
+    area.scrollTop += target.getBoundingClientRect().top - area.getBoundingClientRect().top - area.clientHeight / 3;
+  });
+}
+
+async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfPage = 0, hit = null) {
   const reqSeq = ++state.drawerReqSeq;
   // Immediately open drawer with filename & lightweight loading state to avoid blank delay or stale content
+  $("btn-drawer-clean")?.classList.add("hidden");
   const fallbackName = String(rel_path || "").split("/").pop() || "文档详情";
   state.drawerDoc = null;
   $("drawer-title").textContent = fallbackName;
@@ -2086,9 +2219,14 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
 
   try {
     const qs = new URLSearchParams({ kb, project, rel_path });
-    const doc = await api(`/api/file/preview?${qs}`);
+    const doc = await api(hit ? focusedUrl(hit) : `/api/file/preview?${qs}`);
     if (reqSeq !== state.drawerReqSeq) return;
     state.drawerDoc = doc;
+    const reviewBtn = $("btn-drawer-clean");
+    if (reviewBtn && doc.kb === "primary" && window.ReviewUI?.supports(doc.relative_path)) {
+      reviewBtn.classList.remove("hidden");
+      reviewBtn.onclick = () => window.openReview(doc.project, doc.relative_path);
+    }
 
     $("drawer-title").textContent = doc.title;
     $("drawer-title").title = doc.title;
@@ -2201,6 +2339,8 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
       `;
     }
 
+    if (doc.focus && hit) renderFocus(prevPane, doc, hit);
+
     // OCR Full-Text Pane (when PDF has valid derived .oxr.md / .ocr.md)
     const ocrTabBtn = $("drawer-tab-btn-ocr");
     const ocrPane = $("drawer-tab-ocr");
@@ -2297,6 +2437,7 @@ function setDrawerTab(tab) {
    Hybrid Search Sandbox
    ========================================================================= */
 function syncSearchSelectors() {
+  $("search-edition")?.classList.toggle("hidden", state.searchKb === "theory");
   const ov = state.overview;
   if (!ov) return;
   $("search-kb-toggle")
@@ -2395,6 +2536,7 @@ async function runSearch(e) {
       mode: $("search-mode").value,
       tag: $("search-tag").value.trim() || null,
       exact_phrase: exact_phrase || null,
+      edition: $("search-edition")?.value || "confirmed",
       rerank: Boolean(state.overview?.reranker?.enabled),
       top_k: 10,
     };
@@ -2456,7 +2598,7 @@ async function runSearch(e) {
             ${h.scan_pdf ? `<button class="btn btn-xs btn-secondary hit-open-btn"
               data-kb="${esc(h.kb)}" data-project="${esc(h.project)}" data-rel="${esc(h.scan_pdf)}"
               data-page="${Number(h.location.match(/PDF p\.(\d+)/)?.[1])}">${h.location.includes("批次范围") ? "核对起始页" : "核对影印页"}</button>` : ""}
-            <button class="btn btn-xs btn-ghost hit-open-btn" data-kb="${esc(h.kb)}" data-project="${esc(h.project)}" data-rel="${esc(h.relative_path)}">查看原文</button>
+            <button class="btn btn-xs btn-ghost hit-open-btn" data-index="${idx}" data-kb="${esc(h.kb)}" data-project="${esc(h.project)}" data-rel="${esc(h.relative_path)}">${h.review_version ? "查看校对稿" : "查看原文"}</button>
           </div>
           <pre class="hit-content">${esc(h.content)}</pre>
         </div>
@@ -2466,7 +2608,11 @@ async function runSearch(e) {
 
     box.querySelectorAll(".hit-open-btn").forEach((b) => {
       b.addEventListener("click", () => {
-        openDocDrawer(b.dataset.kb, b.dataset.project, b.dataset.rel, "preview", Number(b.dataset.page || 0));
+        if (b.dataset.index !== undefined) {
+          openHit({...resp.hits[Number(b.dataset.index)], phrase: exact_phrase || query});
+        } else {
+          openDocDrawer(b.dataset.kb, b.dataset.project, b.dataset.rel, "preview", Number(b.dataset.page || 0));
+        }
       });
     });
   } catch (err) {
@@ -2483,74 +2629,10 @@ async function runSearch(e) {
 }
 
 /* =========================================================================
-   Reserved v2 Cleaning Workbench View
+   Transcript review
    ========================================================================= */
 async function refreshCleaningView() {
-  const projects = state.overview.primary.projects || [];
-  const sel = $("cleaning-project-select");
-  sel.innerHTML =
-    `<option value="">全部一手项目</option>` +
-    projects
-      .map(
-        (p) =>
-          `<option value="${esc(p.project)}" ${p.project === state.selectedProject ? "selected" : ""}>项目：${esc(formatProjectName(p.project))}</option>`
-      )
-      .join("");
-
-  const proj = sel.value || "";
-  const data = await api(`/api/cleaning/overview${proj ? `?project=${encodeURIComponent(proj)}` : ""}`);
-  const sb = data.summary.status_breakdown;
-
-  $("cleaning-kpis").innerHTML = `
-    <div class="kpi-card">
-      <div class="kpi-label">原始未洗（raw）</div>
-      <div class="kpi-value">${sb.raw || 0}</div>
-      <div class="kpi-sub">可在文件详情抽屉手动更新清洗状态</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-label">待人工校对（needs_review）</div>
-      <div class="kpi-value" style="color:var(--warn)">${sb.needs_review || 0}</div>
-      <div class="kpi-sub">后续接入 AI ASR 候选提案队列</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-label">已校对 / 已核验</div>
-      <div class="kpi-value" style="color:var(--cleaning)">${(sb.cleaned || 0) + (sb.verified || 0)}</div>
-      <div class="kpi-sub">已校对 ${sb.cleaned || 0} · 已核验 ${sb.verified || 0}</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-label">扩展表状态（studio.db）</div>
-      <div class="kpi-value" style="color:var(--cleaning)">就绪</div>
-      <div class="kpi-sub">词表规则 ${data.summary.rule_count} 条 · 待审提案 ${data.summary.pending_proposals} 条</div>
-    </div>
-  `;
-
-  const boundaryItems = [
-    ["原文永久只读", "原始访谈转录稿永不就地覆盖，所有校对走非破坏性提案与派生层"],
-    ["强制人工审批闸门", "AI 仅输出候选修改与理由，必须由研究者逐条确认后才生效"],
-    ["保护受访者主观叙述", "允许核验人名、地名与公开客观事实，严禁替受访者“纠正”立场与记忆分歧"],
-    ["可逆噪音折叠", "无关寒暄/试音片段采用可逆折叠标记，随时可展开还原完整田野语境"],
-    ["项目级实体词表", "cleaning_rules 表已按项目隔离预留，支持沉淀村名/人名/机构映射表"],
-    ["插件化接入协议", "cleaning.py 已定义 CleaningPluginProtocol，v2 可直接挂载任意本地/云端模型"],
-  ];
-  $("cleaning-boundaries").innerHTML = boundaryItems
-    .map(
-      ([t, d]) =>
-        `<div class="boundary-item"><strong>✓ ${esc(t)}</strong><div style="margin-top:3px;opacity:0.9">${esc(d)}</div></div>`
-    )
-    .join("");
-
-  $("cleaning-modules").innerHTML = data.planned_modules
-    .map(
-      (m) => `
-      <div class="module-card">
-        <div><span class="badge badge-teal">预留模块 · ${esc(m.id)}</span></div>
-        <h3>${esc(m.title)}</h3>
-        <p>${esc(m.description)}</p>
-        <div class="module-boundary">边界约定：${esc(m.boundary_note)}</div>
-      </div>
-    `
-    )
-    .join("");
+  return window.ReviewUI?.refresh();
 }
 
 /* =========================================================================
@@ -2590,7 +2672,10 @@ function confirmAction(title, message, label, initialValue = null) {
   dialog.className = "action-dialog";
   dialog.setAttribute("aria-label", title);
   dialog.innerHTML = `<form method="dialog" class="modal-form">
-    <strong>${esc(title)}</strong><div>${esc(message)}</div>
+    <strong>${esc(title)}</strong>
+    ${Array.isArray(message) ? `<dl class="confirm-fields">${message.filter(([, value]) => value)
+      .map(([name, value]) => `<dt>${esc(name)}</dt><dd>${esc(value)}</dd>`).join("")}</dl>` :
+      `<div>${esc(message)}</div>`}
     ${initialValue === null ? "" : `<label>新名称<input required value="${esc(initialValue)}" autofocus /></label>`}
     <div class="modal-footer"><button class="btn btn-secondary" formnovalidate value="cancel" ${initialValue === null ? "autofocus" : ""}>取消</button>
     <button class="btn btn-primary" value="ok">${esc(label)}</button></div></form>`;
@@ -4028,8 +4113,8 @@ function openDeleteProjectModal(targetProject = state.selectedProject) {
     ? `移除外部挂载项目（${displayName}）`
     : `删除一手资料项目（${displayName}）`;
   const noteHtml = isExternal
-    ? `仅在本软件中移除该外部挂载项目的<strong>显示与检索索引</strong>（共 ${proj.file_count} 份记录），<strong>绝不会删除或修改</strong>你电脑上的原文件夹 <code>${esc(proj.directory)}</code> 及其中任何本地文件。`
-    : `将会把内部项目目录 <code>${esc(proj.directory)}</code>（含 ${proj.file_count} 份文件）<strong>安全移入系统${esc(getPlatformUi().trash_name)}</strong>，同时清除该项目的检索记录、标注和待补缺口。恢复文件不会恢复这些记录。`;
+    ? `将移除本机的检索记录、项目设置、标注、待补缺口、项目报告、词表及清洗记录。重新挂载无法恢复这些记录。外部原文件夹 <code>${esc(proj.directory)}</code> 中的 ${proj.file_count} 份原件<strong>保持不变</strong>。`
+    : `将会把内部项目目录 <code>${esc(proj.directory)}</code>（含 ${proj.file_count} 份文件）<strong>安全移入系统${esc(getPlatformUi().trash_name)}</strong>，同时清除该项目的检索记录、设置、标注、待补缺口、项目报告、词表及清洗记录。恢复文件不会恢复这些记录。`;
   const confirmLabel = isExternal ? "确认移除挂载" : `移入${getPlatformUi().trash_name}并删除`;
 
   openModal(
@@ -4037,6 +4122,7 @@ function openDeleteProjectModal(targetProject = state.selectedProject) {
     `
     <form class="modal-form" id="modal-delete-project-form">
       <p style="margin:0;font-size:12.5px;line-height:1.65;color:var(--ink-secondary)">${noteHtml}</p>
+      <div id="review-delete-info"></div>
       <div class="modal-footer">
         <button type="button" class="btn btn-ghost" onclick="closeModal()">取消</button>
         <button type="submit" class="btn btn-danger" id="btn-delete-project-submit">${esc(confirmLabel)}</button>
@@ -4044,6 +4130,7 @@ function openDeleteProjectModal(targetProject = state.selectedProject) {
     </form>
     `,
     (root) => {
+      window.ReviewUI?.prepareRemoval(root, proj.project);
       root.querySelector("#modal-delete-project-form").addEventListener("submit", async (e) => {
         e.preventDefault();
         const btn = root.querySelector("#btn-delete-project-submit");
@@ -4065,6 +4152,7 @@ function openDeleteProjectModal(targetProject = state.selectedProject) {
           }
           invalidateFrontendSearchCache();
           closeModal();
+          window.ReviewUI?.forgetProject(proj.project);
           toast(resp.message || "已删除一手资料项目", "success");
           await refreshAfterChange();
           pruneNavHistoryForProjectDelete(proj.project, state.selectedProject);
@@ -4519,7 +4607,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
     <div class="settings-pane ${validTab === "llm" ? "" : "hidden"}" data-settings-pane="llm">
       <form class="modal-form" id="modal-llm-form">
         <p style="margin:0;font-size:12.5px;line-height:1.55;color:var(--ink-secondary)">
-          测试连接只发送问候语。摘要会发送题录和正文节选。缺口诊断会发送选题、题录、标签、摘要或备注及已有缺口。在线服务可能计费。密钥保存在本机配置文件。
+          测试连接只发送问候语。摘要发送题录和正文节选。缺口诊断默认附上已有摘要，手写备注另行勾选。整篇清洗会发送所选访谈全文和获准词条，录音留在本机。在线服务可能计费。密钥保存在本机配置文件。
         </p>
         <label>
           <span>接口类型</span>
@@ -4551,6 +4639,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
                </label>`
             : ""
         }
+        <div id="review-price-settings"></div>
         <div id="llm-test-result" class="llm-test-banner hidden" role="status"></div>
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost" id="btn-llm-test">测试连接</button>
@@ -4591,7 +4680,8 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
           <button type="button" id="btn-copy-mcp" class="btn btn-primary" disabled>复制本机配置</button>
         </div>
       </details>
-      <p class="settings-note">两种方式都可检索一手资料，返回的内容会进入助手对话。请核对授权范围，勿公开分享本机路径。</p>
+      <p class="settings-note">以上两种方式都可检索一手资料，返回的内容会进入助手对话。清洗单份访谈请使用下方专用接入。请核对授权范围，勿公开分享本机路径。</p>
+      <div id="review-agent-settings"></div>
       <div class="modal-footer">
         <button type="button" class="btn btn-ghost" onclick="closeModal()">关闭</button>
       </div>
@@ -4631,6 +4721,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
     </div>
     `,
     (root) => {
+      window.ReviewUI?.settings(root, cur);
       const tabBtns = root.querySelectorAll(".settings-tab-btn");
       const panes = root.querySelectorAll(".settings-pane");
       const preview = root.querySelector("#mcp-preview");
@@ -4886,6 +4977,41 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
   );
 }
 
+function stopDiagnosis(id) {
+  return api("/api/ai/analyze-gaps/" + encodeURIComponent(id) + "/cancel", {method: "POST"});
+}
+
+function coverageLabel(c) {
+  if (!c?.mode) return "历史报告未记录覆盖数量";
+  const total = c.theory + c.primary;
+  const skipped = total - c.selected;
+  return `${c.mode === "full" ? "全面诊断" : "快速诊断"} · 已分析 ${c.completed}/${total} 份 · 未完成 ${c.unfinished} 份` +
+    (skipped ? ` · 未抽中 ${skipped} 份` : "") + (c.merges ? " · 待汇总" : "");
+}
+
+function confirmDiagnosis(scope, p, retry) {
+  const total = p.theory + p.primary;
+  const fields = ["选题", "题录", "标签", "已有缺口标题"];
+  if (p.summary_count) fields.push(`已有摘要 ${p.summary_count} 份`);
+  if (p.note_count) fields.push(`手写备注 ${p.note_count} 份`);
+  if (p.merges) fields.push("分批分析结果");
+  const rows = [
+    ["诊断范围", scope],
+    ["研究选题", p.topic],
+    ["一手项目", (p.projects || []).map(formatProjectName).join("、")],
+    ["资料数量", `理论文献 ${p.theory} 份，一手资料 ${p.primary} 份`],
+    ["本次分析", p.mode === "full" ? `全面诊断，覆盖全部 ${total} 份题录` :
+      `快速诊断，抽取 ${p.selected}/${total} 份题录，其中一手资料 ${p.selected_primary} 份`],
+    ["上次进度", retry ? `沿用已完成的 ${p.completed} 份，仅重试剩余步骤` : ""],
+    ["接收方", `${p.model}\n${p.base_url}`],
+    ["发送内容", (p.remaining_batches ? fields.join("、") :
+      "本次仅汇总，发送选题、已有缺口标题和分批分析结果") +
+      (p.clipped && p.remaining_batches ? "。个别超长字段使用节选" : "")],
+    ["请求次数", `预计调用 AI 模型 ${p.requests} 次（分析 ${p.remaining_batches} 次，汇总 ${p.merges} 次），可能计费。`],
+  ];
+  return confirmAction(retry ? "确认剩余请求" : "确认本次诊断", rows, retry ? "确认重试" : "确认并诊断");
+}
+
 async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } = {}) {
   if (!state.overview?.llm?.configured) {
     toast("请先在扩展与设置中配置 AI 模型接口", "info");
@@ -4893,25 +5019,18 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
     return;
   }
 
-  const scopeTitle =
-    kb === "all"
-      ? "双库全局（理论文献库 + 一手资料库）"
-      : kb === "theory"
-      ? `理论文献库 / ${sub_kb ? formatSubKbName(sub_kb) : "全部子库"}`
-      : `一手资料库 / ${formatProjectName(project)} / ${sub_kb ? formatSubKbName(sub_kb) : "全部子库"}`;
-
-  let latestReport = null;
-  try {
-    const qs = new URLSearchParams({ kb, project, sub_kb });
-    const latestResp = await api(`/api/ai/latest-report?${qs}`);
-    latestReport = latestResp.report || null;
-  } catch {
-    latestReport = null;
-  }
-
+  const scope = {kb, project, sub_kb};
+  const subLabel = sub_kb === "__root__" ? "未归类" : (formatSubKbName(sub_kb) || "全部子库");
+  const scopeTitle = kb === "all" ? "双库全局（理论文献库 + 一手资料库）" :
+    (kb === "theory" ? "理论文献库" : "一手资料库 / " + formatProjectName(project)) + " / " + subLabel;
+  const latestUrl = "/api/ai/latest-report?" + new URLSearchParams(scope);
+  let initial = {};
+  try { initial = await api(latestUrl); } catch (err) { toast(issueMessage(err), "error"); return; }
+  let latestReport = initial.report;
+  const topicKey = RESEARCH_TOPIC_KEY + ":" + JSON.stringify(scope);
   const savedTopic =
-    localStorage.getItem(RESEARCH_TOPIC_KEY) ||
-    (latestReport && latestReport.research_topic) ||
+    localStorage.getItem(topicKey) ||
+    initial.pending?.research_topic || latestReport?.research_topic || localStorage.getItem(RESEARCH_TOPIC_KEY) ||
     "";
 
   const title = "✦ AI 缺口诊断与写作建议";
@@ -4921,15 +5040,27 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
     <form class="modal-form" id="modal-ai-gap-form">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
         <span class="badge badge-neutral">诊断范围：${esc(scopeTitle)}</span>
-        <span style="font-size:12px;color:var(--ink-muted)">诊断会发送选题、题录、标签、摘要或备注及已有缺口，不上传原件全文。请确认允许分享这些内容。</span>
+        <span style="font-size:12px;color:var(--ink-muted)">确认前仅在本机统计。诊断使用题录、选题、标签和已有缺口标题，不上传原件全文。</span>
       </div>
       <label>
         <span>当前论文选题 / 核心研究问题（可选，有助于 AI 给出更聚焦的建议）</span>
         <input name="research_topic" id="ai-gap-topic" value="${esc(savedTopic)}" placeholder="如：党建引领与乡村片区化发展的内生动力机制研究" />
       </label>
+      <label>诊断方式
+        <select id="gap-mode">
+          <option value="full">全面诊断 · 覆盖全部题录，必要时分批汇总</option>
+          <option value="quick">快速诊断 · 均衡抽样，调用一次</option>
+        </select>
+      </label>
+      <div class="gap-options">
+        <label><input type="checkbox" id="gap-summaries" checked />附上已有 AI 摘要</label>
+        <label><input type="checkbox" id="gap-notes" />附上手写备注</label>
+      </div>
+      <div id="gap-pending"></div>
       <div id="ai-gap-error" class="model-issue hidden" role="alert"></div>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
         <button type="submit" class="btn btn-primary" id="btn-ai-run-analysis">${latestReport ? "重新 AI 诊断" : "开始 AI 诊断"}</button>
+        <button type="button" class="btn btn-secondary hidden" id="stop-diagnosis">停止后续请求</button>
         <span id="ai-gap-status-note" style="font-size:12px;color:var(--ink-muted)"></span>
       </div>
       <div id="ai-gap-report-area"></div>
@@ -4945,6 +5076,21 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
       const noteEl = root.querySelector("#ai-gap-status-note");
       const issue = root.querySelector("#ai-gap-error");
       const reportArea = root.querySelector("#ai-gap-report-area");
+      const mode = root.querySelector("#gap-mode");
+      const summaries = root.querySelector("#gap-summaries");
+      const notes = root.querySelector("#gap-notes");
+      const pending = root.querySelector("#gap-pending");
+      const stop = root.querySelector("#stop-diagnosis");
+      const projects = (state.overview.primary?.projects || []).map(p => p.project);
+      const projectChoice = (g, idx) => {
+        if (g.kb !== "primary") return "";
+        const target = project || g.project;
+        return `<select data-project-for="${idx}" aria-label="核对归属项目">
+          <option value="">请选择归属项目</option>
+          ${projects.filter(p => !project || p === project).map(p =>
+            `<option value="${esc(p)}" ${p === target ? "selected" : ""}>${esc(formatProjectName(p))}</option>`
+          ).join("")}</select>`;
+      };
       const reviewSettings = () => openSettingsModal("llm", (saved) => {
         // Restore the draft and any unchecked suggestions without sending another request.
         openModal(title, "", body => body.appendChild(form));
@@ -4967,6 +5113,10 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
               <span>写作与论证建议 ${rep.model ? `<span class="badge badge-neutral">${esc(rep.model)}</span>` : ""}</span>
               <button type="button" class="btn btn-xs btn-ghost" id="btn-ai-copy-advice">复制建议</button>
             </div>
+            <div class="gap-coverage">${esc(coverageLabel(rep.coverage))}
+              ${rep.coverage?.project_codes ? `<div>${esc(Object.entries(rep.coverage.project_codes)
+                .map(([code, name]) => code + " · " + formatProjectName(name)).join("　"))}</div>` : ""}
+            </div>
             ${renderMarkdownLite(rep.writing_advice || "（无写作建议内容）")}
             ${
               gaps.length
@@ -4986,6 +5136,7 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
                               ${g.sub_kb ? `<span class="badge badge-neutral">${esc(formatSubKbName(g.sub_kb))}</span>` : ""}
                               <span>${esc(g.title)}</span>
                             </div>
+                            ${projectChoice(g, idx)}
                             ${g.note ? `<div style="font-size:12px;color:var(--ink-secondary);margin-top:3px">${esc(g.note)}</div>` : ""}
                           </div>
                         </label>
@@ -5016,8 +5167,16 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
             return;
           }
           const notice = reportArea.querySelector(".gap-import-result");
+          const destination = chk => reportArea.querySelector(`[data-project-for="${chk.dataset.idx}"]`);
+          if (chosen.some(c => destination(c) && !destination(c).value)) {
+            notice.textContent = "请先为勾选的一手资料建议选择归属项目。";
+            return;
+          }
           const inputs = reportArea.querySelectorAll(".ai-gap-chk");
-          inputs.forEach(chk => { chk.disabled = true; });
+          inputs.forEach(chk => {
+            chk.disabled = true;
+            if (destination(chk)) destination(chk).disabled = true;
+          });
           importBtn.disabled = true;
           runBtn.disabled = true;
           importBtn.textContent = "正在加入清单…";
@@ -5033,8 +5192,8 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                   kb: g.kb || (kb === "primary" ? "primary" : "theory"),
-                  project: g.kb === "primary" ? project || state.selectedProject : "",
-                  sub_kb: g.sub_kb || sub_kb || "",
+                  project: destination(chk)?.value || "",
+                  sub_kb: sub_kb === "__root__" ? "" : (g.sub_kb || sub_kb || ""),
                   title: g.title, note: g.note || "", source: "ai",
                   suggestion_id: `${rep.id}-${idx}`,
                 }),
@@ -5050,7 +5209,10 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
             const confirmed = added + existing;
             notice.textContent = `已确认 ${confirmed} 条，另有 ${chosen.length - confirmed} 条未确认。请检查工作台连接后重试，已加入的建议不会重复添加。`;
           } finally {
-            inputs.forEach(chk => { chk.disabled = chk.dataset.saved === "1"; });
+            inputs.forEach(chk => {
+              chk.disabled = chk.dataset.saved === "1";
+              if (destination(chk)) destination(chk).disabled = chk.disabled;
+            });
             const remaining = Array.from(inputs).some(chk => !chk.disabled);
             importBtn.disabled = !remaining;
             importBtn.textContent = !remaining ? "已全部加入" :
@@ -5061,42 +5223,108 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
         });
       };
 
+      const post = (path, data) => api("/api/ai/analyze-gaps" + path, {
+        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data),
+      });
+      function busy(value) {
+        for (const control of [runBtn, mode, topicInput, summaries, notes, pending.querySelector("button")]) {
+          if (control) control.disabled = value;
+        }
+        reportArea.inert = value;
+        if (!value) stop.classList.add("hidden");
+      }
+      function showPending(saved) {
+        pending.innerHTML = "";
+        if (!saved) return;
+        pending.innerHTML = `<div class="gap-coverage">
+          <strong>上次诊断尚未完成</strong><div>${esc(coverageLabel(saved.coverage))}</div>
+          <div>重试会沿用上次的选题和发送范围。重新诊断会从头开始，可能重复计费。</div>
+          <details><summary>查看已完成的分析</summary>
+            ${saved.analyses.map(a => `<p>${esc(a)}</p>`).join("")}
+          </details>
+          <button class="btn btn-sm btn-secondary" type="button">重试未完成的步骤</button>
+        </div>`;
+        pending.querySelector("button").onclick = () => diagnose(saved);
+        runBtn.textContent = "重新完整执行";
+      }
+      async function monitor(taskId) {
+        stop.classList.remove("hidden");
+        stop.disabled = false;
+        stop.onclick = async () => {
+          stop.disabled = true;
+          try { await stopDiagnosis(taskId); } catch (err) { noteEl.textContent = issueMessage(err); }
+        };
+        while (form.isConnected) {
+          const data = await api(latestUrl + "&task_id=" + encodeURIComponent(taskId));
+          if (!form.isConnected) return;
+          if (data.task?.status === "running") {
+            noteEl.textContent = [data.task.stage_label, data.task.detail].filter(Boolean).join(" · ");
+            if (data.task.meta.stopping) stop.disabled = true;
+            await new Promise(resolve => setTimeout(resolve, 600));
+            continue;
+          }
+          showPending(data.pending);
+          if (!data.task) throw new StudioProblem("请关闭后重新打开诊断窗口，核对保存的进度。");
+          if (data.task.status === "error") {
+            const err = new StudioProblem(data.task.error);
+            err.modelHelp = data.task.meta.model_help;
+            throw err;
+          }
+          latestReport = data.report;
+          noteEl.textContent = "刚刚更新";
+          runBtn.textContent = "重新 AI 诊断";
+          renderReport(latestReport);
+          break;
+        }
+      }
+      async function diagnose(retry, existingTask) {
+        if (runBtn.disabled) return;
+        issue.classList.add("hidden");
+        form.querySelector(".field-issue")?.remove();
+        busy(true);
+        try {
+          if (existingTask) return await monitor(existingTask);
+          if (retry?.coverage.summaries && !summaries.checked && retry.coverage.remaining_batches) {
+            throw new StudioProblem("上次附上了已有摘要。如需继续，请勾选「附上已有 AI 摘要」，或重新发起诊断。");
+          }
+          if (retry?.coverage.notes && !notes.checked && retry.coverage.remaining_batches) {
+            throw new StudioProblem("上次附上了手写备注。如需继续，请先勾选「附上手写备注」，或重新发起诊断。");
+          }
+          const payload = retry ? {
+            ...scope, retry_id: retry.id, mode: retry.coverage.mode,
+            summaries: retry.coverage.summaries, notes: retry.coverage.notes,
+            research_topic: retry.research_topic,
+          } : {
+            ...scope, mode: mode.value, research_topic: topicInput.value.trim(),
+            summaries: summaries.checked, notes: notes.checked,
+          };
+          if (!retry) localStorage.setItem(topicKey, payload.research_topic);
+          noteEl.textContent = "正在本机核对题录和请求次数…";
+          const preview = await post("/preview", payload);
+          if (!form.isConnected || !await confirmDiagnosis(scopeTitle, preview, retry)) {
+            noteEl.textContent = "已取消，未发送请求。";
+            return;
+          }
+          if (!form.isConnected) return;
+          const response = await post("", {...payload, ticket: preview.ticket, confirmed: true});
+          await monitor(response.task_id);
+        } catch (err) {
+          noteEl.textContent = latestReport ? "下方保留了上次的诊断结果" : "";
+          showModelIssue(issue, err, "这次没能完成诊断", reviewSettings);
+          runBtn.textContent = pending.textContent.trim() ? "重新完整执行" : "重试诊断";
+        } finally {
+          busy(false);
+        }
+      }
       if (latestReport) {
         noteEl.textContent = "已载入上次诊断记录";
         renderReport(latestReport);
       }
-
-      form.addEventListener("submit", async (e) => {
+      showPending(initial.pending);
+      if (initial.task?.status === "running") diagnose(null, initial.task.task_id);
+      form.addEventListener("submit", e => {
         e.preventDefault();
-        if (runBtn.disabled) return;
-        const topic = topicInput.value.trim();
-        localStorage.setItem(RESEARCH_TOPIC_KEY, topic);
-        issue.classList.add("hidden");
-        runBtn.disabled = true;
-        runBtn.textContent = "AI 正在诊断…";
-        noteEl.textContent = "正在分析题录与缺口，请稍候…";
-        try {
-          const resp = await api("/api/ai/analyze-gaps", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              kb,
-              project,
-              sub_kb,
-              research_topic: topic,
-            }),
-          });
-          latestReport = resp.report;
-          noteEl.textContent = "刚刚更新";
-          runBtn.textContent = "重新 AI 诊断";
-          renderReport(latestReport);
-        } catch (err) {
-          noteEl.textContent = latestReport ? "下方保留了上次的诊断结果" : "";
-          showModelIssue(issue, err, "这次没能完成诊断", reviewSettings);
-          runBtn.textContent = "重试诊断";
-        } finally {
-          runBtn.disabled = false;
-        }
+        diagnose();
       });
     }
   );
@@ -5471,6 +5699,13 @@ async function openGlobalSearchPalette() {
   }
 }
 
+function globalSearchExcerpt(text, query) {
+  const value = String(text || "").replace(/\s+/g, " ");
+  const position = value.toLowerCase().indexOf(query.toLowerCase());
+  const start = Math.max(0, position - 44);
+  return (start ? "…" : "") + value.slice(start, start + 140);
+}
+
 function _buildGlobalSearchItems(rawQuery) {
   const q = rawQuery.trim();
   const tokens = q ? q.toLowerCase().split(/\s+/).filter(Boolean) : [];
@@ -5501,11 +5736,11 @@ function _buildGlobalSearchItems(rawQuery) {
       return {
         kind: "hit",
         title: h.title || h.relative_path,
-        meta: `${scope}${h.location ? ` · ${h.location}` : ""}`,
-        excerpt: String(h.content || "").replace(/\s+/g, " ").slice(0, 140),
+        meta: `${scope}${h.review_version ? " · 忠实校对稿" : ""}${h.location ? ` · ${h.location}` : ""}`,
+        excerpt: globalSearchExcerpt(h.content, q),
         badge: pct ? `相关 ${pct}` : "全文命中",
         badgeClass: "badge-success",
-        payload: h,
+        payload: {...h, phrase: q},
       };
     });
     if (hitRows.length) {
@@ -5796,7 +6031,7 @@ async function executeGlobalSearchItem(idx) {
     }
   } else if (item.kind === "hit") {
     const h = item.payload;
-    await openDocDrawer(h.kb, h.project || "", h.relative_path, "chunks");
+    await openHit(h);
   } else if (item.kind === "workbench") {
     state.searchKb = "all";
     switchView("search");
@@ -5890,7 +6125,7 @@ function wireEvents() {
     openAiGapAnalysisModal({
       kb,
       project: kb === "primary" ? project : "",
-      sub_kb: sub_kb === "__root__" ? "" : sub_kb,
+      sub_kb,
     });
   });
   $("btn-batch-summary")?.addEventListener("click", openBatchSummary);
@@ -6117,18 +6352,6 @@ function wireEvents() {
   });
   $("search-project").addEventListener("change", syncSearchSelectors);
   $("form-search").addEventListener("submit", runSearch);
-
-  // Cleaning project selector
-  $("cleaning-project-select").addEventListener("change", async () => {
-    if ($("cleaning-project-select").value) {
-      state.selectedProject = $("cleaning-project-select").value;
-    }
-    try {
-      await refreshCleaningView();
-    } catch (err) {
-      toast(issueMessage(err), "error");
-    }
-  });
 
   // Drawer events
   $("drawer-backdrop").addEventListener("click", closeDocDrawer);

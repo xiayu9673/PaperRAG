@@ -110,6 +110,8 @@ class SearchHit:
     bm25_rank: int | None
     vector_rank: int | None
     rerank_score: float | None = None
+    review_version: str = ""
+    segment_id: str = ""
 
 
 @dataclass
@@ -1048,7 +1050,7 @@ class KnowledgeBaseStore:
                 return None
             rows = self._conn.execute(
                 """
-                SELECT chunk_id, chunk_index, content, section, location
+                SELECT chunk_id, chunk_index, content, section, location, page_start, page_end, line_start, line_end
                 FROM chunks
                 WHERE doc_id = ? AND chunk_index BETWEEN ? AND ?
                 ORDER BY chunk_index ASC
@@ -1073,6 +1075,7 @@ class KnowledgeBaseStore:
                         "section": str(r["section"]),
                         "location": str(r["location"]),
                         "is_target": int(r["chunk_index"]) == int(chunk_index),
+                        **{col: r[col] for col in ("line_start", "line_end", "page_start", "page_end")},
                         "content": str(r["content"]),
                     }
                     for r in rows

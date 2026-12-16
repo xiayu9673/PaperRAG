@@ -3124,3 +3124,54 @@ details.settings-card:not(.clipper-guide) > * + * { margin-top: 8px; }
 .action-dialog::backdrop { background: rgba(28, 25, 23, .36); }
 .action-dialog strong { font-size: 16px; }
 .action-dialog .modal-form > div:not(.modal-footer) { color: var(--ink-secondary); }
+
+/* Keep the original and its verified context usable even in a short drawer. */
+.reading-window { height: 100%; min-height: 220px; display: flex; flex-direction: column; gap: 7px; }
+.snapshot-tools + .reading-window { height: calc(100% - 44px); }
+.reading-actions { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; justify-content: space-between; font-size: 12px; }
+.reading-notice:empty { display: none; }
+.reading-notice { font-size: 13px; color: var(--warn); }
+.reading-context { min-height: 0; flex: 1; overflow: auto; overflow-anchor: none; }
+.reading-context [hidden] { display: none; }
+.reading-context .text-preview { text-align: left; overflow-wrap: anywhere; }
+.matched-passage { background: #f9ebc3; color: #332916; box-decoration-break: clone; }
+.matched-passage mark { background: #f3c46b; color: #352609; font-weight: bold; }
+.reading-pdf { display: grid; grid-template-rows: 40% 60%; gap: 6px; height: 100%; min-height: 390px; }
+.reading-pdf > * { min-width: 0; min-height: 0; }
+.doc-drawer.expanded .reading-pdf { grid-template-columns: minmax(260px, 35%) 1fr; grid-template-rows: 100%; }
+
+.gap-options { display: flex; gap: 10px 24px; flex-wrap: wrap; }
+.gap-options label { flex-direction: row; align-items: center; }
+.gap-coverage { background: var(--bg-canvas); padding: 9px 12px; border-radius: var(--radius-sm); font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
+.gap-coverage details { margin: 4px 0; cursor: pointer; }
+.gap-coverage p { white-space: pre-wrap; }
+.ai-gap-pick-row select { margin-top: 4px; }
+.action-dialog .modal-form > div:not(.modal-footer) { white-space: pre-line; line-height: 1.65; }
+@media (max-width: 760px) {
+  .doc-drawer.expanded .reading-pdf { grid-template-columns: 100%; grid-template-rows: 40% 60%; }
+}
+
+.action-dialog:has(.confirm-fields) { width: min(510px, 94vw); }
+.confirm-fields {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 18px;
+  max-height: 58vh;
+  overflow: auto;
+  margin: 0;
+  line-height: 1.6;
+  font-size: 13px;
+}
+.confirm-fields dt { color: var(--ink-muted); }
+.confirm-fields dd { margin: 0; white-space: pre-line; }
+.confirm-fields :nth-last-child(-n+2) {
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.original-comparison { font-size: 13px; max-height: 38%; overflow: auto; color: var(--ink-secondary); }
+.original-comparison summary { cursor: pointer; color: var(--theory); }
+.reading-actions > div { display: flex; flex-wrap: wrap; gap: 5px; }
+.search-row-filters { flex-wrap: wrap; }

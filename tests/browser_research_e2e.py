@@ -90,6 +90,7 @@ def exercise_model_recovery(page, requests):
     page.locator("#ai-gap-topic").fill("水利设施的日常维护")
     run = page.locator("#btn-ai-run-analysis")
     run.click()
+    page.get_by_role("button", name="确认并诊断").click()
     issue = page.locator("#ai-gap-error")
     expect(issue).to_contain_text("当前选择的 AI 模型暂时不可用")
     expect(issue).to_contain_text("测试连接")
@@ -111,6 +112,7 @@ def exercise_model_recovery(page, requests):
     expect(issue).to_be_hidden()
     assert len(requests) == calls
     run.click()
+    page.get_by_role("button", name="确认并诊断").click()
     expect(page.locator("#ai-gap-report-area")).to_contain_text("模型模拟结果")
     expect(issue).to_be_hidden()
     assert len(requests) == calls + 1
@@ -266,6 +268,9 @@ def exercise(page, engine, base, requests):
     hit = page.locator(".hit-card").filter(has_text="原书页码 p.202 | PDF p.2")
     hit.get_by_text("查看原文", exact=True).click()
     expect(page.locator("#drawer-tab-preview")).to_be_visible()
+    expect(page.locator(".matched-passage mark")).to_contain_text("灌区工程")
+    expect(page.locator(".reading-context .earlier")).to_be_hidden()
+    expect(page.locator(".reading-context .later")).to_be_hidden()
     page.keyboard.press("Escape")
     hit.get_by_text("核对影印页").click()
     expect(page.locator("#drawer-title")).to_contain_text("水利志")
@@ -277,13 +282,126 @@ def exercise(page, engine, base, requests):
     form.locator('[name="page_precision"]').check()
     expect(form.locator('[name="batch_pages"]')).to_be_disabled()
     print("PASS: printed-page search, original scan deep link and single-page OXR control")
+    page.keyboard.press("Escape")
+    page.locator("#btn-drawer-close").click()
+    exercise_diagnosis_and_citations(page, engine, requests)
+
+
+def exercise_diagnosis_and_citations(page, engine, requests):
+    """Browser, actual SQLite inventory and mock AI service, no user data."""
+    loc = page.locator
+    page.set_viewport_size({"width": 1024, "height": 768})
+    folder = engine.config.primary_dir / "default"
+    transcript = folder / "访谈.txt"
+    repeated = "受访者：就是那条河。\n"
+    transcript.write_text(repeated + ("其他记录，原文不外发。\n" * 11500) + "\n"
+                          + repeated + "访谈员：水利站（补访）？\n" + "后文材料。\n" * 500, encoding="utf-8")
+    assert not engine.sync_primary().errors
+    loc('#search-kb-toggle [data-kb="all"]').click()
+    loc("#search-query-input").fill("")
+    loc("#search-exact").fill("水利站（补访）？")
+    loc("#btn-run-search").click()
+    loc(".hit-card").filter(has_text="水利站").first.get_by_text("查看原文", exact=True).click()
+    expect(loc(".matched-passage mark")).to_have_text("水利站（补访）？")
+    expect(loc(".matched-passage mark")).to_be_in_viewport()
+    expect(loc(".reading-context .earlier")).to_be_visible()
+    original = len(loc(".preceding").inner_text())
+    loc(".earlier").click()
+    page.wait_for_function("n => document.querySelector('.preceding').innerText.length > n", arg=original)
+    loc(".copy-passage").click()
+    page.wait_for_function(r"""async () => {
+        const text = await navigator.clipboard.readText();
+        return text.includes('水利站（补访）？') && text.includes('访谈.txt') && /L\d+/.test(text);
+    }""")
+    page.keyboard.press("Escape")
+    loc("#btn-global-search").click()
+    loc("#global-search-input").fill("水利站")
+    loc("#btn-gsearch-fulltext").click()
+    loc(".gsearch-item").filter(has_text="水利站").filter(has_text="访谈").first.click()
+    expect(loc(".matched-passage mark").first).to_contain_text("水利站")
+    transcript.write_text("在应用外改写过的合成测试资料。", encoding="utf-8")
+    loc(".copy-passage").click()
+    expect(loc(".reading-notice")).to_contain_text("重新检索")
+    page.keyboard.press("Escape")
+    pdf = engine.config.theory_dir / "field.pdf"
+    with pymupdf.open() as doc:
+        for text in ("Beginning of the first page, river commission.", "sample-page-two vertical range"):
+            doc.new_page().insert_text((65, 55), text)
+        doc.save(pdf)
+    assert not engine.sync_theory().errors
+    loc("#search-exact").fill("sample-page-two")
+    loc("#btn-run-search").click()
+    loc(".hit-card").filter(has_text="sample-page-two").first.get_by_text("查看原文", exact=True).click()
+    expect(loc(".reading-pdf mark")).to_have_text("sample-page-two")
+    assert loc(".pdf-frame").get_attribute("src").endswith("#page=2")
+    page.keyboard.press("Escape")
+    loc("#search-exact").fill("")
+    loc("#search-query-input").fill("测试：不在原文中的同义表达")
+    loc("#search-mode").select_option("semantic")
+    loc('#search-kb-toggle [data-kb="theory"]').click()
+    loc("#btn-run-search").click()
+    expect(loc("#btn-run-search")).to_be_enabled()
+    loc(".hit-card").filter(has_text="模拟理论文献").first.get_by_text("查看原文", exact=True).click()
+    expect(loc(".matched-passage")).to_be_visible()
+    expect(loc(".matched-passage mark")).to_have_count(0)
+    page.keyboard.press("Escape")
+    print("PASS: long transcript, exact/semantic highlight, both search entries, citation, stale copy and cross-page PDF")
+
+    for i in range(100):
+        name = f"题录{i:03}.txt"
+        (folder / name).write_text("测试正文内容", encoding="utf-8")
+        engine.studio_store.upsert_annotation(kb="primary", project="default", relative_path=name,
+            ai_summary="生成过的摘要" + "文"*210, note="私人手记")
+    loc("#nav-dashboard").click()
+    loc("#btn-dash-ai-analyze").click()
+    expect(loc("#gap-mode")).to_have_value("full")
+    expect(loc("#gap-summaries")).to_be_checked()
+    expect(loc("#gap-notes")).not_to_be_checked()
+    loc("#ai-gap-topic").fill("合成回归")
+    calls = len(requests)
+    run = loc("#btn-ai-run-analysis")
+    run.click()
+    dialog = loc("dialog.action-dialog")
+    expect(dialog).to_contain_text("汇总 1 次")
+    expect(dialog).to_contain_text("working-example")
+    expect(dialog).to_contain_text("https://")
+    assert len(requests) == calls
+    dialog.get_by_text("取消", exact=True).click()
+    assert len(requests) == calls
+    run.click()
+    dialog.get_by_text("确认并诊断").click()
+    expect(loc("#gap-pending")).to_contain_text("上次诊断尚未完成")
+    assert len(requests) == calls + 2 and "私人手记" not in str(requests[calls:])
+    loads = len(requests)
+    loc("#gap-pending button").click()
+    expect(dialog).to_contain_text("仅重试剩余步骤")
+    assert len(requests) == loads
+    dialog.get_by_text("确认重试").click()
+    expect(loc("#ai-gap-report-area .gap-coverage")).to_contain_text("未完成 0 份")
+    assert [str(r["messages"]) for r in requests[calls:]].count(str(requests[calls]["messages"])) == 1
+    expect(loc("[data-project-for]").first).to_have_value("default")
+    loc("#btn-ai-import-gaps").click()
+    expect(loc(".gap-import-result")).to_contain_text("已加入")
+    assert any(g["project"] == "default" for g in engine.studio_store.list_gaps(kb="primary"))
+    loc("#gap-mode").select_option("quick")
+    loc("#gap-notes").check()
+    start = len(requests)
+    run.click()
+    expect(dialog).to_contain_text("调用 AI 模型 1 次")
+    dialog.get_by_text("确认并诊断").click()
+    expect(loc("#ai-gap-report-area .gap-coverage")).to_contain_text("快速诊断")
+    assert len(requests) == start + 1 and "私人手记" in str(requests[-1])
+    assert loc("#modal-ai-gap-form").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    page.keyboard.press("Escape")
+    print("PASS: scope, explicit preflight, interrupted analysis, confirmed retry, project routing, quick sample")
+
 
 
 def main(checks=exercise):
     with tempfile.TemporaryDirectory(prefix="pr-ai-") as temp, socket.socket() as sock:
         cfg = load_config(_write_test_config(Path(temp).resolve()))
         cfg.ensure_directories()
-        engine = DualKnowledgeEngine(cfg, embedder=DeterministicTestEmbedder(),
+        engine = DualKnowledgeEngine(cfg, embedder=DeterministicTestEmbedder(dim=1024),
                                      reranker=DeterministicTestReranker())
         engine.seed_theory_templates()
         (cfg.primary_dir / "default").mkdir(parents=True, exist_ok=True)
@@ -303,7 +421,9 @@ def main(checks=exercise):
         assert not engine.sync_theory().errors
         requests = []
 
+        diagnosis_calls = 0
         def fake(**kw):
+            nonlocal diagnosis_calls
             requests.append(kw)
             time.sleep(0.1)
             if kw["model"] == "unavailable-example":
@@ -311,6 +431,11 @@ def main(checks=exercise):
                     "code": "model_not_found",
                     "message": "No available channel for model unavailable-example under group hidden-group",
                 }})
+            if "合成回归" in kw["messages"][1]["content"]:
+                diagnosis_calls += 1
+                if diagnosis_calls == 2:
+                    raise _service_error(503, {})
+                return '{"writing_advice":"已完成分析","gaps":[{"kb":"primary","project":"P1","title":"合成补访"}]}'
             return "模型模拟结果"
 
         sock.bind(("127.0.0.1", 0))

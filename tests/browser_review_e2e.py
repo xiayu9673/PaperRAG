@@ -1,0 +1,146 @@
+"""Exercise the v2 Studio using only fabricated transcript/recording data."""
+import os
+from pathlib import Path
+import wave
+
+from playwright.sync_api import expect
+from tests.browser_research_e2e import main
+from paper_rag.config import set_llm_config
+
+
+def screenshot(page, name):
+    if directory := os.environ.get("PAPER_REVIEW_SHOTS"):
+        page.screenshot(path=str(Path(directory) / (name+".png")))
+
+
+def exercise(page, engine, base, requests):
+    project = engine.config.primary_dir / "default"
+    sample = project / "访谈 03 · 河道维护.txt"
+    sample.write_text(
+        "说话人 1 00:00:01\n最早在哪个村试点？当时是谁在协调？\n"
+        "说话人 2 00:00:05\n最早是在青何村。具体时间我记不太清，好像是前年雨季前后。\n"
+        "说话人 1 00:00:14\n那时已经有了固定的排班表吗？\n"
+        "说话人 2 00:00:20\n嗯。\n"
+        "说话人 1 00:00:23\n那后来排班是怎么定下来的？\n"
+        "说话人 2 00:00:28\n最初是水利站负责。后来，不对，是到第二年才交给村里的。", encoding="utf-8")
+    raw = sample.read_bytes()
+    assert not engine.sync_primary().errors
+    set_llm_config(engine.config.config_path, provider="openai_compatible", model="demo",
+                   base_url="https://example.test/v1", api_key="synthetic-demo")
+    loc = page.locator
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    page.set_viewport_size({"width": 1440, "height": 886})
+    uploads = []
+    page.on("request", lambda r: uploads.append(r.url) if r.method == "POST" and
+            ("multipart" in r.headers.get("content-type","") or not r.url.startswith(base)) else None)
+    page.goto(base, wait_until="domcontentloaded")
+    loc("#nav-cleaning").click()
+    loc(f'#review-files [data-file="{sample.name}"]').click()
+    expect(loc(".rv-turn")).to_have_count(6)
+    loc("#review-glossary").click()
+    loc("#review-canonical").fill("青河村")
+    loc("#review-alias").fill("青何村")
+    loc("#review-term-kind").select_option("地名")
+    loc("#review-reason").fill("与本项目的试点公示核对")
+    loc("#review-term-save").click()
+    expect(loc(".rv-terms")).to_contain_text("青河村")
+    page.keyboard.press("Escape")
+    loc("#review-start").click()
+    loc("[name=review-method][value=api]").check()
+    expect(loc("#review-price-info")).to_contain_text("单价")
+    expect(loc("#review-preview")).to_be_disabled()
+    loc("[name=review-method][value=local]").check()
+    loc("#review-preview").click()
+    expect(loc(".rv-diff")).to_contain_text("青河村")
+    assert not requests
+    # Exercise the real disk-backed File/Blob seek path for long recordings.
+    recording = engine.config.config_path.parent / "合成访谈.wav"
+    with wave.open(str(recording), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(1)
+        wav.setframerate(8000)
+        wav.writeframes(bytes([128])*8000*3650)
+    loc("#review-audio-file").set_input_files(recording)
+    audio = loc("#review-audio")
+    expect(loc("#review-play")).to_be_visible()
+    loc(".rv-turn [data-play]").nth(1).click()
+    def playback_ready():
+        page.wait_for_function("""() => {
+            const a = document.querySelector('#review-audio');
+            return !a.paused && !a.seeking && a.readyState >= 2 && a.currentTime > 5.1 && a.currentTime < 10;
+        }""", polling=50)
+
+    playback_ready()
+    loc("#review-play").click()
+    assert 4.8 <= audio.evaluate("el=>el.currentTime") < 10
+    assert audio.evaluate("el=>el.src").startswith("blob:")
+    loc("#review-rate").select_option("1.5")
+    assert audio.evaluate("el=>el.playbackRate") == 1.5
+    loc("#review-ahead").click()
+    page.wait_for_function("() => !document.querySelector('#review-audio').seeking")
+    assert 9.8 <= audio.evaluate("el=>el.currentTime") < 15
+    loc("#review-back").click()
+    page.wait_for_function("() => !document.querySelector('#review-audio').seeking")
+    loc("#review-repeat").click()
+    expect(loc("#review-repeat")).to_have_attribute("aria-pressed", "true")
+    playback_ready()
+    # Verify that the next turn is actually excluded, not just a toggled button.
+    audio.evaluate("a => { a.currentTime = 13.93; }")
+    playback_ready()
+    loc("#review-repeat").click()
+    loc("#review-play").click()
+    assert not uploads
+    screenshot(page,"校对工作台")
+    print("PASS: single-file scope, pricing gate, 60-minute WAV playback, seek, rate and loop without upload", flush=True)
+
+    loc("#review-queue [data-decision=approved]").click()
+    expect(loc("#review-queue")).to_be_hidden()
+    loc("[data-view-mode=corrected]").click()
+    expect(loc(".rv-body").nth(1)).to_contain_text("青河村")
+    expect(loc(".rv-turn").nth(3).locator(".rv-body").first).to_have_text("嗯。")
+    loc(".rv-turn [data-check]").nth(1).click()
+    expect(loc(".rv-verified").first).to_be_visible()
+    loc("#review-confirm").click()
+    loc("dialog.action-dialog").get_by_text("确认使用校对稿").click()
+    expect(loc("#review-confirm")).to_have_text("退回原稿")
+    loc("#nav-search").click()
+    loc('#search-kb-toggle [data-kb=primary]').click()
+    loc("#search-exact").fill("青河村")
+    loc("#btn-run-search").click()
+    loc(".hit-card").get_by_text("查看校对稿").first.click()
+    expect(loc(".matched-passage mark")).to_have_text("青河村")
+    loc(".original-comparison summary").click()
+    expect(loc(".original-comparison")).to_contain_text("青何村")
+    loc(".copy-passage").click()
+    page.wait_for_function("async()=> (await navigator.clipboard.readText()).includes('忠实校对稿')")
+    loc(".copy-original").click()
+    page.wait_for_function("async()=> (await navigator.clipboard.readText()).includes('原始转录稿')")
+    assert "青何村" in page.evaluate("navigator.clipboard.readText()")
+    screenshot(page,"检索与原稿对照")
+    loc(".check-recording").click()
+    expect(loc(".rv-turn.rv-active")).to_contain_text("青河村")
+    expect(loc("#review-play")).to_be_visible()
+    print("PASS: publish, corrected retrieval, both citations, exact turn and local recording restored", flush=True)
+    page.set_viewport_size({"width": 1024,"height": 768})
+    loc("#review-start").click()
+    loc("[name=review-method][value=agent]").check()
+    loc("#review-agent").select_option("workbuddy")
+    expect(loc("#review-launch")).to_be_disabled()
+    loc("#review-preview").click()
+    expect(loc(".rv-preview")).to_contain_text("WorkBuddy")
+    expect(loc(".rv-form")).to_contain_text("不会发送原始录音")
+    screenshot(page,"助手授权")
+    loc("#review-send").click()
+    expect(loc("#review-instruction")).to_be_visible()
+    prompt = loc("#review-instruction").input_value()
+    assert "claim_review_task" in prompt and "青河村" not in prompt and sample.name not in prompt
+    page.keyboard.press("Escape")
+    loc("#review-jobs [data-stop]").click()
+    expect(loc("#review-jobs")).to_contain_text("已停止")
+    assert not requests and not uploads
+    assert sample.read_bytes() == raw
+    print("PASS: agent handoff, scope consent and immediate revocation without extra price prompts", flush=True)
+
+
+if __name__ == "__main__":
+    main(exercise)

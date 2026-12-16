@@ -53,6 +53,7 @@ from paper_rag.config import (
     validate_project_name,
 )
 from paper_rag.feedback import InputProblem, document_issue, explain, sync_issues, validate_query
+from paper_rag.gap_diagnosis import GapJobs, plan_diagnosis
 from paper_rag.indexer import (
     source_stamp,
     DualKnowledgeEngine,
@@ -64,7 +65,6 @@ from paper_rag.llm_client import (
     ModelServiceError,
     model_endpoint,
     generate_document_summary,
-    generate_gaps_and_writing_advice,
     test_llm_connection,
 )
 from paper_rag.local_ocr import (
@@ -85,6 +85,11 @@ from paper_rag.platform_utils import (
     reveal_in_file_manager,
     safe_move,
 )
+from paper_rag.reading import STALE, focused_reading
+from paper_rag.review_core import ReviewCore
+from paper_rag.review_index import ReviewIndex, passage
+from paper_rag.review_jobs import ReviewJobs
+from paper_rag.review_routes import review_endpoint
 from paper_rag.ris_importer import (
     decode_ris_bytes,
     import_ris_records,
@@ -515,7 +520,11 @@ def create_app(
     owns_engine = engine is None
     active_engine = engine or DualKnowledgeEngine(config or load_config())
     task_tracker = TaskTracker()
+    review = ReviewCore(active_engine)
+    review_index = ReviewIndex(active_engine, review)
+    review_jobs = ReviewJobs(active_engine, review, task_tracker, llm_transport_override)
     batches = SummaryBatch(task_tracker)
+    diagnoses = GapJobs(active_engine, task_tracker, llm_transport_override)
     clipper_sync_executor = ThreadPoolExecutor(
         max_workers=2,
         thread_name_prefix="paper-rag-clipper-sync",
@@ -766,6 +775,10 @@ def create_app(
         if not index_html.exists():
             return Response("工作台的界面文件不完整。请重新解压完整安装包，保留原有配置和知识库。", status_code=500, media_type="text/plain")
         html = index_html.read_text(encoding="utf-8")
+        for asset in ("review.css", "review.js"):
+            file = WEB_ASSETS_DIR / asset
+            if file.is_file():
+                html = html.replace(f"/assets/{asset}", f"/assets/{asset}?v={file.stat().st_mtime_ns}")
         css_file = WEB_ASSETS_DIR / "styles.css"
         js_file = WEB_ASSETS_DIR / "app.js"
         if css_file.exists():
@@ -879,8 +892,9 @@ def create_app(
             rel_in = _prepare_rel_path_for_fs(rel_path_raw)
             root, is_ro = _resolve_scope_root(active_engine, kb, project)
             target = _assert_within_root(root / rel_in, root)
+            focused = "chunk_id" in request.query_params
             if not target.exists() or not target.is_file():
-                return _err("找不到这份文件。请确认文件是否已移动，再刷新列表。", 404)
+                return _err(STALE if focused else "找不到这份文件。请确认文件是否已移动，再刷新列表。", 404)
             rel_path = _canonical_rel_path(target, root)
 
             ann = active_engine.studio_store.get_annotation(
@@ -892,6 +906,16 @@ def create_app(
             )
             idx_rec = indexed_map.get(str(target))
 
+            focus = None
+            if focused:
+                if kb == "primary" and request.query_params.get("review_version"):
+                    focus = await anyio.to_thread.run_sync(review_index.focus, project, rel_path, request.query_params)
+                else:
+                    focus = await anyio.to_thread.run_sync(
+                        focused_reading, store, target, idx_rec, request.query_params
+                    )
+                if "offset" in request.query_params:
+                    return JSONResponse({"focus": focus})
             chunks_data: list[dict[str, Any]] = []
             doc_id = None
             raw_warnings: list[str] = []
@@ -913,7 +937,7 @@ def create_app(
             preview_text = ""
             preview_truncated = False
 
-            if preview_kind == "text":
+            if preview_kind == "text" and not focused:
                 parsed = await anyio.to_thread.run_sync(parse_document, target)
                 full_text = "\n\n".join(b.text for b in parsed.blocks)
                 if len(full_text) > 120_000:
@@ -993,6 +1017,7 @@ def create_app(
                     "suppressed_warnings": document_issue(suppressed_warnings)[1],
                     "annotation": ann,
                     "preview_kind": preview_kind,
+                    "focus": focus,
                     "preview_text": preview_text,
                     "preview_truncated": preview_truncated,
                     "raw_url": raw_url,
@@ -1280,6 +1305,8 @@ def create_app(
                 old_rel=old_rel,
                 new_rel=new_rel,
             )
+            if kb == "primary":
+                review_index.prune()
             # Clean old index entry so next sync (or immediate sync) stays crisp
             active_engine.get_store(kb).delete_document_by_source(str(src))
 
@@ -1340,6 +1367,8 @@ def create_app(
             active_engine.studio_store.delete_annotation(
                 kb=kb, relative_path=canonical_rel, project=eff_project
             )
+            if kb == "primary":
+                review_index.prune()
             trashed_companions: list[str] = []
             for comp in companions:
                 comp_rel = _canonical_rel_path(comp, root)
@@ -1594,6 +1623,8 @@ def create_app(
                     new_sub_kb=new_sub,
                     project=eff_project,
                 )
+                if kb == "primary":
+                    review_index.prune()
                 return JSONResponse(
                     {
                         "ok": True,
@@ -1648,6 +1679,8 @@ def create_app(
             cleaned_refs = active_engine.studio_store.delete_sub_kb_references(
                 kb=kb, sub_kb=sub_kb, project=eff_project
             )
+            if kb == "primary":
+                review_index.prune()
             return JSONResponse(
                 {
                     "ok": True,
@@ -1790,6 +1823,7 @@ def create_app(
                         old_proj, new_proj
                     )
                     active_engine.studio_store.rename_project_references(old_proj, new_proj)
+                    review_index.prune()
                     return JSONResponse(
                         {
                             "ok": True,
@@ -1840,6 +1874,7 @@ def create_app(
                     old_proj, new_proj, old_root=src_dir, new_root=dst_path
                 )
                 active_engine.studio_store.rename_project_references(old_proj, new_proj)
+                review_index.prune()
                 return JSONResponse(
                     {
                         "ok": True,
@@ -1885,6 +1920,7 @@ def create_app(
                     active_engine.reload_config_if_changed()
                     deleted_docs = active_engine.primary_store.delete_project_references(proj)
                     active_engine.studio_store.delete_project_references(proj)
+                    review_index.prune()
                     return JSONResponse(
                         {
                             "ok": True,
@@ -1906,6 +1942,7 @@ def create_app(
                     )
                 deleted_docs = active_engine.primary_store.delete_project_references(proj)
                 active_engine.studio_store.delete_project_references(proj)
+                review_index.prune()
                 trash_label = platform_labels()["trash_name"]
                 return JSONResponse(
                     {
@@ -1965,6 +2002,8 @@ def create_app(
             if suggestion is not None and (raw_src != "ai" or not isinstance(suggestion, str)
                                            or not re.fullmatch(r"[0-9]{1,20}-[0-9]{1,6}", suggestion)):
                 return _err("建议记录已失效，请重新打开诊断结果。")
+            if suggestion and kb == "primary" and eff_project not in active_engine.config.resolve_primary_projects():
+                return _err("请先核对建议的一手资料归属项目。")
             if not str(body.get("title") or "").strip():
                 return _err(InputProblem("请填写缺少的资料。", "title"))
             item = active_engine.studio_store.add_gap(
@@ -2245,6 +2284,8 @@ def create_app(
             "total_ms": 0.0,
         }
 
+        selected_index = None if body.get("edition") == "original" else review_index
+
         def _do_search():
             t_start = time.perf_counter()
             if kb == "all":
@@ -2263,6 +2304,7 @@ def create_app(
                     timing_out=t_th,
                 )
                 primary_hits = active_engine.search_primary(
+                    review_index=selected_index,
                     query=query,
                     project=(body.get("project") or None),
                     sub_kb=None,
@@ -2312,6 +2354,7 @@ def create_app(
                     timing_out=timing_info,
                 )
             return active_engine.search_primary(
+                review_index=selected_index,
                 query=query,
                 project=(body.get("project") or None),
                 sub_kb=(body.get("sub_kb") or None),
@@ -2346,6 +2389,8 @@ def create_app(
                         {
                             "kb": h.kb,
                             "chunk_id": h.chunk_id,
+                            "review_version": h.review_version,
+                            "segment_id": h.segment_id,
                             "doc_id": h.doc_id,
                             "chunk_index": h.chunk_index,
                             "title": h.title,
@@ -2573,7 +2618,11 @@ def create_app(
         if sub_kb == ".":
             sub_kb = ""
 
-        if idx_rec:
+        published = (await anyio.to_thread.run_sync(review.published, project, rel_path)
+                     if kb == "primary" else None)
+        if published:
+            excerpt_text = "\n\n".join(passage(seg) for seg in published["segments"])
+        elif idx_rec:
             doc_title = ann.get("title") or str(idx_rec.get("title") or doc_title)
             doc_author = doc_author or str(idx_rec.get("author") or "")
             sub_kb = sub_kb or str(idx_rec.get("sub_kb") or "")
@@ -2626,6 +2675,10 @@ def create_app(
             raise InputProblem("没有收到有效的摘要。请稍后重试或更换模型。")
         if file_signature(target) != original or file_signature(effective_target) != signature:
             raise FileNotFoundError("资料已变化，未写入旧版本摘要。")
+        if kb == "primary" and review.published_keys().get((project, rel_path)) != (
+            published["version"] if published else None
+        ):
+            raise SummaryTargetChanged("校对版本已更改，未保存旧版摘要。")
         if _resolve_scope_root(active_engine, kb, project)[0] != root:
             raise SummaryTargetChanged("资料目录已更改，未存储摘要。")
         if not overwrite and active_engine.studio_store.get_annotation(kb, rel_path, eff_proj)["ai_summary"]:
@@ -2737,136 +2790,47 @@ def create_app(
             return _err("该任务已结束或不存在。", 404)
         return JSONResponse({"ok": True})
 
+    def _diagnosis_scope(data):
+        kb = _validate_kb(data.get("kb"), allow_all=True, default="all")
+        return {"kb": kb, "project": str(data.get("project", "")).strip(),
+                "sub_kb": str(data.get("sub_kb", "")).strip()}
+
     async def api_ai_analyze_gaps(request: Request) -> JSONResponse:
-        body, err = await _read_json_dict(request, allow_empty=True)
+        body, err = await _read_json_dict(request)
         if err is not None:
             return err
         try:
-            kb = _validate_kb(body.get("kb"), allow_all=True, default="all")
-        except ValueError as exc:
-            return _err(exc, 400, action="model")
-        project = str(body.get("project", "")).strip()
-        sub_kb = str(body.get("sub_kb", "")).strip()
-        research_topic = str(body.get("research_topic", "")).strip()
-
-        active_engine.reload_config_if_changed()
-        llm_cfg = active_engine.config.llm
-        if not llm_cfg.is_configured:
-            return _err(
-                "尚未配置 AI 模型接口，请先在左下角「扩展与设置 → AI 模型接口」中配置服务和模型。",
-                400,
-            )
-
-        try:
-            def _prepare_and_analyze() -> dict[str, Any]:
-                theory_inv: list[dict[str, Any]] = []
-                primary_inv: list[dict[str, Any]] = []
-
-                def _compact_items(raw_files: list[dict[str, Any]]) -> list[dict[str, Any]]:
-                    items: list[dict[str, Any]] = []
-                    for f in raw_files[:80]:
-                        ann = f.get("annotation") or {}
-                        snippet = (
-                            ann.get("ai_summary")
-                            or ann.get("note")
-                            or f.get("title")
-                            or ""
-                        )
-                        items.append(
-                            {
-                                "sub_kb": f.get("sub_kb") or "",
-                                "title": f.get("title") or f.get("filename") or "",
-                                "filename": f.get("filename") or "",
-                                "author": f.get("author_or_role") or f.get("author") or "",
-                                "year": f.get("year_or_date") or "",
-                                "tags": f.get("tags") or [],
-                                "snippet": str(snippet)[:160],
-                            }
-                        )
-                    return items
-
-                if kb in ("all", "theory"):
-                    t_files = active_engine.list_live_files(
-                        kb="theory",
-                        project="",
-                        sub_kb=(sub_kb if (kb == "theory" and sub_kb) else None),
-                    )
-                    theory_inv = _compact_items(t_files)
-
-                eff_proj = project
-                if kb in ("all", "primary"):
-                    if kb == "primary":
-                        p_files = active_engine.list_live_files(
-                            kb="primary",
-                            project=eff_proj,
-                            sub_kb=(sub_kb or None),
-                        )
-                        primary_inv = _compact_items(p_files)
-                    else:
-                        projs = active_engine.config.resolve_primary_projects()
-                        target_projs = (
-                            [eff_proj] if (eff_proj and eff_proj in projs) else list(projs.keys())
-                        )
-                        all_p: list[dict[str, Any]] = []
-                        for p_name in target_projs:
-                            all_p.extend(
-                                active_engine.list_live_files(
-                                    kb="primary", project=p_name, sub_kb=None
-                                )
-                            )
-                        primary_inv = _compact_items(all_p)
-
-                existing_gaps = active_engine.studio_store.list_gaps(
-                    kb=(None if kb == "all" else kb),
-                    project=(eff_proj if (kb == "primary" and eff_proj) else None),
-                    sub_kb=(sub_kb or None),
-                )
-
-                scope_parts = []
-                if kb == "all":
-                    scope_parts.append("双库全局（理论文献库 + 一手资料库）")
-                elif kb == "theory":
-                    scope_parts.append(f"理论文献库 / {sub_kb or '全部子库'}")
-                else:
-                    scope_parts.append(f"一手资料库 / {eff_proj or '全部'} / {sub_kb or '全部子库'}")
-
-                analysis = generate_gaps_and_writing_advice(
-                    llm_cfg,
-                    scope_label="".join(scope_parts),
-                    default_kb=("primary" if kb == "primary" else "theory"),
-                    default_sub_kb=sub_kb,
-                    research_topic=research_topic,
-                    theory_inventory=theory_inv,
-                    primary_inventory=primary_inv,
-                    existing_gaps=existing_gaps,
-                    transport_fn=llm_transport_override,
-                )
-                return active_engine.studio_store.save_ai_report(
-                    kb=kb,
-                    project=eff_proj,
-                    sub_kb=sub_kb,
-                    research_topic=research_topic,
-                    model=analysis["model"],
-                    writing_advice=analysis["writing_advice"],
-                    gaps=analysis["gaps"],
-                )
-
-            report = await anyio.to_thread.run_sync(_prepare_and_analyze)
-            return JSONResponse({"ok": True, "report": report})
+            scope = _diagnosis_scope(body)
+            plan = await anyio.to_thread.run_sync(plan_diagnosis, active_engine, scope, body)
+            if request.url.path.endswith("/preview"):
+                return JSONResponse(diagnoses.preview(plan, body.get("retry_id")))
+            return JSONResponse({"task_id": diagnoses.start(plan, body)}, status_code=202)
         except Exception as exc:
-            return _err(exc, 400, action="model")
+            return _err(exc, action="model")
+
+    async def api_cancel_diagnosis(request: Request) -> JSONResponse:
+        try:
+            diagnoses.stop(request.path_params["task_id"])
+            return JSONResponse({"ok": True})
+        except InputProblem as exc:
+            return _err(exc, 409)
 
     async def api_ai_latest_report(request: Request) -> JSONResponse:
         try:
-            kb = _validate_kb(request.query_params.get("kb"), allow_all=True, default="all")
-        except ValueError as exc:
-            return _err(exc, 400, action="save")
-        project = request.query_params.get("project", "").strip()
-        sub_kb = request.query_params.get("sub_kb", "").strip()
-        report = active_engine.studio_store.get_latest_ai_report(
-            kb=kb, project=project, sub_kb=sub_kb
-        )
-        return JSONResponse({"ok": True, "report": report})
+            scope = _diagnosis_scope(request.query_params)
+            report = active_engine.studio_store.get_latest_ai_report(**scope)
+            pending = active_engine.studio_store.get_latest_ai_report(**scope, pending=True)
+            if pending:
+                info = pending["coverage"]
+                info.pop("fingerprint", None)
+                pending["analyses"] = [part["writing_advice"] for part in info.pop("parts", {}).values()]
+            task_id = request.query_params.get("task_id") or diagnoses.active(scope)
+            task = task_tracker.get_task(task_id) if task_id else None
+            if task and (task["kind"] != "gap_analysis" or task["meta"]["scope"] != scope):
+                task = None
+            return JSONResponse({"ok": True, "report": report, "pending": pending, "task": task})
+        except Exception as exc:
+            return _err(exc, action="save")
 
     async def api_file_oxr_parse(request: Request) -> JSONResponse:
         try:
@@ -4003,8 +3967,12 @@ def create_app(
         Route("/api/ai/summarize-doc", api_ai_summarize_doc, methods=["POST"]),
         Route("/api/ai/summarize-batch", api_batch_summarize, methods=["POST"]),
         Route("/api/ai/summarize-batch/{task_id:str}/cancel", api_cancel_batch, methods=["POST"]),
+        Route("/api/ai/analyze-gaps/preview", api_ai_analyze_gaps, methods=["POST"]),
+        Route("/api/ai/analyze-gaps/{task_id:str}/cancel", api_cancel_diagnosis, methods=["POST"]),
         Route("/api/ai/analyze-gaps", api_ai_analyze_gaps, methods=["POST"]),
         Route("/api/ai/latest-report", api_ai_latest_report, methods=["GET"]),
+        Route("/api/review/{action:str}", review_endpoint(active_engine, review, review_index, review_jobs,
+                                                          _read_json_dict, _err), methods=["POST"]),
         Route("/api/cleaning/overview", api_cleaning_overview, methods=["GET"]),
         Route("/api/clipper/targets", api_clipper_targets, methods=["GET", "POST"]),
         Route("/api/clipper/import", api_clipper_import, methods=["POST"]),
@@ -4022,6 +3990,9 @@ def create_app(
         try:
             yield
         finally:
+            await review_jobs.close()
+            review_index.close()
+            await diagnoses.close()
             await batches.close()
             clipper_sync_executor.shutdown(wait=False, cancel_futures=True)
             if owns_engine:

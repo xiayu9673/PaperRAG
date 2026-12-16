@@ -30,8 +30,19 @@ def test_release_version_and_public_links():
     lock_ver = next(pkg["version"] for pkg in locked if pkg["name"] == "paper-rag")
     assert manifest["version"] == lock_ver == __version__
     assert release_log().name in readme and TAG in read(release_log())
-    packages = {f"PaperRAG_{TAG}_{os}_{tier}.zip" for os in ("macOS", "Windows") for tier in ("Full", "Lite")}
-    assert set(re.findall(rf"/releases/download/{re.escape(TAG)}/([^)\s]+)", readme)) == packages
+    # The development branch documents new behavior, but its download links must all
+    # target the same available public version, including the links in the install guide.
+    public = re.search(r"\[下载 (v[\d.]+)\]\(https://github.com/xiayu9673/PaperRAG/releases/tag/\1\)", readme)[1]
+    if "尚未发布" in read(release_log()):
+        assert f"{TAG} 测试分支" in readme and public != TAG
+        assert f"正式版 {public}" in read("安装与体验指南.md")
+        assert f"releases/tag/{public}" in read(release_log())
+    else:
+        assert public == TAG
+    assert f"releases/tag/{public}" in read("安装与体验指南.md")
+    packages = {f"PaperRAG_{public}_{os}_{tier}.zip" for os in ("macOS", "Windows") for tier in ("Full", "Lite")}
+    assert set(re.findall(rf"/releases/download/{re.escape(public)}/([^)\s]+)", readme)) == packages
+    assert readme.count("/releases/download/") == 4
     for page in ("README.md", "USAGE.md", "安装与体验指南.md", "browser_extension/README.md",
                  "docs/PROJECT_CONTEXT.md", "docs/DESIGN_PRINCIPLES.md", release_log()):
         for target in re.findall(r"\]\(([^)]+)\)", read(page)):
@@ -76,3 +87,12 @@ def test_four_guides_and_release_summary():
                            "批量 AI 摘要", "云端", "12 个工具", "10 个工具"):
                 assert phrase in guide and phrase in workflow, phrase
             assert "扫描件离线 OCR/OXR" not in guide
+
+
+def test_diagnosis_and_reading_copy():
+    for text in (read("README.md"), read("USAGE.md"), read(release_log()),
+                 read("src/paper_rag/web/app.js"), read(".github/workflows/release.yml"),
+                 README_MAC_FULL_TXT, README_MAC_TEST_TXT, README_WIN_FULL_TXT, README_WIN_TEST_TXT):
+        for feature in ("全面诊断", "快速诊断", "已有 AI 摘要", "手写备注", "复制原文及出处"):
+            assert feature in text
+    assert "Ollama" not in read("docs/PROJECT_CONTEXT.md")

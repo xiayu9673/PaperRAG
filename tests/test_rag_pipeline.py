@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import time
+import zlib
 from pathlib import Path
 
 import anyio
@@ -30,6 +31,7 @@ class DeterministicTestEmbedder:
     model_name = "test/deterministic-hash-128"
 
     def __init__(self, dim: int = 128) -> None:
+        self.model_name = f"test/deterministic-hash-{dim}"
         self._dim = dim
         self.is_loaded = True
 
@@ -41,7 +43,9 @@ class DeterministicTestEmbedder:
         # Character bi-grams + word tokens for deterministic similarity
         for i in range(max(1, len(cleaned) - 1)):
             gram = cleaned[i : i + 2]
-            idx = hash(gram) % self._dim
+            # Python's hash() varies between processes. A collision used to crowd
+            # the one matching passage out of a long, repeated transcript.
+            idx = zlib.crc32(gram.encode("utf-8")) % self._dim
             vec[idx] += 1.0
         norm = float(np.linalg.norm(vec))
         if norm > 1e-12:

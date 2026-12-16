@@ -1,0 +1,1175 @@
+/* PaperRAG interview review. Audio never leaves the browser. */
+(() => {
+  "use strict";
+  const layout = $("review-layout");
+  const turns = $("review-segments");
+  const queue = $("review-queue");
+  const audio = $("review-audio");
+  const kinds = {entity:"专名", speaker:"发言人", number:"数字与时间", format:"标点与断句",
+    fold:"折叠片段", fact:"事实旁注", listen:"建议回听", text:"文字修正"};
+  const names = {original:"原始转录稿", corrected:"忠实校对稿", readable:"易读整理稿", history:"修改记录"};
+  const decisions = {pending:"待核对", approved:"已接受", rejected:"已保留原文"};
+  const supports = path => /\.(txt|md|markdown|docx)$/i.test(path) && !/\.(snapshot|ocr|oxr)\.md$/i.test(path);
+  const compact = (s, n=110) => s?.length > n ? s.slice(0,n) + "…" : s || "";
+  const post = (action, body) => api("/api/review/" + action, {
+    method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body),
+  });
+  const error = msg => new StudioProblem(msg);
+  const byId = id => doc?.segments.find(s => s.id === id);
+  const PAGE_SIZE = 40;
+  let project="", rel="", files=[], doc=null, view="original", target="", selected="";
+  let filter="pending", type="", queueHidden=false, generation=0, saving=false;
+  let requested=null, search="", panels=null, compactFiles=false;
+  const scope = () => ({project, rel_path:rel, version:doc?.version});
+  const current = n => generation===n && state.activeView==="cleaning";
+  const query = (root, selector) => root.querySelector(selector);
+  const row = (title, value) => `<dt>${esc(title)}</dt><dd>${esc(value)}</dd>`;
+  const closeBtn = `<button class="btn btn-ghost" type="button" onclick="closeModal()">关闭</button>`;
+  const hide = (id, flag=true) => $(id).classList.toggle("hidden", flag);
+  const shortBtn = (attr, label, disabled=false) =>
+    `<button class="btn btn-xs btn-ghost" type="button" ${attr} ${disabled?"disabled":""}>${esc(label)}</button>`;
+  function notice(message, retry) {
+    const box = $("review-notice");
+    hide("review-notice", !message);
+    box.innerHTML = message ? `<span>${esc(message)}</span>
+      ${retry ? shortBtn("data-retry", "重试") : ""}
+      <button class="icon-btn" type="button" aria-label="关闭提示">✕</button>` : "";
+    if (message) {
+      query(box,".icon-btn").onclick = () => notice("");
+      if (retry) query(box,"[data-retry]").onclick = retry;
+    }
+  }
+  function report(err, container) {
+    if (container) {
+      if (container.isConnected) fieldIssue(container,err);
+      return;
+    }
+    notice(issueMessage(err));
+  }
+  const modal = (title, body, setup, wide=false) =>
+    openModal(title,`<form class="modal-form rv-form">${body}</form>`, root => {
+      const form = query(root, ".rv-form");
+      form.onsubmit = e => e.preventDefault();
+      setup(form);
+    },{wide});
+
+  async function guarded(btn, run, form=null) {
+    if (btn.disabled) return;
+    btn.disabled=true;
+    const text=btn.textContent;
+    btn.textContent="请稍候…";
+    form?.querySelector(".field-issue")?.remove();
+    try { await run(); }
+    catch(err) { report(err,form); }
+    finally { if(btn.isConnected) {btn.textContent=text; btn.disabled=false;} }
+  }
+
+  function leave() {
+    generation++;
+    clearTimeout(pollTimer);
+    stopPlayer();
+    requested=null;
+    compactFiles=false;
+  }
+  window.openReview = (projectName,path,segmentId) => {
+    if (!projectName) return;
+    closeDocDrawer();
+    state.selectedProject = projectName;
+    localStorage.setItem(SAVED_PROJECT_KEY, projectName);
+    requested = {path,segmentId};
+    switchView("cleaning");
+  };
+
+  async function refresh() {
+    const gen=++generation;
+    const desired=requested;
+    requested=null;
+    if (project !== state.selectedProject) {
+      project=state.selectedProject;
+      rel="";
+      search="";
+      resetDoc();
+      files=[];
+      $("review-files").innerHTML="";
+      setJob(null);
+    }
+    $("review-breadcrumb").textContent = project ? "一手资料库 / " + formatProjectName(project) : "一手资料库";
+    $("review-glossary").disabled=!project;
+    notice("");
+    if (!project) {
+      renderFiles();
+      return empty("先在左侧一手资料库新建项目，或只读挂载已有的访谈资料目录。");
+    }
+    watchJob();
+    try {
+      const list=await post("list",{project});
+      if (!current(gen)) return;
+      files=list.files.filter(f=>supports(f.rel_path));
+      const path=desired?.path || rel;
+      const chosen=files.find(f=>f.rel_path===path);
+      if (!files.length) {
+        resetDoc();
+        renderFiles();
+        return empty("这个项目还没有访谈稿。支持 Word（.docx）、TXT 和 Markdown。", true);
+      }
+      if (!chosen && desired?.path) notice("当前项目里找不到这份访谈稿，请核对文件位置。");
+      await openFile(chosen || files[0], desired?.segmentId);
+    } catch (err) {
+      if (current(gen)) {
+        resetDoc();
+        empty("暂时无法读取访谈资料。");
+        notice(issueMessage(err), refresh);
+      }
+    }
+  }
+
+  function resetDoc() {
+    stopPlayer();
+    doc=null; target=""; selected="";
+    view="original"; filter="pending"; type=""; queueHidden=false;
+    queue.innerHTML="";
+    hide("review-queue");
+    hide("review-player");
+    $("review-reader-head").innerHTML="";
+    $("review-start").disabled=true;
+    $("review-export").disabled=true;
+  }
+  function empty(message, link=false) {
+    turns.innerHTML = `<div class="rv-empty"><strong>${esc(message)}</strong>
+      ${link ? `<button class="btn btn-secondary" type="button" data-browse>打开本项目资料</button>` : ""}</div>`;
+    if (link) query(turns,"[data-browse]").onclick=()=>openBrowserScope("primary",project,"");
+  }
+  function renderFiles() {
+    const box=$("review-files");
+    const list=files.map(f=>`<button type="button" data-file="${esc(f.rel_path)}" ${[f.title,f.rel_path].join(" ").toLowerCase().includes(search.toLowerCase())?"":"hidden"} aria-pressed="${rel===f.rel_path}" title="${esc(f.rel_path)}">
+      <strong>${esc(f.title || f.rel_path)}</strong><small>${esc(formatSubKbName(f.rel_path.split("/").slice(0,-1).join("/")) || "未归类")}</small>
+      <small class="rv-indicator">${f.stale ? "原件已变更" : f.pending ? `${f.pending} 条待核对` : f.confirmed ? "已确认" : f.total ? `已检查 ${f.checked}/${f.total} 段` : "未开始"}</small></button>`).join("");
+    box.innerHTML = `<div class="rv-line"><strong>访谈稿 · ${files.length}</strong><button type="button" class="icon-btn" aria-label="收起访谈稿" data-hide-files>✕</button></div>
+      ${files.length>5?`<input type="search" placeholder="查找文件" aria-label="查找访谈稿" value="${esc(search)}" />`:""}
+      <div class="rv-file-list">${list || '<small>未找到访谈稿</small>'}</div>`;
+    const input=query(box,"input");
+    if(input) input.oninput=()=> {
+      search=input.value;
+      for(const btn of box.querySelectorAll("[data-file]")) btn.hidden=!btn.textContent.concat(btn.dataset.file).toLowerCase().includes(search.toLowerCase());
+    };
+    query(box,"[data-hide-files]").onclick=()=>showFiles(false);
+    box.querySelectorAll("[data-file]").forEach(btn=>btn.onclick=()=>{
+      const f=files.find(item=>item.rel_path===btn.dataset.file);
+      if (compactWidth.matches) showFiles(false);
+      if (f) openFile(f);
+    });
+    query(box,'[aria-pressed="true"]')?.scrollIntoView({block:"nearest"});
+    showFiles(compactWidth.matches ? compactFiles : panels!==false, false);
+  }
+  const compactWidth=window.matchMedia("(max-width:1220px)");
+  compactWidth.addEventListener("change",()=>{
+    compactFiles=false;
+    if(state.activeView==="cleaning") showFiles(!compactWidth.matches && panels!==false,false);
+  });
+  function showFiles(show, remember=true) {
+    if (remember) {
+      if(compactWidth.matches) compactFiles=show;
+      else panels=show;
+    }
+    layout.classList.toggle("with-files",show);
+    $("review-files-toggle").setAttribute("aria-expanded", String(show));
+  }
+
+  async function openFile(f, segmentId) {
+    const gen=++generation;
+    const change=rel!==f.rel_path || !doc;
+    if (change) {
+      rel=f.rel_path;
+      resetDoc();
+      empty("正在读取访谈稿…");
+    }
+    renderFiles();
+    try {
+      const next=await post("open",{project,rel_path:rel});
+      if (!current(gen)) return;
+      const changedVersion=doc && doc.version!==next.version;
+      if (changedVersion || next.stale) stopPlayer();
+      doc=next;
+      if (change || changedVersion) {
+        view=next.confirmed ? "corrected" : "original";
+        target=next.segments[0]?.id;
+        filter="pending"; selected=""; queueHidden=false;
+      }
+      if(segmentId && byId(segmentId)) target=segmentId;
+      const eligible=next.proposals.filter(p=>(filter==="all" || p.status===filter) && (!type || type===p.type));
+      if (!eligible.some(p=>String(p.id)===selected)) {
+        const first=(segmentId && eligible.filter(p=>p.segment_id===segmentId).at(-1)) || eligible[0];
+        selected=first?String(first.id):"";
+        if(first && !segmentId) target=first.segment_id;
+      }
+      if (!byId(target)) target=next.segments[0]?.id;
+      Object.assign(f,{checked:doc.checked,total:doc.total,pending:doc.pending,stale:doc.stale,confirmed:doc.confirmed});
+      $("review-export").disabled=false;
+      $("review-start").disabled=!!doc.stale;
+      hide("review-player",!!doc.stale);
+      renderFiles();
+      renderDocument(true);
+      if (!doc.stale && !audio.src) restoreAudio();
+    } catch(err) {
+      if (!current(gen)) return;
+      resetDoc();
+      empty("没有读到这份访谈稿。");
+      notice(issueMessage(err),()=>openFile(f));
+    }
+  }
+
+  async function mutate(action, values={}, focus={}, container=null) {
+    if (!doc || saving) return;
+    const gen=generation;
+    const button=container?.querySelector('[type="submit"]');
+    if (button) button.disabled=true;
+    saving=true;
+    if (action==="confirm") notice("正在更新本地检索，完成后显示确认版本。");
+    try {
+      const result=await post(action,{...scope(),...values});
+      if(!current(gen)) return;
+      if(container?.isConnected) closeModal();
+      notice("");
+      if (focus.filter) { filter=focus.filter; type=""; queueHidden=false; }
+      if ("selected" in focus) selected=focus.selected;
+      if (focus.view) view=focus.view;
+      await openFile(files.find(f=>f.rel_path===rel),focus.target);
+      if (action==="propose" && !result.added) notice("这处建议已经记录过，请在核对记录中查看。");
+      if (action==="rebase") notice(`重新定位 ${result.added} 条建议，${result.unmatched} 条无法确认位置。原有修改记录仍可导出。`);
+      if (action==="confirm" || action==="unconfirm") {
+        invalidateFrontendSearchCache();
+        toast(action==="confirm" ? "已确认校对稿" : "研究检索已恢复使用原始转录稿","success");
+      }
+      return result;
+    } catch(err) { if(current(gen)) report(err,container); }
+    finally { saving=false; if(button) button.disabled=false; }
+  }
+
+  function renderDocument(focus=false) {
+    if (!doc) return;
+    const start=doc.segments.findIndex(s=>s.id===target);
+    const at=Math.max(0,Math.floor(start/PAGE_SIZE)*PAGE_SIZE);
+    const title=files.find(f=>f.rel_path===rel)?.title || rel;
+    const heads=$("review-reader-head");
+    heads.innerHTML=`<div class="rv-line">
+      <strong class="rv-ellipsis" title="${esc(rel)}">${esc(title)}</strong>
+      ${doc.stale ? "" : shortBtn('id="review-confirm"',doc.confirmed && !doc.dirty?"退回原稿":"确认校对稿")}
+      ${doc.confirmed && doc.dirty ? shortBtn('id="review-revert"',"退回原稿"):""}
+    </div>
+    ${doc.stale ? `<div class="rv-callout">原件已变更，以下是旧记录。请先导出修改记录，再根据新原件核对。
+      ${shortBtn('id="review-rebase"',"重新核对旧建议")}</div>` : ""}
+    <div class="rv-line">
+      <span class="review-caption">已检查 ${doc.checked} / ${doc.total} 段${doc.stale?"":doc.dirty && doc.confirmed?" · 有新修改待确认":doc.confirmed?" · 已用于研究":" · 原稿用于研究"}</span>
+      ${doc.proposals.length ? shortBtn('id="review-toggle-queue"',`待核对 ${doc.pending} 条`) : '<span class="review-caption">待核对 0 条</span>'}
+    </div>
+    <div class="rv-modes" role="group" aria-label="选择文稿版本">
+    ${Object.entries(names).filter(([key])=>key!=="history").map(([key,n])=>`
+      <button type="button" data-view-mode="${key}" aria-pressed="${key===view}">${n}</button>`).join("")}
+    </div>`;
+    if ($("review-toggle-queue")) {
+      const b=$("review-toggle-queue");
+      b.textContent+=queueHidden || !doc.pending && filter==="pending"?" · 记录":"";
+      b.onclick=()=> {
+        if (!doc.pending && filter==="pending") { filter="all";type="";queueHidden=false;}
+        else queueHidden=!queueHidden;
+        renderDocument();
+      };
+    }
+    heads.querySelectorAll("[data-view-mode]").forEach(b=>b.onclick=()=>{
+      view=b.dataset.viewMode;
+      renderDocument(true);
+    });
+    const publish=async undo=>{
+      const ver=doc.version;
+      const msg=undo?"工作台检索和后续分析将恢复使用原始转录稿，校对记录仍保留。":
+        `已检查 ${doc.checked}/${doc.total} 段。仅将已接受的忠实校对内容用于工作台检索和后续分析。${doc.pending?`仍有 ${doc.pending} 条建议待核对。`:""}原件保持不变。`;
+      const message=msg+" 已有 AI 摘要会移入修改记录，需要时请重新生成。";
+      const ok=await confirmAction(undo?"退回原始转录稿":"确认忠实校对稿",message,undo?"退回原稿":"确认使用校对稿");
+      if(ok && doc?.version===ver) mutate(undo?"unconfirm":"confirm",{},{view:undo?"original":"corrected"});
+    };
+    $("review-confirm")?.addEventListener("click",()=>publish(doc.confirmed && !doc.dirty));
+    $("review-revert")?.addEventListener("click",()=>publish(true));
+    $("review-rebase")?.addEventListener("click",async()=>{
+      const gen=generation;
+      if(await confirmAction("根据新原件重新核对","能准确定位的建议会回到待核对列表。其余内容保存在修改记录中。","重新核对") && current(gen))
+        mutate("rebase",{},{filter:"pending",view:"original"});
+    });
+    const active=doc.proposals.find(p=>String(p.id)===selected);
+    function pageButton(index,label) {
+      return shortBtn(`data-page="${index}"`,label);
+    }
+    const previous=turns.scrollTop;
+    turns.innerHTML= (at>0?pageButton(at-1,"向前阅读"):"")+doc.segments.slice(at,at+PAGE_SIZE).map(s=>{
+      const speaker=(view!=="original" && s[view+"_speaker"]) || s.speaker || "未标注发言人";
+      const canPlay=s.start!=null && !doc.stale;
+      const expanded=view!=="readable" || !s.folded;
+      let text=esc(s[view] ?? s.original);
+      if(view==="original" && active && active.segment_id===s.id && active.type!=="speaker" && active.original){
+        const chars=Array.from(s.original);
+        const a=active.start,b=a+Array.from(active.original).length;
+        if(Number.isInteger(a) && a>=0 && chars.slice(a,b).join("")===active.original)
+          text=esc(chars.slice(0,a).join("")) + "<mark>" + esc(active.original) + "</mark>" + esc(chars.slice(b).join(""));
+      }
+      return `<article data-segment="${esc(s.id)}" class="rv-turn ${target===s.id?"rv-active":""}">
+        <div class="rv-line rv-meta">
+          <span class="rv-speaker">${esc(speaker)}</span>
+          ${canPlay?shortBtn('data-play title="从发言段开头回听"', "▶ "+timestamp(s.start)) : ""}
+          <span>${esc(s.location)}</span>
+          ${s.checked?'<span class="rv-verified">已检查</span>':""}
+        </div>
+        ${s.time_warning ? `<small class="rv-warning">${esc(s.time_warning)}</small>` : ""}
+        ${expanded ? `<p class="rv-body">${text}</p>` :
+          `<details><summary>已折叠，展开核对</summary><p class="rv-body">${esc(s.corrected)}</p></details>`}
+        ${(s.annotations||[]).map(p=>`<div class="rv-footnote"><strong>${p.type==="listen"?"建议回听":"研究旁注"}</strong>
+          ${esc(p.suggestion || p.reason)} <small>${esc(p.evidence)}</small></div>`).join("")}
+        ${view!=="original" && (s.original!==s[view] || (s.speaker||"")!==(s[view+"_speaker"]||s.speaker||"")) ?
+            `<details><summary>对照原话</summary><p class="rv-compare">${esc(s.speaker)}　${esc(s.original)}</p></details>`:""}
+        <div class="rv-tools">
+          ${shortBtn("data-edit","提出修改",doc.stale)}
+          ${shortBtn("data-time","时间码",doc.stale)}
+          ${shortBtn("data-evidence","查找依据",doc.stale)}
+          ${shortBtn("data-check",s.checked?"撤销检查":"标记已检查",doc.stale)}
+          ${shortBtn("data-copy","复制出处",doc.stale)}
+        </div>
+      </article>`;
+    }).join("")+(at+PAGE_SIZE<doc.total?pageButton(at+PAGE_SIZE,"继续向后阅读"):"");
+    if (focus) {
+      const node=turns.querySelector(".rv-active");
+      if (node) {
+        const prior=node.previousElementSibling;
+        const at=prior?.classList.contains("rv-turn") &&
+          node.offsetTop+Math.min(node.offsetHeight,140)-prior.offsetTop<=turns.clientHeight ?
+          prior.offsetTop : node.offsetTop;
+        turns.scrollTop=Math.max(0,at-10);
+      } else turns.scrollTop=0;
+    } else turns.scrollTop=previous;
+    renderQueue();
+  }
+  function renderQueue() {
+    const all=doc.proposals;
+    if (queueHidden || !all.length || (!doc.pending && filter==="pending")) {
+      queue.innerHTML="";
+      hide("review-queue");
+      return;
+    }
+    hide("review-queue",false);
+    let rows=all.filter(p=>(filter==="all" || p.status===filter) && (!type || p.type===type));
+    const at=Math.max(rows.findIndex(p=>String(p.id)===selected),0);
+    const p=rows[at];
+    const s=p && byId(p.segment_id);
+    const statusMap={...decisions,all:"所有记录"};
+    const matching=all.filter(other=>other.segment_id===p?.segment_id && other.status==="pending" && other.low_risk);
+    const source={rebase:"从旧稿重新定位",manual:"人工",human:"人工",ai:"模型",agent:"智能助手",api:"模型接口",local:"本机规则",rule:"本机规则",glossary:"项目词表"};
+    const options=(vals,chosen)=>Object.entries(vals).map(([k,v])=>`<option value="${k}" ${chosen===k?"selected":""}>${v}</option>`).join("");
+    queue.innerHTML=`<div class="rv-line"><strong>核对建议</strong>
+      <button type="button" class="icon-btn" data-hide-queue title="收起核对建议" aria-label="收起核对建议">✕</button></div>
+      <div class="rv-line"><select id="review-status" aria-label="建议状态" class="select-sm">${options(statusMap,filter)}</select>
+      <select id="review-kind" aria-label="建议类别" class="select-sm">${options({"":"全部类型",...kinds},type)}</select></div>
+      ${rows.length ? `
+      <div class="rv-line rv-nav">${shortBtn("data-step=-1","上一条",at===0)}
+        <span>${at+1} / ${rows.length}</span>${shortBtn("data-step=1","下一条",at===rows.length-1)}</div>
+      <div class="rv-proposal">
+        <strong>${esc(kinds[p.type] || "修改")} · ${esc(decisions[p.status])}</strong>
+        <div class="review-caption">${esc(source[p.source] || p.source)} · ${esc(p.type==="fact"?"仅作旁注":names[p.target])}</div>
+        <div class="rv-diff">
+          <span>${esc(compact(p.original || "未标注",220))}</span>
+          <div>${esc(p.type==="fold"?"仅在易读稿折叠":p.type==="listen"?"请先回听核实":p.suggestion || "移除此处")}</div>
+        </div>
+        <p>${esc(p.reason || "请结合上下文核实。")}</p>
+        ${p.evidence?`<div class="rv-footnote">${esc(p.evidence)}</div>`:""}
+      </div>
+      ${s && !doc.stale ? `
+        <div class="rv-tools">${shortBtn("data-locate", "定位原句")}
+        ${s.start!=null?shortBtn("data-listen","回听原音"):""}
+        ${shortBtn("data-evidence","查找依据")}</div>
+        <div class="rv-tools">
+        ${p.status==="pending"? `
+          <button type="button" class="btn btn-sm btn-primary" data-decision="approved">接受</button>
+          ${!["fold","listen"].includes(p.type)?shortBtn("data-adjust","修改后接受"):""}
+          ${shortBtn('data-decision="rejected"',"保留原文")}
+          ${matching.length? shortBtn("data-preview-format","预览本段格式调整"):""}`:
+          `${shortBtn('data-decision="pending"',"撤销决定")}
+          ${p.status==="approved" && ["speaker","entity","text"].includes(p.type) && p.original && p.suggestion?
+            shortBtn("data-add-term","加入词表"):""}`}
+        </div>`:""}`:'<p class="review-caption">没有符合条件的建议。</p>'}`;
+    query(queue,"[data-hide-queue]").onclick=()=> {queueHidden=true;renderDocument();};
+    const focus=chosen=>{
+      selected=chosen?String(chosen.id):"";
+      target=chosen?.segment_id || target;
+      view="original";
+      renderDocument(true);
+    };
+    for (const id of ["review-kind","review-status"]) $(id).onchange=()=>{
+      type=$("review-kind").value;
+      filter=$("review-status").value;
+      focus(all.find(p=>(filter==="all" || p.status===filter) && (!type || type===p.type)));
+    };
+    queue.querySelectorAll("[data-step]").forEach(b=>b.onclick=()=>focus(rows[at+Number(b.dataset.step)]));
+    if (!s || doc.stale) return;
+    const bind=(selector,cb)=>query(queue,selector)?.addEventListener("click",cb);
+    bind("[data-locate]",()=>focus(p));
+    bind("[data-listen]",()=>{focus(p);playTurn(s);});
+    bind("[data-evidence]",()=>findEvidence(s,p.suggestion || p.original));
+    bind("[data-add-term]",()=>glossary(p));
+    const next=rows[at+1] || rows[at-1];
+    const advance={selected:next?String(next.id):"",target:next?.segment_id || s.id};
+    queue.querySelectorAll("[data-decision]").forEach(b=>b.onclick=()=>mutate("decide",{id:p.id,status:b.dataset.decision},advance));
+    bind("[data-adjust]",()=>modal("修改后接受",`
+        <div class="rv-sample">${esc(s.original)}</div>
+        <label>${p.type==="fact"?"研究旁注":"确认写法"}<textarea rows="4" name="suggestion">${esc(p.suggestion)}</textarea></label>
+        ${p.type==="fact"?`<label>核验依据<textarea rows="3" name="evidence" required>${esc(p.evidence)}</textarea></label>
+          <small>请填写来源及可核对的位置。也可以关闭弹窗，点「查找依据」另加一条有来源的旁注。</small>`:""}
+        <div class="modal-footer">${closeBtn}<button type="submit" class="btn btn-primary">修改后接受</button></div>`,
+        form=>form.onsubmit=e=>{e.preventDefault();mutate("decide",{id:p.id,status:"approved",suggestion:form.elements.suggestion.value,
+            ...(p.type==="fact"?{evidence:form.elements.evidence.value.trim()}:{})},advance,form);}));
+    bind("[data-preview-format]",()=>modal("核对本段格式调整",`
+      <p class="review-caption">仅处理下列低风险项目。涉及专名、数字及说话人的建议请逐条确认。</p>
+      <div class="rv-sample">${esc(s.original)}</div>
+      ${matching.map(m=>`<div class="rv-diff"><span>${esc(m.original)}</span><div>${esc(m.suggestion || "移除此处")}</div></div>`).join("")}
+      <div class="modal-footer">${closeBtn}<button type="submit" class="btn btn-primary">接受以上 ${matching.length} 处</button></div>`,
+      form=>form.onsubmit=e=>{e.preventDefault();mutate("approve_format",{segment_id:s.id,ids:matching.map(m=>m.id)},{target:s.id},form);}));
+  }
+
+  // Proposals refer to the original, with a code-point offset for repeated targets.
+  function propose(s, initial="text", evidence="") {
+    const sel=window.getSelection();
+    const part=sel?.toString() || "";
+    const range=sel?.rangeCount ? sel.getRangeAt(0) : null;
+    const anchor=range?.startContainer.parentElement?.closest(".rv-body");
+    const selectedPhrase=part && anchor?.textContent===s.original && anchor.contains(range.endContainer);
+    const selectedAt=selectedPhrase ? (()=>{
+      const r=range.cloneRange();
+      r.selectNodeContents(anchor);r.setEnd(range.startContainer,range.startOffset);
+      return Array.from(r.toString()).length;
+    })() : null;
+    modal("提出修改",`
+      <div class="rv-sample">${esc(s.original)}</div>
+      <div class="rv-pair">
+        <label>类型<select name="type">${Object.entries(kinds).map(([k,n])=>
+        `<option value="${k}" ${initial===k?"selected":""}>${n}</option>`).join("")}</select></label>
+        <label>用于<select name="target"><option value="corrected">忠实校对稿</option><option value="readable">易读整理稿</option></select></label>
+      </div>
+      <label>原文片段<textarea name="original" rows="2"></textarea></label>
+      <label class="hidden" id="review-which">这段文字出现多次，请选择位置<select name="which"></select></label>
+      <label><span id="review-suggestion-label">建议写法</span><textarea name="suggestion" rows="3"></textarea></label>
+      <label>修改说明（可选）<input name="reason" /></label>
+      <label>核验依据<textarea name="evidence" rows="2">${esc(evidence)}</textarea></label>
+      <small class="review-caption">保存后进入待核对列表，仅在你接受后显示修改。原件保持不变。</small>
+      <div class="modal-footer">${closeBtn}<button type="submit" class="btn btn-primary">提交待核对</button></div>`,
+      form=>{
+        const {type:kind,target:dest,original,suggestion,which,reason,evidence:basis}=form.elements;
+        const occurrences=()=>{
+          const choices=[];
+          const term=original.value;
+          if(term && !original.disabled) {
+            let pos=s.original.indexOf(term),cursor=0,idx=0;
+            while(pos!==-1){
+              idx+=Array.from(s.original.slice(cursor,pos)).length;
+              cursor=pos;
+              const preview=s.original.slice(Math.max(0,pos-10),pos+term.length+12);
+              choices.push(`<option value="${idx}" ${idx===selectedAt && term===part?"selected":""}>第 ${choices.length+1} 处 · ${esc(preview)}</option>`);
+              pos=s.original.indexOf(term,pos+1);
+            }
+          }
+          which.innerHTML=(choices.length>1 && (selectedAt==null || term!==part) ? '<option value="">请选择原文位置</option>':"")+choices.join("");
+          query(form,"#review-which").classList.toggle("hidden",choices.length<2);
+        };
+        const change=()=>{
+          const speaker=kind.value==="speaker", fold=kind.value==="fold", note=kind.value==="fact", listen=kind.value==="listen";
+          original.disabled=speaker || fold || note || listen;
+          original.value=speaker ? s.speaker : !original.disabled && selectedPhrase ? part : s.original;
+          suggestion.value=speaker ? s.speaker : fold || note || listen ? "" : original.value;
+          suggestion.disabled=fold || listen;
+          query(form,"#review-suggestion-label").textContent=note?"研究旁注（不改动原话）":fold?"在易读稿折叠本段":listen?"标记为建议回听":"建议写法";
+          suggestion.classList.toggle("hidden",suggestion.disabled);
+          basis.required=note;
+          basis.placeholder=note?"请填写资料名称与出处，或通过查找依据选择来源。":"可选";
+          dest.value=fold || kind.value==="format" || kind.value==="text" && view==="readable"?"readable":"corrected";
+          dest.disabled=original.disabled;
+          occurrences();
+        };
+        change();
+        kind.onchange=change;
+        original.oninput=occurrences;
+        form.onsubmit=e=>{
+          e.preventDefault();
+          if (!original.disabled && !which.value) return fieldIssue(form,error("请核对原文片段，并选择要修改的位置。"));
+          const item={segment_id:s.id,type:kind.value,original:original.value,target:dest.value,
+            suggestion:suggestion.value,reason:reason.value,evidence:basis.value};
+          if (!original.disabled) item.start=Number(which.value);
+          mutate("propose",item,{target:s.id,filter:"pending",selected:"",view:"original"},form);
+        };
+      });
+  }
+
+  function findEvidence(s,term) {
+    modal("在本地资料中查找依据",`
+      <p class="review-caption">仅检索当前项目与理论文献库。请核对具体出处，若有分歧可分别添加旁注。</p>
+      <label>政策名称、年份或专名<input name="query" value="${esc(compact(term || s.original,60))}" required /></label>
+      <div class="modal-footer">${closeBtn}<button type="submit" class="btn btn-primary">查找依据</button></div>
+      <div class="rv-evidence"></div>`, form=>{
+      const content=query(form,".rv-evidence"),submit=query(form,'[type="submit"]');
+      const base=scope();
+      form.onsubmit=e=>{
+        e.preventDefault();
+        guarded(submit,async()=>{
+          content.textContent="";
+          const data=await post("evidence",{...base,segment_id:s.id,query:form.elements.query.value.trim()});
+          content.innerHTML=data.hits.map((hit,i)=>`
+            <article><strong>${esc(hit.title)}</strong>
+              <div class="review-caption">${esc(hit.location)}</div>
+              <div class="rv-sample">${esc(hit.content)}</div>
+              <div class="rv-tools">
+                ${shortBtn(`data-hit="${i}"`,"查看原文")}
+                ${shortBtn(`data-term="${i}"`,"录入词表")}
+                ${shortBtn(`data-note="${i}"`,"引用为旁注")}
+              </div>
+            </article>`).join("") || "没有找到相关资料。请换一个关键词或先同步资料。";
+          content.querySelectorAll("button").forEach(btn=>btn.onclick=()=>{
+            const hit=data.hits[Number(btn.dataset.hit ?? btn.dataset.term ?? btn.dataset.note)];
+            const ref=[hit.title,hit.location,compact(hit.content,130)].filter(Boolean).join(" · ");
+            if (btn.dataset.note) propose(s,"fact",ref);
+            else if (btn.dataset.term) glossary({original:term || "",evidence:ref});
+            else {
+              closeModal();
+              openHit({...hit,relative_path:hit.rel_path || hit.relative_path,phrase:form.elements.query.value.trim()});
+            }
+          });
+        },form);
+      };
+    },true);
+  }
+
+  turns.addEventListener("click",async event=>{
+    const node=event.target.closest("[data-segment]");
+    const button=event.target.closest("button");
+    if(button?.dataset.page){
+      target=doc.segments[Number(button.dataset.page)].id;
+      renderDocument(true);
+      return;
+    }
+    if(!node || !doc) return;
+    const s=byId(node.dataset.segment);
+    if(!s || doc.stale) return;
+    const b=button?.dataset || {};
+    if("edit" in b) return propose(s);
+    if("time" in b) return editTime(s);
+    if("evidence" in b) return findEvidence(s);
+    if("check" in b) return mutate("check",{segment_id:s.id,checked:!s.checked},{target:s.id});
+    if("copy" in b) {
+      const attrs=[rel,s.location,s.start==null?"":timestamp(s.start),names[view]].filter(Boolean);
+      const speaker=(view!=="original" && s[view+"_speaker"]) || s.speaker;
+      const text=s.folded && view==="readable" ? s.corrected : s[view];
+      if(s.folded && view==="readable") attrs[attrs.length-1]=names.corrected;
+      const gen=generation;
+      return guarded(button,async()=>{
+        const fresh=await post("open",scope());
+        const seg=fresh.segments.find(item=>item.id===s.id);
+        if(!current(gen)) return;
+        if (fresh.stale || fresh.version!==doc.version || !seg || JSON.stringify(seg)!==JSON.stringify(s)) {
+          throw error("原稿或校对内容已变化，请重新打开核对后复制。");
+        }
+        await copyPlainText((speaker?speaker+"：":"")+text+"\n\n出处　"+attrs.join(" · "),"已复制本段及出处");
+      });
+    }
+    target=s.id;
+    turns.querySelector(".rv-active")?.classList.remove("rv-active");
+    node.classList.add("rv-active");
+    if("play" in b || event.target.closest(".rv-body") && s.start!=null && audio.src && window.getSelection()?.isCollapsed) playTurn(s);
+  });
+
+  function download(data,filename) {
+    const a=document.createElement("a");
+    const url=URL.createObjectURL(data);
+    a.href=url;
+    a.download=filename.replace(/[/\\:*?"<>|\x00-\x1f]/g,"_");
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(url),30000);
+  }
+  async function exportReview(action,body,fallback) {
+    let resp;
+    try {
+      resp=await fetch("/api/review/"+action,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    } catch { throw error(offlineMessage); }
+    if (!resp.ok) throw requestError(await resp.json().catch(()=>null),"POST");
+    const filename=/filename\*=UTF-8''([^;]+)/i.exec(resp.headers.get("Content-Disposition") || "");
+    download(await resp.blob(),filename?decodeURIComponent(filename[1]):fallback);
+  }
+  function exportDialog() {
+    if (!doc) return;
+    const base=scope();
+    modal("导出访谈资料",`<label>导出内容<select name="target">
+        ${["corrected","readable","history"].filter(k=>!doc.stale || k==="history").map(k=>
+        `<option value="${k}" ${k===view?"selected":""}>${names[k]}</option>`).join("")}
+      </select></label>
+      <label>文件格式<select name="format"><option value="docx">Word（.docx）</option><option value="md">Markdown（.md）</option></select></label>
+      <div class="review-caption">文件将下载到浏览器的下载目录。请选择知识库以外的位置，避免重复入库。修改记录可能包含原话和身份信息，分享前请核对。</div>
+      <div class="modal-footer">${closeBtn}<button type="submit" class="btn btn-primary">下载副本</button></div>`,
+      form=>form.onsubmit=e=>{
+        e.preventDefault();
+        guarded(query(form,"[type=submit]"),async()=>{
+          const format=form.elements.format.value, target=form.elements.target.value;
+          await exportReview("export",{...base,format,target},names[target]+"."+format);
+          if (form.isConnected) closeModal();
+        },form);
+      });
+  }
+  async function prepareRemoval(root,proj) {
+    const host=query(root,"#review-delete-info");
+    const remove=query(root,"#btn-delete-project-submit");
+    if (!host || !remove) return;
+    remove.disabled=true;
+    host.textContent="正在核对本机保存的记录…";
+    try {
+      const stats=await post("list",{project:proj});
+      const c=stats.counts;
+      host.innerHTML=`<p class="review-caption">本机另有 ${c.annotations} 条标注、${c.gaps} 条缺口、${c.reports} 份报告、${c.rules} 条词条及 ${c.proposals} 条校对记录。</p>
+        <button type="button" class="btn btn-secondary" id="review-project-export">先导出项目记录</button>`;
+      const btn=query(host,"button");
+      btn.onclick=()=>guarded(btn,async()=>{
+        remove.disabled=true;
+        try {await exportReview("project_export",{project:proj},"项目记录.zip");}
+        finally {remove.disabled=false;}
+      },query(root,"form"));
+      remove.disabled=false;
+    } catch(err) {
+      host.innerHTML="暂时无法核对本机记录。"+shortBtn("data-retry","重新核对");
+      query(host,"button").onclick=()=>prepareRemoval(root,proj);
+    }
+  }
+  function glossary(prefill={}) {
+    const proj=project, path=rel;
+    modal("项目词表 · "+formatProjectName(proj),`
+      <div class="rv-pair">
+        <label>标准写法<input id="review-canonical" name="canonical" required value="${esc(prefill.suggestion)}" placeholder="如 青河村" /></label>
+        <label>已知错写或代号<input id="review-alias" name="alias" value="${esc(prefill.original)}" placeholder="如 青何村" /></label>
+      </div>
+      <div class="rv-pair">
+        <label>类型<select name="kind" id="review-term-kind">
+          <option>专名</option><option>地名</option><option>人名</option><option>机构</option><option>专业术语</option>
+          ${path?`<option value="speaker" ${prefill.type==="speaker"?"selected":""}>发言人（仅本稿）</option>`:""}
+        </select></label>
+        <label>核验依据<input id="review-reason" name="reason" value="${esc(prefill.reason || prefill.evidence)}" /></label>
+      </div>
+      <small class="review-caption">词条只在本项目查找疑点。每个错写单独添加一条。发言人对照仅用于当前访谈。</small>
+      <div class="rv-line">
+        <input id="review-import-file" type="file" accept=".csv,.xlsx" hidden />
+        ${shortBtn('id="review-import"',"导入 Excel / CSV")}
+        <button class="btn btn-primary" type="submit" id="review-term-save">加入词表</button>
+      </div>
+      <small class="review-caption">导入文件首行列名依次为「标准写法」「已知错写」「类型」「核验依据」。支持 XLSX、CSV，限 4 MB。</small>
+      <div class="rv-terms"></div>
+      <div class="modal-footer">${closeBtn}</div>`,form=>{
+        const refreshTerms=async()=>{
+          const data=await post("terms",{project:proj});
+          if(!form.isConnected)return;
+          const area=query(form,".rv-terms");
+          area.innerHTML=data.terms.map((t,i)=>`<div class="rv-line">
+            <span><strong>${esc(t.canonical)}</strong>${t.alias?" ← "+esc(t.alias):""}
+            <small>${t.kind==="speaker"? "发言人 · "+esc(t.rel_path):esc(t.kind)} ${esc(t.reason)}</small></span>
+            ${shortBtn(`data-delete="${i}"`,"移除")}</div>`).join("")||'<div class="review-caption">项目词表为空，添加后即可在本机检查。</div>';
+          area.querySelectorAll("button").forEach(btn=>btn.onclick=()=>guarded(btn,async()=>{
+            const t=data.terms[Number(btn.dataset.delete)];
+            if(!await confirmAction("移除词条",`将移除「${t.canonical}」的这条对照，已接受的修改会保留。`,"移除词条"))return;
+            await post("term_delete",{project:proj,id:t.id});
+            await refreshTerms();
+          },form));
+        };
+        refreshTerms().catch(err=>report(err,form));
+        form.onsubmit=e=>{
+          e.preventDefault();
+          guarded($("review-term-save"),async()=>{
+            const fields=Object.fromEntries(new FormData(form));
+            await post("term_add",{project:proj,...fields,...(fields.kind==="speaker"?{rel_path:path}:{})});
+            form.reset();
+            form.elements.canonical.value="";
+            form.elements.alias.value="";
+            form.elements.reason.value="";
+            await refreshTerms();
+          },form);
+        };
+        const picker=$("review-import-file");
+        const btn=$("review-import");
+        btn.onclick=()=>picker.click();
+        picker.onchange=()=>guarded(btn,async()=>{
+          const f=picker.files[0];
+          picker.value="";
+          if(!f)return;
+          if(f.size>4194304) throw error("词表超过 4 MB，请拆分后导入。");
+          const base64=await new Promise((resolve,reject)=>{
+            const reader=new FileReader();
+            reader.onload=()=>resolve(reader.result.split(",")[1]);
+            reader.onerror=()=>reject(error("无法读取词表，请检查文件。"));
+            reader.readAsDataURL(f);
+          });
+          const result=await post("term_import",{project:proj,filename:f.name,base64,rel_path:path});
+          await refreshTerms();
+          toast(`已导入 ${result.added} 条词条`,"success");
+        },form);
+      },true);
+  }
+
+  function timestamp(value, fraction=true) {
+    if(value==null || !Number.isFinite(value)) return "";
+    const ms=Math.round(value*1000), secs=Math.floor(ms/1000);
+    const time=[Math.floor(secs/3600),Math.floor(secs/60)%60,secs%60].map(n=>String(n).padStart(2,"0")).join(":");
+    return time+(fraction && ms%1000?"."+String(ms%1000).padStart(3,"0"):"");
+  }
+  function parseTime(value) {
+    const s=value.trim().replaceAll("：",":").replace(",",".");
+    if (!s) return null;
+    if (!/^(?:\d{1,3}:)?\d{1,2}:[0-5]\d(?:\.\d{1,3})?$/.test(s)) throw error("时间码请按 00:03:21 这样的格式填写。");
+    const [sec,min,hour]=s.split(":").reverse().map(Number);
+    if(min>59 && hour!==undefined) throw error("分钟请填写 00 至 59。");
+    return (hour||0)*3600+min*60+sec;
+  }
+  function editTime(s) {
+    modal("核对发言段时间",`
+      <div class="rv-sample">${esc(compact(s.original))}</div>
+      <div class="rv-pair">
+        <label>开始时间<input name="start" placeholder="00:03:21" value="${timestamp(s.start)}"/></label>
+        <label>结束时间<input name="end" placeholder="下一段开始时" value="${s.inferred_end?"":timestamp(s.end)}"/></label>
+      </div>
+      <p class="review-caption">留空的结束时间可借用下一发言段的开始时间。只改变本机回听位置，原始时间码保留在原件中。</p>
+      ${audio.src?shortBtn("data-now","使用当前播放位置作为开始时间"):""}
+      <div class="modal-footer">${closeBtn}<button type="submit" class="btn btn-primary">保存时间码</button></div>`,
+      form=>{
+        query(form,"[data-now]")?.addEventListener("click",()=>{form.elements.start.value=timestamp(audio.currentTime);});
+        form.onsubmit=e=>{
+          e.preventDefault();
+          try {
+            const start=parseTime(form.elements.start.value),end=parseTime(form.elements.end.value);
+            if (end!=null && (start==null || end<=start)) throw error("请填写开始时间，结束时间应晚于开始时间。");
+            if(Number.isFinite(audio.duration) && (start>=audio.duration || end>audio.duration)) throw error("时间超出了录音长度，请重新核对。");
+            clearLoop();
+            mutate("time",{segment_id:s.id,start,end},{target:s.id},form);
+          } catch(err){report(err,form);}
+        };
+      });
+  }
+
+  // Keep only a File in memory. Across page reloads remember its hashed identity for reconnection.
+  const links=new Map();
+  const audioNote=$("review-audio-note");
+  const audioHint=audioNote.textContent;
+  const linkBtn=$("review-link-audio");
+  const picker=$("review-audio-file");
+  const bar=$("review-seek");
+  const repeat=$("review-repeat");
+  let loop=null, pendingTurn=null, currentAudioKey="", objectUrl="";
+  const audioKey=()=>JSON.stringify([project,rel,doc?.version]);
+  async function digest(s) {
+    const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s));
+    return Array.from(new Uint8Array(bytes)).map(n=>n.toString(16).padStart(2,"0")).join("");
+  }
+  const storageKey=async key=>"paper-review-"+await digest(key);
+  const audioHash=file=>digest(JSON.stringify([file.name,file.lastModified,file.size]));
+  function clearLoop(){
+    loop=null;
+    repeat.setAttribute("aria-pressed","false");
+    repeat.textContent="段落循环";
+  }
+  function stopPlayer(){
+    pendingTurn=null;
+    clearLoop();
+    audio.pause();
+    $("review-play").textContent="播放";
+    if(objectUrl) URL.revokeObjectURL(objectUrl);
+    objectUrl="";
+    currentAudioKey="";
+    audio.removeAttribute("src");
+    audio.load();
+    bar.value=0;
+    hide("review-playback");
+    hide("review-audio-note",false);
+    audioNote.textContent=audioHint;
+    linkBtn.textContent="关联录音";
+    linkBtn.title="仅供本机回听，录音不上传";
+  }
+  async function restoreAudio() {
+    const key=audioKey();
+    if(links.has(key)) return attach(links.get(key),key);
+    try {
+      const known=localStorage.getItem(await storageKey(key));
+      if(known && audioKey()===key && !objectUrl) {
+        linkBtn.textContent="重新关联录音";
+        audioNote.textContent="请重新选择对应的本地录音。浏览器不会自动读取磁盘文件。";
+      }
+    } catch { /* Browser storage may be disabled. */ }
+  }
+  function attach(file,key){
+    if(!doc || key!==audioKey() || state.activeView!=="cleaning")return;
+    const pending=pendingTurn;
+    stopPlayer();
+    pendingTurn=pending;
+    currentAudioKey=key;
+    links.set(key,file);
+    objectUrl=URL.createObjectURL(file);
+    audio.src=objectUrl;
+    linkBtn.title="当前录音："+file.name+"（仅在本机播放）";
+    linkBtn.textContent="更换录音";
+    audioNote.textContent="正在读取录音…";
+  }
+  let pickingKey;
+  linkBtn.onclick=()=>{pickingKey=audioKey();picker.click();};
+  picker.oncancel=()=>{pendingTurn=null;pickingKey=null;};
+  picker.onchange=async()=>{
+    const key=pickingKey || audioKey(),file=picker.files[0];
+    pickingKey=null;picker.value="";
+    if (!file || key!==audioKey() || !doc) return;
+    if (!/\.(mp3|wav|m4a)$/i.test(file.name)) return notice("请选择 MP3、WAV 或 M4A 录音。");
+    try {
+      const ident=await storageKey(key),name=await audioHash(file);
+      const known=localStorage.getItem(ident);
+      if (known && known!==name && !await confirmAction("录音与上次不同","这份访谈已有其他录音记录。请确认新录音和当前转录稿对应，原录音不会被改写。","更换录音")) return;
+      if(key!==audioKey() || state.activeView!=="cleaning")return;
+      localStorage.setItem(ident,name);
+    } catch { /* Still usable without persistent browser storage. */ }
+    attach(file,key);
+  };
+  function forgetProject(proj) {
+    for (const [key] of links) {
+      if (JSON.parse(key)[0]!==proj) continue;
+      links.delete(key);
+      storageKey(key).then(id=>localStorage.removeItem(id)).catch(()=>{});
+    }
+    if(project===proj) stopPlayer();
+  }
+  $("review-unlink").onclick=()=>{
+    links.delete(currentAudioKey);
+    storageKey(currentAudioKey).then(id=>localStorage.removeItem(id)).catch(()=>{});
+    stopPlayer();
+  };
+  audio.onloadedmetadata=()=>{
+    if (!objectUrl || audio.src!==objectUrl) return;
+    hide("review-playback",false);
+    hide("review-audio-note");
+    bar.max=Number.isFinite(audio.duration)?audio.duration:0;
+    audio.playbackRate=Number($("review-rate").value);
+    tick();
+    notice("");
+    if (pendingTurn) {
+      const s=pendingTurn;
+      pendingTurn=null;
+      playTurn(s);
+    }
+  };
+  audio.onerror=()=>{
+    if(!objectUrl)return;
+    links.delete(currentAudioKey);
+    stopPlayer();
+    notice("无法播放这份录音。请核对本地文件是否可用，或另选 MP3、WAV。访谈稿和校对记录已保留。");
+  };
+  function playAudio(){
+    const src=objectUrl;
+    audio.play().catch(err=>{
+      // pause(), switching transcripts and detaching an object URL cancel pending play().
+      if(err?.name==="AbortError" || src!==objectUrl || !src)return;
+      notice("未能开始回听。请点击播放，或重新关联本地录音。");
+    });
+  }
+  function playTurn(s){
+    if(s.start==null || doc.stale)return;
+    if(!objectUrl) { pendingTurn=s;linkBtn.click();return; }
+    if(s.start>=audio.duration) return notice("本段超出了录音长度，请核对时间码或更换录音。");
+    clearLoop();
+    audio.currentTime=s.start;
+    target=s.id;
+    playAudio();
+  }
+  function tick(){
+    if(loop && audio.currentTime>=loop.end) audio.currentTime=loop.start;
+    $("review-clock").textContent=timestamp(audio.currentTime,false)+" / "+timestamp(audio.duration,false);
+    bar.value=audio.currentTime;
+  }
+  audio.ontimeupdate=tick;
+  audio.onplay=()=>{$("review-play").textContent="暂停";};
+  audio.onpause=()=>{$("review-play").textContent="播放";};
+  audio.onended=()=>{if(loop){audio.currentTime=loop.start;playAudio();}};
+  $("review-ahead").onclick=()=>{clearLoop();audio.currentTime=Math.min(audio.duration,audio.currentTime+5);};
+  $("review-back").onclick=()=>{clearLoop();audio.currentTime=Math.max(0,audio.currentTime-5);};
+  $("review-play").onclick=()=>audio.paused?playAudio():audio.pause();
+  bar.oninput=()=>{clearLoop();audio.currentTime=Number(bar.value);};
+  $("review-rate").onchange=e=>{audio.playbackRate=Number(e.target.value);};
+  repeat.onclick=()=>{
+    if (loop) return clearLoop();
+    const s=byId(target);
+    if(s?.start==null || s.end==null || s.start>=s.end || s.end>audio.duration || s.time_warning)
+      return notice("请先选中一段发言，核对开始和结束时间后再循环。");
+    playTurn(s);
+    loop={start:s.start,end:s.end};
+    repeat.setAttribute("aria-pressed","true");
+    repeat.textContent="结束循环";
+  };
+
+  let job=null,pollTimer=null,watchSeq=0;
+  const clients={codex:"Codex",antigravity:"Antigravity",workbuddy:"WorkBuddy"};
+  const jobLabels={running:"进行中",error:"未完成",stopped:"已停止",done:"已完成"};
+  function setJob(j) {
+    job=j;
+    const host=$("review-jobs");
+    hide("review-jobs",!j);
+    if(!j){host.innerHTML="";return;}
+    const agent=j.mode==="agent", active=j.status==="running";
+    const controls=active ? shortBtn("data-stop",agent?"撤销并停止":"停止后续请求"):
+      j.status==="done"?"":shortBtn("data-resume","仅重试未完成步骤");
+    const usage=j.usage ? `已用 Token　输入 ${j.usage.input_tokens} / 输出 ${j.usage.output_tokens}${j.usage.cache_tokens==null?"":` / 缓存 ${j.usage.cache_tokens}`}` : "Token 用量未提供";
+    host.innerHTML=`<div class="rv-line"><strong>${esc(agent?clients[j.agent] || "助手":"模型清洗")} · ${esc(jobLabels[j.status] || "需检查")}</strong>
+        <small>已完成 ${j.done}/${j.total} 批 · 新增 ${j.added} 条建议</small>
+        <div>${controls}${active?"":'<button class="icon-btn" data-dismiss-job aria-label="收起任务记录">✕</button>'}</div></div>
+      <div class="review-caption">${esc(j.detail || "")}${agent?`　已交给助手 ${j.chars_sent||0} 字 · ${esc(usage)} · 客户端未提供剩余额度`:""}</div>`;
+    const stop=query(host,"[data-stop]");
+    if (stop) stop.onclick=()=>guarded(stop,async()=>{
+      const data=await post("job_stop",{project:j.project,id:j.id});
+      if(project===j.project) {setJob(data.job);watchJob();}
+    });
+    query(host,"[data-dismiss-job]")?.addEventListener("click",()=>hide("review-jobs"));
+    query(host,"[data-resume]")?.addEventListener("click",()=>startDialog(j));
+  }
+  async function watchJob(){
+    clearTimeout(pollTimer);
+    const seq=++watchSeq,proj=project;
+    try {
+      const data=await post("job_status",{project:proj});
+      if(seq!==watchSeq || proj!==project || state.activeView!=="cleaning")return;
+      const finished=job?.status==="running" && data.job?.status!=="running";
+      setJob(data.job);
+      if(job?.status==="running") pollTimer=setTimeout(watchJob,1500);
+      else if (finished) {
+        const list=await post("list",{project:proj});
+        if (seq!==watchSeq || proj!==project || state.activeView!=="cleaning") return;
+        files=list.files.filter(f=>supports(f.rel_path));
+        renderFiles();
+        if (job?.paths.includes(rel) && files.some(f=>f.rel_path===rel) && !saving) {
+          filter="pending";type="";queueHidden=false;
+          await openFile(files.find(f=>f.rel_path===rel));
+        }
+      }
+    } catch(err){if(proj===project && state.activeView==="cleaning") notice(issueMessage(err),watchJob);}
+  }
+
+  function agentInstructions(data){
+    modal("交给智能助手",`
+      ${data.launch_error?`<p class="rv-warning">${esc(data.launch_error)}</p>`:""}
+      <p>请在已接入清洗工具的助手中打开独立对话，粘贴以下指令。只使用本次清洗工具，关闭其他资料库、终端和文件访问。</p>
+      <textarea rows="8" id="review-instruction" readonly>${esc(data.prompt)}</textarea>
+      <small class="review-caption">含短期任务凭据，仅交给选定的助手。关闭后无法再次查看。领取失败时请撤销任务后重试。</small>
+      <div class="modal-footer">${closeBtn}<button class="btn btn-primary" type="button" id="review-copy-instruction">复制清洗任务指令</button></div>`,
+      form=>query(form,"#review-copy-instruction").onclick=()=>copyPlainText(data.prompt));
+  }
+  function showPreview(pre, paths) {
+    const isAgent=pre.mode==="agent", recipient=isAgent ? clients[pre.agent] : pre.model+" · "+pre.base_url;
+    const money=n=>Number(n).toLocaleString("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:5});
+    modal("确认清洗范围",`
+      <dl class="confirm-fields rv-preview">
+        ${row("项目",formatProjectName(pre.project))}
+        ${row("接收方",recipient)}
+        ${row("转录文字",`${pre.files} 份 · ${Number(pre.chars).toLocaleString("zh-CN")} 字`)}
+        ${row("处理批次",`正文 ${pre.batches} 批，一致性检查 ${pre.checks} 批`)}
+        ${pre.done?row("保留进度",`已完成 ${pre.done} 批，仅重试剩余步骤`):""}
+        ${row("项目词条",pre.terms+" 条")}
+        ${isAgent?row("启动方式",pre.launch?(pre.agent==="workbuddy"?"通过 WorkBuddy 开放平台转交指令和一次性领取码":"启动独立助手任务"):"复制清洗任务指令"):
+          row("预计请求",pre.requests+" 次")+row("预计费用",`${money(pre.cost_min)} ～ ${money(pre.cost_max)} ${pre.currency==="CNY"?"人民币":"美元"}`)}
+      </dl>
+      <details><summary>核对文件清单</summary><div class="rv-sample">${paths.map(esc).join("\n")}</div></details>
+      <div class="rv-callout">所选访谈全文及获准词条将分批交给${isAgent?"助手，助手可能将文字发给云端模型":"上述模型服务"}。不会发送原始录音。请确认有权分享这些内容。</div>
+      <small class="review-caption">${isAgent?"助手自行安排工具调用，可能消耗订阅额度或产生费用。请使用独立对话，仅开启清洗工具。":"费用按填写的模型单价估算，以服务商实际账单为准。停止后，已发出的请求仍可能计费。"}</small>
+      <div class="modal-footer">${closeBtn}<button class="btn btn-primary" id="review-send" type="submit">${isAgent?"授权本次清洗":"确认并开始"}</button></div>`,
+      form=>form.onsubmit=e=>{
+        e.preventDefault();
+        guarded(query(form,"#review-send"),async()=>{
+          const result=await post("job_start",{project:pre.project,ticket:pre.ticket,confirmed:true});
+          if (project===pre.project) {setJob(result.job);watchJob();}
+          if (!form.isConnected) return;
+          if(result.prompt && (!pre.launch || result.launch_error)) agentInstructions(result);
+          else {
+            closeModal();
+            toast("清洗任务已提交，可随时停止后续请求。","success");
+          }
+        },form);
+      });
+  }
+  function startDialog(retry=null) {
+    const proj=project,group=files.slice(),orig=rel;
+    if (!group.length) return;
+    modal("开始清洗 · "+formatProjectName(proj),`
+      <div class="rv-options">
+        <label><input type="radio" name="review-method" value="local" checked />本机检查</label>
+        <label><input type="radio" name="review-method" value="api" />外部 API</label>
+        <label><input type="radio" name="review-method" value="agent" />智能助手</label>
+      </div>
+      <div class="review-caption" id="review-method-help"></div>
+      <div class="rv-line"><strong id="review-chosen"></strong>
+        <span>${shortBtn('id="review-select-all"',"全选") + shortBtn('id="review-select-none"',"清空")}</span></div>
+      <div class="batch-list">${group.map((f,i)=>`
+        <label class="batch-item"><input type="checkbox" data-idx="${i}" ${orig===f.rel_path?"checked":""} ${f.stale?"disabled":""} />
+        <span>${esc(f.title || f.rel_path)}<small>${esc(f.rel_path)} ${f.stale?"· 请先核对变更":""}</small></span></label>`).join("")}</div>
+      <label class="inline-check hidden" id="review-include-terms"><input type="checkbox" name="include_terms"/>同时发送项目词条，包含可能涉及身份的专名</label>
+      <div class="hidden rv-agent-options">
+        <label>选择助手<select id="review-agent">${Object.entries(clients).map(([k,n])=>`<option value="${k}">${n}</option>`).join("")}</select></label>
+        <div id="review-agent-detail" class="review-caption"></div>
+        <label class="inline-check"><input type="checkbox" id="review-launch" />从工作台转交任务</label>
+        ${shortBtn('id="review-connect"',"查看助手接入说明")}
+      </div>
+      <div id="review-price-info" class="hidden"></div>
+      <div class="modal-footer">${closeBtn}<button class="btn btn-primary" type="submit" id="review-preview">开始检查</button></div>`, form=>{
+        const submit=query(form,"#review-preview");
+        const inputs=Array.from(form.querySelectorAll("[data-idx]"));
+        const method=form.elements["review-method"];
+        const agent=query(form,"#review-agent");
+        const launch=query(form,"#review-launch");
+        const info=query(form,"#review-price-info");
+        const picked=()=>inputs.filter(b=>b.checked && !b.disabled).map(b=>group[b.dataset.idx]);
+        let config=null;
+        const change=()=>{
+          const m=method.value;
+          const selected= picked().length;
+          query(form,"#review-chosen").textContent=`已选 ${selected} 份`;
+          query(form,"#review-method-help").textContent={
+            local:"根据词表和文本规则生成待审建议。全程在本机进行，原件不会改动。",
+            api:"所选访谈全文会分批发给已配置的模型。请先预览请求次数和预计费用。",
+            agent:"由助手使用自己的模型分批处理所选全文。无需另填接口密钥，录音留在本机。",
+          }[m];
+          query(form,".rv-agent-options").classList.toggle("hidden",m!=="agent");
+          query(form,"#review-include-terms").classList.toggle("hidden",m==="local");
+          info.classList.toggle("hidden",m!=="api");
+          if(m==="api"){
+            const ready=config?.price && config.configured;
+            info.innerHTML=`<div class="rv-line"><span class="review-caption">${!config?"正在核对设置…":ready?
+              esc(config.model)+" · 费用按已保存单价估算":"请先保存模型设置和访谈清洗单价。"}</span>${shortBtn("data-config","模型与单价设置")}</div>`;
+            query(info,"button").onclick=()=>openSettingsModal("llm");
+          }
+          const entry=config?.agents.find(c=>c.id===agent.value);
+          query(form,"#review-agent-detail").textContent=entry?.detail || "可通过专用接入复制任务指令。";
+          launch.disabled=!entry?.available;
+          if(launch.disabled)launch.checked=false;
+          submit.textContent=m==="local"?"开始检查":"预览清洗范围";
+          submit.disabled=!selected || m==="api" && (!config?.configured || !config?.price);
+        };
+        form.onchange=change;
+        query(form,"#review-connect").onclick=()=>openSettingsModal("mcp");
+        for (const mode of ["all","none"]) query(form,"#review-select-"+mode).onclick=()=>{
+          inputs.forEach(b=>{b.checked=!b.disabled && mode==="all";});change();
+        };
+        change();
+        if(!retry)post("job_settings",{}).then(c=>{config=c;if(form.isConnected)change();}).catch(err=>report(err,form));
+        const handle=async()=>{
+          const m=method.value,chosen=picked();
+          if (!retry && !chosen.length)throw error("请先勾选访谈稿。");
+          if (!retry && m==="local") {
+            let count=0;
+            for (const f of chosen){
+              if(!form.isConnected || project!==proj)break;
+              submit.textContent=`正在检查 ${count+1}/${chosen.length} 份`;
+              const base={project:proj,rel_path:f.rel_path};
+              const opened=await post("open",base);
+              await post("scan",{...base,version:opened.version});
+              count++;
+            }
+            if (form.isConnected) closeModal();
+            if (project===proj) {
+              filter="pending";type="";selected="";queueHidden=false;
+              await refresh();
+              toast(`已检查 ${count} 份。请核对建议。`,"success");
+            }
+            return;
+          }
+          const payload=retry?{project:proj,retry_id:retry.id}:
+            {project:proj,mode:m,paths:chosen.map(f=>f.rel_path),include_terms:form.elements.include_terms.checked,
+              agent:agent.value,launch:m==="agent" && launch.checked};
+          const pre=await post("job_preview",payload);
+          if(form.isConnected)showPreview(pre,retry?retry.paths:payload.paths);
+        };
+        form.onsubmit=e=>{e.preventDefault();guarded(submit,handle,form);};
+        if (retry) {
+          form.innerHTML=`<p>正在核对上次的发送范围和未完成的批次…</p><div class="modal-footer">${closeBtn}</div>`;
+          handle().catch(err=>report(err,form));
+        }
+      },true);
+  }
+
+  function settings(root,cur) {
+    const pricing=query(root,"#review-price-settings"), connect=query(root,"#review-agent-settings");
+    if (!pricing || !connect) return;
+    const setting=(title,body)=>`<details class="settings-card rv-settings">
+      <summary class="settings-card-title">${title}</summary>${body}<span class="review-caption rv-settings-feedback" role="status"></span></details>`;
+    pricing.innerHTML=setting("访谈清洗单价",`
+      <p class="settings-note">价格仅用于估算清洗费用，按每百万 Token 填写。更换服务或模型，请先保存配置，再设置对应单价。</p>
+      <span class="review-caption" data-model></span>
+      <div class="rv-price">
+        <label>输入单价<input type="text" inputmode="decimal" id="review-input-price"/></label>
+        <label>输出单价<input type="text" inputmode="decimal" id="review-output-price"/></label>
+        <label>币种<select id="review-currency"><option value="CNY">人民币</option><option value="USD">美元</option></select></label>
+      </div>
+      <div class="rv-line"><small data-saved></small>
+        <button type="button" class="btn btn-sm btn-secondary" id="review-save-price" disabled>保存单价</button></div>`);
+    connect.innerHTML=setting("一手资料清洗专用接入",`
+      <p class="settings-note">在助手独立工作区只启用 paper-rag-review，关闭通用知识库、文件和终端等额外权限。此服务仅能读取授权内容和提交待审建议。返回的文字可能进入助手的云端对话。</p>
+      <label>选择客户端<select class="select-sm" id="review-client">${Object.entries(clients).map(([k,n])=>`<option value="${k}">${n}</option>`).join("")}</select></label>
+      <p class="settings-note" data-client></p>
+      <textarea readonly rows="6" aria-label="清洗专用连接配置"></textarea>
+      <div class="rv-tools"><button type="button" class="btn btn-sm btn-secondary" data-copy disabled>复制专用配置</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-skill disabled>下载清洗 Skill</button></div>
+      <p class="settings-note">合并配置并重启助手。需要时将 SKILL.md 放入 paper-rag-review 技能目录。返回「一手资料清洗 → 开始清洗 → 智能助手」领取任务。专用配置含本机安装路径，请勿公开。</p>`);
+    for(const host of [pricing,connect]){
+      const panel=query(host,"details");
+      const status=query(host,"[role=status]");
+      panel.ontoggle=async()=>{
+        if (!panel.open) return;
+        status.textContent="正在读取设置…";
+        try {
+          const data=await post("job_settings",{});
+          if (!panel.isConnected)return;
+          status.textContent="";
+          if(host===pricing){
+            const input=$("review-input-price"),output=$("review-output-price"),currency=$("review-currency"),save=$("review-save-price");
+            query(host,"[data-model]").textContent=data.model+" · "+data.base_url;
+            const stamp=p=>query(host,"[data-saved]").textContent=p?.updated_at ?
+              "更新于 "+new Date(p.updated_at).toLocaleDateString() : "未设置单价";
+            stamp(data.price);
+            input.value=data.price?.input ?? "";
+            output.value=data.price?.output ?? "";
+            currency.value=data.price?.currency || "CNY";
+            save.disabled=!data.configured;
+            if(!data.configured) status.textContent="请先保存模型接口。";
+            save.onclick=async()=>{
+              save.disabled=true;
+              try {
+                if ($("llm-provider-select").value!==data.provider || $("llm-base-url").value.trim()!==data.base_url ||
+                    $("llm-model-input").value.trim()!==data.model) throw error("请先保存模型配置，再为这个模型设置单价。");
+                if (![input,output].every(el=>/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(el.value.trim()) && Number.isFinite(Number(el.value))))
+                  throw error("请填写输入、输出单价，均应为非负数字。");
+                if((Number(input.value)===0 || Number(output.value)===0) &&
+                    !await confirmAction("核对免费项目","有单价填为 0，请确认相应项目确实免费，以免低估费用。","确认免费")) return;
+                const saved=await post("job_price",{provider:data.provider,base_url:data.base_url,model:data.model,
+                  input:Number(input.value),output:Number(output.value),currency:currency.value});
+                stamp(saved.price);
+                status.textContent="已保存当前服务和模型的清洗单价。";
+              } catch(err) {status.textContent=issueMessage(err);}
+              finally {save.disabled=false;}
+            };
+          }else{
+            const client=query(host,"select"),config=query(host,"textarea");
+            const update=()=>{
+              const entry=data.agents.find(a=>a.id===client.value);
+              query(host,"[data-client]").textContent=entry?.detail || "";
+              config.value=client.value==="codex"?data.toml:data.json;
+            };
+            client.onchange=update;
+            update();
+            const copy=query(host,"[data-copy]"),skill=query(host,"[data-skill]");
+            copy.disabled=skill.disabled=false;
+            copy.onclick=()=>copyPlainText(config.value);
+            skill.onclick=()=>download(new Blob([data.skill],{type:"text/markdown"}),"SKILL.md");
+          }
+        } catch(err) {status.textContent=issueMessage(err)+" 收起后可重试。";}
+      };
+    }
+  }
+
+  $("review-start").onclick=()=>startDialog();
+  $("review-glossary").onclick=()=>glossary();
+  $("review-export").onclick=exportDialog;
+  $("review-files-toggle").onclick=()=>showFiles(!layout.classList.contains("with-files"));
+  window.ReviewUI={refresh,leave,settings,forgetProject,prepareRemoval,supports};
+})();

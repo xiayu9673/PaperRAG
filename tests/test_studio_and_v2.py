@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import ssl
+import time
 from pathlib import Path
 
 import anyio
@@ -288,9 +289,9 @@ def test_studio_web_api_subkb_upload_preview_move_trash_and_security(tmp_path: P
 
             # 11. Reserved v2 Cleaning Workbench endpoint reflects clean_status breakdown (orphan annotation cleaned after trash)
             clean_ov = client.get("/api/cleaning/overview", params={"project": "default"}).json()
-            assert clean_ov["status"] == "reserved_ready"
+            assert clean_ov["status"] == "ready"
             assert clean_ov["boundary"]["never_modify_raw_source"] is True
-            assert len(clean_ov["planned_modules"]) == 3
+            assert not ({"rules", "proposals", "planned_modules"} & clean_ov.keys())
             assert clean_ov["summary"]["status_breakdown"]["needs_review"] == 0
     finally:
         engine.close()
@@ -2219,12 +2220,20 @@ def test_llm_settings_doc_summary_and_gap_analysis(tmp_path: Path) -> None:
             assert "核心问题" in ann_put.json()["annotation"]["ai_summary"]
 
             # 5. AI gap & writing advice generation + persistence + source='ai' gap creation
-            rep_resp = client.post(
-                "/api/ai/analyze-gaps",
-                json={"kb": "all", "research_topic": "片区化发展与基层治理"},
-            )
-            assert rep_resp.status_code == 200, rep_resp.text
-            report = rep_resp.json()["report"]
+            payload = {"kb": "all", "research_topic": "片区化发展与基层治理"}
+            pre = client.post("/api/ai/analyze-gaps/preview", json=payload).json()
+            assert pre["requests"] == 1
+            rep_resp = client.post("/api/ai/analyze-gaps", json={
+                **payload, "ticket": pre["ticket"], "confirmed": True,
+            })
+            assert rep_resp.status_code == 202, rep_resp.text
+            for _ in range(200):
+                info = client.get("/api/ai/latest-report", params={"task_id": rep_resp.json()["task_id"]}).json()
+                if info["task"]["status"] != "running":
+                    break
+                time.sleep(.02)
+            assert info["task"]["status"] == "done", info
+            report = info["report"]
             assert "组织整合度" in report["writing_advice"]
             assert len(report["gaps"]) == 1
             assert "priority" not in captured_calls[-1]["messages"][0]["content"]
