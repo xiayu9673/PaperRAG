@@ -603,7 +603,7 @@
         `<option value="${k}" ${k===view?"selected":""}>${names[k]}</option>`).join("")}
       </select></label>
       <label>文件格式<select name="format"><option value="docx">Word（.docx）</option><option value="md">Markdown（.md）</option></select></label>
-      <div class="review-caption">文件将下载到浏览器的下载目录。请选择知识库以外的位置，避免重复入库。修改记录可能包含原话和身份信息，分享前请核对。</div>
+      <div class="review-caption">在保存窗口中选择知识库以外的位置。若浏览器直接下载，请到下载目录查看。修改记录可能包含原话和身份信息，分享前请核对。</div>
       <div class="modal-footer">${closeBtn}<button type="submit" class="btn btn-primary">下载副本</button></div>`,
       form=>form.onsubmit=e=>{
         e.preventDefault();
