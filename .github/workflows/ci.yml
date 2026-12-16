@@ -36,6 +36,43 @@ jobs:
           bash -n install.sh
           bash -n 双击安装.command
 
+      - name: Verify and restore offline models for release candidates
+        if: startsWith(github.ref, 'refs/heads/codex/release-')
+        shell: bash
+        timeout-minutes: 8
+        run: |
+          uv run python - <<'PYMODELS'
+          import hashlib, os, shutil, subprocess, sys, tempfile
+          from pathlib import Path
+          from zipfile import ZipFile
+          from paper_rag.model_cache import default_cache_status
+
+          # Pinned public model fixtures only. Do not load the old app or configuration.
+          platform = "Windows" if sys.platform == "win32" else "macOS"
+          digests = {
+              "Windows": "64b02764a8bc9a17f1f2756b9abb51d0c8c63085309d64104ec9d30fa96f6c6d",
+              "macOS": "fe87498b51060ffa7c6672a75e9ac503e3fedc3652b9f9107611abcccb32588e",
+          }
+          url = "https://github.com/xiayu9673/PaperRAG/releases/download/v1.1.0/"
+          cache = Path("knowledge_base/.cache")
+          with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as tmp:
+              archive = Path(tmp) / "fixtures.zip"
+              subprocess.run(["curl", "-fsSL", "--retry", "3", "--output", str(archive),
+                              url + f"PaperRAG_v1.1.0_{platform}_Full.zip"], check=True)
+              with archive.open("rb") as handle:
+                  assert hashlib.file_digest(handle, "sha256").hexdigest() == digests[platform]
+              prefix = f"PaperRAG_{platform}_Full/knowledge_base/.cache/"
+              with ZipFile(archive) as zf:
+                  for name in zf.namelist():
+                      if name.startswith((prefix+"qwen3-onnx/", prefix+"fastembed/")) and not name.endswith("/"):
+                          target = cache / name.removeprefix(prefix)
+                          assert target.resolve().is_relative_to(cache.resolve())
+                          target.parent.mkdir(parents=True, exist_ok=True)
+                          with zf.open(name) as src, target.open("wb") as dst:
+                              shutil.copyfileobj(src, dst)
+          assert all(default_cache_status(cache).values())
+          PYMODELS
+
       - name: Run full offline test suite
         run: uv run pytest -v
 

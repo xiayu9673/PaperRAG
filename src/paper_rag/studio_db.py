@@ -185,6 +185,8 @@ class StudioStore:
                     self._conn.execute(
                         "ALTER TABLE doc_annotations ADD COLUMN metadata_probed INTEGER NOT NULL DEFAULT 0"
                     )
+                if "coverage_json" not in {r["name"] for r in self._conn.execute("PRAGMA table_info(ai_reports)")}:
+                    self._conn.execute("ALTER TABLE ai_reports ADD COLUMN coverage_json TEXT NOT NULL DEFAULT '{}'")
                 gap_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(gap_items)")}
                 if "import_key" not in gap_cols:
                     self._conn.execute("ALTER TABLE gap_items ADD COLUMN import_key TEXT")
@@ -1111,6 +1113,7 @@ class StudioStore:
         return {
             "id": int(row["id"]),
             "report_type": str(row["report_type"]),
+            "coverage": json.loads(row["coverage_json"] or "{}"),
             "kb": str(row["kb"]),
             "project": str(row["project"]),
             "sub_kb": str(row["sub_kb"]),
@@ -1132,15 +1135,21 @@ class StudioStore:
         writing_advice: str = "",
         gaps: list[dict[str, Any]] | None = None,
         report_type: str = "gap_and_advice",
+        coverage: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        with self._lock:
+        with self._lock, self._conn:
             now = _utc_now()
+            # One resumable checkpoint per exact scope, separate from successful reports.
+            self._conn.execute(
+                "DELETE FROM ai_reports WHERE report_type='gap_progress' AND kb=? AND project=? AND sub_kb=?",
+                (kb, project, sub_kb),
+            )
             cur = self._conn.execute(
                 """
                 INSERT INTO ai_reports(
                     report_type, kb, project, sub_kb, research_topic,
-                    model, writing_advice, gaps_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    model, writing_advice, gaps_json, created_at, coverage_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     report_type,
@@ -1152,6 +1161,7 @@ class StudioStore:
                     writing_advice,
                     json.dumps(gaps or [], ensure_ascii=False),
                     now,
+                    json.dumps(coverage or {}, ensure_ascii=False),
                 ),
             )
             rid = int(cur.lastrowid)
@@ -1163,16 +1173,16 @@ class StudioStore:
             return self._decode_ai_report(row)
 
     def get_latest_ai_report(
-        self, kb: str = "all", project: str = "", sub_kb: str = ""
+        self, kb: str = "all", project: str = "", sub_kb: str = "", *, pending: bool = False,
     ) -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute(
                 """
                 SELECT * FROM ai_reports
-                WHERE kb = ? AND project = ? AND sub_kb = ?
+                WHERE kb = ? AND project = ? AND sub_kb = ? AND (report_type='gap_progress') = ?
                 ORDER BY id DESC
                 LIMIT 1
                 """,
-                (kb, project, sub_kb),
+                (kb, project, sub_kb, int(pending)),
             ).fetchone()
             return self._decode_ai_report(row) if row else None
