@@ -1,6 +1,6 @@
 """Native Chromium / MV3 regression. Run separately from the offline pytest suite.
 
-The temporary extension copy gets access only to the intercepted news fixture in
+The temporary extension copy gets access only to intercepted test fixtures in
 addition to Studio. This stands in for clicking the pinned extension (activeTab).
 The real popup, service worker, injected scripts, Studio and database run unchanged
 except for Studio's ephemeral port. No requests reach a publication or external API.
@@ -23,6 +23,7 @@ from paper_rag.web_server import create_app
 from tests.test_rag_pipeline import (
     DeterministicTestEmbedder, DeterministicTestReranker, _write_test_config,
 )
+from tests.clipper_academic_cases import ACADEMIC_HOSTS, exercise_academic
 
 NEWS = "https://news.example.test/notice"
 ARTICLE = """<!doctype html><html><head><meta charset="utf-8"><title>试点村灌溉公告</title>
@@ -42,7 +43,8 @@ def prepare_extension(root, base):
     shutil.copytree(Path(__file__).resolve().parents[1] / "browser_extension", ext)
     manifest = ext / "manifest.json"
     cfg = json.loads(manifest.read_text(encoding="utf-8"))
-    cfg["host_permissions"] = [base + "/*", "https://news.example.test/*"]
+    cfg["host_permissions"] = [base + "/*", "https://news.example.test/*",
+                               *(f"https://{host}/*" for host in ACADEMIC_HOSTS)]
     manifest.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
     for rel in ("background/service_worker.js", "popup/popup.html"):
         file = ext / rel
@@ -76,7 +78,8 @@ def exercise(root, base, engine, ext):
             expect(guide.locator("section").first).not_to_be_visible()
             guide.locator("summary").click()
             expect(guide.locator("section").first).to_be_visible()
-            expect(guide.locator("section")).to_have_count(3)
+            expect(guide.locator("section")).to_have_count(4)
+            expect(guide).to_contain_text("万方、维普与 Google Scholar")
             expect(guide).to_contain_text("下载离线网页")
             expect(guide).to_contain_text("只有 CAJ")
             expect(guide).to_contain_text("扩展商店")
@@ -172,6 +175,8 @@ def exercise(root, base, engine, ext):
             expect(panel.locator("#status-banner")).to_contain_text("过大")
             assert list(engine.config.theory_dir.rglob("*.snapshot.md")) == files
             print("PASS: restricted pages and size limits blocked further imports", flush=True)
+            panel.close()
+            exercise_academic(context, news, popup, engine)
         finally:
             context.close()
 

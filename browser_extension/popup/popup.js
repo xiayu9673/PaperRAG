@@ -185,9 +185,68 @@ function buildPdfTabFallbackMeta(tab) {
   };
 }
 
+function displayExtraction(result) {
+  if (result?.page_kind === "unavailable") return unavailablePage(result.error);
+  if (!result?.records) return applyExtractedMeta(result);
+  const records = result.records;
+  const select = $("field-record");
+  $("record-picker").classList.remove("hidden");
+  $("record-count").textContent = `${result.page_label} · 本页识别 ${records.length} 条`;
+  select.replaceChildren();
+  const prompt = new Option("请选择要保存的文献", "");
+  prompt.disabled = true;
+  select.add(prompt);
+  records.forEach((record, i) => {
+    const prefix = [record.authors[0], record.year].filter(Boolean).join(" ");
+    select.add(new Option(`${i + 1}. ${prefix ? prefix + " · " : ""}${record.title}`, String(i)));
+  });
+  // Only one selected record reaches the worker, never the rest of the result page.
+  select.onchange = () => {
+    const record = records[Number(select.value)];
+    if (!record || select.value === "") return;
+    hideBanner();
+    applyExtractedMeta({ ...record, list_item: true, page_label: result.page_label });
+  };
+  select.value = records.length === 1 ? "0" : "";
+  if (records.length === 1) select.onchange();
+  else {
+    $("meta-bar").classList.add("hidden");
+    $("clipper-form").classList.add("hidden");
+  }
+}
+
+function fillCitation(meta) {
+  const details = $("citation-details");
+  if (!details) return;
+  details.classList.toggle("hidden", !meta.platform);
+  const link = $("record-link");
+  link.classList.add("hidden");
+  link.removeAttribute("href");
+  $("record-note").classList.add("hidden");
+  if (!meta.platform) return;
+  if (meta.list_item && /^https?:\/\//i.test(meta.url)) {
+    link.href = meta.url;
+    link.classList.remove("hidden");
+  }
+  for (const key of ["volume", "issue", "pages", "doi"]) {
+    $("field-" + key).value = meta[key] || "";
+  }
+  $("abstract-label").textContent = meta.snippet ? "检索片段（存为笔记）" : "摘要";
+  $("field-abstract").value = meta.snippet || meta.abstract || "";
+  const notes = [];
+  if (meta.snippet) notes.push("检索片段仅作线索，保存时会注明来源。");
+  if (meta.incomplete) notes.push("作者或出处可能被截断，请核对原文。");
+  if (!meta.url) notes.push("列表未给出单篇链接，建议打开详情页核对。");
+  if (!meta.pdf_url && !meta.has_pdf_btn) notes.push(meta.abstract ? "未找到 PDF，可保存摘要卡。" : "未找到 PDF，可保存题录卡。");
+  if (!meta.pdf_url && meta.has_pdf_btn) notes.push("请先点等待下载，再回原站下载 PDF。");
+  $("record-note").textContent = notes.join(" ");
+  $("record-note").classList.toggle("hidden", !notes.length);
+}
+
 function applyExtractedMeta(meta) {
   if (!meta) return;
   currentExtracted = meta;
+  fillCitation(meta);
   $("open-help")?.classList.add("hidden");
   $("clipper-form").classList.remove("hidden");
   $("meta-bar")?.classList.remove("hidden");
@@ -209,11 +268,16 @@ function applyExtractedMeta(meta) {
   $("field-title").value = meta.title || "";
   $("field-authors").value = (meta.authors || []).join(", ");
   const webPage = meta.page_kind === "web_page";
-  const canArchive = webPage || meta.page_kind === "academic_meta";
+  const canArchive = webPage || meta.page_kind === "academic_meta" || Boolean(meta.platform && !meta.list_item);
   $("btn-save-snapshot").classList.toggle("hidden", !canArchive);
   $("snapshot-note").classList.toggle("hidden", !canArchive);
-  $("btn-save-direct").classList.toggle("hidden", webPage && !meta.pdf_url);
-  $("btn-arm-handover").classList.toggle("hidden", webPage && !meta.pdf_url);
+  const cardOnly = Boolean(meta.platform && !meta.pdf_url);
+  $("btn-save-direct").classList.toggle("hidden", cardOnly || (webPage && !meta.pdf_url));
+  $("btn-arm-handover").classList.toggle("hidden", (webPage && !meta.pdf_url) || (cardOnly && !meta.has_pdf_btn));
+  $("btn-save-card").classList.toggle("btn-primary", cardOnly);
+  $("btn-save-card").classList.toggle("btn-ghost", !cardOnly);
+  $("btn-save-card").textContent = meta.platform && !meta.abstract ? "保存题录卡 (.md)" : "仅存摘要卡 (.md)";
+  $("btn-arm-handover").textContent = meta.platform ? "等待页面下载并自动入库" : "等待页面下载并自动入库（过验证码）";
   $("date-label").textContent = webPage ? "发布时间" : "年份";
   $("source-label").textContent = webPage ? "发布机构 / 来源" : "出处 / 期刊";
   $("field-year").placeholder = webPage ? "未知可留空" : "如 2026";
@@ -225,7 +289,7 @@ function applyExtractedMeta(meta) {
     $("btn-save-direct").textContent = "保存到知识库（含 PDF）";
   } else {
     $("btn-save-direct").textContent = "保存题录摘要卡 (.md)";
-    if (meta.has_pdf_btn && !backendOffline) {
+    if (meta.has_pdf_btn && !meta.platform && !backendOffline) {
       showBanner(
         "检测到页面有「PDF下载」按钮（动态脚本触发），请点下方「等待页面下载并自动入库（过验证码）」后再点击页面下载。",
         "warn"
@@ -235,8 +299,16 @@ function applyExtractedMeta(meta) {
 }
 
 function getMetadataFromForm() {
+  const citation = {};
+  if (currentExtracted.platform) {
+    for (const key of ["volume", "issue", "pages", "doi"]) {
+      citation[key] = $("field-" + key).value.trim();
+    }
+    citation[currentExtracted.snippet ? "snippet" : "abstract"] = $("field-abstract").value.trim();
+  }
   return {
     ...currentExtracted,
+    ...citation,
     title: $("field-title").value.trim(),
     authors: $("field-authors")
       .value.split(/[,，;；、]+/)
@@ -262,6 +334,7 @@ function getSelectedTarget() {
 
 function setBusy(busy, label = "") {
   const effectiveDisabled = Boolean(busy || backendOffline);
+  if ($("field-record")) $("field-record").disabled = effectiveDisabled;
   $("btn-save-direct").disabled = effectiveDisabled;
   $("btn-arm-handover").disabled = effectiveDisabled;
   $("btn-save-card").disabled = effectiveDisabled;
@@ -414,6 +487,7 @@ async function loadTargets() {
 }
 
 function unavailablePage(reason) {
+  $("record-picker")?.classList.add("hidden");
   $("page-kind-pill").textContent = "此页无法采集";
   $("meta-bar")?.classList.add("hidden");
   $("clipper-form").classList.add("hidden");
@@ -441,16 +515,23 @@ async function extractCurrentTab() {
       return unavailablePage("当前是本机工作台。请切换到要保存的网页，再点击采集插件。");
     }
 
-    const res = await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      files: ["content/extractor.js"],
-    });
-    let meta = res && res[0] && res[0].result;
+    let meta;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const res = await chrome.scripting.executeScript({
+        target: { tabId: tab.id }, files: ["content/extractor.js"],
+      });
+      meta = res?.[0]?.result;
+      if (!meta?.loading || attempt === 2) break;
+      await new Promise(resolve => setTimeout(resolve, 450 * (attempt + 1)));
+      if ((await chrome.tabs.get(tab.id)).url !== tabUrl) {
+        return unavailablePage("页面已切换，请重新打开插件。");
+      }
+    }
     if (!meta && (isLikelyPdfUrl(tabUrl) || (await probePdfContentType(tabUrl)))) {
       meta = buildPdfTabFallbackMeta(tab);
     }
     if (!meta) return unavailablePage("没有识别到正文。请等页面加载完成后重新打开插件。");
-    applyExtractedMeta(meta);
+    displayExtraction(meta);
   } catch (err) {
     if (/extensions gallery|extensions store/i.test(err?.message || "")) {
       return unavailablePage("扩展商店不允许采集。请切到文章正文页，再点击工具栏里的采集插件。");
@@ -549,7 +630,10 @@ if (typeof document !== "undefined") {
           },
         });
         if (res && res.needs_manual_download) {
-          showBanner(res.message, "warn");
+          const message = metadata.platform
+            ? res.message.replaceAll("等待页面下载并自动入库（过验证码）", "等待页面下载并自动入库")
+            : res.message;
+          showBanner(message, "warn");
           return;
         }
         if (!res || !res.ok) {
@@ -569,7 +653,7 @@ if (typeof document !== "undefined") {
     });
 
     $("btn-arm-handover").addEventListener("click", async () => {
-      if (backendOffline || $("btn-arm-handover").disabled) return;
+      if (backendOffline || $("btn-arm-handover").disabled || !$("clipper-form").reportValidity()) return;
       hideBanner();
       const metadata = getMetadataFromForm();
       const target = getSelectedTarget();
@@ -596,19 +680,20 @@ if (typeof document !== "undefined") {
     });
 
     $("btn-save-card").addEventListener("click", async () => {
-      if (backendOffline || $("btn-save-card").disabled) return;
+      if (backendOffline || $("btn-save-card").disabled || !$("clipper-form").reportValidity()) return;
       hideBanner();
       const metadata = getMetadataFromForm();
       const target = getSelectedTarget();
       chrome.storage.local.set({ [TARGET_PREF_KEY]: $("field-target").value });
-      setBusy(true, "保存摘要卡中…");
+      const cardLabel = metadata.platform && !metadata.abstract ? "题录卡" : "摘要卡";
+      setBusy(true, "保存" + cardLabel + "中…");
       try {
         const res = await sendMessage({ type: "CLIPPER_SAVE_CARD", payload: { target, metadata } });
         if (!res || !res.ok) throw new Error(res?.error || "保存失败");
         showBanner(
           res.duplicate
-            ? `库中已存在相同摘要卡（${res.filename}）。`
-            : `已保存摘要卡「${res.filename}」${res.sync_queued ? "，正在后台向量化入库。" : "。"}`,
+            ? `库中已存在相同${cardLabel}（${res.filename}）。`
+            : `已保存${cardLabel}「${res.filename}」${res.sync_queued ? "，正在后台向量化入库。" : "。"}`,
           "ok"
         );
       } catch (err) {

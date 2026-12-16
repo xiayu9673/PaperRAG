@@ -120,6 +120,10 @@ function isDownloadSourceMatch(item, pending) {
   const downloadHost = extractHostname(item?.finalUrl || item?.url || "");
   const referrerHost = extractHostname(item?.referrer || "");
   const candHosts = [downloadHost, referrerHost].filter(Boolean);
+  if (pending?.metadata?.platform) {
+    const allowed = [pending.sourceHost, pending.pdfHost, extractHostname(pending.metadata.url)].filter(Boolean);
+    return candHosts.some(host => allowed.some(expected => hostsRelated(host, expected)));
+  }
   if (!candHosts.length) {
     return true;
   }
@@ -412,7 +416,7 @@ async function directFetchPdfAndImport({ target, metadata, tabId, pageUrl }) {
       return {
         ok: false,
         needs_manual_download: true,
-        message: "检测到知网验证码或登录拦截页面：请点下面「等待页面下载并自动入库（过验证码）」，再在页面点「PDF下载」并完成验证。",
+        message: "站点返回的不是 PDF。请在原站确认访问权限，选择等待下载后再手动下载 PDF。",
       };
     } else if (tabRes.reason === "too_large") {
       return {
@@ -463,7 +467,7 @@ async function directFetchPdfAndImport({ target, metadata, tabId, pageUrl }) {
       return {
         ok: false,
         needs_manual_download: true,
-        message: "检测到知网验证码或登录拦截页面：请点下面「等待页面下载并自动入库（过验证码）」，再在页面点「PDF下载」并完成验证。",
+        message: "站点返回的不是 PDF。请在原站确认访问权限，选择等待下载后再手动下载 PDF。",
       };
     }
   }

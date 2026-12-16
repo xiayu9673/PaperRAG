@@ -136,7 +136,7 @@ def validate_downloads_pdf_path(
 def _assert_pdf_magic(header: bytes) -> None:
     if not header.lstrip()[:5].startswith(b"%PDF-"):
         raise ValueError(
-            "获取的内容不是有效 PDF 文件（可能遇到知网验证码或登录页拦截），"
+            "获取的内容不是有效 PDF 文件（可能遇到验证码或登录页拦截），"
             "请改用「等待页面下载自动接管」或「仅存摘要卡」。"
         )
 
@@ -170,6 +170,11 @@ def import_clipped_item(
     url: str = "",
     keywords: list[str] | None = None,
     abstract: str = "",
+    volume: str = "",
+    issue: str = "",
+    pages: str = "",
+    snippet: str = "",
+    platform: str = "",
     pdf_bytes: bytes | None = None,
     downloaded_pdf_path: Path | None = None,
     trash_downloaded_source: bool = True,
@@ -187,6 +192,14 @@ def import_clipped_item(
     if not clean_title:
         clean_title = "未命名网页文献"
 
+    notes = []
+    source = {"wanfang": "万方", "vip": "维普", "scholar": "Google Scholar"}.get(platform)
+    if source:
+        notes.append(f"采集来源：{source}")
+        if url and (pdf_bytes is not None or downloaded_pdf_path is not None):
+            notes.append(f"文献链接：{url}")
+        if snippet.strip():
+            notes.append(f"检索片段（非完整摘要）：{snippet.strip()[:2000]}")
     rec = RisRecord(
         index=0,
         entry_type="JOUR",
@@ -194,6 +207,10 @@ def import_clipped_item(
         authors=clean_authors,
         year=str(year or "").strip(),
         publication=str(journal or "").strip(),
+        volume=volume.strip(),
+        issue=issue.strip(),
+        pages=pages.strip(),
+        notes=notes,
         doi=str(doi or "").strip(),
         url=str(url or "").strip(),
         abstract=str(abstract or "").strip(),

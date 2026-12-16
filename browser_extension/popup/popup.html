@@ -40,10 +40,16 @@
     <a href="http://127.0.0.1:8765/#clipper" target="_blank" rel="noopener noreferrer"
        id="open-help" class="btn btn-ghost link-btn hidden">查看采集说明</a>
 
+    <label id="record-picker" class="field record-picker hidden">
+      <span id="record-count">选择文献</span>
+      <select id="field-record"></select>
+    </label>
+
     <div id="meta-bar" class="meta-bar hidden">
       <span class="kind-pill" id="page-kind-pill">识别中…</span>
       <span class="pdf-pill hidden" id="pdf-detected-pill">已检测到 PDF 链接</span>
       <span class="caj-pill hidden" id="caj-only-pill">仅见 CAJ · 可存摘要卡</span>
+      <a class="hidden" id="record-link" target="_blank" rel="noopener noreferrer">查看原条目</a>
     </div>
 
     <form id="clipper-form" class="form hidden">
@@ -74,6 +80,20 @@
         </label>
       </div>
 
+      <details class="citation-details hidden" id="citation-details">
+        <summary>核对卷期、页码、DOI 与摘要</summary>
+        <div class="citation-grid">
+          <label class="field"><span>卷</span><input type="text" id="field-volume" /></label>
+          <label class="field"><span>期</span><input type="text" id="field-issue" /></label>
+          <label class="field"><span>页码</span><input type="text" id="field-pages" /></label>
+        </div>
+        <label class="field"><span>DOI</span><input type="text" id="field-doi" /></label>
+        <label class="field">
+          <span id="abstract-label">摘要</span>
+          <textarea id="field-abstract" rows="4" placeholder="页面未提供，可手动补充"></textarea>
+        </label>
+      </details>
+      <p class="record-note hidden" id="record-note" role="status"></p>
       <label class="field">
         <span>保存到子库</span>
         <select id="field-target" required></select>

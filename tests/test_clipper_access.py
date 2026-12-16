@@ -15,6 +15,31 @@ from tests.test_rag_pipeline import _write_test_config
 TARGETS = "/api/clipper/targets"
 
 
+@pytest.mark.parametrize(("platform", "label"), [
+    ("wanfang", "万方"), ("vip", "维普"), ("scholar", "Google Scholar"),
+])
+def test_academic_card_persists_selected_bibliography(tmp_path, platform, label):
+    cfg = load_config(_write_test_config(tmp_path))
+    record = {
+        "platform": platform, "title": "公共服务协作", "journal": "地方治理研究",
+        "authors": ["吴甲", "王乙"], "year": "2022", "keywords": ["数字治理"],
+        "volume": "8", "issue": "2", "pages": "17-29", "doi": "10.1234/public.2022",
+        "url": "https://example.org/paper", "snippet": "这是检索片段。",
+    }
+    data = {"kb": "theory", "metadata": record, "auto_sync": False, "sub_kb": "合作治理"}
+    with TestClient(create_app(config=cfg)) as client:
+        saved = client.post("/api/clipper/import", headers=clipper_headers(), json=data).json()
+        assert saved["kind"] == "card" and not saved["duplicate"]
+        path = cfg.theory_dir / saved["relative_path"]
+        content = path.read_text(encoding="utf-8")
+        for text in ("吴甲、王乙", "2022", "地方治理研究", "卷 8", "期 2", "页 17-29",
+                     record["doi"], record["url"], "数字治理", label, "检索片段（非完整摘要）"):
+            assert text in content
+        assert "## 摘要" not in content
+        again = client.post("/api/clipper/import", headers=clipper_headers(), json=data).json()
+        assert again["duplicate"] and again["relative_path"] == saved["relative_path"]
+
+
 @pytest.mark.parametrize(("directory", "extension_id"), [
     (PurePosixPath("/Applications/PaperRAG/browser_extension"), "kafdeabogamkamjhlfhaegnkhmfjdnmd"),
     (PureWindowsPath(r"d:\知识库\browser_extension"), "aamkhboopmchojniomhlpegnagpeiffo"),

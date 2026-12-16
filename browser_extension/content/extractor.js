@@ -132,9 +132,10 @@
   };
 
   const resolveAbsUrl = (raw) => {
-    if (!raw || raw.startsWith("javascript:") || raw === "#") return "";
+    if (!raw || raw.trim().startsWith("#")) return "";
     try {
-      return new URL(raw, location.href).href;
+      const url = new URL(raw, location.href);
+      return /^https?:$/.test(url.protocol) && !url.username && !url.password ? url.href : "";
     } catch {
       return "";
     }
@@ -152,7 +153,7 @@
 
   const isDirectPdfTab =
     document.contentType === "application/pdf" ||
-    /\.pdf(?:$|[?#])/i.test(location.href) ||
+    /\.pdf$/i.test(location.pathname || "") ||
     Boolean(
       document.body &&
         document.body.children.length === 1 &&
@@ -176,6 +177,302 @@
       has_pdf_btn: true,
       has_caj_only: false,
     };
+  }
+
+  // Specialised pages must win over generic citation tags and CNKI-like download buttons.
+  // Only read the current document. No background searches, exports or login requests.
+  function academicSource() {
+    const host = location.hostname.toLowerCase().replace(/\.$/, "");
+    const path = location.pathname || "/";
+    if (/(^|\.)wanfangdata\.com\.cn$/.test(host)) return "wanfang";
+    if (/(^|\.)(cqvip\.com|vipslib\.com)$/.test(host)) return "vip";
+    if (/^scholar\.google\.(?:com|cat|[a-z]{2}|(?:com|co)\.[a-z]{2})$/.test(host)) return "scholar";
+    if (/(?:^|[.-])(?:webvpn|libvpn|vpn|ezproxy|wengine|carsi)(?:[.-]|$)/.test(host)) {
+      const proxy = (host + path).toLowerCase();
+      if (/wanfangdata[.-]com[.-]cn/.test(proxy) || document.querySelector(".detailTitleCN, wf-article-list")) return "wanfang";
+      if (/cqvip[.-]com|\/qikan\/article\/detail/.test(proxy) || document.querySelector(".article-main .article-title, .horizontalData-f")) return "vip";
+      if (/scholar[.-]google/.test(proxy) && document.querySelector(".gs_ri, #gsc_oci_title, #gsc_a_b")) return "scholar";
+    }
+    return "";
+  }
+
+  const platform = academicSource();
+  if (platform) {
+    const brand = { wanfang: "万方", vip: "维普", scholar: "Google Scholar" }[platform];
+    const reject = (message, loading = false) => ({ page_kind: "unavailable", error: brand + " · " + message, loading });
+    const all = (root, sel) => Array.from(root?.querySelectorAll(sel) || []);
+    const text = (node) => cleanText(node?.innerText || node?.textContent);
+    const get = (root, selector) => text(root?.querySelector(selector));
+    const href = (node) => resolveAbsUrl(node?.getAttribute("href") || "");
+    const first = (root, selectors) => {
+      for (const selector of selectors) {
+        const value = get(root, selector);
+        if (value) return value;
+      }
+      return "";
+    };
+    const without = (node, omit) => {
+      if (!node?.cloneNode) return text(node);
+      const copy = node.cloneNode(true);
+      all(copy, omit).forEach(el => el.remove());
+      return text(copy);
+    };
+    const docUrl = (raw) => {
+      const url = resolveAbsUrl(raw);
+      if (!url) return "";
+      const u = new URL(url);
+      u.hash = "";
+      for (const name of [...u.searchParams.keys()]) {
+        if (/auth|session|token|ticket|passw|cookie|secret|signature|^(sign|expires?|expireTime|sid|key|code|from|utm_.+)$/i.test(name)) {
+          u.searchParams.delete(name);
+        }
+      }
+      return u.href;
+    };
+    const doiFrom = (raw) => {
+      let val = String(raw || "");
+      try { val = decodeURIComponent(val); } catch { /* keep the original value */ }
+      return (val.match(/\b10\.\d{4,9}\/[-._;()/:+a-z0-9]+/i)?.[0] || "").replace(/[.,;:]+$/, "");
+    };
+    const tidyNames = (names) => uniqueList(names.flatMap(n => splitList(n))
+      .flatMap(n => n.split(/(?<=[\u3400-\u9fff]{2})\s+(?=[\u3400-\u9fff]{2})/)).map(n =>
+      n.replace(/^(?:作者|著者|Authors?)\s*[:：]\s*/i, "").replace(/\s*(?:\[\d+(?:[,，]\d+)*\]|[¹²³⁴⁵⁶⁷⁸⁹*†\d])+$/g, "")
+        .replace(/\s*(?:…+|\.{3}|et al\.?)$/i, "").trim()
+    ).filter(n => n && n.length < 100 && !/^(?:更多|展开|收起|认领|等|et al\.?|[•·]|【.+】)$/i.test(n)));
+    const pubDetails = (str) => {
+      const info = cleanText(str);
+      const compact = info.match(/(?:19|20)\d{2}\s*[,，]\s*(\d+)?\s*[(（](\d+)[)）]/);
+      return {
+        year: extractYear(info),
+        volume: info.match(/(?:第\s*)?(\d+)\s*卷/)?.[1] || compact?.[1] || "",
+        issue: info.match(/(?:第\s*)?([0-9]+)\s*期/)?.[1] || compact?.[2] || "",
+        pages: info.replace(/\b(?:19|20)\d{2}-\d{1,2}(?:-\d{1,2})?\b/g, "")
+          .match(/(?:^|[^\d])([A-Z]?\d{1,5}\s*[-–—~～]\s*[A-Z]?\d{1,5})(?=\D|$)/i)?.[1].replace(/\s/g, "") || "",
+      };
+    };
+    const entry = (fields) => ({
+      page_kind: platform + "_detail", page_label: brand + " · 文献详情", platform,
+      title: "", authors: [], year: "", journal: "", keywords: [], doi: "", abstract: "",
+      volume: "", issue: "", pages: "", snippet: "", url: "", pdf_url: "",
+      has_pdf_btn: false, has_caj_only: false, ...fields,
+    });
+    function resultList(items, label = "检索结果") {
+      const records = items.filter(item => item?.title);
+      if (!records.length) return reject("未找到可采集的文献，请打开单篇详情或等待列表加载完成后重试。");
+      return { page_kind: platform + "_list", page_label: brand + " · " + label, records };
+    }
+    const blocked = /\/(?:verify|captcha|login|signin|sorry|security-check)(?:\/|$)/i.test(location.pathname) ||
+      /^(?:verify|login|passport)\./i.test(location.hostname) ||
+      /^(?:安全验证|访问验证|人机验证|登录|请登录|Just a moment)/i.test(document.title) ||
+      /需要确认您是真人操作|请完成安全验证后继续访问|our systems have detected unusual traffic|系统检测到.*异常流量/i
+        .test(document.body?.innerText?.slice(0, 800) || "");
+    if (blocked) return reject("当前是登录或验证页面。请在原站完成操作，进入文献页后再打开插件。");
+
+    // Scholar renders a separate resource column. A link marked HTML, the cite control
+    // or a PDF on a neighbouring row is not the selected paper's full text.
+    if (platform === "scholar") {
+      const pdfLink = (root, titleLink) => {
+        const link = all(root, ".gs_or_ggsm a[href], #gsc_oci_title_gg a[href], .gs_ggs a[href]")
+          .find(a => /\[\s*pdf\s*\]/i.test(text(a)) && href(a) && !a.matches(".gs_or_aia"));
+        return href(link) || (/\.pdf(?:$|[?#])/i.test(titleLink) ? titleLink : "");
+      };
+      const detail = document.querySelector("#gsc_oci_title");
+      if (detail && text(detail) && !detail.closest('[aria-hidden="true"],[hidden]')) {
+        const values = new Map();
+        for (const label of all(document, "#gsc_oci_table .gsc_oci_field")) {
+          values.set(text(label).replace(/[:：]$/, "").toLowerCase(), text(label.nextElementSibling));
+        }
+        const field = (...keys) => keys.map(k => values.get(k)).find(Boolean) || "";
+        const link = href(detail.querySelector("a[href]"));
+        const pdf = pdfLink(detail.parentElement, link);
+        return entry({
+          title: text(detail), authors: tidyNames([field("authors","author","作者","著者")]),
+          year: extractYear(field("publication date","date","发表日期","出版日期","發表日期","出版年")),
+          journal: field("journal","conference","book","publication","publisher","期刊","会议","會議","图书","書籍","出版物","出版商","出版社"),
+          volume: field("volume","卷","卷号","卷號"), issue: field("issue","期","期号","期號"),
+          pages: field("pages","页码","頁碼","页"), doi: doiFrom(field("doi") || link),
+          abstract: field("description","abstract","简介","簡介","摘要").slice(0, 16000),
+          url: docUrl(link || location.href), pdf_url: pdf, has_pdf_btn: Boolean(pdf),
+        });
+      }
+      const results = all(document, ".gs_r .gs_ri, #gs_res_ccl_mid > .gs_ri");
+      if (results.length) {
+        return resultList(results.map(item => {
+          const row = item.closest(".gs_r") || item;
+          const heading = item.querySelector(".gs_rt");
+          const link = href(heading?.querySelector("a[href]"));
+          const title = (get(heading, "a[href]") || text(heading))
+            .replace(/^(?:\s*\[(?:引用|图书|書籍|引文|专利|citation|book|pdf|html|c|b)\]\s*)+/i, "");
+          const byline = get(item, ".gs_a");
+          const [authorText, publication = ""] = byline.split(/\s+[-–—]\s+/);
+          const year = publication.match(/(?:^|[,，\s])((?:19|20)\d{2})\s*$/)?.[1] || "";
+          const journal = year ? publication.slice(0, -4).replace(/[,，\s]+$/, "") : publication;
+          const pdf = pdfLink(row, link);
+          const cluster = href(item.querySelector('a[href*="cluster="]'));
+          return entry({
+            title, authors: tidyNames([authorText]), year, journal,
+            snippet: get(item, ".gs_rs").slice(0, 2000),
+            url: docUrl(link || cluster || pdf), doi: doiFrom(link), pdf_url: pdf,
+            has_pdf_btn: Boolean(pdf), incomplete: /…|\.{3}|et al\./i.test(byline),
+          });
+        }));
+      }
+      const works = all(document, ".gsc_a_tr");
+      if (works.length) {
+        return resultList(works.map(row => {
+          const link = row.querySelector(".gsc_a_at");
+          const [names, journal] = all(row, ".gsc_a_t .gs_gray").map(text);
+          return entry({
+            title: text(link), authors: tidyNames([names]), journal: journal || "",
+            year: extractYear(get(row, ".gsc_a_y")), url: docUrl(href(link)),
+            incomplete: /…|\.{3}/.test(names || ""),
+          });
+        }), "作者主页");
+      }
+      return reject("请先搜索文献，或打开作者主页中的单篇文章。", true);
+    }
+
+    // The detail and search variants of the Chinese databases do not share a layout.
+    const wanfang = platform === "wanfang";
+    const pdfInfo = (scope, citation = "", detail = false) => {
+      let pdf = resolveAbsUrl(citation);
+      let hasButton = Boolean(pdf);
+      const actions = all(scope, 'a,button,[role="button"],.download-pdf,.pdf-download,[data-pdf-url]');
+      for (const a of actions) {
+        if (detail && a.closest(".references,.reference,.recommend,.related,.related-list,.ref-list,.normal-list,.result-item,.search-item,aside,footer")) continue;
+        const label = text(a) || a.getAttribute("title") || a.getAttribute("aria-label") || "";
+        const link = resolveAbsUrl(a.getAttribute("data-pdf-url")) || href(a) ||
+          resolveAbsUrl(a.getAttribute("data-href") || a.getAttribute("data-url"));
+        const explicit = /(?:PDF\s*(?:全文)?下载|下载\s*(?:全文)?PDF|^\[?PDF\]?$)/i.test(label) ||
+          a.matches(".download-pdf,.pdf-download,[data-pdf-url]");
+        const file = /\.pdf(?:$|[?#])/i.test(link);
+        if (!explicit && !file && !/^(?:全文下载|下载全文)$/.test(label)) continue;
+        hasButton = true;
+        if (!pdf && link && link !== location.href && (file || explicit) &&
+            !/\/(?:login|register|verify|captcha|pay)(?:[/?#]|$)/i.test(link)) pdf = link;
+      }
+      return { pdf_url: pdf, has_pdf_btn: hasButton };
+    };
+    const titleClean = node => without(node, ".miner,.pre-view,.rt-op,.tag,.badge,.label,button,.cite-count,.title-id-hidden")
+      .replace(/\s*(?:认领|被引量\s*[:：]\s*\d+|展开更多|收起)\s*$/g,"").trim();
+    const namesFrom = node => {
+      if (!node) return [];
+      const pieces = all(node, "a, .multi-sep, .author-name, .info-line > span, :scope > span:not(.label)").filter(
+        el => !el.querySelector("a, .multi-sep, .author-name, .info-line > span")
+      );
+      const authors = pieces.map(n => without(n, "sup, .tag, .number, .iconfont"));
+      return tidyNames(authors.length ? authors : [without(node, ".label, .item, sup, em").replace(/^作者[:：]?/, "")]);
+    };
+    const rows = all(document, wanfang
+      ? ".result-list-container .normal-list, wf-article-list wf-article-item, .ivu-table-row, .result-list .perio-item, .result-item"
+      : ".content-arrange > .item, .ml-ul li, .periodical-detail .el-table__row, .search-item, .list-item, .result-item, #articlelist dl, .j-d-articles li, .result-list dl, .article-list li");
+    const detailSelector = wanfang ? ".detailTitleCN, .detailList, .detail-title h1" :
+      ".article-title h1,.article-summary h1,.mainContainerDataList-item,.horizontalData-f";
+    const detailPath = wanfang ? /\/(?:periodical|thesis|conference|patent|cstad|nstr|standard)\//i :
+      /\/(?:doc\/(?:journal|degree|conference|patent|standard)|asset\/detail|qk)\/|\/qikan\/article\/detail/i;
+    const isDetail = !!document.querySelector(detailSelector) || detailPath.test(location.pathname);
+    if (!isDetail) {
+      const rowSet = new Set(rows);
+      for (const a of all(document, wanfang ? '.normal-list .title, a.title-link' :
+        '.searchTitle a.title,.periodical-detail .cell > a[href*="/doc/"],a[href*="/Qikan/Article/Detail?" i]')) {
+        const parent = a.closest("li,dl,tr,.search-item,.result-item,.normal-list,.search-card,.list-item,.content-arrange > .item") || a.parentElement;
+        if (parent && !rows.some(r => r.contains(a))) rowSet.add(parent);
+      }
+      const records = [];
+      const seen = new Set();
+      for (const row of rowSet) {
+        const titleNode = row.querySelector(wanfang ?
+          ".title-link, .title a, a.title, .title, .article-title, .paper-title, h3 a" :
+          '.title-name, .searchTitle a.title, a.title, dt a, h3 a, a[href*="/doc/"], a[href*="/Qikan/Article/Detail?" i]');
+        const title = titleClean(titleNode);
+        if (!title || seen.has(titleNode)) continue;
+        seen.add(titleNode);
+        const url = docUrl(href(titleNode) || href(titleNode.querySelector("a[href]")) ||
+          href(titleNode.closest("a[href]")) || titleNode.getAttribute("data-href") || titleNode.getAttribute("data-url"));
+        const issueRow = row.closest(".ml-ul");
+        const journal = first(row, [".firstLine .hoverSource", ".periodicalName", ".journal-name", ".journal a", ".source a", ".periodical", ".from a"]) ||
+          (issueRow ? get(document, ".p-info .collect-tag > span") : "");
+        const info = first(row, [".firstLine > .f-c-d71", ".publishData", ".vol", ".year", ".publish-date", ".source", ".from"]) ||
+          (issueRow ? get(document, ".change-y-p > span") : "");
+        const details = pubDetails(info);
+        if (issueRow) details.pages = get(row, ".author-name .no-wrap") || details.pages;
+        // VIP also uses .author for affiliations. Never collect the institution links.
+        const people = all(row, ".firstLine .authorTag .a-name");
+        const authors = row.querySelector(".firstLine") && !wanfang
+          ? tidyNames(people.map(el => without(el, "sup,.el-popover,.author-org")))
+          : namesFrom(row.querySelector(".author-name .one-wrap, .authors, .author, .creator, .author-list, .authorName"));
+        const snippet = first(row, [".abstract .abstr", ".abstract", ".summary", ".abstract-text"]).replace(/^摘要\s*[:：]?\s*/, "");
+        records.push(entry({
+          title, authors, ...details, journal: journal.replace(/[《》]/g,""),
+          incomplete: /…|\.{3}/.test(text(row.querySelector(".authorTag,.authors,.author,.one-wrap"))),
+          url, doi: doiFrom(get(row, ".doi, .doiStyle") || url), snippet,
+          keywords: filterKeywords(all(row, ".keyword a,.keywords a,.subject a,.six-wrap .select_hover").map(text)),
+          ...pdfInfo(row),
+        }));
+      }
+      if (records.length) return resultList(records, document.querySelector(".ml-ul") ? "期刊目录" : "检索结果");
+    }
+
+    const labels = new Map();
+    for (const label of all(document, wanfang ? ".detailList .list > .item, .detailList dt, .detail .label" :
+      ".horizontalData-name, .Container-item-title, .article-detail .label, .article-summary dt, .detail .label")) {
+      const key = text(label).replace(/[\s:：]/g, "");
+      if (key && label.nextElementSibling && !labels.has(key)) labels.set(key, label.nextElementSibling);
+    }
+    const field = (...names) => names.map(n => labels.get(n)).find(Boolean);
+    const ftext = (...names) => text(field(...names));
+    const cite = key => firstMeta(["citation_" + key]);
+    const heading = document.querySelector(wanfang ?
+      ".detailTitleCN, .detail-title h1, h1.detail-title, .detail-content h1" :
+      ".article-title h1, .article-summary h1, .doc-title, .mainContainer-title, .article-main h1");
+    const title = titleClean(heading) || cite("title") || firstMeta(["DC.title"]) ||
+      (isDetail ? first(document, ["h1", ".detailTitle .title", ".docTitle", ".doc-name"]) ||
+        firstMeta(["og:title"]) || cleanText(document.title).split(/\s*[-_|｜]\s*(?:万方|维普|【维普|期刊论文|学位论文|会议论文)/)[0] : "");
+    if (!title || /^(万方数据知识服务平台|维普网|安全验证|登录|注册|检索结果)/.test(title)) {
+      return reject("未找到完整题录，请打开文献详情页，等正文加载后重试。", true);
+    }
+    const authorBlock = document.querySelector(wanfang ?
+      ".author.detailTitle .itemUrl, .detailList .author .itemUrl, .creator.list .itemUrl, .detail-author, .detailList .author" :
+      ".article-detail .author > span:not(.label), .article-summary .author, .doc-author, .authors") || field("作者", "著者", "研究生");
+    let authors = namesFrom(authorBlock);
+    if (!authors.length) authors = tidyNames(metaValues(["citation_author", "DC.creator"]));
+    const pub = ftext("出处", "期刊", "刊名", "出版物", "来源");
+    const info = first(document, wanfang ?
+      [".publishData .item + *", ".publishData", ".thesisYear", ".meetingDate .itemUrl", ".publish-date"] :
+      [".article-detail .journal .vol", ".journal .from .vol", ".publish-date"]) ||
+      ftext("年，卷(期)", "年,卷(期)", "出版日期", "发表时间", "学位年度", "学位授予年度", "年份") || pub;
+    const coords = pubDetails(info);
+    const journalNode = wanfang ? document.querySelector(".periodicalName") ||
+      document.querySelector(".mettingCorpus .itemUrl, .detailOrganization") :
+      document.querySelector('.article-detail .journal .from > a,.article-summary a[href*="/asset/journal/"],.journal-name');
+    const journal = text(journalNode) || cleanText(journalNode?.getAttribute("title")) ||
+      pub.match(/《([^》]+)》/)?.[1] || firstMeta(["citation_journal_title","citation_dissertation_institution","citation_conference_title"]) ||
+      ftext("学位授予单位", "授予单位", "会议名称", "来源期刊") || pub.replace(/\s*[,，]?\s*(?:19|20)\d{2}.*$/, "");
+    const keywordBlock = field("关键词","关键字","主题词") || document.querySelector(".keyword, .keywords");
+    const keyNodes = all(document, wanfang ? ".keyword .item + * a, .keyword .multi-sep, .keywords a" :
+      ".article-detail .subject span a, .keywords a, .subject > span:not(.label)");
+    const tokens = keyNodes.length ? keyNodes : all(keywordBlock, "a,.tag,.keyword-item");
+    let keywords = filterKeywords((tokens.length ? tokens.map(text) : [text(keywordBlock)])
+      .flatMap(s => splitList(s.replace(/^关键词\s*[:：]?\s*/, ""))));
+    if (!keywords.length) keywords = extractMetaKeywords();
+    const summaries = all(document, wanfang ? ".summary .item + *, .summary .itemUrl, .abstract .itemUrl, .abstract-text" :
+      ".article-detail .abstract > span.abstract, .abstract-text, .abstract-content");
+    const abstract = (summaries.map(text).sort((a,b) => b.length-a.length)[0] ||
+      ftext("摘要","中文摘要","内容摘要") || cite("abstract") || firstMeta(["DC.description", "og:description"]))
+      .replace(/^摘要\s*[:：]?\s*/, "").replace(/\s*(?:展开更多|展开|收起|更多)\s*$/, "").trim();
+    const main = document.querySelector(wanfang ? ".periodicalContent,.detail-container,.paper-detail" :
+      ".article-main,.article-summary,.doc-detail,.detail-main") || document;
+    return entry({
+      title, authors, journal: journal.replace(/[《》]/g, "").trim(),
+      year: extractYear(firstMeta(["citation_publication_date","citation_date","DC.date"])) || coords.year,
+      volume: cite("volume") || ftext("卷号") || coords.volume,
+      issue: cite("issue") || ftext("期号") || coords.issue,
+      pages: [cite("firstpage"),cite("lastpage")].filter(Boolean).join("-") ||
+        pubDetails(ftext("页码", "页码范围", "页数") || get(document, ".pageNum .itemUrl")).pages || coords.pages,
+      keywords, abstract, url: docUrl(location.href),
+      doi: doiFrom(cite("doi") || ftext("DOI","doi") || get(main, ".doiStyle, .doi") || firstMeta(["DC.identifier"])),
+      ...pdfInfo(main, cite("pdf_url"), true),
+    });
   }
 
   const isCnkiVerifyPage =

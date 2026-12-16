@@ -192,6 +192,7 @@ body {
 }
 
 .field input,
+.field textarea,
 .field select {
   width: 100%;
   padding: 6px 8px;
@@ -204,10 +205,32 @@ body {
 }
 
 .field input:focus,
+.field textarea:focus,
 .field select:focus {
   outline: none;
   border-color: var(--theory);
 }
+
+.record-picker {
+  padding: 9px;
+  border-radius: 8px;
+  background: var(--theory-soft);
+}
+.record-picker select { text-overflow: ellipsis; }
+.record-picker > span, #record-link, .citation-details summary {
+  color: var(--theory);
+  font-size: 12px;
+}
+#record-link { margin-left: auto; }
+.citation-details summary { cursor: pointer; font-weight: 600; }
+.citation-details > * + * { margin-top: 7px; }
+.citation-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr 2fr;
+  gap: 7px;
+}
+.citation-details textarea { line-height: 1.5; resize: vertical; }
+.record-note { margin: 0; color: var(--ink-secondary); font-size: 12px; line-height: 1.5; }
 
 .check-row {
   display: flex;

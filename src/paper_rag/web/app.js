@@ -3930,7 +3930,7 @@ async function openSettingsModal(initialTab = "clipper") {
 
       <details class="settings-card" open>
         <summary class="settings-card-title">Chrome / Edge 采集插件</summary>
-        <p class="settings-note">打开文章正文，点击工具栏上的插件即可连接本机工作台。升级后请在扩展管理页点「重新加载」。</p>
+        <p class="settings-note">支持知网、万方、维普和 Google Scholar。打开文献页，点击工具栏里的插件即可连接本机。更新后请在扩展管理页点「重新加载」。</p>
         <div class="settings-status-row">
           <span class="settings-note">本机接收服务 <code>${esc(endpoint)}</code></span>
           <span class="badge ${extReady ? "badge-neutral" : "badge-warn"}">${extReady ? "扩展目录可用" : "请检查扩展目录"}</span>
@@ -3963,8 +3963,16 @@ async function openSettingsModal(initialTab = "clipper") {
           </ul>
         </section>
         <section>
+          <h4>万方、维普与 Google Scholar</h4>
+          <ul class="settings-steps">
+            <li><strong>选篇</strong>　在检索列表、维普期刊目录或 Scholar 作者主页中，先从插件顶部选择一篇。打开单篇详情可核对更多字段。</li>
+            <li><strong>核对</strong>　展开「核对卷期、页码、DOI 与摘要」。列表中的检索片段会注明来源，缺失或截断的字段可手动补全。</li>
+            <li><strong>保存</strong>　有可用链接时可尝试保存 PDF。若原站要求登录或验证，请在原站操作。也可单独保存题录卡，稍后补全文献。</li>
+          </ul>
+        </section>
+        <section>
           <h4>已连接，却没有「保存网页快照」？</h4>
-          <p>请在普通网页的正文页使用。扩展商店、浏览器设置和禁止扩展访问的网站无法采集。知网详情页和 PDF 标签页使用上面的文献保存方式。</p>
+          <p>检索列表只保存选中的文献。要保存网页排版，请打开普通正文页或支持快照的单篇详情。扩展商店、设置页和禁止扩展访问的网站无法采集。</p>
         </section>
       </details>
 
