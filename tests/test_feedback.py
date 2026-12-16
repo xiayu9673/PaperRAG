@@ -1,6 +1,7 @@
 """Cross-surface failure and recovery tests. All data is synthetic."""
 import errno
 import json
+import plistlib
 import subprocess
 import sys
 from pathlib import Path
@@ -162,6 +163,14 @@ def test_mac_launch_failure_stops_before_browser(tmp_path, monkeypatch):
     monkeypatch.setattr(build_macos_app, "_generate_icns", lambda p: p.write_bytes(b"icon"))
     bundle = tmp_path / "test.app"
     build_macos_app.build_bundle(bundle)
+    info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
+    if int(build_macos_app.platform.mac_ver()[0].split(".")[0]) >= 12:
+        assert info["CFBundleExecutable"] == "PaperRAGDesktop"
+        assert info["LSUIElement"] is False
+        assert info["CFBundleIconFile"] == "AppIcon"
+        desktop = bundle / "Contents/MacOS/PaperRAGDesktop"
+        assert b"WebKit.framework" in subprocess.check_output(["otool", "-L", str(desktop)])
+        subprocess.run(["codesign", "--verify", "--strict", str(bundle)], check=True)
     script = (bundle / "Contents/MacOS/PaperRAGStudio").read_text()
     # Run just the health gate. Never launch a service, UI, or browser during this test.
     probe = script[script.index("studio_ready()"):script.index("# Start local lightweight")]
@@ -178,3 +187,39 @@ fake_dialog() { echo 关闭; }
         run = subprocess.run(["bash", "-c", source], env={"RESPONSE": body}, capture_output=True, timeout=5)
         assert run.returncode == expected
         assert (b"ready" in run.stdout) == (expected == 0)
+    run = subprocess.run(["bash", "-c", source, "studio", "--ensure-backend"],
+                         env={"RESPONSE": '{"app":"Paper RAG Studio","ok":true}'},
+                         capture_output=True, timeout=5)
+    assert run.returncode == 0 and not run.stdout, "Native startup must exit before the browser path"
+
+
+def test_mac_failed_build_keeps_installed_launcher(tmp_path, monkeypatch):
+    from scripts import build_macos_app
+    app = tmp_path / "Studio.app"
+    app.mkdir()
+    (app / "old").write_text("working")
+    def fail_build(_):
+        raise RuntimeError("compiler unavailable")
+    monkeypatch.setattr(build_macos_app, "_build_desktop", fail_build)
+    with pytest.raises(RuntimeError, match="compiler unavailable"):
+        build_macos_app.build_bundle(app)
+    assert (app / "old").read_text() == "working"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS desktop launcher")
+def test_mac_native_desktop_and_applications_share_one_app(tmp_path, monkeypatch):
+    from scripts import build_macos_app
+    apps = tmp_path / "Applications"
+    apps.mkdir()
+    desktop = tmp_path / "Desktop"
+    (desktop / build_macos_app.APP_NAME).mkdir(parents=True)
+
+    def native_build(target):
+        binary = target / "Contents/MacOS/PaperRAGDesktop"
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        binary.touch()
+
+    monkeypatch.setattr(build_macos_app, "build_bundle", native_build)
+    for _ in range(2):
+        app, link = build_macos_app.install_app_bundles(apps, tmp_path / "Fallback", desktop)
+        assert link.is_symlink() and link.samefile(app)

@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import getpass
 import os
+import platform
 import plistlib
 import re
 import shlex
-import shutil
 import stat
 import subprocess
 import sys
@@ -95,14 +95,49 @@ def _get_app_version() -> str:
     return "0.0.0"
 
 
+def _build_desktop(macos_dir: Path) -> bool:
+    """Use the built-in WebKit on Macs with a local compiler; keep the old fallback elsewhere."""
+    if sys.platform != "darwin" or int(platform.mac_ver()[0].split(".")[0]) < 12:
+        return False
+    if subprocess.run(["/usr/bin/xcode-select", "-p"], capture_output=True).returncode:
+        return False
+    subprocess.run(
+        ["/usr/bin/xcrun", "clang", "-fobjc-arc", "-O2", "-mmacosx-version-min=12.0",
+         "-framework", "Cocoa", "-framework", "WebKit",
+         str(Path(__file__).with_name("PaperRAGDesktop.m")), "-o", str(macos_dir / "PaperRAGDesktop")],
+        check=True,
+    )
+    return True
+
+
 def build_bundle(target_app_dir: Path) -> None:
-    if target_app_dir.exists():
-        shutil.rmtree(target_app_dir)
+    """Do not disturb an existing launcher if building or signing its replacement fails."""
+    target_app_dir.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target_app_dir.parent) as temp:
+        prepared = Path(temp) / target_app_dir.name
+        _write_bundle(prepared)
+        _replace_entry(prepared, target_app_dir)
+
+
+def _replace_entry(prepared: Path, target: Path) -> None:
+    previous = prepared.parent / "previous"
+    if target.exists() or target.is_symlink():
+        target.rename(previous)
+    try:
+        prepared.rename(target)
+    except OSError:
+        if previous.exists() or previous.is_symlink():
+            previous.rename(target)
+        raise
+
+
+def _write_bundle(target_app_dir: Path) -> None:
 
     macos_dir = target_app_dir / "Contents" / "MacOS"
     res_dir = target_app_dir / "Contents" / "Resources"
     macos_dir.mkdir(parents=True, exist_ok=True)
     res_dir.mkdir(parents=True, exist_ok=True)
+    native = _build_desktop(macos_dir)
 
     # 1. Info.plist (generated via plistlib with real version from paper_rag.__version__)
     app_version = _get_app_version()
@@ -112,10 +147,11 @@ def build_bundle(target_app_dir: Path) -> None:
         "CFBundleIdentifier": LAUNCH_AGENT_LABEL,
         "CFBundleVersion": app_version,
         "CFBundleShortVersionString": app_version,
-        "CFBundleExecutable": "PaperRAGStudio",
+        "CFBundleExecutable": "PaperRAGDesktop" if native else "PaperRAGStudio",
         "CFBundleIconFile": "AppIcon",
         "CFBundlePackageType": "APPL",
-        "LSUIElement": True,
+        "LSUIElement": not native,
+        "PaperRAGPort": PORT,
         "NSHighResolutionCapable": True,
     }
     (target_app_dir / "Contents" / "Info.plist").write_bytes(plistlib.dumps(info_plist_data))
@@ -149,7 +185,7 @@ studio_ready() {{
 
 # Start local lightweight Paper RAG Studio backend if not already running (100% offline)
 if ! studio_ready; then
-  /bin/launchctl kickstart -k "gui/$UID_NUM/$LABEL" >/dev/null 2>&1 || true
+  /bin/launchctl kickstart "gui/$UID_NUM/$LABEL" >/dev/null 2>&1 || true
   for _ in $(seq 1 15); do
     if studio_ready; then
       break
@@ -183,7 +219,12 @@ while ! studio_ready; do
   esac
 done
 
-# Open in standalone Chrome App window with an isolated profile so Chrome never pops up an extra search tab
+# The foreground WKWebView owns the window and the Dock icon.
+if [ "${{1:-}}" = "--ensure-backend" ]; then
+  exit 0
+fi
+
+# Open in standalone Chrome App window only on the browser fallback path.
 CHROME_APP=""
 for cand in "/Applications/Google Chrome.app" "$HOME/Applications/Google Chrome.app"; do
   if [ -d "$cand" ]; then
@@ -230,7 +271,7 @@ fi
     subprocess.run(
         ["codesign", "--force", "--deep", "--sign", "-", str(target_app_dir)],
         capture_output=True,
-        check=False,
+        check=True,
     )
 
 
@@ -304,7 +345,7 @@ def install_app_bundles(
     user_apps_dir: Path | None = None,
     desktop_dir: Path | None = None,
 ) -> list[Path]:
-    """Build `.app` bundles in Applications (or ~/Applications on permission fallback) and Desktop."""
+    """Install one native app and a Desktop link so both open the same process."""
     fallback_dir = user_apps_dir if user_apps_dir is not None else (Path.home() / "Applications")
     resolved_desktop = desktop_dir if desktop_dir is not None else (Path.home() / "Desktop")
     installed: list[Path] = []
@@ -324,7 +365,16 @@ def install_app_bundles(
             raise
 
     desktop_target = resolved_desktop / APP_NAME
-    build_bundle(desktop_target)
+    app = installed[0]
+    if (app / "Contents" / "MacOS" / "PaperRAGDesktop").is_file():
+        if app != desktop_target:
+            resolved_desktop.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=resolved_desktop) as temp:
+                link = Path(temp) / APP_NAME
+                link.symlink_to(app, target_is_directory=True)
+                _replace_entry(link, desktop_target)
+    else:
+        build_bundle(desktop_target)
     installed.append(desktop_target)
     return installed
 

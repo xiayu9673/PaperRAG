@@ -287,10 +287,11 @@
         <div class="card">
           <div class="table-toolbar">
             <input type="search" id="filter-search" class="search-input" placeholder="筛选文件名、标题、作者/受访者、标签…" />
-            <select id="filter-status" class="select-sm">
+            <select id="filter-status" class="select-sm" aria-label="按资料状态筛选">
               <option value="all">全部状态</option>
               <option value="pending">仅看未同步</option>
               <option value="warning">仅看需检查的资料</option>
+              <option value="summary">仅看已有 AI 学术摘要</option>
             </select>
             <select id="filter-clean-status" class="select-sm hidden">
               <option value="all">全部清洗状态</option>

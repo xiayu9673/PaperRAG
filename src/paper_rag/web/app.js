@@ -1218,7 +1218,6 @@ function renderSidebar() {
       <button class="tree-item kb-theory depth-${s.depth} ${isActive ? "active" : ""}" data-kb="theory" data-sub="${esc(s.sub_kb)}" title="${esc(s.description || formatSubKbName(s.sub_kb))}">
         <span class="tree-name">${esc(formatSubKbName(s.name))}</span>
         <span class="tree-badges">
-          ${s.open_gap_count > 0 ? `<span class="gap-mini" title="${s.open_gap_count} 条待补缺口">缺${s.open_gap_count}</span>` : ""}
           <span class="count-pill" title="${s.file_count} 份">${s.file_count}</span>
         </span>
       </button>
@@ -1286,7 +1285,6 @@ function renderSidebar() {
         <button class="tree-item kb-primary depth-${s.depth} ${isActive ? "active" : ""}" data-kb="primary" data-project="${esc(curProj.project)}" data-sub="${esc(s.sub_kb)}" title="${esc(s.description || formatSubKbName(s.sub_kb))}">
           <span class="tree-name">${esc(formatSubKbName(s.name))}</span>
           <span class="tree-badges">
-            ${s.open_gap_count > 0 ? `<span class="gap-mini" title="${s.open_gap_count} 条待补缺口">缺${s.open_gap_count}</span>` : ""}
             <span class="count-pill" title="${s.file_count} 份">${s.file_count}</span>
           </span>
         </button>
@@ -1916,6 +1914,7 @@ function renderFileTable() {
     }
     if (statusF === "pending" && f.sync_status === "synced") return false;
     if (statusF === "warning" && !f.has_warning) return false;
+    if (statusF === "summary" && !f.has_ai_summary) return false;
     if (kb === "primary" && cleanF !== "all" && f.clean_status !== cleanF) return false;
     return true;
   });
@@ -1966,6 +1965,7 @@ function renderFileTable() {
             <div class="doc-title-cell">
               <div class="doc-title-line">
                 <span class="ext-pill">${esc(f.extension.replace(".", ""))}</span>
+                ${f.has_ai_summary ? '<span class="badge badge-teal" title="已有 AI 学术摘要，点开资料即可查看">AI 摘要</span>' : ""}
                 <span>${esc(f.title)}</span>
                 ${
                   f.derived_text_rel_path
@@ -4240,10 +4240,14 @@ function renderDrawerAiSummary(doc, expanded = false) {
           confirm_primary: doc.kb === "primary",
         }),
       });
+      // The reader may have closed the drawer while the summary was running.
+      const file = state.browserFiles.find(f => f.relative_path === doc.relative_path &&
+        f.kb === doc.kb && (f.project || "") === (doc.project || ""));
+      if (file && !file.has_ai_summary) {
+        file.has_ai_summary = true;
+        if (state.activeView === "browser") renderFileTable();
+      }
       if (state.drawerDoc === doc) {
-        const f = state.browserFiles.find(f => f.relative_path === doc.relative_path &&
-          f.kb === doc.kb && (f.project || "") === (doc.project || ""));
-        if (f) f.has_ai_summary = true;
         state.drawerDoc.annotation = resp.annotation || {
           ...(state.drawerDoc.annotation || {}),
           ai_summary: resp.ai_summary,

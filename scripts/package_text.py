@@ -35,7 +35,8 @@ def package_guide(platform: str, *, full: bool) -> str:
         "Lite 会复用已有模型。缺少时需联网下载约 1.1 GB 的检索模型，首次安装也可选内置模型的 Full。"
     )
     system = (
-        "可使用 Chrome 或 Edge。若暂不使用本地离线 OCR，可按安装提示输入 s 跳过命令行开发者工具。"
+        "macOS 12 及以上安装命令行开发者工具后使用原生窗口。按 ⌘W 关窗后，点程序坞图标重新打开。"
+        "跳过开发者工具时使用浏览器窗口。采集插件仍需 Chrome 或 Edge。"
         if mac else
         "Windows 10 / 11 推荐使用已有的 Edge。安装向导会准备本地 OCR，若需补装微软运行库，请核对发布者。"
     )
