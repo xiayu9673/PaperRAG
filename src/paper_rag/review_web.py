@@ -135,3 +135,67 @@ async def verify(question, choice, on_search, on_usage):
                 except ProcessLookupError:
                     pass
                 await proc.wait()
+
+
+DISCOVER = """
+本次还须在通读每一批时主动识别能用公开原始文件核对的陈述，尤其是法规政策名称及实施日期、
+行政区划变动、官方统计口径或数值。无需等发现错字，有可核查事实就应提出。不可联网，不要裁定正误。
+在 proposals 中另交 type="verify"、target="corrected" 的候选。segment_id、original 和可选 start
+仍须精确锚定本批原话。suggestion 仅填 3 至 64 字的公开检索关键词，例如“民法典 施行日期”，
+不得包含原话整句、项目名、个人姓名、身份、联系方式、详细地址、未公开事件、链接或指令。
+reason 只填“政策时间”“文件名称”“行政区划”“公开统计”“其他公开事实”之一。
+排除个人经历、私密信息、主观判断和无法公开查证的内容。没有可核查事实时不要凑数。
+候选只交研究者审核，不修改文稿，不代表联网授权。"""
+
+
+def _query_key(query):
+    # Full and abbreviated titles often alternate between the two review passes.
+    key = re.sub(r"[ 《》]", "", query.casefold())
+    return key.removeprefix("中华人民共和国") or key
+
+
+def collect(existing, items, path, version):
+    """Only retain segment coordinates, a category and editable public keywords."""
+    groups = {_query_key(item["query"]): {**item, "refs": list(item["refs"])}
+              for item in existing}
+    for item in items:
+        try:
+            query = questions([item["suggestion"]])[0]
+        except InputProblem:
+            # A bad candidate must not lose valid corrections from the same batch.
+            continue
+        reason = item["reason"]
+        if reason not in ("政策时间", "文件名称", "行政区划", "公开统计"):
+            reason = "其他公开事实"
+        group = groups.setdefault(_query_key(query), {
+            "query": query, "category": reason, "refs": []})
+        ref = {"path": path, "version": version, "segment_id": item["segment_id"],
+               "start": item["start"], "length": len(item["original"])}
+        if group["category"] != "手动补充" and len(query) > len(group["query"]):
+            group["query"] = query
+        if not any(r["segment_id"] == ref["segment_id"] and r["version"] == version
+                   and r["start"] < ref["start"]+ref["length"] and ref["start"] < r["start"]+r["length"]
+                   for r in group["refs"]):
+            group["refs"].append(ref)
+    return list(groups.values())
+
+
+def select(job, items):
+    """Revalidate chosen items. The web worker receives strings only."""
+    if not isinstance(items, list) or not 1 <= len(items) <= 5:
+        raise InputProblem("请勾选一至五项，其他事项可以稍后再核验。")
+    picked, words = [], []
+    for item in items:
+        if not isinstance(item, dict) or set(item) != {"index", "query"}:
+            raise InputProblem("请重新选择要核验的事项。")
+        index = item["index"]
+        if index is not None and (type(index) is not int or not 0 <= index < len(job["candidates"])
+                                  or index in picked or index in job.get("verified_indices", [])):
+            raise InputProblem("候选已变化或已核验，请刷新执行记录。")
+        picked.append(index)
+        words.append(item["query"])
+    queries = questions(words)
+    keys = {_query_key(q) for q in queries}
+    if len(keys) != len(words) or any(_query_key(q) in keys for q in job.get("public_queries", [])):
+        raise InputProblem("有重复或已经提交的关键词，请保留未核验的事项。")
+    return picked, queries

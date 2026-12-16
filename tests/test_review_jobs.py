@@ -530,3 +530,118 @@ def test_codex_clean_then_public_only_resume(review, monkeypatch, cancel):
     post(client,"scan",dict(**OPEN,version=doc["version"]))
     assert post(client,"job_history",SCOPE)["jobs"][0]["mode"]=="local"
     assert post(client,"job_status",SCOPE)["job"]["id"]==jid
+
+
+def _discover(client, monkeypatch, drafts=None):
+    # Exercise the real bridge via the instruction fallback, without a signed-in client.
+    monkeypatch.setattr(review_agent, "_cli", lambda *_: None)
+    args = dict(AGENT, agent="codex", launch=True, discover=True, draft_queries=drafts or [])
+    pre = post(client, "job_preview", args)
+    assert pre["discover"] and not pre["public_queries"]
+    data = start(client, args, pre)
+    auth, code = credentials(data)
+
+    def tool(name, **kw):
+        return post(client, "bridge", dict(**auth, tool=name, **kw))
+
+    tool("claim_review_task", code=code)
+    for i in range(data["job"]["total"]):
+        batch = tool("get_review_batch")
+        assert 'type="verify"' in batch["instructions"]
+        items = []
+        if i == 0:
+            seg = batch["segments"][0]
+            item = dict(proposal(seg), type="verify", reason="政策时间", suggestion="民法典 施行时间")
+            wrong = dict(item, original="虚构的话")
+            assert not client.post(BASE+"bridge", json=dict(**auth,tool="submit_review_proposals",
+                                    batch_id=1, proposals=[wrong])).is_success
+            items = [item, dict(item,suggestion="《中华人民共和国民法典》 施行时间"),
+                     dict(item,suggestion="手机号 13800000000"), proposal(seg)]
+        tool("submit_review_proposals", batch_id=i+1, proposals=items)
+    tool("finish_review_task")
+    row = wait(client)
+    assert row["review_pending"] and row["added"] == 1 and not row["web_calls"]
+    assert "candidates" not in row and "draft_queries" not in row
+    assert not client.post(BASE+"bridge",json=dict(**auth,tool="get_review_progress")).is_success
+    return dict(**SCOPE, id=row["id"])
+
+
+def test_public_discovery_two_consents_edit_scope_restart_and_skip(review, monkeypatch):
+    from paper_rag import review_web
+    client, engine, service, path = review
+    original = path.read_bytes()
+    queries = []
+    async def search(term,choice,on_search,on_usage):
+        queries.append(term)
+        on_search()
+        return dict(status="unknown",conclusion="无依据")
+    monkeypatch.setattr(review_web, "verify", search)
+    bad = dict(AGENT, agent="codex", launch=True, discover=True, public_queries=["政策施行日期"])
+    for body in (bad, dict(bad, launch=False, public_queries=[]), dict(bad, agent="workbuddy", public_queries=[])):
+        assert not client.post(BASE+"job_preview", json=body).is_success
+    args = _discover(client,monkeypatch,["公开统计年鉴"])
+    assert queries == [] and not service.calls
+    with TestClient(create_app(engine=engine)) as fresh:
+        row = post(fresh,"job_record",args)["job"]
+        assert row["review_pending"] and len(row["candidates"])==2
+        assert "青何村" not in str(row)
+        candidates = post(fresh,"job_candidates",args)["candidates"]
+        assert candidates[1]["refs"][0]["excerpt"].startswith("青何村")
+        assert len(candidates[1]["refs"])==1 and candidates[1]["query"]=="《中华人民共和国民法典》 施行时间"
+        picked = dict(**args, items=[dict(index=1, query="民法典 施行日期")])
+        for action in ("job_web_preview", "job_candidates", "job_skip"):
+            assert not fresh.post(BASE+action,json={**picked,"project":"Beta"}).is_success
+        for items in ([],[dict(index=3,query="公开文件")],[dict(index=0,query="手机号 13800000000")],
+                      [dict(index=None,query="公开文件")]*6):
+            assert not fresh.post(BASE+"job_web_preview",json=dict(**args,items=items)).is_success
+        pre = post(fresh,"job_web_preview",picked)
+        assert pre["public_queries"]==["民法典 施行日期"] and not pre["batches"]
+        assert not fresh.post(BASE+"job_start",json=dict(**SCOPE,ticket=pre["ticket"],confirmed=True)).is_success
+        assert not queries
+        pre = post(fresh,"job_web_preview",picked)
+        confirm = dict(**SCOPE,ticket=pre["ticket"],confirmed=True,confirm_web=True,public_queries=["另一个词"])
+        post(fresh,"job_start",confirm)
+        assert not fresh.post(BASE+"job_start",json=confirm).is_success
+        finished=wait(fresh)
+        assert queries==["民法典 施行日期"] and path.read_bytes()==original
+        assert finished["candidate_count"]==1 and finished["review_pending"]
+        assert not fresh.post(BASE+"job_web_preview",json=picked).is_success
+        more = post(fresh,"job_web_preview",dict(**args,items=[dict(index=0,query="公开统计年鉴")]))
+        assert not post(fresh,"job_skip",args)["job"]["review_pending"]
+        assert not fresh.post(BASE+"job_start",json={**confirm,"ticket":more["ticket"]}).is_success
+        assert len(queries)==1
+
+
+def test_candidate_stale_after_secondary_preview(review,monkeypatch):
+    client, _, _, path = review
+    args = _discover(client,monkeypatch)
+    pre=post(client,"job_web_preview",dict(**args,items=[dict(index=0,query="政策施行日期")]))
+    path.write_text("新版访谈",encoding="utf8")
+    assert not client.post(BASE+"job_start",json=dict(**SCOPE,ticket=pre["ticket"],
+                                                       confirmed=True,confirm_web=True)).is_success
+    assert post(client,"job_record",args)["job"]["web_calls"]==0
+
+
+def test_candidate_retry_never_resends_original_or_successful_terms(review,monkeypatch):
+    from paper_rag import review_web
+    client, *_ = review
+    args = _discover(client,monkeypatch)
+    sent=[]
+    async def web(q,*_):
+        sent.append(q)
+        if len(sent)==2:
+            raise TimeoutError()
+        return dict(status="unknown",conclusion="无法核实")
+    monkeypatch.setattr(review_web,"verify",web)
+    preview=post(client,"job_web_preview",dict(**args,items=[
+        dict(index=0,query="公开政策"),dict(index=None,query="公开统计")]))
+    def confirm(pre):
+        created=post(client,"job_start",dict(**SCOPE,ticket=pre["ticket"],confirmed=True,confirm_web=True))
+        assert not created["prompt"] and created["job"]["execution"]=="web"
+    confirm(preview)
+    wait(client,"error")
+    retry=post(client,"job_preview",dict(**SCOPE,retry_id=args["id"]))
+    assert retry["public_queries"]==["公开统计"] and not retry["batches"]
+    confirm(retry)
+    assert not wait(client)["review_pending"]
+    assert sent==["公开政策","公开统计","公开统计"]

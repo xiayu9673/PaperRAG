@@ -16,6 +16,10 @@ compatibility: 需要本机 PaperRAG 2.0 工作台与已启用的 paper-rag-revi
 4. 遇到一致性检查批次时，核对上下文中的专名和发言人是否一贯，补交尚未提出的局部建议。不能通过改名掩盖矛盾。
 5. 所有批次完成后调用 finish_review_task。只报告处理数量、未完成项及人工核对提醒。取消、过期或资料版本变化立即停止，恢复须由研究者重新授权。
 
+## 仅在批次说明明确要求时识别待核验事实
+
+按批次说明提交 type 为 verify 的公开事项候选。original 逐字定位当前发言，suggestion 只写不含身份线索的简短公开检索词，reason 选用批次说明中的分类。不要生成搜索链接，不得自行核验。候选由研究者另行确认，清洗会话没有联网权限。
+
 ## 修改边界
 
 - 每个建议只包含 segment_id、type、original、suggestion、target、reason 和必要时的 start。original 必须逐字出现在对应段落，重复时按 Unicode 字符给出从零开始的 start。speaker 的 original 对应原标签。

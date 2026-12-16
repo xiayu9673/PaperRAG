@@ -129,3 +129,8 @@
 .rv-records p { margin:0; }
 .rv-records .rv-line { font-size:13px; }
 @media (max-width:600px) { #review-codex .rv-pair { grid-template-columns:minmax(0, 1fr); } }
+.rv-candidates { display:grid; gap:12px; max-height:50vh; overflow:auto; }
+.rv-candidates article { padding:12px; display:grid; min-width:0; gap:6px; border:1px solid var(--border); border-radius:10px; }
+.rv-candidates .rv-sample { margin:0; }
+.rv-candidates label input[type=text] { width:100%; }
+.rv-web-terms { padding-left:24px; line-height:1.8; overflow-wrap:anywhere; }

@@ -96,6 +96,7 @@
     $("review-breadcrumb").textContent = project ? "一手资料库 / " + formatProjectName(project) : "一手资料库";
     $("review-glossary").disabled=!project;
     $("review-history").disabled=!project;
+    $("review-history").textContent="执行记录";
     notice("");
     if (!project) {
       renderFiles();
@@ -938,6 +939,7 @@
       if(seq!==watchSeq || proj!==project || state.activeView!=="cleaning")return;
       const finished=job?.status==="running" && data.job?.status!=="running";
       setJob(data.job);
+      $("review-history").textContent=job?.review_pending ? "执行记录 · 待确认" : "执行记录";
       if(job?.status==="running") pollTimer=setTimeout(watchJob,1500);
       else if (finished) {
         const list=await post("list",{project:proj});
@@ -967,12 +969,15 @@
   function showPreview(pre, paths) {
     const isAgent=pre.mode==="agent", recipient=isAgent ? clients[pre.agent] : pre.model+" · "+pre.base_url;
     const money=n=>Number(n).toLocaleString("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:5});
+    const checking=pre.discover && pre.public_queries?.length>0;
+    if(checking)return confirmSearch(pre);
     modal("确认清洗范围",`
       <dl class="confirm-fields rv-preview">
         ${row("项目",formatProjectName(pre.project))}
         ${row("接收方",recipient)}
         ${isAgent?row("模型与思考强度",selection(pre.choice)):""}
-        ${row("联网事实核验",pre.public_queries?.length ? pre.public_queries.join(" / ") : "关闭")}
+        ${row("联网事实核验",pre.discover?"仅识别候选，待你另行确认后才搜索":pre.public_queries?.length ? pre.public_queries.join(" / ") : "关闭")}
+        ${pre.discover && pre.draft_queries?.length?row("手动补充的候选",pre.draft_queries.join(" / ")):""}
         ${pre.public_queries?.length?row("另行发送","仅将以上公开关键词交给独立 Codex 会话。搜索可能改写关键词，会消耗额外额度。结果只供核对。"):""}
         ${row("转录文字",`${pre.files} 份 · ${Number(pre.chars).toLocaleString("zh-CN")} 字`)}
         ${row("处理批次",`正文 ${pre.batches} 批，一致性检查 ${pre.checks} 批`)}
@@ -1026,11 +1031,13 @@
             <label>思考强度<select id="review-effort"></select></label>
           </div>
           <p class="review-caption" id="review-catalog"></p>
-          <label class="inline-check"><input type="checkbox" id="review-web" />联网事实核验（可选）</label>
+          <label class="inline-check"><input type="checkbox" id="review-web" />自动识别待核验事实（确认后才联网）</label>
           <div id="review-public" class="hidden">
-            <label>只填公开关键词，每行一项，最多五项
-            <textarea id="review-queries" rows="3" placeholder="例如　中华人民共和国民法典 施行日期" autocomplete="off"></textarea></label>
-            <small>校对完成后，用独立 Codex 会话检索公开来源。仅发送下方预览确认的关键词，可能由助手改写。请勿填写姓名、访谈原话、详细地址或其他隐私。结果在执行记录中查看。</small>
+            <small>Codex 通读时提取政策、日期和公开数据等关键词，不搜索网页。校对后在「执行记录」逐条勾选和修改，再确认联网。</small>
+            <details><summary>手动补充关键词（可留空）</summary>
+              <label>每行一项，最多五项。请勿填写姓名、住址或访谈原话。
+              <textarea id="review-queries" rows="2" placeholder="例如　中华人民共和国民法典 施行日期" autocomplete="off"></textarea></label>
+            </details>
           </div>
         </div>
         <small id="review-manual-model">复制指令时，请在助手中选择模型和思考强度。请关闭该对话的网页搜索。</small>
@@ -1126,8 +1133,8 @@
           if(!retry && direct()){
             if(model.value)payload.choice={model:model.value,effort:effort.value};
             if(web.checked){
-              payload.public_queries=keywords.value.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
-              if(!payload.public_queries.length)throw error("请填写公开核验关键词，或者取消联网核验。");
+              payload.discover=true;
+              payload.draft_queries=keywords.value.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
             }
           }
           const pre=await post("job_preview",payload);
@@ -1148,7 +1155,7 @@
   const tokenText=u=>u?`输入 ${u.input_tokens} · 输出 ${u.output_tokens}${u.cache_tokens==null?"":" · 缓存 "+u.cache_tokens}`:"未回报";
   function runFields(j){
     const tools=Object.entries(j.tools||{}).map(([key,n])=>(reviewTools[key]||key)+" "+n+" 次");
-    const way={cli:"独立命令行任务",manual:"复制指令，参数由助手决定",api:"外部 API",handoff:"开放平台转交",web:"仅重试联网核验"};
+    const way={cli:"独立命令行任务",manual:"复制指令，参数由助手决定",api:"外部 API",handoff:"开放平台转交",web:"独立联网核验"};
     return `<dl class="confirm-fields rv-preview">
       ${row("开始",recordDate(j.started_at))}
       ${row("结束",j.ended_at?recordDate(j.ended_at):j.status==="running"?"进行中":"未记录")}
@@ -1163,6 +1170,74 @@
       ${(j.web_usage||[]).map((u,i)=>row("核验 Token "+(i+1),tokenText(u))).join("")}
     </dl>`;
   }
+  function reviewCandidates(proj,id,rows){
+    modal("审核核验候选 · "+formatProjectName(proj),`
+      <p class="review-caption">以下原话只供对照。请逐条勾选并编辑公开关键词，每次最多五项。去掉个人姓名、地址及其他身份线索。预览不会发起网页搜索。</p>
+      <div class="rv-candidates"></div>
+      <div class="rv-line">${shortBtn("data-extra","＋ 手动补充")}<small data-selected-count></small></div>
+      <div class="modal-footer">${closeBtn}<button type="submit" class="btn btn-primary" data-web-preview disabled>预览联网关键词</button></div>`,form=>{
+      const host=query(form,".rv-candidates"), submit=query(form,"[data-web-preview]");
+      const chosen=()=>rows.filter(r=>r.selected && !r.removed);
+      const update=()=>{
+        const n=chosen().length;
+        query(form,"[data-selected-count]").textContent="已选 "+n+" / 5 项";
+        submit.disabled=!n || n>5;
+      };
+      function add(r){
+        const el=document.createElement("article");
+        const refText=ref=>`<small>${esc(ref.path)} · ${esc(ref.segment)}</small><div class="rv-sample">${esc(ref.excerpt)}</div>`;
+        el.innerHTML=`<div class="rv-line">
+          <label class="inline-check"><input type="checkbox" data-pick ${r.selected?"checked":""} />${esc(r.category)}</label>
+          ${shortBtn("data-remove-candidate","移出本次选择")}</div>
+          ${r.refs.length?refText(r.refs[0]):""}
+          ${r.refs.length>1?`<details><summary>另有 ${r.refs.length-1} 处提及</summary>${r.refs.slice(1).map(refText).join("")}</details>`:""}
+          <label>拟发送的公开关键词<input type="text" autocomplete="off" maxlength="64" data-keywords value="${esc(r.query)}" /></label>`;
+        host.append(el);
+        query(el,"[data-pick]").onchange=e=>{r.selected=e.target.checked;update();};
+        query(el,"[data-keywords]").oninput=e=>{r.query=e.target.value;};
+        query(el,"[data-remove-candidate]").onclick=()=>{r.removed=true;el.remove();update();};
+        return el;
+      }
+      if(!rows.length)host.textContent="未发现可自动提取的公开事项，可手动补充或直接关闭。";
+      rows.filter(r=>!r.removed).forEach(add);
+      query(form,"[data-extra]").onclick=()=>{
+        const r={index:null,query:"",category:"手动补充",refs:[],selected:true};
+        rows.push(r);
+        query(add(r),"[data-keywords]").focus();
+        update();
+      };
+      update();
+      form.onsubmit=e=>{
+        e.preventDefault();
+        guarded(submit,async()=>{
+          const items=chosen().map(r=>({index:r.index,query:r.query.trim()}));
+          const pre=await post("job_web_preview",{project:proj,id,items});
+          if(form.isConnected)confirmSearch(pre,()=>reviewCandidates(proj,id,rows));
+        },form);
+      };
+    },true);
+  }
+  function confirmSearch(pre,back){
+    modal("确认联网核验",`
+      <div class="review-caption">${esc(formatProjectName(pre.project))} · 独立 Codex 会话 · ${esc(selection(pre.choice))}</div>
+      <strong>本次只发送以下 ${pre.public_queries.length} 项公开关键词</strong>
+      <ol class="rv-web-terms">${pre.public_queries.map(q=>`<li>${esc(q)}</li>`).join("")}</ol>
+      <p class="rv-callout">搜索时助手可能改写关键词。不会附上访谈、文件名、词表或录音。请核对是否含有个人信息。联网会消耗额外额度。</p>
+      <div class="modal-footer">${closeBtn}${back?shortBtn("data-edit-queries","返回修改"):""}
+        <button class="btn btn-primary" id="review-search-send" type="submit">确认并联网核验</button></div>`,form=>{
+      if(back)query(form,"[data-edit-queries]").onclick=back;
+      form.onsubmit=e=>{
+        e.preventDefault();
+        guarded(query(form,"#review-search-send"),async()=>{
+          const data=await post("job_start",{project:pre.project,ticket:pre.ticket,confirmed:true,confirm_web:true});
+          if(project===pre.project && state.activeView==="cleaning"){setJob(data.job);watchJob();}
+          if(form.isConnected)closeModal();
+          toast("已开始独立联网核验，可在执行记录查看进度或停止。","success");
+        },form);
+      };
+    });
+  }
+
   function historyDialog(segment=null){
     const proj=project, origin=scope();
     modal("清洗执行记录 · "+formatProjectName(proj),`
@@ -1180,7 +1255,7 @@
           host.innerHTML=(data.jobs.map(j=>`
             <button type="button" data-record="${esc(j.id)}">
               <strong>${esc(recordName(j))} · ${esc(jobLabels[j.status])}</strong>
-              <small>${esc(recordDate(j.started_at))} · ${j.done}/${j.total} 批 · 新增 ${j.added} 条建议${j.public_count?" · 联网核验 "+j.public_count+" 项":""}</small>
+              <small>${esc(recordDate(j.started_at))} · ${j.done}/${j.total} 批 · 新增 ${j.added} 条建议${j.public_count?" · 联网核验 "+j.public_count+" 项":""}${j.review_pending?" · 待确认 "+j.candidate_count+" 项":""}</small>
               <span>${esc(j.paths.join("、"))}</span>
             </button>`).join("") || "本项目还没有清洗任务。")+
             `<div class="rv-line">${offset?shortBtn("data-prev-page","上一页"):""}${data.more?shortBtn("data-next-page","下一页"):""}</div>`;
@@ -1195,17 +1270,27 @@
             <strong>${esc(recordName(j))} · ${esc(jobLabels[j.status])}</strong>${controls}</div>
           <p>${esc(j.detail)} · 已完成 ${j.done}/${j.total} 批 · 新增 ${j.added} 条建议</p>
           <div class="review-caption">${esc(j.paths.join("、"))}</div>
+          ${j.review_pending?`<div class="rv-callout">
+            <strong>待确认的公开事项</strong>
+            <p>待选事项尚未发送给网页搜索。可以修改、补充或跳过，关闭窗口后保留。</p>
+            <button class="btn btn-primary" type="button" data-check-items>审核核验候选</button>
+            ${shortBtn("data-skip-items","跳过本次待选事项")}</div>`:""}
           ${runFields(j)}
           ${(j.attempts||[]).map((a,i)=>`<details><summary>第 ${i+1} 次执行 · ${esc(jobLabels[a.status])} · 已完成 ${a.done} 批</summary>${runFields({...a,mode:j.mode})}</details>`).join("")}
           ${j.public_queries?.length?`<h4>联网事实核验 · ${j.results.length}/${j.public_queries.length} 项</h4>
             <small>以下为助手整理的核验线索，请打开原文核对。附加旁注需在相应发言点「查找依据」。</small>
             ${j.public_queries.map((q,i)=>{
               const r=j.results[i];
-              return `<article><strong>${esc(q)}</strong><p>${esc(r?.conclusion||"尚未完成")}</p>
+              const refs=j.candidates?.[j.verified_indices?.[i]]?.refs || [];
+              const linked=!refs.length || refs.some(ref=>ref.path===origin.rel_path &&
+                ref.version===origin.version && ref.segment_id===segment?.id);
+              return `<article><strong>${esc(q)}</strong>
+                ${refs.length?`<small>${refs.map(ref=>esc(ref.path+" · "+ref.segment_id)).join("、")}</small>`:""}
+                <p>${esc(r?.conclusion||"尚未完成")}</p>
                 ${r?.status==="source"?`<div class="rv-sample">${esc(r.quote)}</div>
                 <a href="${esc(r.url)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">${esc(r.title)} ↗</a>
                 <small>${esc(r.url)}</small>
-                ${canCite?shortBtn(`data-cite="${i}"`,"引用为待审旁注"):""}`:""}</article>`;
+                ${canCite && linked?shortBtn(`data-cite="${i}"`,"引用为待审旁注"):""}`:""}</article>`;
             }).join("")}`:""}
           ${j.events?.length?`<details open><summary>执行过程${j.shortened?"（保留开始及最近 499 条）":""}</summary>
             ${[...j.events].reverse().map(e=>`<div class="rv-line"><small>${esc(recordDate(e.at))} · ${e.done}/${j.total}</small>
@@ -1227,7 +1312,14 @@
           else if("backRecord" in d)id="";
           else if("prevPage" in d)offset=Math.max(0,offset-20);
           else if("nextPage" in d)offset+=20;
-          else if("endRecord" in d){
+          else if("checkItems" in d){
+            const rows=await post("job_candidates",{project:proj,id});
+            if(form.isConnected)reviewCandidates(proj,id,rows.candidates);
+            return;
+          }else if("skipItems" in d){
+            await post("job_skip",{project:proj,id});
+            if(project===proj)watchJob();
+          }else if("endRecord" in d){
             await post("job_stop",{project:proj,id});
             if(project===proj)watchJob();
           }else if("retryRecord" in d){
@@ -1266,7 +1358,7 @@
       <textarea readonly rows="6" aria-label="清洗专用连接配置"></textarea>
       <div class="rv-tools"><button type="button" class="btn btn-sm btn-secondary" data-copy disabled>复制专用配置</button>
         <button type="button" class="btn btn-sm btn-ghost" data-skill disabled>下载清洗 Skill</button></div>
-      <p class="settings-note">合并配置并重启助手。需要时将 SKILL.md 放入 paper-rag-review 技能目录。返回「一手资料清洗 → 开始清洗 → 智能助手」领取任务。专用配置含本机安装路径，请勿公开。工作台直接启动 Codex 时可选模型、思考强度和独立联网核验。进度及来源见「执行记录」。</p>`);
+      <p class="settings-note">合并配置并重启助手。需要时将 SKILL.md 放入 paper-rag-review 技能目录。返回「一手资料清洗 → 开始清洗 → 智能助手」领取任务。专用配置含本机安装路径，请勿公开。工作台直接启动 Codex 时可选模型、思考强度和自动识别待核验事实。识别完成后，在「执行记录」选定公开关键词并确认才会联网核验。进度及来源见「执行记录」。</p>`);
     for(const host of [pricing,connect]){
       const panel=query(host,"details");
       const status=query(host,"[role=status]");

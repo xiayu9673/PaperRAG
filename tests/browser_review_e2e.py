@@ -2,6 +2,9 @@
 import os
 from pathlib import Path
 import wave
+import re
+
+import httpx
 from unittest.mock import patch
 
 from playwright.sync_api import expect
@@ -12,6 +15,25 @@ from paper_rag.config import set_llm_config
 def screenshot(page, name):
     if directory := os.environ.get("PAPER_REVIEW_SHOTS"):
         page.screenshot(path=str(Path(directory) / (name+".png")))
+
+
+async def fake_reader(agent, port, prompt, ready, report, choice):
+    ready.set_result("")
+    auth = {"task_id": re.search(r"task_id=([a-zA-Z0-9_-]+)", prompt)[1], "session": "z"*40}
+    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False) as client:
+        async def call(tool, **payload):
+            answer = await client.post("/api/review/bridge", json=dict(**auth, tool=tool, **payload))
+            answer.raise_for_status()
+            return answer.json()
+        state = await call("claim_review_task", code=re.search(r"code=([a-zA-Z0-9_-]+)", prompt)[1])
+        for n in range(state["total"]):
+            batch = await call("get_review_batch")
+            assert 'type="verify"' in batch["instructions"]
+            seg = batch["segments"][0]
+            items = [dict(segment_id=seg["segment_id"], type="verify", original=seg["text"], start=0,
+                          target="corrected", suggestion="试点政策 施行时间", reason="政策时间")] if not n else []
+            await call("submit_review_proposals", batch_id=n+1, proposals=items)
+        await call("finish_review_task")
 
 
 def exercise(page, engine, base, requests):
@@ -141,6 +163,7 @@ def exercise(page, engine, base, requests):
         loc("#review-effort").select_option("high")
         loc("#review-web").check()
         expect(loc("#review-queries")).to_be_empty()
+        loc("#review-public summary").click()
         loc("#review-queries").fill("中华人民共和国民法典 施行日期")
         screenshot(page,"模型与联网核验")
         loc("#review-preview").click()
@@ -150,6 +173,49 @@ def exercise(page, engine, base, requests):
         assert not requests and not uploads
         page.keyboard.press("Escape")
     print("PASS: local execution log, linked Codex choices and explicit public-only preview, cancel without sending",flush=True)
+    sent = []
+    async def fake_search(q, choice, on_search, on_usage):
+        sent.append(q)
+        on_search()
+        return dict(status="source", title="模拟政策公告", quote="测试短引", conclusion="待核对",
+                    url="https://www.gov.cn/example")
+    with patch("paper_rag.review_agent._cli",return_value="mock"), patch(
+            "paper_rag.review_agent.codex_models",return_value=catalog), patch(
+            "paper_rag.review_agent.launch",fake_reader), patch("paper_rag.review_web.verify",fake_search):
+        loc("#review-start").click()
+        loc("[name=review-method][value=agent]").check()
+        loc("#review-launch").check()
+        loc("#review-web").check()
+        loc("#review-preview").click()
+        expect(loc(".rv-preview")).to_contain_text("仅识别候选")
+        loc("#review-send").click()
+        expect(loc("#review-history")).to_contain_text("待确认")
+        assert not sent
+        loc("#review-history").click()
+        loc("[data-record]").first.click()
+        loc("[data-check-items]").click()
+        expect(loc("[data-pick]")).not_to_be_checked()
+        expect(loc(".rv-candidates")).to_contain_text("最早在哪个村")
+        expect(loc("[data-web-preview]")).to_be_disabled()
+        loc("[data-keywords]").fill("试点政策 实施范围")
+        loc("[data-pick]").check()
+        screenshot(page,"核验候选")
+        loc("[data-web-preview]").click()
+        expect(loc(".rv-web-terms")).to_have_text("试点政策 实施范围")
+        assert "最早在哪个村" not in loc(".rv-form").inner_text() and not sent
+        loc("[data-edit-queries]").click()
+        expect(loc("[data-keywords]")).to_have_value("试点政策 实施范围")
+        loc("[data-web-preview]").click()
+        assert not sent
+        loc("#review-search-send").click()
+        expect(loc("#review-search-send")).to_have_count(0)
+        page.wait_for_function("() => !document.querySelector('#review-history').textContent.includes('待确认')")
+        loc("#review-history").click()
+        loc("[data-record]").first.click()
+        expect(loc(".rv-records")).to_contain_text("模拟政策公告")
+        assert sent == ["试点政策 实施范围"]
+        page.keyboard.press("Escape")
+    print("PASS: unfilled automatic discovery, local evidence, no search before separate approval, edited words only",flush=True)
     loc("#review-start").click()
     loc("[name=review-method][value=agent]").check()
     loc("#review-agent").select_option("workbuddy")
