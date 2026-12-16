@@ -230,13 +230,15 @@ def test_opt07_official_researcher_readmes_lite_and_full() -> None:
             assert bad not in text.lower() and bad not in text, f"[{label}] Beta/legacy wording found: {bad}"
         assert re.search(r"/Users/[A-Za-z0-9._-]+", text) is None, f"[{label}] Personal macOS path leaked"
         assert re.search(r"[A-Za-z]:\\Users\\[A-Za-z0-9._-]+", text) is None, f"[{label}] Personal Windows path leaked"
+        assert "1~2 分钟" not in text and "首次安装仍可能需要联网" in text
+        assert "config.toml" in text and "knowledge_base" in text and "整夹替换" in text
         assert "文献与资料检索" in text, f"[{label}] Missing unified search page label"
         assert "Lite" in text and "Full" in text, f"[{label}] Must clearly distinguish Lite vs Full"
 
     assert "轻量版" in README_MAC_TEST_TXT and "完整离线版" in README_MAC_FULL_TXT
     assert "轻量版" in README_WIN_TEST_TXT and "完整离线版" in README_WIN_FULL_TXT
-    assert "PaperRAG_macOS_Full" in README_MAC_FULL_TXT and "1~2 分钟" in README_MAC_FULL_TXT
-    assert "PaperRAG_Windows_Full" in README_WIN_FULL_TXT and "1~2 分钟" in README_WIN_FULL_TXT
+    assert "PaperRAG_macOS_Full" in README_MAC_FULL_TXT and "跳过模型下载" in README_MAC_FULL_TXT
+    assert "PaperRAG_Windows_Full" in README_WIN_FULL_TXT and "跳过模型下载" in README_WIN_FULL_TXT
 
 
 # ---------------------------------------------------------------------------

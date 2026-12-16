@@ -1,67 +1,27 @@
-# Windows 10 / 11 三阶段测试与验收指南
+# Windows 10 / 11 测试与验收指南
 
-> 本文档面向在 macOS（如 16GB RAM / 256GB SSD 剩余空间约 21GB 的开发机）完成 Windows 跨平台代码后，按 **「GitHub Actions 免费自动化兜底 → Google Cloud 按需 VM 测安装与界面 → 真机 Win11 最终复核」** 三步低成本验收的完整操作清单。
+适用版本为 PaperRAG 1.1。请使用单独的测试目录、合成资料和有权访问的网页。记录系统版本、安装包、测试结果和未覆盖项。日常用户请先看[安装与体验指南](../安装与体验指南.md)。
 
----
+## 一、GitHub Actions 自动回归
 
-## 一、阶段一：GitHub Actions `windows-latest` 全量单测（免费、免折腾）
+在 [Cross-Platform CI](https://github.com/xiayu9673/PaperRAG/actions/workflows/ci.yml) 中找到对应提交，分别检查 Windows 和 macOS。工作流对主分支、发布候选分支和拉取请求运行，也可手动触发。
 
-仓库已内置 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)，在 `windows-latest` 与 `macos-latest` 双矩阵下自动执行：
-1. `uv sync --python 3.12` 安装全部依赖；
-2. `HF_HUB_OFFLINE=1` + `PYTHONUTF8=1` 运行 `uv run pytest -v`（覆盖路径斜杠、Windows 保留文件名 `CON/NUL`、UTF-8 编码、`.ico` 图标生成、`install.ps1` UTF-8 BOM 与语法解析、`platform_utils` 跨平台适配及 FastAPI/Starlette 全接口）；
-3. 自动校验 `scripts/build_windows_app.py --ico-only` 与 `install.ps1` PowerShell AST 语法无报错。
+- 查看离线测试的通过、跳过和失败项目。没有预置模型的环境可能跳过真实向量检索和精排。用已有模型缓存和临时库另验。
+- 检查原件与识别稿保护、重叠挂载、目录联接、文件夹名称中的中文及引号。确认 PowerShell 能处理后台延迟启动，超时只影响本次启动的进程。
+- 检查三组独立 Chromium 场景。包括模型设置与批量摘要、MCP 权限、错误恢复、插件直连、学术站点样本以及离线快照回看。离线文件应能显示正文、来源、时间和表格，且不请求外部资源。
+- 检查 Lite 包的配置模板、Windows 脚本编码、图标生成、更新日志和个人资料排除情况。发布流程另行核对 Full 和 Lite 共四个压缩包。
 
-**触发方式**：在终端把最新代码 `git push` 到 GitHub 后，打开仓库的 **Actions** 页签即可查看 `Pytest (windows-latest)` 是否全绿。
+## 二、在独立 Windows 环境验收安装和升级
 
----
+1. 将安装包解压到包含中文、空格的固定目录，运行 `双击安装_Windows.bat`。验证 Edge 或 Chrome 能打开工作台。缺少运行环境时需准备网络。Full 应在模型校验通过后跳过模型下载。Lite 在全新目录应准备模型，下载失败可重试，Windows 向导最多尝试 3 次。
+2. 选一份公开扫描件验证「本地离线 OCR」。用「切分长 PDF」填写原书起始印刷页码，在检索中点「核对影印页」。换为损坏文件，应撤下旧目录并提示先在阅读器检查。
+3. 用「只读挂载外部目录」选择含中文及引号的独立资料夹。检查只读资料的扫描提示，尝试重复挂载和父子目录挂载，应提示冲突。只删除可丢弃的内部样本，核对系统回收站。
+4. 在旧版临时安装目录设置测试项目并添加标注。备份后按[升级步骤](../安装与体验指南.md#升级已有安装)合并文件，检查原配置、标注、挂载项目和检索。关闭旧窗口，再次从桌面启动。
 
-## 二、阶段二：Google Cloud（\$300 赠金）按需开关机 Windows VM
+## 三、Windows 10 / 11 个人电脑复验
 
-仅在需要完整走一遍 **Windows 环境部署、Edge `--app` 单窗打开、资源管理器定位与 RapidOCR 识别** 时临时开机；**测完立刻点 STOP 停机**，几乎不消耗赠金。
-
-### 1. 创建按需测试虚拟机（推荐配置）
-在 GCP 控制台或本机终端执行（建议区域：`asia-east1-b` 台湾或 `asia-northeast1-a` 东京，机型：`e2-standard-4` 4 核 16GB，足够跑本地向量+精排）：
-
-```bash
-gcloud compute instances create paperrag-win-test \
-  --zone=asia-east1-b \
-  --machine-type=e2-standard-4 \
-  --image-family=windows-2022 \
-  --image-project=windows-cloud \
-  --boot-disk-size=50GB \
-  --boot-disk-type=pd-balanced
-```
-
-### 2. 重置密码并用 Microsoft Windows App（Mac 版 RDP 客户端）登录
-1. 在 GCP Console → Compute Engine → VM instances 找到 `paperrag-win-test`，点击 **Set Windows password** 记录用户名与密码；
-2. 用 Mac App Store 免费的 **Windows App**（原 Microsoft Remote Desktop）连接公网 IP；
-3. 若提示端口测试，在 Windows 浏览器里先用 `git clone` 或共享盘把 `PaperRAG` 目录放进 `C:\PaperRAG`。
-
-### 3. 在云端 Windows 内实测要点
-1. 双击 **`双击安装_Windows.bat`**，确认：
-   - 终端中文无乱码（UTF-8）；
-   - 自动装好 `uv`、Python 3.12、`win-ocr`（RapidOCR ONNX）与本地向量/精排模型；
-   - 桌面生成带展开卷轴图标的 **`个人rag知识库`** 快捷方式并直接弹出独立 Edge 窗口。
-2. 在工作台内测试：
-   - 点「在 资源管理器 打开」能否直接定位到子库文件夹；
-   - 删除一份测试文件，确认提示与系统 **回收站** 一致，且能真正移入回收站；
-   - 挂载外部目录时点「选择文件夹…」，确认弹出原生文件夹选择框且中文路径不乱码；
-   - 测试一份纯扫描件 PDF 的「本地离线 OCR（RapidOCR ONNX 隐私安全引擎）」。
-3. 浏览器安装 Chrome/Edge 扩展，验证抓取页面并接管下载目录 `C:\Users\<用户>\Downloads` 后自动移入回收站。
-
-### 4. ⚠️ 测完务必立即停机（防止持续计费）
-```bash
-gcloud compute instances stop paperrag-win-test --zone=asia-east1-b
-```
-（彻底不用后执行 `gcloud compute instances delete paperrag-win-test --zone=asia-east1-b` 删除。）
-
----
-
-## 三、阶段三：发版前借真机 Windows 11 十分钟复核清单
-
-由于 GCP 云虚拟机系统为 Windows Server（与普通同学日常用的 Windows 11 家庭版/专业版在字体、SmartScreen 与 Edge 默认策略上略有差异），正式外发前请在真机 Win11 上快速过一遍：
-
-1. 将打包文件夹放到桌面或文档目录，直接双击 **`双击安装_Windows.bat`**（若 Microsoft Defender SmartScreen 弹出「已保护你的电脑」，点击 **更多信息 → 仍要运行**）；
-2. 全程不手动敲任何命令行，确认自动安装完成并弹出单窗应用；
-3. 重启一次电脑后，验证登录自启后台已就绪、直接双击桌面「个人rag知识库」可在 2 秒内秒开工作台；
-4. 在真机 Edge / Chrome 加载 `browser_extension` 验证知网详情页与验证码下载自动入库。
+- 记录 Windows 版本、显示缩放与分辨率。打开长摘要后原文仍可阅读。按 `Ctrl+K`，用中文输入法确认候选词，确保没有提前提交检索。
+- 重新登录系统后检查后台是否启动，再从桌面和开始菜单打开工作台。模拟后台连接中断，检查「重试」与恢复后的提示。
+- Chrome 和 Edge 分别从当前工作台显示的目录加载或重新加载插件。在文章页核对「已连接」。在知网、万方、维普和 Google Scholar 核对单篇题录、列表选择及可用附件。需要登录或验证时按原站要求处理。
+- 手动下载场景先启用等待，5 分钟内下载对应 PDF 到系统「下载」文件夹。核对保存位置、清理结果及失败后的提示。将同一公告保存两次，验证检索、来源、采集时间和离线回看。
+- 只在获得授权时验证真实模型、付费下载和校园 WebVPN。自动化样本通过与真实账号验收应分开记录。

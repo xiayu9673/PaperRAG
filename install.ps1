@@ -458,19 +458,13 @@ if (-not $reuseRunning) {
     Write-Ok "本地后台服务已启动 ($backendUrl)"
 }
 
-$mcpExe = Join-Path $ProjectDir ".venv\Scripts\paper-rag-mcp.exe"
-
 Write-Host ""
 Write-Host "================================================================"
 Write-Host "  安装成功！桌面已生成「个人rag知识库」快捷方式"
 Write-Host "================================================================"
 Write-Host "1) 以后只需双击桌面「个人rag知识库」即可打开使用。"
-Write-Host "2) 如需接入 Codex / WorkBuddy / Antigravity / Claude 等 Agent，请在对应客户端 MCP 中填写："
-Write-Host ""
-Write-Host "   command: $mcpExe"
-Write-Host "   env:"
-Write-Host "     PAPER_RAG_CONFIG = $cfgToml"
-Write-Host "     HF_HUB_OFFLINE   = 1"
+Write-Host "2) 采集网页和文献，请打开「扩展与设置 → 浏览器文献采集」。升级后在 Edge 或 Chrome 重新加载插件。"
+Write-Host "3) 接入 AI 助手，请打开「扩展与设置 → MCP 接入」。手动配置默认只读，仍可读取资料原文。"
 Write-Host ""
 
 if (-not $NoLaunch) {

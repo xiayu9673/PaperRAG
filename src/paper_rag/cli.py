@@ -38,7 +38,7 @@ def _cmd_warmup(args: argparse.Namespace) -> int:
             print(f"正在加载/预热本地离线重排器: {cfg.reranker.model_name}")
             engine.reranker.warmup()  # type: ignore[attr-defined]
             print("重排器预热成功！")
-        print("后续均可完全离线运行。")
+        print("已准备的检索模型可离线使用。云端识别和在线模型服务仍需联网。")
         return 0
     finally:
         engine.close()
@@ -218,15 +218,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.set_defaults(func=_cmd_sync)
 
     p_search = sub.add_parser("search", help="在命令行直接测试检索效果")
-    p_search.add_argument("query", help="检索问题或关键词")
+    p_search.add_argument("query", help="检索问题或关键词，最多 4096 字")
     p_search.add_argument("--kb", choices=["theory", "primary"], required=True)
     p_search.add_argument("--project", default=None, help="一手库项目分区名")
     p_search.add_argument("--sub-kb", default=None, help="仅检索指定子库，可填写二级子库路径")
     p_search.add_argument("--topic", default=None, help="理论库主题目录过滤")
     p_search.add_argument("--doc-filter", default=None, help="文件名或标题过滤")
     p_search.add_argument("--mode", choices=["hybrid", "semantic", "keyword"], default="hybrid")
-    p_search.add_argument("--exact", default=None, help="强制精确匹配子串")
-    p_search.add_argument("--top-k", type=int, default=6)
+    p_search.add_argument("--exact", default=None, help="精确匹配短语，最多 4096 字")
+    p_search.add_argument("--top-k", type=int, default=6, help="返回条数，默认 6，最多 50")
     rr_grp = p_search.add_mutually_exclusive_group()
     rr_grp.add_argument("--rerank", dest="rerank", action="store_true", default=None, help="强制开启重排")
     rr_grp.add_argument("--no-rerank", dest="rerank", action="store_false", help="关闭重排")

@@ -21,6 +21,11 @@ if str(_SRC_DIR) not in sys.path:
 
 from paper_rag.model_cache import default_cache_status  # noqa: E402
 
+if __package__:
+    from .package_text import STARTER_PRIMARY_README, STARTER_THEORY_README, package_guide
+else:  # Direct invocation from release.yml.
+    from package_text import STARTER_PRIMARY_README, STARTER_THEORY_README, package_guide
+
 DEFAULT_CONFIG_TOML = """# paper-rag 全局配置文件
 # 相对路径均以本配置文件所在目录为基准；也可填写任意绝对路径（支持 ~）。
 
@@ -76,137 +81,8 @@ timeout_seconds = 120
 # village_2026 = "/Users/你的用户名/Documents/paper-village/02_fieldwork"
 """
 
-STARTER_THEORY_README = """# 理论文献库（Global Theory Literature KB）
-
-将跨论文复用的理论文献、学术论文、专著章节、文献笔记放入本目录（支持 `.pdf`、`.docx`、`.md`、`.markdown`、`.txt`）。
-
-- **自动主题标签**：你可以在本目录下按领域/流派建立子文件夹（如 `制度理论/`、`基层治理/`、`研究方法/`），子文件夹路径会自动记录为 `topic` 标签，检索时可按主题筛选。
-- **增量同步**：放入或删除文件后，在已接入的 AI 助手中说“同步一下理论知识库”，或在终端执行 `paper-rag sync --kb theory`。
-- **说明文件忽略**：说明文件（`_README.md`、`README.md`）以及隐藏文件、Word 临时锁文件（`~$*`）不会进入索引。
-"""
-
-STARTER_PRIMARY_README = """# 一手资料库（Project-Scoped Primary Sources KB）
-
-本目录按**论文项目分区**存放田野转录稿、访谈记录、档案文献、政策原文、田野笔记等一手素材（支持 `.pdf`、`.docx`、`.md`、`.markdown`、`.txt`）。
-
-- **每个子目录 = 一个独立的论文项目分区**：例如 `primary/default/`、`primary/paper_village_2026/`。写作某篇论文时，大模型只检索对应 `project` 下的素材，绝不跨论文串库。
-- **支持挂载外部论文工作区**：若你在别处创建了论文工作区，无需复制访谈稿，可在桌面软件或命令行只读挂载索引，原始文件永久保持原位不被改动。
-- **原话只读保护**：入库索引严格保留原始文本，不做改写或润色。
-"""
-
-README_MAC_TEST_TXT = """================================================================
-  个人rag知识库 (Paper RAG Studio) — macOS 轻量版（Lite）上手指南
-================================================================
-
-本压缩包为正式发行轻量版（Lite），仅包含纯净程序源码与一键安装向导（不含任何个人知识库、
-API 密钥或本地缓存），适合已有离线模型缓存的老用户覆盖升级，或希望按需联网拉取模型的用户。
-※ 首次安装且希望 1~2 分钟开箱即用的研究者，建议优先选择内置离线模型的「完整离线版（Full）」。
-
-一、安装前准备（必看）
-1. 先把压缩包【完整解压】，再将解压出的 PaperRAG_macOS_Lite 文件夹移至常驻目录
-   （推荐：~/Documents/PaperRAG_macOS_Lite）。安装后软件会持续从该目录运行，
-   请勿留在「下载」临时目录，也不要事后随意移动或删除。
-2. 保持联网：首次在全新目录安装会自动准备 uv、Python 3.12 运行环境、依赖及约 1.1 GB 本地离线 AI 模型
-   （自动适配国内 hf-mirror.com 镜像，装完后基础检索与管理即可完全离线运行）。
-   ※ 若是覆盖升级已有目录，安装程序会自动复用原有 knowledge_base 资料、索引与模型缓存。
-3. 建议预留 ≥ 3 GB 磁盘空间；Apple Silicon（M 系列）体验最佳，Intel Mac 同样支持。
-
-二、一键安装步骤
-1. 打开文件夹，双击【双击安装.command】。
-2. 如果 macOS 提示「无法打开 / 无法验证开发者」：
-   - 方法 A：右键（或 Control + 点按）【双击安装.command】→ 选择「打开」→ 再点「打开」；
-   - 方法 B（macOS 15 及以上若方法 A 无效）：打开「系统设置 → 隐私与安全性」，
-     在页面下方找到被拦截的「双击安装.command」，点击【仍要打开】并输入开机密码；
-   - 方法 C（终端）：打开「终端」，执行下面命令（路径替换为你的实际位置）：
-       cd ~/Documents/PaperRAG_macOS_Lite && xattr -dr com.apple.quarantine . && ./install.sh
-3. 若系统弹出「安装 Xcode 命令行开发者工具」窗口，点【安装】即可（用于本地离线 OCR；不需要也可跳过）。
-4. 全程无需手动输入其他命令，等待约 3~10 分钟（主要取决于模型下载速度）。
-   完成后桌面与「应用程序」（或 ~/Applications）会出现【个人rag知识库.app】并自动打开独立工作台窗口。
-
-三、快速上手指南
-[1] 启动工作台：双击【个人rag知识库.app】，独立窗口进入本地中文知识库工作台；
-[2] 导入文献与资料：将 PDF / DOCX / Markdown / TXT 拖入左侧「理论文献库」或「一手资料库」，
-    系统自动完成增量同步与语义+关键词混合索引；
-[3] 检索与原文定位：切到「文献与资料检索」（或按 ⌘K）输入研究关键词，点击命中片段即可定位原书页码与上下文；
-[4] 目录管理与只读挂载：支持在 Finder 打开子库、安全删除移入废纸篓，以及对外部论文工作区执行
-    「只读挂载」（不复制、不改写原始田野/访谈文件）；
-[5] 浏览器一键采集（可选）：在 Chrome / Edge 打开「扩展程序 → 开发者模式 → 加载已解压的扩展程序」，
-    选择本目录下 browser_extension 文件夹。升级后请重新加载插件。
-    打开知网、万方、维普或 Google Scholar 后，点击工具栏中的插件。检索页可逐篇选择，
-    核对题录后保存可用的 PDF 或题录卡。浏览新闻或公告时可点「保存网页快照」，
-    在资料详情中查看或下载当时的静态网页。
-更多进阶用法（MCP 接入 AI 助手、Zotero/RIS 整夹导入、扫描件 OCR/OXR、按需 AI 摘要）见同目录《安装与体验指南.md》与 USAGE.md。
-
-四、常见问题排查
-- 安装中断或报错：请保留终端窗口中以 ✕ 开头的红色报错行以便定位；
-- 软件无法打开或提示连接失败：请查看 ~/Library/Logs/paper-rag-studio.log
-  （在 Finder 中按 ⌘⇧G 粘贴该路径）以及 本目录/knowledge_base/.index/studio.log。
-
-五、升级与卸载
-- 升级时请合并新旧目录的内容，保留原目录的 config.toml 和 knowledge_base，切勿整夹替换。
-  在原目录双击【双击安装.command】。安装器仅在缺少 config.toml 时从 config.example.toml 创建配置。
-- 完全卸载：
-  1. 在终端执行：launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/local.*.paper-rag-studio.plist
-     随后删除 ~/Library/LaunchAgents/ 下对应的 local.<用户名>.paper-rag-studio.plist；
-  2. 删除桌面及「应用程序」（或 ~/Applications）中的「个人rag知识库.app」；
-  3. 备份个人资料后，删除整个 PaperRAG_macOS_Lite 文件夹（其中 knowledge_base 存放着你导入的文献与资料）。
-"""
-
-README_MAC_FULL_TXT = """================================================================
-  个人rag知识库 (Paper RAG Studio) — macOS 完整离线版（Full）上手指南
-================================================================
-
-本压缩包为正式发行完整离线版（Full，推荐首次安装），已内置约 1.1 GB 经完整性校验的双本地离线 AI 模型
-（Qwen3-Embedding-0.6B INT8 + BGE-Reranker-v2-m3 INT8），不含任何个人知识库、API 密钥或本地缓存。
-※ 后续版本增量升级时，老用户也可选用体积更小的「轻量版（Lite）」复用本机已有模型缓存。
-
-一、安装前准备（必看）
-1. 先把压缩包【完整解压】，再将解压出的 PaperRAG_macOS_Full 文件夹移至常驻目录
-   （推荐：~/Documents/PaperRAG_macOS_Full）。安装后软件会持续从该目录运行，
-   请勿留在「下载」临时目录，也不要事后随意移动或删除。
-2. 首次安装仅需准备 Python 3.12 与轻量运行时依赖，安装向导会自动校验内置模型并跳过 1.1 GB 联网下载，
-   全程约 1~2 分钟即可装完并完全离线运行。
-3. 建议预留 ≥ 3 GB 磁盘空间；Apple Silicon（M 系列）体验最佳，Intel Mac 同样支持。
-
-二、一键安装步骤
-1. 打开文件夹，双击【双击安装.command】。
-2. 如果 macOS 提示「无法打开 / 无法验证开发者」：
-   - 方法 A：右键（或 Control + 点按）【双击安装.command】→ 选择「打开」→ 再点「打开」；
-   - 方法 B（macOS 15 及以上若方法 A 无效）：打开「系统设置 → 隐私与安全性」，
-     在页面下方找到被拦截的「双击安装.command」，点击【仍要打开】并输入开机密码；
-   - 方法 C（终端）：打开「终端」，执行下面命令（路径替换为你的实际位置）：
-       cd ~/Documents/PaperRAG_macOS_Full && xattr -dr com.apple.quarantine . && ./install.sh
-3. 若系统弹出「安装 Xcode 命令行开发者工具」窗口，点【安装】即可（用于本地离线 OCR；不需要也可按提示输入 s 跳过）。
-4. 等待约 1~2 分钟完成后，桌面与「应用程序」（或 ~/Applications）会出现【个人rag知识库.app】并自动打开独立工作台窗口。
-
-三、快速上手指南
-[1] 启动工作台：双击【个人rag知识库.app】，独立窗口进入本地中文知识库工作台；
-[2] 导入文献与资料：将 PDF / DOCX / Markdown / TXT 拖入左侧「理论文献库」或「一手资料库」，
-    系统自动完成增量同步与语义+关键词混合索引；
-[3] 检索与原文定位：切到「文献与资料检索」（或按 ⌘K）输入研究关键词，点击命中片段即可定位原书页码与上下文；
-[4] 目录管理与只读挂载：支持在 Finder 打开子库、安全删除移入废纸篓，以及对外部论文工作区执行
-    「只读挂载」（不复制、不改写原始田野/访谈文件）；
-[5] 浏览器一键采集（可选）：在 Chrome / Edge 打开「扩展程序 → 开发者模式 → 加载已解压的扩展程序」，
-    选择本目录下 browser_extension 文件夹。升级后请重新加载插件。
-    打开知网、万方、维普或 Google Scholar 后，点击工具栏中的插件。检索页可逐篇选择，
-    核对题录后保存可用的 PDF 或题录卡。浏览新闻或公告时可点「保存网页快照」，
-    在资料详情中查看或下载当时的静态网页。
-更多进阶用法（MCP 接入 AI 助手、Zotero/RIS 整夹导入、扫描件 OCR/OXR、按需 AI 摘要）见同目录《安装与体验指南.md》与 USAGE.md。
-
-四、常见问题排查
-- 安装中断或报错：请保留终端窗口中以 ✕ 开头的红色报错行以便定位；
-- 软件无法打开或提示连接失败：请查看 ~/Library/Logs/paper-rag-studio.log
-  （在 Finder 中按 ⌘⇧G 粘贴该路径）以及 本目录/knowledge_base/.index/studio.log。
-
-五、升级与卸载
-- 升级时请合并新旧目录的内容，保留原目录的 config.toml 和 knowledge_base，切勿整夹替换。
-  在原目录双击【双击安装.command】。安装器仅在缺少 config.toml 时从 config.example.toml 创建配置。
-- 完全卸载：
-  1. 在终端执行：launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/local.*.paper-rag-studio.plist
-     随后删除 ~/Library/LaunchAgents/ 下对应的 local.<用户名>.paper-rag-studio.plist；
-  2. 删除桌面及「应用程序」（或 ~/Applications）中的「个人rag知识库.app」；
-  3. 备份个人资料后，删除整个 PaperRAG_macOS_Full 文件夹（其中 knowledge_base 存放着你导入的文献与资料）。
-"""
+README_MAC_TEST_TXT = package_guide("macOS", full=False)
+README_MAC_FULL_TXT = package_guide("macOS", full=True)
 
 _EXCLUDE_NAMES = {"__pycache__", ".DS_Store", ".git", ".venv", ".pytest_cache"}
 _EXCLUDE_SUFFIXES = {".pyc", ".pyo", ".log", ".vbs"}

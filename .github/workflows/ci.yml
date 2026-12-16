@@ -2,7 +2,7 @@ name: Cross-Platform CI
 
 on:
   push:
-    branches: ["main", "master", "codex/audit-fixes-20261216"]
+    branches: ["main", "master", "codex/audit-fixes-20261216", "codex/release-*"]
   pull_request:
   workflow_dispatch:
 

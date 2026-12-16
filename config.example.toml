@@ -35,19 +35,19 @@ candidate_multiplier = 3
 idle_unload_seconds = 900
 
 [parsing]
-# 超过阈值页数的长 PDF 自动按批切割解析、分批向量化再无损合并（绝不改动原文件）
+# PDF 页数达到阈值时分批解析，同一文档合并检索，保留原件。
 long_pdf_threshold_pages = 50
 pdf_batch_pages = 30
 
 [oxr]
-# 按需扫描件/复杂版面（村志、古籍、复杂表格）深度解析接口（仅在界面手动触发，绝不自动上传）
+# 云端版面识别。确认后会上传整份 PDF，逐页识别和重试可能增加请求次数与费用。
 base_url = "https://free-oxr.somark.cn"
 api_key = ""
 batch_pages = 20
 timeout_seconds = 180
 
 [llm]
-# 可选：用于 AI 辅助总结/整理的大模型接口（默认留空，不影响纯本地检索）
+# 单篇和批量摘要、缺口诊断共用本节。密钥默认留空，不影响本地检索。
 # 支持 deepseek、openai_compatible、gemini、anthropic。建议在工作台切换以同步填写地址与模型。
 # Gemini 使用 https://generativelanguage.googleapis.com/v1beta
 # Anthropic 使用 https://api.anthropic.com/v1
@@ -58,6 +58,6 @@ model = "deepseek-chat"
 timeout_seconds = 120
 
 [primary_projects]
-# 可在此挂载外部论文工作区的一手资料目录（只读索引，不复制也不修改原文件）。
+# 外部目录只读挂载。项目名须唯一，文件夹之间、与内部资料目录之间不能相同或互相包含。
 # 示例：
 # village_2026 = "/Users/你的用户名/Documents/paper-village/02_fieldwork"

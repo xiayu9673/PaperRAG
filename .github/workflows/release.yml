@@ -59,6 +59,7 @@ jobs:
           HF_HUB_OFFLINE: "1"
         run: |
           bash -n install.sh
+          bash -n 双击安装.command
           uv run python -c '
           from pathlib import Path
           head = Path("install.ps1").read_bytes()[:6]
@@ -103,10 +104,15 @@ jobs:
       - name: Check all four upgrade archives before publishing
         run: |
           uv run python - <<'PY'
+          import json
           import os
-          from pathlib import PurePosixPath
+          import tomllib
+          from pathlib import Path, PurePosixPath
           from zipfile import ZipFile
 
+          tag = os.environ["GITHUB_REF_NAME"]
+          changelogs = list(Path("docs").glob(f"CHANGELOG_*_{tag}.md"))
+          assert len(changelogs) == 1, f"Missing or ambiguous release log for {tag}"
           for platform in ("macOS", "Windows"):
               for edition in ("Lite", "Full"):
                   name = f"PaperRAG_{platform}_{edition}"
@@ -114,9 +120,25 @@ jobs:
                   with ZipFile(path) as zf:
                       assert zf.namelist().count(f"{name}/config.example.toml") == 1, path
                       assert not any(PurePosixPath(n).name.casefold() == "config.toml" for n in zf.namelist()), path
+                      entries = zf.namelist()
+                      assert len(entries) == len(set(entries)), path
+                      assert zf.testzip() is None, f"Damaged archive {path}"
                       for rel in ("src/paper_rag/clipper.py", "src/paper_rag/web_snapshot.py",
-                                  "browser_extension/content/snapshot.js", "browser_extension/README.md"):
-                          assert f"{name}/{rel}" in zf.namelist(), (path, rel)
+                                  "src/paper_rag/summary_batch.py", "src/paper_rag/feedback.py",
+                                  "src/paper_rag/web/app.js", "src/paper_rag/web/index.html",
+                                  "browser_extension/content/snapshot.js", "browser_extension/popup/popup.js",
+                                  "browser_extension/manifest.json", "browser_extension/README.md",
+                                  "README.md", "USAGE.md", "安装与体验指南.md", changelogs[0].as_posix()):
+                          assert zf.read(f"{name}/{rel}") == Path(rel).read_bytes(), (path, rel)
+                      ext = json.loads(zf.read(f"{name}/browser_extension/manifest.json"))
+                      assert tag == "v" + ext["version"]
+                      guide = zf.read(f"{name}/必读_{platform}体验与测试说明.txt").decode("utf-8-sig")
+                      assert name in guide and tag in guide and "重新加载" in guide, path
+                      cfg = tomllib.loads(zf.read(f"{name}/config.example.toml").decode("utf-8-sig"))
+                      assert not cfg["primary_projects"] and not any(cfg[k]["api_key"] for k in ("oxr", "llm"))
+                      assert all("/.venv/" not in p and "/.index/" not in p for p in entries), path
+                      assert any(p.endswith(".onnx") for p in entries) == (edition == "Full")
+                      print(f"Verified {path}: {len(entries)} entries, guide, release log, models and configuration")
           PY
 
       - name: Publish GitHub Release
@@ -124,33 +146,37 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          LATEST_CHANGELOG="$(ls -1 docs/CHANGELOG_*.md | sort | tail -n 1)"
+          LATEST_CHANGELOG="$(ls -1 docs/CHANGELOG_*_"${TAG}".md)"
+          BASE="https://github.com/${GITHUB_REPOSITORY}"
           cat > release_notes.md <<EOF
           ## 个人rag知识库 ${TAG}
 
-          写论文、做调研专用的纯本地双知识库：理论文献库 + 按课题分区的一手资料库，句句有出处，可通过 MCP 接入各类 AI 助手。
+          用本地双库整理文献和一手资料，在检索结果中核对原文与出处。
 
-          **升级提醒**　合并目录内容并保留原有配置和知识库。升级后重新加载本机工作台目录中的采集插件，在文章正文页点击插件即可使用。可采集新闻、政策公告等网页快照，离线回看并检索正文。
+          ### 从旧版升级
 
-          ### 一、完整离线版 Full（推荐新手，含约 1.1 GB 双离线模型，解压安装 1~2 分钟）
-          已内置经校验完整的 Qwen3-Embedding-0.6B INT8 向量模型与 BGE-Reranker-v2-m3 INT8 重排模型，首次安装自动跳过大模型下载，避免国内网络下载慢或超时。
+          先备份，等待任务完成。将新包内容合并到原安装目录，保留 \`config.toml\` 和 \`knowledge_base\`，请勿整夹替换。重新运行原目录里的安装脚本。Chrome 和 Edge 请分别重新加载采集插件。新版直接连接本机，**无需配对码**。
 
-          | 系统 | 文件 | 安装方式 |
-          | --- | --- | --- |
-          | macOS | \`PaperRAG_${TAG}_macOS_Full.zip\` | 解压到常驻目录（如「文稿」），右键 \`双击安装.command\` →「打开」 |
-          | Windows 10 / 11 | \`PaperRAG_${TAG}_Windows_Full.zip\` | 解压到常驻目录（如 \`D:\\PaperRAG_Windows_Full\`），双击 \`双击安装_Windows.bat\`（SmartScreen 选「更多信息 → 仍要运行」） |
+          ### 1.1 更新
 
-          ### 二、轻量版 Lite（老用户升级推荐）
-          仅含程序源码与安装向导，不含预置模型（首次在全新目录安装时会自动联网下载约 1.1 GB 模型，支持国内镜像自动切换与 3 次断点续传重试）。
+          - **浏览器采集**　知网之外，新增万方、维普、Google Scholar。列表中逐篇核对题录和可用的 PDF。新闻、政策与公告可保存网页快照，同步后可检索正文，补图需主动勾选。
+          - **阅读与引用**　改进双栏论文阅读顺序，长摘要默认折叠。地方志可记录印刷页码，对照影印页核实。只有批次范围时请逐页核对。
+          - **AI 与缺口清单**　支持 DeepSeek、Google Gemini、Anthropic Claude 和 OpenAI 兼容接口。新增批量 AI 摘要，默认跳过已有摘要。缺口清单取消优先级，保留备注与补齐状态。
+          - **MCP 接入**　自然语言指令默认请求 12 个工具，手动配置默认只读，含 10 个工具。只读模式仍可返回资料原文。
+          - **操作保护**　防止链接误操作和挂载重叠，修正待同步计数。导入失败会提示保留了哪些结果以及如何重试。
 
-          升级请合并目录内容，保留原有的 \`config.toml\` 和 \`knowledge_base\`。请勿整夹替换。首次安装由安装脚本从 \`config.example.toml\` 生成本机配置。
+          ### 选择安装包
 
-          | 系统 | 文件 | 安装方式 |
-          | --- | --- | --- |
-          | macOS | \`PaperRAG_${TAG}_macOS_Lite.zip\` | 解压后运行 \`双击安装.command\`（或覆盖老目录源码并复用已有模型缓存） |
-          | Windows 10 / 11 | \`PaperRAG_${TAG}_Windows_Lite.zip\` | 解压后运行 \`双击安装_Windows.bat\`（SmartScreen 选「更多信息 → 仍要运行」） |
+          **完整离线版 Full** 内置约 1.1 GB 的本地检索模型，适合首次安装。**轻量版 Lite** 适合升级，模型缺失时会自动下载。两个版本首次安装仍可能需要联网准备运行环境。
 
-          装完后基础检索与本地管理可完全离线使用。完整更新记录见 [${LATEST_CHANGELOG}](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/${LATEST_CHANGELOG})。本项目以 MIT 许可证开源。
+          | 系统 | 首次安装 | 已有模型 | 完整解压后打开 |
+          | --- | --- | --- | --- |
+          | macOS | [Full](${BASE}/releases/download/${TAG}/PaperRAG_${TAG}_macOS_Full.zip) | [Lite](${BASE}/releases/download/${TAG}/PaperRAG_${TAG}_macOS_Lite.zip) | \`双击安装.command\` |
+          | Windows 10 / 11 | [Full](${BASE}/releases/download/${TAG}/PaperRAG_${TAG}_Windows_Full.zip) | [Lite](${BASE}/releases/download/${TAG}/PaperRAG_${TAG}_Windows_Lite.zip) | \`双击安装_Windows.bat\` |
+
+          本地检索与本地离线 OCR 可以离线使用。云端 OXR 会上传整份 PDF，摘要会发送题录及正文节选，缺口诊断会发送选题、题录、标签、摘要或备注与已有缺口。使用前请核对授权与费用。
+
+          [完整更新日志](${BASE}/blob/${TAG}/${LATEST_CHANGELOG}) · [安装与升级](${BASE}/blob/${TAG}/安装与体验指南.md) · [使用指南](${BASE}/blob/${TAG}/USAGE.md) · [浏览器采集](${BASE}/blob/${TAG}/browser_extension/README.md)
           EOF
 
           ASSETS=(
@@ -166,6 +192,7 @@ jobs:
           else
             gh release create "$TAG" \
               "${ASSETS[@]}" \
-              --title "${TAG}" \
+              --verify-tag \
+              --title "${TAG} · 浏览器采集、批量摘要与原文核对" \
               --notes-file release_notes.md
           fi

@@ -160,13 +160,13 @@ def create_server() -> MCPServer:
         """检索全局【理论文献库】（theory_kb，中英混合检索 + 可开关本地重排器）。
 
         Args:
-            query: 检索问题、核心概念、理论流派或关键词（支持中英文跨语言检索）。
+            query: 检索问题、核心概念、理论流派或关键词（支持中英文跨语言检索，最多 4096 字）。
             top_k: 返回最相关的片段数量，默认 6（最大 50）。
             topic: 可选，按理论子库筛选（如 "01_核心理论"、"03_研究方法"）。
             doc_filter: 可选，按文献标题或相对路径模糊筛选。
             tag: 可选，按桌面工作台标注的自定义标签筛选。
             mode: 检索模式："hybrid"（默认）、"semantic"（纯语义）、"keyword"（纯关键词）。
-            exact_phrase: 可选，强制要求片段中包含该精确子串（不区分大小写）。
+            exact_phrase: 可选，要求片段包含指定短语（不区分大小写，最多 4096 字）。
             rerank: 可选，是否启用本地 Cross-Encoder 重排精排（默认 None 跟随 config.toml 全局开关，传 True/False 可单次覆盖）。
         """
         try:
@@ -201,7 +201,7 @@ def create_server() -> MCPServer:
         """检索按「论文项目 -> 一手子库」分区的【一手资料库】（primary_kb）。
 
         Args:
-            query: 检索关键词、事件、受访者编号（如 "A-03"）或经验主题。
+            query: 检索关键词、事件、受访者编号（如 "A-03"）或经验主题，最多 4096 字。
             project: 强烈推荐传入论文项目分区名（先调用 list_primary_projects 查看），防止多篇论文串库。
             sub_kb: 可选，限定一手子库（如 "01_访谈转录"、"03_政策与档案"、"04_反例与冲突材料"）。
             top_k: 返回最相关的一手片段数量，默认 6（最大 50）。
@@ -209,7 +209,7 @@ def create_server() -> MCPServer:
             tag: 可选，按桌面工作台标注的自定义标签筛选。
             clean_status: 可选，按清洗校对状态筛选（raw/needs_review/cleaned/verified）。
             mode: 检索模式："hybrid"（默认）、"semantic"、"keyword"。
-            exact_phrase: 可选，强制精确匹配原话片段或特定代号。
+            exact_phrase: 可选，精确匹配原话片段或特定代号，最多 4096 字。
             rerank: 可选，是否启用本地 Cross-Encoder 重排精排（默认 None 跟随 config.toml 全局开关，传 True/False 可单次覆盖）。
         """
         try:

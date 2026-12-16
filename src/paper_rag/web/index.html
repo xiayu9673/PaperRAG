@@ -164,10 +164,10 @@
         <header class="view-header">
           <div>
             <h1>双库资料总览与缺口清单</h1>
-            <p class="subtitle">双库文献收录一览与待补缺口清单（支持主流 MCP Agent 实时共享）</p>
+            <p class="subtitle">查看各子库的资料数量，记录还要补找的文献或补访的对象。</p>
           </div>
           <div class="header-actions">
-            <button class="btn btn-ghost" id="btn-refresh-all" title="重新扫描本地目录与缺口清单，刷新最新篇数与待同步状态（不执行向量化）">刷新盘点</button>
+            <button class="btn btn-ghost" id="btn-refresh-all" title="更新资料数量和待同步状态。要让新内容可以检索，请点「立即增量同步双库」。">刷新盘点</button>
             <button class="btn btn-secondary" id="btn-dash-ai-analyze">✦ AI 缺口与写作建议</button>
             <button class="btn btn-primary" id="btn-dash-add-gap">+ 记录资料缺口</button>
           </div>
@@ -252,7 +252,7 @@
                 </svg>
                 <span>选择文件</span>
               </button>
-              <button type="button" class="import-tile-btn ris" id="btn-ris-import" title="解析 Zotero 导出的 .ris，自动拷贝本地 PDF 并填入作者/年份/标签">
+              <button type="button" class="import-tile-btn ris" id="btn-ris-import" title="选取 Zotero 导出文件夹或 RIS 文件，核对题录和匹配的 PDF 后导入">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
                   <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
@@ -261,7 +261,7 @@
                 </svg>
                 <span>Zotero / RIS</span>
               </button>
-              <button type="button" class="import-tile-btn" id="btn-pdf-slice-import" title="从整本长 PDF / 地方志无损按页切分章节导入">
+              <button type="button" class="import-tile-btn" id="btn-pdf-slice-import" title="选择 PDF，按书签或页码导入章节，可填写原书印刷页码">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <circle cx="6" cy="6" r="3" />
                   <circle cx="6" cy="18" r="3" />
@@ -271,7 +271,7 @@
                 </svg>
                 <span>切分长 PDF</span>
               </button>
-              <label class="inline-check dropzone-sync-toggle" title="导入完成后自动触发增量同步建库">
+              <label class="inline-check dropzone-sync-toggle" title="保存后自动同步，成功后可检索正文">
                 <input type="checkbox" id="chk-auto-sync" checked />
                 <span>自动同步</span>
               </label>
@@ -280,7 +280,7 @@
         </div>
         <div id="upload-inline-progress" class="inline-progress-card hidden"></div>
         <div id="readonly-banner" class="readonly-banner hidden">
-          <span>🔒 当前项目为<strong>外部只读挂载目录</strong>：为保护你的原始田野文件，界面已锁定上传、移动与删除操作；你仍可自由预览、打标签、写缺口清单与触发增量同步。</span>
+          <span>🔒 当前项目为<strong>外部只读挂载目录</strong>。可以预览、标注、记录缺口和同步。如需导入、移动、删除或识别文件，请改用可写子库。</span>
         </div>
 
         <!-- File Inventory Table Card -->
@@ -352,7 +352,7 @@
         <header class="view-header">
           <div>
             <h1>文献与资料检索</h1>
-            <p class="subtitle">与各主流 MCP Agent 共享同一本地双库检索引擎，快速定位原文页码与原话片段</p>
+            <p class="subtitle">按项目、子库或标签缩小范围。知道原话时，可以填写精确短语。</p>
           </div>
         </header>
 
@@ -378,14 +378,14 @@
                 <option value="keyword">按关键词精确匹配</option>
               </select>
               <input type="text" id="search-tag" class="input-sm" placeholder="按标签过滤（可选）" />
-              <input type="text" id="search-exact" class="input-sm" placeholder="精确原话子串（可选）" />
+              <input type="text" id="search-exact" class="input-sm" placeholder="精确短语（可选）" />
             </div>
           </form>
         </div>
 
         <div id="search-progress-bar" class="search-progress-bar hidden"></div>
         <div id="search-results" class="search-results">
-          <div class="empty-state">输入检索词后点击「检索」，即可实时测试命中片段并一键打开原文与切片透视。</div>
+          <div class="empty-state">输入检索词或精确短语后点「检索」。找到相关段落后，可点「查看原文」核对出处。</div>
         </div>
       </section>
 
@@ -395,7 +395,7 @@
           <div>
             <div class="breadcrumb">一手资料库 / 扩展工作台</div>
             <h1>一手资料清洗工作台 <span class="badge badge-teal">架构已预留 · v2 迭代</span></h1>
-            <p class="subtitle">专为田野调查访谈录音转录稿设计的非破坏性校对与降噪框架：底层数据表（<code>cleaning_rules</code> / <code>cleaning_proposals</code>）、插件协议与清洗状态跟踪已全面就绪</p>
+            <p class="subtitle">目前可以在资料详情手动标记清洗状态。自动校对与逐条审批尚未开放。</p>
           </div>
           <div class="header-actions">
             <select id="cleaning-project-select" class="select-sm"></select>
@@ -468,7 +468,7 @@
         </div>
         <div class="ann-row">
           <label class="flex-1">
-            <span>自由标签（逗号分隔，AI 检索可按标签过滤）</span>
+            <span>标签（用逗号分隔，可用于筛选资料）</span>
             <input type="text" id="ann-tags" placeholder="制度缝隙, 基层减负, 关键引语" />
           </label>
         </div>
@@ -504,7 +504,7 @@
           <circle cx="11" cy="11" r="8" />
           <line x1="21" y1="21" x2="16.65" y2="16.65" />
         </svg>
-        <input type="text" id="global-search-input" placeholder="全局检索文献标题、作者、标签、子库，或按全文按钮跨双库检索…" autocomplete="off" />
+        <input type="text" id="global-search-input" placeholder="查题名、作者、标签或子库，按右侧按钮检索正文…" autocomplete="off" />
         <button type="button" class="btn btn-xs btn-secondary" id="btn-gsearch-fulltext">跨双库全文检索</button>
         <span class="kbd">ESC</span>
       </div>

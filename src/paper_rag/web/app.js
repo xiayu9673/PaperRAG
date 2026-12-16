@@ -1130,8 +1130,8 @@ function renderSyncBanner() {
   const bannerBtn = $("btn-banner-sync");
   let syncStatusText = "双库索引已是最新";
   if (s.pending_sync_count > 0) {
-    syncStatusText = `${s.pending_sync_count} 项文件待同步`;
-    $("pending-banner-text").textContent = `检测到 ${s.pending_sync_count} 处本地文件变动尚未更新索引，点击立即同步。`;
+    syncStatusText = `${s.pending_sync_count} 份资料待同步`;
+    $("pending-banner-text").textContent = `检测到 ${s.pending_sync_count} 份资料有变动。请点「立即同步索引」更新检索内容。`;
     if (bannerBtn) {
       bannerBtn.dataset.mode = "sync";
       bannerBtn.textContent = "立即同步索引";
@@ -1180,7 +1180,7 @@ function renderSyncBanner() {
     const llmLabel = llm.configured
       ? `${llm.presets?.[llm.provider]?.label || llm.provider} (${llm.model || ""})`
       : "未配置";
-    settingsBtn.title = `扩展与设置｜浏览器文献采集已就绪 · 本地精排${rr.enabled ? "已开启" : "已关闭"} · AI 接口：${llmLabel}`;
+    settingsBtn.title = `扩展与设置｜浏览器文献采集 · MCP 接入 · 本地精排${rr.enabled ? "已开启" : "已关闭"} · AI 接口：${llmLabel}`;
   }
 }
 
@@ -1735,7 +1735,7 @@ async function refreshBrowserView({ propagate = true } = {}) {
     (subMeta && subMeta.description) ||
     (kb === "theory"
       ? "跨论文共享理论文献，支持按子库、年份与标签盘点。"
-      : "当前论文项目的一手素材，原件永久只读保护，AI 引用时严格溯源。");
+      : "本项目的一手资料。引用时请查看原文并核对上下文。");
 
   const isSpecificSub = Boolean(sub_kb && sub_kb !== "__root__");
   $("btn-rename-subkb").classList.toggle("hidden", !isSpecificSub || isReadOnly);
@@ -2127,13 +2127,13 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
           ${
             doc.vision_ocr_available
               ? `<button type="button" class="btn btn-xs btn-secondary" id="btn-trigger-local-ocr" ${
-                  doc.read_only ? 'disabled title="外部只读挂载目录受保护，无法写入派生文件"' : ""
+                  doc.read_only ? 'disabled title="只读项目无法保存识别稿。请把有权处理的副本导入可写子库。"' : ""
                 }>🔒 本地离线 OCR</button>`
               : ""
           }
           <button type="button" class="btn btn-xs ${hasWarn ? "btn-amber" : "btn-ghost"}" id="btn-trigger-oxr" ${
-            doc.read_only ? 'disabled title="外部只读挂载目录受保护，无法写入派生文件"' : ""
-          }>${doc.oxr_derived_rel_path ? "重新 OXR 解析" : "✦ SoMark OXR（云端）"}</button>
+            doc.read_only ? 'disabled title="只读项目无法保存识别稿。请把有权处理的副本导入可写子库。"' : ""
+          }>${doc.oxr_derived_rel_path ? "重新识别（云端 OXR）" : "✦ SoMark OXR（云端）"}</button>
         </div>
       `;
       oxrBar.classList.remove("hidden");
@@ -2143,16 +2143,20 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
           <span${derivedRel && derivedName ? ` title="派生文本：${esc(derivedName)}"` : ""}>${
             derivedRel
               ? `✦ 已完成文字识别（原扫描 PDF 保持只读）`
-              : `疑似扫描件 / 复杂村志版面：可选云端 SoMark OXR 或${esc(localOcrLabel)}提取文本`
+              : doc.read_only
+                ? "疑似扫描件。当前项目只读，如需文字识别，请将获准处理的副本导入可写子库。"
+                : doc.vision_ocr_available
+                  ? `疑似扫描件。可使用${esc(localOcrLabel)}或云端 SoMark OXR 提取文字。`
+                  : "疑似扫描件。本地识别暂不可用，选择云端识别会上传这份 PDF。"
           }</span>
           ${actionsHtml}
         `;
       } else {
         oxrBar.innerHTML = `
           <details class="drawer-ocr-fold">
-            <summary>该 PDF 已有原生文字层，通常无需 OCR（点此展开可选解析）</summary>
+            <summary>需要重新识别 PDF 文字？</summary>
             <div class="drawer-ocr-fold-body">
-              <span>仅当遇到多栏串行、乱码或复杂表格时才需要手动解析：</span>
+              <span>如果文字错列、乱码或缺失，可尝试重新识别。</span>
               ${actionsHtml}
             </div>
           </details>
@@ -2609,13 +2613,13 @@ function openOxrConfirmModal(doc) {
     `
     <form class="modal-form" id="modal-oxr-form">
       <div class="readonly-banner" style="margin:0">
-        <strong>${doc.kb === "primary" ? "这是一手资料，请先核对外发权限。" : "云端识别需要上传整份 PDF。"}</strong>
-        <div>将分批上传「${esc(doc.filename)}」至 ${esc(endpoint)}。原件保留，识别结果带有页码。</div>
+        <strong>${doc.kb === "primary" ? "这是一手资料。上传整份 PDF 前，请先核对外发权限。" : "云端识别需要上传整份 PDF。"}</strong>
+        <div>将分批上传「${esc(doc.filename)}」的全部页面至 ${esc(endpoint)}。保留原件。未返回逐页内容时只标注页码范围。</div>
         ${doc.kb === "primary" ? `<div>未经授权的访谈、田野记录和内部档案请留在本机处理。</div>
         ${doc.vision_ocr_available ? '<button type="button" class="btn btn-sm btn-secondary" id="oxr-use-local">改用本地识别，不上传</button>' : ""}` : ""}
       </div>
       <label>
-        <span>每批提交页数（未返回逐页内容时，按整批标注页码范围）</span>
+        <span>每批提交页数</span>
         <input name="batch_pages" type="number" min="1" max="50" value="${esc(defaultBatch)}" />
       </label>
       <label class="inline-check" style="flex-direction:row;align-items:center">
@@ -2632,7 +2636,7 @@ function openOxrConfirmModal(doc) {
       </label>
       <label class="inline-check" style="flex-direction:row;align-items:center">
         <input type="checkbox" name="auto_sync" checked />
-        <span>解析完成后自动增量同步入库（各 MCP Agent 立即可检索）</span>
+        <span>识别完成后自动同步，成功后可检索识别文字</span>
       </label>
       <div id="modal-task-progress" class="modal-progress-box hidden"></div>
       <div class="modal-footer">
@@ -2709,18 +2713,18 @@ function openLocalOcrModal(doc) {
     (getPlatformUi().os === "macos" ? "macOS Vision" : "本地离线 OCR");
   const modalTitle =
     ocrEngine === "本地离线 OCR"
-      ? "本地离线 OCR（隐私安全引擎）"
-      : `本地离线 OCR（${ocrEngine} 隐私安全引擎）`;
+      ? "本地离线 OCR"
+      : `本地离线 OCR（${ocrEngine}）`;
   openModal(
     modalTitle,
     `
     <form class="modal-form" id="modal-local-ocr-form">
       <div class="readonly-banner" style="margin:0">
-        <strong>纯本地离线运行：</strong>调用本机 ${esc(ocrEngine)} 引擎进行中英文识别，<strong>全程不联网、不上传任何外部服务器</strong>，适合敏感田野档案与涉密访谈扫描件。
+        使用本机 ${esc(ocrEngine)} 识别文字，<strong>不会上传这份 PDF</strong>。
       </div>
       <div class="settings-note">保留原始 PDF，识别完成后可在这份资料中查看逐页文字。</div>
       <label>
-        <span>每批渲染页数（默认 10 页，控制内存峰值）</span>
+        <span>每批处理页数（默认 10 页，内存不足时可调低）</span>
         <input name="batch_pages" type="number" min="1" max="30" value="10" />
       </label>
       <label>
@@ -2733,7 +2737,7 @@ function openLocalOcrModal(doc) {
       </label>
       <label class="inline-check" style="flex-direction:row;align-items:center">
         <input type="checkbox" name="auto_sync" checked />
-        <span>识别完成后自动增量同步入库</span>
+        <span>识别完成后自动同步，成功后可检索识别文字</span>
       </label>
       <div id="modal-task-progress" class="modal-progress-box hidden"></div>
       <div class="modal-footer">
@@ -3179,7 +3183,7 @@ function openRisImportModal(preloaded = null) {
     `
     <form class="modal-form" id="modal-ris-form">
       <div style="font-size:12.5px;color:var(--ink-secondary)">
-        支持整包导入 Zotero 导出的文件夹（含 <code>.ris</code> 索引与 <code>files/</code> PDF 附件），自动拷贝入库并写入作者、年份、关键词与出处。
+        请选择含 RIS 题录和 PDF 附件的导出文件夹。请先核对同名附件和题录，再导入选中的文献。
         <div style="margin-top:4px">目标位置：<code>${esc(scopeLabel)}</code></div>
       </div>
       <div id="ris-picker-zone" class="ris-picker-zone">
@@ -3205,7 +3209,7 @@ function openRisImportModal(preloaded = null) {
       </details>
       <div id="ris-base-dir-wrap" class="hidden" style="padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--warn-soft)">
         <div style="font-size:12px;color:#92400e;margin-bottom:6px">
-          当前仅上传了单独的 <code>.ris</code> 文件，未包含本地附件。点击上方「📁 选择 Zotero 导出文件夹」，或在下方填写导出文件夹路径以定位 PDF：
+          当前只选了题录。点「选择文件夹…」指定附件所在位置，或粘贴路径后点「重新定位附件」。
         </div>
         <div style="display:flex;gap:6px">
           <input id="ris-base-dir" style="flex:1" placeholder="输入 Zotero 导出文件夹的完整路径" />
@@ -3287,7 +3291,7 @@ function openRisImportModal(preloaded = null) {
 
       const updateBatchHint = (checkedCount) => {
         if (checkedCount > 15 && autoSyncEl.checked) {
-          batchHintEl.textContent = `提示：已选 ${checkedCount} 篇文献，本地向量化同步大约需要数分钟（可实时看进度条）；若想先秒速存入目录、稍后再统一同步，可取消勾选「导入后自动同步索引」。`;
+          batchHintEl.textContent = `提示：已选 ${checkedCount} 篇文献，同步需要一些时间。若想先保存文件、稍后再同步，可取消勾选「导入后自动同步索引」。`;
           batchHintEl.classList.remove("hidden");
         } else {
           batchHintEl.classList.add("hidden");
@@ -3845,9 +3849,9 @@ function openMountProjectModal() {
     "只读挂载外部论文工作区目录",
     `
     <form class="modal-form" id="modal-mount-form">
-      <p style="margin:0;font-size:12.5px;color:var(--ink-secondary)">将你电脑上已有的田野资料文件夹（例如论文工作区里的 <code>02_fieldwork</code>）映射为一手资料项目，无需复制原文件，且严格只读保护。</p>
+      <p style="margin:0;font-size:12.5px;color:var(--ink-secondary)">将已有文件夹作为只读项目，原件保留在原处。请使用不同的项目名，并选择与资料库和已有挂载互不包含的独立文件夹。</p>
       <label>
-        <span>本地目录绝对路径</span>
+        <span>本地文件夹</span>
         <div class="input-with-action">
           <input name="directory" placeholder="点击右侧选择文件夹，或粘贴本地文件夹路径…" required />
           <button type="button" class="btn btn-secondary" id="btn-pick-mount-dir">选择文件夹…</button>
@@ -3943,7 +3947,7 @@ function openRenameProjectModal(targetProject = state.selectedProject) {
   const displayName = formatProjectName(proj.project);
   const noteHtml = proj.is_external_mount
     ? `当前为<strong>外部只读挂载项目</strong>，重命名仅修改显示与检索别名，<strong>绝不改动</strong>外部磁盘原目录 <code>${esc(proj.directory)}</code>，并无损保留已有向量索引与缺口记录。`
-    : `将同步重命名目录、数据库索引、标注与待补缺口记录，<strong>无需重新向量化</strong>。`;
+    : `资料文件夹会一并改名。检索记录、标注和缺口清单随项目保留。`;
   const prefill = proj.project === "default" ? "" : proj.project;
 
   openModal(
@@ -4025,7 +4029,7 @@ function openDeleteProjectModal(targetProject = state.selectedProject) {
     : `删除一手资料项目（${displayName}）`;
   const noteHtml = isExternal
     ? `仅在本软件中移除该外部挂载项目的<strong>显示与检索索引</strong>（共 ${proj.file_count} 份记录），<strong>绝不会删除或修改</strong>你电脑上的原文件夹 <code>${esc(proj.directory)}</code> 及其中任何本地文件。`
-    : `将会把内部项目目录 <code>${esc(proj.directory)}</code>（含 ${proj.file_count} 份文件）<strong>安全移入系统${esc(getPlatformUi().trash_name)}</strong>（随时可还原），并同步清理该项目的检索索引、标注与待补缺口记录。`;
+    : `将会把内部项目目录 <code>${esc(proj.directory)}</code>（含 ${proj.file_count} 份文件）<strong>安全移入系统${esc(getPlatformUi().trash_name)}</strong>，同时清除该项目的检索记录、标注和待补缺口。恢复文件不会恢复这些记录。`;
   const confirmLabel = isExternal ? "确认移除挂载" : `移入${getPlatformUi().trash_name}并删除`;
 
   openModal(
@@ -4169,7 +4173,7 @@ function renderDrawerAiSummary(doc, expanded = false) {
   if (!summary) {
     box.innerHTML = `
       <div class="ai-summary-empty">
-        <span>AI 学术摘要：尚未生成（严格按需调用，仅在你点击后发送正文节选）</span>
+        <span>尚未生成摘要。生成时会将题录和正文节选发送给所选模型。</span>
         <button type="button" class="btn btn-xs btn-secondary" id="btn-doc-ai-summary">✦ 生成 AI 摘要</button>
       </div>
     `;
@@ -4288,7 +4292,7 @@ function openBatchSummary() {
   openModal("批量生成 AI 摘要", `
     <form class="modal-form" id="batch-form">
       <div class="batch-context"><strong>${esc(name)}</strong>
-        <span>将逐份发送题录和正文节选至 ${esc(destination)}，可能产生 API 费用。</span>
+        <span>将逐份发送题录和正文节选至 ${esc(destination)}。在线服务可能计费，停止后已发送的请求仍可能完成。</span>
       </div>
       <div class="batch-row">
         <button type="button" class="btn btn-xs btn-secondary" id="batch-all">${sub_kb ? "全选本子库" : "全部选择"}（${files.length}）</button>
@@ -4456,7 +4460,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
 
       <details class="settings-card" open>
         <summary class="settings-card-title">Chrome / Edge 采集插件</summary>
-        <p class="settings-note">支持知网、万方、维普和 Google Scholar。打开文献页，点击工具栏里的插件即可连接本机。更新后请在扩展管理页点「重新加载」。</p>
+        <p class="settings-note">支持知网、万方、维普和 Google Scholar。请从下方目录加载，插件将直接连接本机。升级后，在用过的每个浏览器中分别点「重新加载」。</p>
         <div class="settings-status-row">
           <span class="settings-note">本机接收服务 <code>${esc(endpoint)}</code></span>
           <span class="badge ${extReady ? "badge-neutral" : "badge-warn"}">${extReady ? "扩展目录可用" : "请检查扩展目录"}</span>
@@ -4475,16 +4479,16 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
           <h4>网页快照 · 新闻、政策与公告</h4>
           <ol class="settings-steps">
             <li>等正文加载完成，打开插件，核对标题、发布机构和发布时间。日期未知时留空。</li>
-            <li>选择可写子库，点<strong>「保存网页快照」</strong>。每次保存都会保留独立版本、原始网址和采集时间。勾选自动入库后即可检索正文，否则需手动同步。</li>
+            <li>选择可写子库，点<strong>「保存网页快照」</strong>。每次保存都会单独记录来源、网址和采集时间。同步成功后可检索正文。未勾选自动同步时，请在工作台手动同步。</li>
             <li>在资料详情的「原文预览」中，点<strong>「查看采集时的页面」</strong>回看静态排版，或点<strong>「下载离线网页」</strong>保存 HTML。正文和网页随资料一起移动、回收。</li>
           </ol>
-          <p class="settings-note">默认保存已加载的正文和图片。需要补图时，可在插件中勾选联网补齐，受限图片仍会保留占位。快照不含脚本、表单和嵌入页面。含密码框、正文过短或超过 8 MiB 的请求不会保存。</p>
+          <p class="settings-note">默认只保存已加载的正文和可读取的图片。勾选联网补图会请求图片网站，受限图片会标明缺失。快照不保留脚本、表单和嵌入页面。含密码框、正文过短或内容过大的页面无法保存。</p>
         </section>
         <section>
           <h4>知网文献 · 详情页、校园网与 WebVPN</h4>
           <ul class="settings-steps">
             <li><strong>有 PDF 链接</strong>　点「保存到知识库（含 PDF）」。已打开的 PDF 标签页也可直接尝试保存。</li>
-            <li><strong>需要验证码</strong>　先点「等待页面下载并自动入库（过验证码）」，再回原页下载并自行完成验证。插件等候 5 分钟，成功归档后将下载副本移入${esc(pUi.trash_name)}。</li>
+            <li><strong>需要验证码</strong>　先点「等待页面下载并自动入库（过验证码）」，再回原页下载并自行完成验证。插件等候 5 分钟。请保存到系统「下载」文件夹，归档后会尝试将下载副本移入${esc(pUi.trash_name)}。未接管时，可将文件拖到工作台。</li>
             <li><strong>只有 CAJ 或只需题录</strong>　点「仅存摘要卡 (.md)」，保留题录和已有摘要，不包含全文。</li>
           </ul>
         </section>
@@ -4511,7 +4515,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
     <div class="settings-pane ${validTab === "llm" ? "" : "hidden"}" data-settings-pane="llm">
       <form class="modal-form" id="modal-llm-form">
         <p style="margin:0;font-size:12.5px;line-height:1.55;color:var(--ink-secondary)">
-          测试连接只发送问候语。生成摘要会发送题录和正文节选，缺口诊断会发送题录、已有摘要及备注。密钥保存在本机配置文件。
+          测试连接只发送问候语。摘要会发送题录和正文节选。缺口诊断会发送选题、题录、标签、摘要或备注及已有缺口。在线服务可能计费。密钥保存在本机配置文件。
         </p>
         <label>
           <span>接口类型</span>
@@ -4556,13 +4560,13 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
     <div class="settings-pane ${validTab === "mcp" ? "" : "hidden"}" data-settings-pane="mcp">
       <details class="settings-card" open>
         <summary class="settings-card-title">用自然语言接入</summary>
-        <p class="settings-note">在 WorkBuddy 等支持本机 MCP 的助手中新建对话，粘贴并发送下面的指令。</p>
+        <p class="settings-note">在 WorkBuddy 等支持本机 MCP 的助手中新建对话，粘贴并发送下面的指令。默认请求全部 12 个工具，包括同步和添加缺口。仅需查询可使用下方手动配置。</p>
         <textarea id="mcp-prompt" readonly aria-label="自然语言接入指令" spellcheck="false" rows="11">${esc(mcpAgentPrompt())}</textarea>
         <div class="settings-status-row">
           <label class="inline-check"><input type="checkbox" id="mcp-include-paths" disabled />附上本机路径</label>
           <button type="button" id="btn-copy-mcp-prompt" class="btn btn-primary">复制接入指令</button>
         </div>
-        <p class="settings-note" id="mcp-path-note">如果助手找不到软件，可勾选「附上本机路径」后重新复制。</p>
+        <p class="settings-note" id="mcp-path-note">如果助手找不到软件，可勾选「附上本机路径」后重新复制。路径可能含本机用户名。</p>
       </details>
       <details class="settings-card">
         <summary class="settings-card-title">手动复制配置</summary>
@@ -4579,7 +4583,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
         <p class="settings-note" id="mcp-help"></p>
         <textarea id="mcp-preview" readonly aria-label="本机 MCP 配置" spellcheck="false" rows="11" wrap="soft"></textarea>
         <div class="settings-status-row">
-          <span class="settings-note">配置含本机路径，不含模型密钥。</span>
+          <span class="settings-note">只读模式仍可返回原文。复制的配置含本机路径，不含模型密钥。</span>
           <button type="button" id="btn-copy-mcp" class="btn btn-primary" disabled>复制本机配置</button>
         </div>
       </details>
@@ -4612,8 +4616,8 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
       <div class="settings-card">
         <div class="settings-card-title">开启与关闭的区别</div>
         <div class="settings-tips-list">
-          <div class="settings-tip-item"><strong>开启精排（推荐）：</strong>在本机对检索到的段落重新排序，帮助你先看到更相关的内容。约占用 300–500 MB 内存，闲置 ${Math.round((rr.idle_unload_seconds || 600) / 60)} 分钟后自动释放。</div>
-          <div class="settings-tip-item"><strong>关闭精排：</strong>仅使用向量与关键词混合初筛，几乎不额外占用内存、响应极快，适合低内存设备或粗略翻检资料时使用。</div>
+          <div class="settings-tip-item"><strong>开启精排（推荐）：</strong>在本机对检索到的段落重新排序，帮助你先看到更相关的内容。会额外占用内存，闲置 ${Math.round((rr.idle_unload_seconds || 600) / 60)} 分钟后自动释放。</div>
+          <div class="settings-tip-item"><strong>关闭精排：</strong>按所选检索方式直接排列结果，跳过额外排序。结果显示顺序，不显示精排相关度。</div>
         </div>
       </div>
 
@@ -4639,7 +4643,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
         promptText.value = mcpAgentPrompt(withPaths || null);
         promptText.scrollTop = 0;
         pathNote.textContent = withPaths
-          ? "指令将附上本机程序和配置文件的路径，不含密钥或资料正文。"
+          ? "指令包含本机程序和配置文件路径，可能含用户名，不含密钥或资料正文。"
           : defaultPathNote;
       };
       includePaths.addEventListener("change", updatePrompt);
@@ -4861,7 +4865,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
             rrMemLabel.textContent = loaded ? "已常驻内存（闲置自动卸载）" : "未占用内存（按需加载）";
           }
           toast(
-            enabled ? "已开启本地精排（各 MCP Agent 同步生效）" : "已关闭本地精排并释放内存",
+            enabled ? "已开启本地精排，使用默认设置的检索会跟随此选项。" : "已关闭本地精排。",
             "success",
             3000
           );
@@ -4913,7 +4917,7 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
     <form class="modal-form" id="modal-ai-gap-form">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
         <span class="badge badge-neutral">诊断范围：${esc(scopeTitle)}</span>
-        <span style="font-size:12px;color:var(--ink-muted)">诊断会发送选题、题录、标签、摘要或备注及已有缺口，不上传原件全文。</span>
+        <span style="font-size:12px;color:var(--ink-muted)">诊断会发送选题、题录、标签、摘要或备注及已有缺口，不上传原件全文。请确认允许分享这些内容。</span>
       </div>
       <label>
         <span>当前论文选题 / 核心研究问题（可选，有助于 AI 给出更聚焦的建议）</span>
@@ -5506,7 +5510,7 @@ function _buildGlobalSearchItems(rawQuery) {
       addGroup("跨双库全文命中", [
         {
           kind: "workbench",
-          title: `未找到「${q}」的原文片段，前往混合检索台调整条件`,
+          title: `未找到「${q}」的原文片段，请在「文献与资料检索」调整条件`,
           meta: "可切换语义/关键词模式或按标签精确筛选",
           badge: "检索台",
           badgeClass: "badge-neutral",
@@ -5534,7 +5538,7 @@ function _buildGlobalSearchItems(rawQuery) {
     actionRows.push({
       kind: "workbench",
       title: `在「文献与资料检索」中检索「${q}」`,
-      meta: "打开完整双库检索视图，支持按项目、标签与精确原话子串筛选",
+      meta: "打开完整双库检索视图，支持按项目、标签与精确短语筛选",
       badge: "工作台",
       badgeClass: "badge-neutral",
       payload: { query: q },

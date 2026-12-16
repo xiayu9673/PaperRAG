@@ -1,4 +1,6 @@
-# Paper RAG Studio 桌面可视化双库知识库交付说明
+# Paper RAG Studio 早期交付记录
+
+> 本文保留初期 macOS 原型的功能和验收记录。当前双平台安装、插件直连、检索和助手权限请看[安装指南](../安装与体验指南.md)、[使用指南](../USAGE.md)及 [1.1 更新日志](CHANGELOG_2026-12-16_v1.1.0.md)。
 
 已完成 **Paper RAG Studio（macOS 桌面独立应用 + 本地可视化工作台）** 构建、**双库子库层级与缺口盘点闭环**升级、**一手资料清洗 v2 扩展预留架构**落地，以及 **Antigravity / Claude Desktop / Claude Code** 三端 12 工具 MCP 同步升级。
 

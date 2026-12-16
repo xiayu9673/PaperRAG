@@ -32,7 +32,7 @@
         <span id="handover-msg">正在等待下载 PDF…</span>
         <button type="button" class="btn-mini" id="btn-cancel-handover">取消</button>
       </div>
-      <div class="banner-sub" id="handover-sub">请在页面点「PDF下载」并完成验证码；下载完成后会自动导入子库并将下载目录副本移入回收站 / 废纸篓。</div>
+      <div class="banner-sub" id="handover-sub">请在 5 分钟内回原页下载 PDF，保存到系统「下载」文件夹。归档后会尝试将下载副本移入回收站 / 废纸篓。</div>
     </div>
 
     <div id="status-banner" role="status" aria-live="polite" class="banner hidden"></div>
@@ -101,14 +101,14 @@
 
       <label class="check-row">
         <input type="checkbox" id="field-autosync" checked />
-        <span>保存后自动后台向量化入库</span>
+        <span>保存后自动同步，方便检索</span>
       </label>
 
       <div class="actions">
         <button type="button" class="btn btn-primary hidden" id="btn-save-snapshot">保存网页快照</button>
         <div class="snapshot-note hidden" id="snapshot-note">
           <label class="check-row"><input id="snapshot-images" type="checkbox" />联网补齐延迟加载和跨站图片</label>
-          默认仅保存已加载内容。勾选后会向图片站点请求公开图片，不带 Cookie。受限图片保留占位。
+          默认只保存已加载内容。勾选后会向图片网站请求公开图片，不附带登录信息。未保存的图片会标明缺失。
         </div>
         <button type="submit" class="btn btn-primary" id="btn-save-direct">保存到知识库（含 PDF）</button>
         <button type="button" class="btn btn-secondary" id="btn-arm-handover">等待页面下载并自动入库（过验证码）</button>

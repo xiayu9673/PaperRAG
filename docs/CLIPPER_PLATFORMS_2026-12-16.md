@@ -1,6 +1,6 @@
 # PaperRAG 浏览器文献采集适配记录
 
-2026 年 12 月 16 日 · 本机 v1.0.5 开发版
+2026 年 12 月 16 日 · v1.1.0 三站适配与验证范围
 
 ## 本次范围
 
@@ -16,10 +16,10 @@
 | 维普 | 核对了[期刊目录](https://www.cqvip.com/journal/85375X/85375X/2026)、[中文期刊服务平台详情](https://qikan.cqvip.com/Qikan/Article/Detail?id=7109164886)及[新版检索列表](https://www.cqvip.com/search?k=%E7%8E%B0%E4%BB%A3%E6%B1%89%E8%AF%AD)。新版官网个别单篇链接转回首页。 | 测试新版和经典版样本、作者与机构区分、目录选篇、摘要、动态下载提示和临时签名过滤。 |
 | Google Scholar | 核对了[搜索结果](https://scholar.google.com/scholar?q=Governing+the+Commons+Ostrom)、[作者主页](https://scholar.google.com/citations?user=RKN66-kAAAAJ)及单篇引用详情。 | 测试多条结果切换、无链接引用、PDF 与 HTML 区分、片段标注、作者主页、详情和入库检索。 |
 
-浏览器端到端测试采用临时 Chromium 用户配置和模拟站点，实际加载本地扩展与工作台，使用临时知识库。未使用用户的校园账号，未验证付费文献下载、真实验证码或各校 WebVPN，也未运行远端 CI 或发布新版本。
+浏览器端到端测试采用临时 Chromium 用户配置和模拟站点，实际加载本地扩展与工作台，使用临时知识库。未使用用户的校园账号，未验证付费文献下载、真实验证码或各校 WebVPN。
 
-## 本机验收
+## 验收记录
 
-- 132 项自动化测试通过，另有 6 条非阻断警告。
+- 首轮适配在本机完成。后续[双平台回归](https://github.com/xiayu9673/PaperRAG/actions/runs/49772029952)在 macOS 和 Windows Server 上分别运行了三站模拟页面、文献保存及离线快照回看。
 - [浏览器端到端测试](../tests/browser_clipper_e2e.py)及[三站样本](../tests/clipper_academic_cases.py)通过。验证题录与 PDF 保存、只提交选中条目、搜索片段与完整摘要分开记录，以及原有快照保存、检索和离线回看。
-- 后台已重启并通过健康检查，原有配置保持不变。已有插件需要在扩展管理页重新加载后才能使用新脚本。
+- 升级工作台后，需要在使用过的每个浏览器的扩展管理页重新加载插件。请在正文页检查「已连接」，扩展商店与浏览器设置页不能采集。

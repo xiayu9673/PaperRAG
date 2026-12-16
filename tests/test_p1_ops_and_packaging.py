@@ -314,7 +314,7 @@ def test_pack_macos_lite_and_full_in_clean_checkout(tmp_path: Path, monkeypatch)
             assert not any(bad in entry for bad in forbidden), f"Leaked entry in macOS Full zip: {entry}"
         readme_text = zf.read("PaperRAG_macOS_Full/必读_macOS体验与测试说明.txt").decode("utf-8")
         assert "完整离线版" in readme_text
-        assert "1~2 分钟" in readme_text
+        assert "首次安装仍可能需要联网" in readme_text and "跳过模型下载" in readme_text
         assert "PaperRAG_macOS_Full" in readme_text
         zf.extractall(extract_dir)
 
@@ -383,7 +383,7 @@ def test_pack_windows_lite_starter_and_full_with_mock_models(tmp_path: Path, mon
             assert not any(bad in entry for bad in forbidden), f"Leaked entry in Windows Full zip: {entry}"
         readme_text = zf.read("PaperRAG_Windows_Full/必读_Windows体验与测试说明.txt").decode("utf-8-sig")
         assert "完整离线版" in readme_text
-        assert "1~2 分钟" in readme_text
+        assert "首次安装仍可能需要联网" in readme_text and "跳过模型下载" in readme_text
         assert "PaperRAG_Windows_Full" in readme_text
         zf.extractall(extract_dir)
 
@@ -423,7 +423,7 @@ def test_release_workflow_yaml_dual_editions() -> None:
     assert "PaperRAG_${TAG}_Windows_Full.zip" in combined_run
     assert "完整离线版" in wf_text
     assert "轻量版" in wf_text
-    assert "1~2 分钟" in wf_text
+    assert "首次安装仍可能需要联网" in wf_text and "1~2 分钟" not in wf_text
 
 
 def test_build_macos_app_permission_fallback(tmp_path: Path, monkeypatch) -> None:

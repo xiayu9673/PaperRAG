@@ -29,7 +29,7 @@ function getTrashLabel() {
 function updateHandoverSubText() {
   const subEl = $("handover-sub");
   if (subEl) {
-    subEl.textContent = `请在页面点「PDF下载」并完成验证码；下载完成后会自动导入子库并将下载目录副本移入${getTrashLabel()}。`;
+    subEl.textContent = `请在 5 分钟内回原页下载 PDF，保存到系统「下载」文件夹。归档后会尝试将下载副本移入${getTrashLabel()}。`;
   }
 }
 
@@ -298,7 +298,7 @@ function applyExtractedMeta(meta) {
     $("btn-save-direct").textContent = "保存题录摘要卡 (.md)";
     if (meta.has_pdf_btn && !meta.platform && !backendOffline) {
       showBanner(
-        "检测到页面有「PDF下载」按钮（动态脚本触发），请点下方「等待页面下载并自动入库（过验证码）」后再点击页面下载。",
+        "请先点「等待页面下载并自动入库（过验证码）」，再回原页下载 PDF 并按提示完成验证。",
         "warn"
       );
     }
@@ -489,7 +489,7 @@ async function loadTargets() {
     const wrongExtension = err.code === "wrong_extension";
     connText.textContent = oldServer ? "请升级" : wrongExtension ? "请检查目录" : "未连接";
     const message = oldServer ? "请升级并重启本机工作台，再重新加载采集插件。"
-      : wrongExtension ? "请在工作台「扩展与设置」中打开本机扩展目录，并从该目录加载插件。"
+      : wrongExtension ? "请从工作台「扩展与设置 → 浏览器文献采集」打开扩展目录，再从该目录加载插件。"
       : OFFLINE_BANNER_MSG;
     showBanner(message, "err", { force: true });
     $("clipper-form").classList.add("hidden");
@@ -596,7 +596,7 @@ if (typeof document !== "undefined") {
         if (res.sync_warning) return showBanner(res.sync_warning, "warn");
         const missing = res.omitted_images ? "有 " + res.omitted_images + " 张图片未保存。" : "";
         const saved = res.saved_images ? "已存 " + res.saved_images + " 张图片。" : "";
-        showBanner("网页快照已保存。" + saved + (res.sync_queued ? "正文正在入库。" : "") + missing,
+        showBanner("网页快照已保存。" + saved + (res.sync_queued ? "正在同步正文，完成后可检索。" : "") + missing,
           missing ? "warn" : "ok");
       } catch (err) {
         reportProblem(err);
