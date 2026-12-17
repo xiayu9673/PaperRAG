@@ -163,18 +163,37 @@ def test_mac_launch_failure_stops_before_browser(tmp_path, monkeypatch):
     bundle = tmp_path / "test.app"
     build_macos_app.build_bundle(bundle)
     script = (bundle / "Contents/MacOS/PaperRAGStudio").read_text()
-    # Run just the health gate. Never launch a service, UI, or browser during this test.
-    probe = script[script.index("studio_ready()"):script.index("# Start local lightweight")]
-    gate = script[script.index("while ! studio_ready; do"):script.index("# Open in standalone")]
-    probe = probe.replace("/usr/bin/curl", "fake_probe")
-    gate = gate.replace("/usr/bin/osascript", "fake_dialog")
+    # Exercise the generated startup control flow without starting a real service or browser.
+    config = tmp_path / "config.toml"
+    config.touch()
+    alias = tmp_path / "链接.toml"
+    alias.symlink_to(config)
+    other = tmp_path / "old.toml"
+    other.touch()
+    bindir = tmp_path / ".venv/bin"
+    bindir.mkdir(parents=True)
+    (bindir / "python").symlink_to(sys.executable)
+    source = script[:script.index("# Open in standalone")]
+    source = source.replace("/usr/bin/curl", "fake_probe").replace("/usr/bin/osascript", "fake_dialog")
+    source = source.replace("/bin/launchctl", "fake_start").replace("nohup ", "fake_start ")
     source = """
-set -eu
-HEALTH_URL=unused
-fake_probe() { echo "$1" >/dev/null; echo "$RESPONSE"; }
+fake_probe() { printf '%s' "$RESPONSE"; }
 fake_dialog() { echo 关闭; }
-""" + probe + gate + "\necho ready\n"
-    for body, expected in [('{"app":"other"}', 1), ('{"app":"Paper RAG Studio","ok":true}', 0)]:
-        run = subprocess.run(["bash", "-c", source], env={"RESPONSE": body}, capture_output=True, timeout=5)
-        assert run.returncode == expected
+fake_start() { touch "$MARKER"; }
+""" + source + "\necho ready\n"
+    marker = tmp_path / "started"
+    good = {"app": "Paper RAG Studio", "ok": True, "config_path": str(config)}
+    for body, expected in [(good, 0), (dict(good, config_path=str(alias)), 0),
+                           (dict(good, config_path=str(other)), 2), (dict(good, config_path=None), 2),
+                           (dict(good, ok=False), 2), (dict(good, app="other"), 2),
+                           ({"app":"Paper RAG Studio","ok":True}, 2), ([], 2), ("bad JSON", 2)]:
+        env = {"RESPONSE": body if isinstance(body, str) else json.dumps(body), "MARKER": str(marker)}
+        run = subprocess.run(["bash", "-c", source], env=env, capture_output=True, timeout=5)
+        assert run.returncode == expected, (body, run.stderr)
         assert (b"ready" in run.stdout) == (expected == 0)
+        assert not marker.exists()
+        if expected == 2:
+            native = source.replace("echo 关闭", "touch $MARKER")
+            run = subprocess.run(["bash", "-c", native, "studio", "--ensure-backend"],
+                                 env=env, capture_output=True, timeout=5)
+            assert run.returncode == 2 and not marker.exists()

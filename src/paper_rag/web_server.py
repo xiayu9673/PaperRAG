@@ -1365,6 +1365,7 @@ def create_app(
                 raise InputProblem("目标位置有另一份文稿的校对记录，请先核对，原件没有移动。")
             before_stamp = source_stamp(src.stat())
             old_src = str(src.resolve())
+            dest.parent.mkdir(parents=True, exist_ok=True)
             safe_move(src, dest)
             migrated = False
             try:
@@ -1391,11 +1392,19 @@ def create_app(
         body, err = await _read_json_dict(request)
         if err is not None:
             return err
+        try:
+            kb = _validate_kb(body.get("kb"), default="theory")
+        except ValueError as exc:
+            return _err(exc, 400, action="save")
+        # Serialize the full mutation, including companions, with preview/start.
+        async with review_jobs.lock if kb == "primary" else contextlib.nullcontext():
+            return await _move_file_group(kb, body)
+
+    async def _move_file_group(kb, body) -> JSONResponse:
         project = str(body.get("project", ""))
         rel_path_raw = body.get("rel_path", "")
         target_sub_kb_raw = str(body.get("target_sub_kb", ""))
         try:
-            kb = _validate_kb(body.get("kb"), default="theory")
             root, _ = _resolve_scope_root(active_engine, kb, project, require_writable=True)
             if not isinstance(rel_path_raw, str) or not rel_path_raw.strip():
                 return _err("请先选择要处理的资料。")
@@ -1408,7 +1417,6 @@ def create_app(
 
             target_sub = _sanitize_sub_kb(target_sub_kb_raw)
             dest_dir = check_unlinked(root / target_sub if target_sub else root, root)
-            dest_dir.mkdir(parents=True, exist_ok=True)
             dest = check_unlinked(dest_dir / src.name, root)
             kind = body.get("material_kind", "")
             if kind:
@@ -1422,16 +1430,14 @@ def create_app(
 
             if any((dest_dir / comp.name).exists() or (dest_dir / comp.name).is_symlink() for comp in companions):
                 return _err("目标子库已存在同名关联文件，请先检查。", 409)
-            if kb == "primary" and not companions:
-                async with review_jobs.lock:
-                    running = review_jobs.running
-                    if running and running.plan.project == project and (
-                        old_rel in running.plan.source or any(
-                            ref["rel_path"] == old_rel for b in running.plan.batches for ref in b.policy)
-                    ):
-                        return _err("这份资料正在用于清洗，请等任务完成或停止后再归类。", 409)
+            if kb == "primary":
+                paths = [old_rel, *(_canonical_rel_path(c, root) for c in companions)]
+                if review_jobs.uses_material(project, paths):
+                    return _err("清洗正在使用这份资料或关联文件，请等任务完成或停止后再归类。", 409)
+                if not companions:
                     return JSONResponse(await anyio.to_thread.run_sync(
                         _classify_primary, project, old_rel, target_sub, kind, body.get("ticket")))
+            dest_dir.mkdir(parents=True, exist_ok=True)
             safe_move(src, dest)
             new_rel = _canonical_rel_path(dest, root)
             active_engine.studio_store.move_annotation(
@@ -1483,10 +1489,18 @@ def create_app(
         body, err = await _read_json_dict(request)
         if err is not None:
             return err
+        try:
+            kb = _validate_kb(body.get("kb"), default="theory")
+        except ValueError as exc:
+            return _err(exc, 400, action="save")
+        # Serialize the full mutation, including companions, with preview/start.
+        async with review_jobs.lock if kb == "primary" else contextlib.nullcontext():
+            return await _trash_file_group(kb, body)
+
+    async def _trash_file_group(kb, body) -> JSONResponse:
         project = str(body.get("project", ""))
         rel_path_raw = body.get("rel_path", "")
         try:
-            kb = _validate_kb(body.get("kb"), default="theory")
             root, _ = _resolve_scope_root(active_engine, kb, project, require_writable=True)
             if not isinstance(rel_path_raw, str) or not rel_path_raw.strip():
                 return _err("请先选择要处理的资料。")
@@ -1517,12 +1531,12 @@ def create_app(
                         raise InputProblem("项目位置已变化，请刷新后重试。")
                     return remove_file()
 
+            if kb == "primary":
+                paths = [canonical_rel, *(_canonical_rel_path(c, root) for c in companions)]
+                if review_jobs.uses_material(project, paths):
+                    return _err("清洗正在使用这份资料或关联文件，请等任务完成或停止后再移除。", 409)
             if preserve:
-                async with review_jobs.lock:
-                    running = review_jobs.running
-                    if running and running.plan.project == project and canonical_rel in running.plan.source:
-                        return _err("这份访谈正在清洗，请先停止或等待任务结束。", 409)
-                    trashed_to = await anyio.to_thread.run_sync(remove_transcript)
+                trashed_to = await anyio.to_thread.run_sync(remove_transcript)
             else:
                 trashed_to = remove_file()
             trashed_companions: list[str] = []
@@ -1792,7 +1806,10 @@ def create_app(
                 )
 
         try:
-            return await anyio.to_thread.run_sync(_do_subkb_rename)
+            async with review_jobs.lock if kb == "primary" else contextlib.nullcontext():
+                if kb == "primary" and review_jobs.uses_material(project, [old_sub], folder=True):
+                    return _err("清洗正在使用这个子库中的资料，请等任务完成或停止后再重命名。", 409)
+                return await anyio.to_thread.run_sync(_do_subkb_rename)
         except PermissionError as exc:
             return _err(exc, 403, action="save")
         except Exception as exc:
@@ -2547,6 +2564,7 @@ def create_app(
                             "kb": h.kb,
                             "chunk_id": h.chunk_id,
                             "review_version": h.review_version,
+                            "review_stale": h.review_stale,
                             "segment_id": h.segment_id,
                             "doc_id": h.doc_id,
                             "chunk_index": h.chunk_index,

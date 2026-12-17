@@ -11,6 +11,8 @@ from docx import Document
 from paper_rag.feedback import InputProblem
 from paper_rag.review_text import time_label
 
+# XML 1.0 Char production. Use a visible replacement only in the Word copy.
+_INVALID_XML = re.compile(r"[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 _NAMES = {"corrected": "忠实校对稿", "readable": "易读整理稿", "history": "修改记录"}
 _STATUS = {"pending": "待核对", "approved": "已接受", "rejected": "保留原文"}
 _TYPES = {"entity": "专名", "speaker": "发言人", "number": "数字与时间", "format": "格式",
@@ -101,6 +103,7 @@ def download(path, fmt, target, doc, history):
         return name, (rendered + "\n").encode()
     document = Document()
     for level, text in parts:
+        text = _INVALID_XML.sub("�", text)
         if level:
             document.add_heading(text, level=level)
         else:

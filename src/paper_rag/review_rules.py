@@ -87,11 +87,13 @@ def _term_rows(rows):
     return result
 
 
+_SCOPE_RANK = {"file": 0, "project": 1, "global": 2}
+
+
 def effective_terms(terms, path):
     """Select one layer for each spelling. Keep independent speaker labels separate."""
-    precedence = {"file": 0, "project": 1, "global": 2}
     result, seen = [], set()
-    for term in sorted(terms, key=lambda t: precedence[t["scope"]]):
+    for term in sorted(terms, key=lambda t: _SCOPE_RANK[t["scope"]]):
         if term["rel_path"] and term["rel_path"] != path:
             continue
         key = (term["kind"] == "speaker", term["alias"] or term["canonical"])
@@ -109,7 +111,7 @@ def local_proposals(segments: list[dict], terms: list[dict], rel_path: str):
     speakers = defaultdict(list)
     known = defaultdict(list)
     phonetic = defaultdict(list)
-    keep = set()
+    keep = {}
     for term in terms:
         if term.get("rel_path") and term["rel_path"] != rel_path:
             continue
@@ -118,14 +120,41 @@ def local_proposals(segments: list[dict], terms: list[dict], rel_path: str):
             if term["rel_path"] == rel_path:
                 speakers[alias].append(term)
             continue
-        keep.add(canonical)
+        rank = _SCOPE_RANK[term["scope"]]
+        keep[canonical] = min(rank, keep.get(canonical, len(_SCOPE_RANK)))
         if alias and alias != canonical:
             known[alias].append(term)
         if re.fullmatch(r"[\u3400-\u9fff]{2,16}", canonical):
             phonetic[tuple(lazy_pinyin(canonical))].append(term)
+
+    def suggestions(value, sounds):
+        # Compare *eligible* matches for this span. A global spelling cannot
+        # reserve a word against a file-specific homophone. Within one layer,
+        # keep a standard spelling, then prefer explicit aliases over inference.
+        candidates = []
+        for term in known.get(value, ()):
+            candidates.append((_SCOPE_RANK[term["scope"]], 0, term))
+        for term in phonetic.get(sounds, ()):
+            if sum(a != b for a, b in zip(value, term["canonical"])) == 1:
+                candidates.append((_SCOPE_RANK[term["scope"]], 1, term))
+        if not candidates:
+            return
+        best = min((rank, inferred) for rank, inferred, _ in candidates)
+        if keep.get(value, len(_SCOPE_RANK)) <= best[0]:
+            return
+        seen = set()
+        for rank, inferred, term in candidates:
+            if (rank, inferred) == best and term["canonical"] not in seen:
+                seen.add(term["canonical"])
+                yield dict(original=value, suggestion=term["canonical"], evidence=term["reason"],
+                           reason="与词表中的专名读音相近，请回听核实。" if inferred else
+                                  "与词表中记录的错写一致，请核对语境。")
+
     lengths = sorted({len(k) for k in phonetic}, reverse=True)
     # Prefer the longest occurrence at a position, including already-correct names.
-    pattern = re.compile("|".join(re.escape(word) for word in sorted(keep | known.keys(), key=len, reverse=True))) if keep else None
+    words = sorted(keep.keys() | known.keys(), key=len, reverse=True)
+    pattern = re.compile("|".join(map(re.escape, words))) if words else None
+    exact_matches = {}
     for seg in segments:
         s = seg["original"]
         base = {"segment_id": seg["id"], "target": "corrected"}
@@ -136,11 +165,11 @@ def local_proposals(segments: list[dict], terms: list[dict], rel_path: str):
         if pattern:
             for m in pattern.finditer(s):
                 taken.update(range(m.start(), m.end()))
-                if m[0] in keep:
-                    continue
-                for term in known.get(m[0], []):
-                    yield dict(base, type="entity", start=m.start(), original=m[0], suggestion=term["canonical"],
-                               reason="与项目词表中记录的错写一致，请核对语境。", evidence=term["reason"])
+                if m[0] not in exact_matches:
+                    sounds = tuple(lazy_pinyin(m[0])) if len(m[0]) in lengths else ()
+                    exact_matches[m[0]] = list(suggestions(m[0], sounds))
+                for suggestion in exact_matches[m[0]]:
+                    yield dict(base, type="entity", start=m.start(), **suggestion)
         if lengths:
             for run in re.finditer(r"[\u3400-\u9fff]+", s):
                 sounds = lazy_pinyin(run[0], errors=lambda chars: list(chars))
@@ -151,15 +180,13 @@ def local_proposals(segments: list[dict], terms: list[dict], rel_path: str):
                     if start in taken:
                         continue
                     for n in lengths:
-                        matches = phonetic.get(tuple(sounds[i:i+n])) if i+n <= len(sounds) else None
-                        if not matches or any(pos in taken for pos in range(start, start+n)):
+                        if i+n > len(sounds):
                             continue
-                        value = s[start:start+n]
-                        for term in matches:
-                            difference = sum(a != b for a, b in zip(value, term["canonical"]))
-                            if difference == 1:
-                                yield dict(base, type="entity", start=start, original=value, suggestion=term["canonical"],
-                                           reason="与项目专名读音相近，请回听核实。", evidence=term["reason"])
+                        key = tuple(sounds[i:i+n])
+                        if key not in phonetic or any(pos in taken for pos in range(start, start+n)):
+                            continue
+                        for suggestion in suggestions(s[start:start+n], key):
+                            yield dict(base, type="entity", start=start, **suggestion)
                         break
         for match in re.finditer(r"(?<=[\u3400-\u9fff])[,;:](?=[\u3400-\u9fff])|[ \t]{2,}", s):
             yield dict(base, type="format", target="readable", start=match.start(), original=match[0],

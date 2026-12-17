@@ -142,14 +142,36 @@ UID_NUM="$(/usr/bin/id -u)"
 
 mkdir -p "$(dirname "$LOG_FILE")"
 
+START_MODE="${{1:-}}"
 studio_ready() {{
-  /usr/bin/curl --noproxy '*' -fsS --max-time 1 "$HEALTH_URL" 2>/dev/null |
-    /usr/bin/grep -Eq '"app"[[:space:]]*:[[:space:]]*"Paper RAG Studio"'
+  local health
+  health="$(/usr/bin/curl --noproxy '*' -fsS --max-time 1 "$HEALTH_URL" 2>/dev/null)" || return 1
+  if printf '%s' "$health" | "${{STUDIO_BIN%/*}}/python" -I -S -c '
+import json, os, sys
+try:
+    data = json.load(sys.stdin)
+    actual = data.get("config_path")
+    expected = sys.argv[1]
+    valid = (data.get("ok") is True and data.get("app") == "Paper RAG Studio"
+             and isinstance(actual, str) and os.path.isabs(actual)
+             and os.path.isfile(expected)
+             and os.path.realpath(actual) == os.path.realpath(expected))
+except (ValueError, AttributeError, OSError):
+    valid = False
+sys.exit(0 if valid else 1)
+' "$CONFIG_PATH" 2>/dev/null; then
+    return 0
+  fi
+  # A responding service of unknown identity must never be opened or replaced.
+  if [ "$START_MODE" != "--ensure-backend" ]; then
+    /usr/bin/osascript -e 'display dialog "无法确认当前后台连接的是这份知识库。请关闭其他安装目录的后台，再从当前目录重新启动。" with title "未打开知识库" buttons {{"关闭"}}' >/dev/null 2>&1 || true
+  fi
+  exit 2
 }}
 
 # Start local lightweight Paper RAG Studio backend if not already running (100% offline)
 if ! studio_ready; then
-  /bin/launchctl kickstart -k "gui/$UID_NUM/$LABEL" >/dev/null 2>&1 || true
+  /bin/launchctl kickstart "gui/$UID_NUM/$LABEL" >/dev/null 2>&1 || true
   for _ in $(seq 1 15); do
     if studio_ready; then
       break

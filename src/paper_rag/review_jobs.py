@@ -340,6 +340,25 @@ class ReviewJobs:
                 id TEXT PRIMARY KEY, project TEXT NOT NULL, fingerprint TEXT NOT NULL, summary TEXT NOT NULL)""")
             self.db.execute("CREATE INDEX IF NOT EXISTS idx_review_jobs_project ON review_jobs(project)")
 
+    def uses_material(self, project, paths, *, folder=False):
+        """Called under self.lock so a new plan cannot start during a file operation."""
+        run = self.running
+        if not run or run.plan.project != project:
+            return False
+        protected = set(run.plan.source)
+        for batch in run.plan.batches:
+            for ref in batch.policy:
+                protected.add(ref["rel_path"])
+                if ref.get("scan_pdf"):
+                    protected.add(ref["scan_pdf"])
+        # Both default macOS and Windows volumes can alias case variants.
+        targets = {normalize_relative_path(p).casefold() for p in paths}
+        for path in protected:
+            key = normalize_relative_path(path).casefold()
+            if key in targets or folder and any(key.startswith(p + "/") for p in targets):
+                return True
+        return False
+
     def _model(self):
         self.engine.reload_config_if_changed()
         return self.engine.config.llm
@@ -742,8 +761,8 @@ class ReviewJobs:
         if not ticket or ticket[0] < time.monotonic() or ticket[1] != project:
             raise InputProblem("预览已过期，请重新核对发送范围。")
         _, _, request, stamp, config, price = ticket
-        if (request.get("web_for") or request.get("discover") and request.get("public_queries")) and (
-                body.get("confirm_web") is not True):
+        # The ticket, never the client's start payload, determines whether a search is authorized.
+        if (request.get("web_for") or request.get("public_queries")) and body.get("confirm_web") is not True:
             raise InputProblem("请单独确认本次联网关键词。尚未执行搜索。")
         planner = self._web_plan if request.get("web_for") else self._plan
         plan = await asyncio.to_thread(planner, project, request)

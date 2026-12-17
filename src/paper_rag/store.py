@@ -112,6 +112,7 @@ class SearchHit:
     rerank_score: float | None = None
     review_version: str = ""
     segment_id: str = ""
+    review_stale: bool = False
 
 
 @dataclass

@@ -438,6 +438,7 @@ class StudioStore:
 
                 # 5. Update cleaning_proposals for primary KB
                 if kb == "primary" and project:
+                    self._move_review_jobs(project, old_sub_kb, new_sub_kb, folder=True)
                     self._conn.execute(
                         "UPDATE review_documents SET active=0 WHERE project=? AND substr(relative_path,1,?)=?",
                         (project, len(new_sub_kb) + 1, new_sub_kb + "/"),
@@ -1063,21 +1064,32 @@ class StudioStore:
                     """,
                     (norm_new, eff_project, norm_old),
                 )
-                if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_jobs'").fetchone():
-                    for row in self._conn.execute("SELECT id,summary FROM review_jobs WHERE project=?",
-                                                  (eff_project,)).fetchall():
-                        job = json.loads(row["summary"])
-                        if norm_old not in job.get("paths", []):
-                            continue
-                        # Preserve the original material fingerprint across an in-project move.
-                        job.setdefault("initial_paths", job["paths"])
-                        job["paths"] = [norm_new if p == norm_old else p for p in job["paths"]]
-                        for item in job.get("candidates", []):
-                            for ref in item.get("refs", []):
-                                if ref["path"] == norm_old:
-                                    ref["path"] = norm_new
-                        self._conn.execute("UPDATE review_jobs SET summary=? WHERE id=?",
-                                           (json.dumps(job, ensure_ascii=False), row["id"]))
+                if norm_old != norm_new:
+                    self._move_review_jobs(eff_project, norm_old, norm_new)
+
+    def _move_review_jobs(self, project, old, new, *, folder=False):
+        """Migrate job references in the same transaction as the document paths."""
+        if not self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_jobs'").fetchone():
+            return
+
+        def relocate(path):
+            matches = path.startswith(old + "/") if folder else path == old
+            return new + path[len(old):] if matches else path
+
+        for row in self._conn.execute("SELECT id,summary FROM review_jobs WHERE project=?", (project,)).fetchall():
+            job = json.loads(row["summary"])
+            paths = job.get("paths", [])
+            moved = [relocate(p) for p in paths]
+            if moved == paths:
+                continue
+            # Retain the paths originally used for the authorization fingerprint, even after multiple moves.
+            job.setdefault("initial_paths", paths)
+            job["paths"] = moved
+            for item in job.get("candidates", []):
+                for ref in item.get("refs", []):
+                    ref["path"] = relocate(ref["path"])
+            self._conn.execute("UPDATE review_jobs SET summary=? WHERE id=?",
+                               (json.dumps(job, ensure_ascii=False), row["id"]))
 
     _review_tables = ("review_documents", "cleaning_rules", "cleaning_proposals", "doc_annotations")
 

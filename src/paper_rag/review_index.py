@@ -11,7 +11,7 @@ from contextlib import closing
 
 from paper_rag.chunker import TextChunk
 from paper_rag.feedback import InputProblem
-from paper_rag.indexer import source_stamp
+from paper_rag.indexer import compute_file_sha256, source_stamp
 from paper_rag.platform_utils import check_unlinked
 from paper_rag.reading import STALE
 from paper_rag.store import KnowledgeBaseStore, build_fts5_query, normalize_nfc
@@ -157,9 +157,23 @@ class ReviewIndex:
                     continue
             return valid
 
+    @staticmethod
+    def _synced_replacement(root, record, confirmed_digest):
+        """Fall back only if a different, fully indexed original is still on disk."""
+        if not root or not record["source_stamp"] or record["file_hash"] == confirmed_digest:
+            return False
+        try:
+            path = check_unlinked(root / record["relative_path"], root)
+            return (str(path.resolve()) == record["source_path"]
+                    and path.is_file() and source_stamp(path.stat()) == record["source_stamp"]
+                    and compute_file_sha256(path) == record["file_hash"]
+                    and source_stamp(path.stat()) == record["source_stamp"])
+        except OSError:
+            return False
+
     def search(self, **options):
         with self.lock:
-            published = self.core.published_keys()
+            published = self.core.published_sources()
             raw = self.engine.primary_store
             if not published:
                 return raw.search(**options)
@@ -167,17 +181,27 @@ class ReviewIndex:
             valid = self.refresh(project)
             allowed = options.pop("allowed_doc_keys", None)
             # Exclude superseded records *before* top-k and before reranking.
-            keys = {(r["project"], r["relative_path"]) for r in raw.get_indexed_documents(project).values()}
-            keys.difference_update(published)
-            if allowed is not None:
-                keys.intersection_update(allowed)
+            roots = self.engine.config.resolve_primary_projects()
+            keys, replacements = set(), set()
+            for record in raw.get_indexed_documents(project).values():
+                key = record["project"], record["relative_path"]
+                if key in valid or allowed is not None and key not in allowed:
+                    continue
+                if key in published:
+                    if not self._synced_replacement(roots.get(key[0]), record, published[key][1]):
+                        continue
+                    replacements.add(key)
+                keys.add(key)
             reviewed = set(valid)
             if allowed is not None:
                 reviewed.intersection_update(allowed)
-            if not reviewed:
-                return raw.search(**options, allowed_doc_keys=keys) if keys else []
             original_tokens, corrected_tokens = {}, {}
-            hits = raw.search(**options, allowed_doc_keys=keys, fusion_tokens=original_tokens) if keys else []
+            hits = raw.search(**options, allowed_doc_keys=keys,
+                              fusion_tokens=original_tokens if reviewed else None) if keys else []
+            for hit in hits:
+                hit.review_stale = (hit.project, hit.relative_path) in replacements
+            if not reviewed:
+                return hits
             corrected = self.store.search(**options, allowed_doc_keys=reviewed, fusion_tokens=corrected_tokens)
             tokens = [original_tokens.get(h.chunk_id, "") for h in hits]
             for hit in corrected:

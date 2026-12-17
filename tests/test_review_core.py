@@ -438,3 +438,17 @@ def test_fact_requires_source_and_reports_are_scoped(review):
     assert [r["writing_advice"] for r in review.store.list_project_reports("甲")] == ["甲"]
     assert review.handle("list", scope)["counts"]["reports"] == 1
     assert not review.store.list_project_reports("")
+
+
+def test_word_export_preserves_original_and_valid_xml_characters(review):
+    file, scope, turns = write(review, "问：核对\x08专名\t𠀀村。\n答：青何村。")
+    original = file.read_bytes()
+    review.handle("propose", dict(scope, segment_id=turns[0]["id"], original="专名",
+                                  suggestion="村名", target="corrected", type="text"))
+    for target in ("corrected", "readable", "history"):
+        _, data = review.export(dict(scope, format="docx", target=target))
+        paragraphs = [p.text for p in Document(io.BytesIO(data)).paragraphs]
+        assert any("核对�专名\t𠀀村" in line for line in paragraphs)
+        _, md = review.export(dict(scope, format="md", target=target))
+        assert "核对\x08专名\t𠀀村" in md.decode()
+    assert file.read_bytes() == original and review.handle("open", scope)["segments"] == turns

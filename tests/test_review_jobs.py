@@ -494,7 +494,12 @@ def test_codex_clean_then_public_only_resume(review, monkeypatch, cancel):
     payload=dict(AGENT,agent="codex",launch=True,choice=options,public_queries=qs)
     preview=post(client,"job_preview",payload)
     assert preview["public_queries"]==qs and not launches and not lookups
-    created=post(client,"job_start",dict(**SCOPE,ticket=preview["ticket"],confirmed=True,public_queries=["改词"]))
+    denied = client.post(BASE+"job_start", json=dict(**SCOPE, ticket=preview["ticket"], confirmed=True,
+                                                    confirm_web=False, public_queries=[]))
+    assert denied.status_code == 400 and "单独确认" in denied.text and not launches and not lookups
+    preview = post(client, "job_preview", payload)
+    created=post(client,"job_start",dict(**SCOPE,ticket=preview["ticket"],confirmed=True,
+                                        confirm_web=True,public_queries=["改词"]))
     jid=created["job"]["id"]
     auth,code=credentials(dict(created,prompt=launches[0]))
     def tool(name,**fields):
@@ -514,7 +519,10 @@ def test_codex_clean_then_public_only_resume(review, monkeypatch, cancel):
     req=dict(**SCOPE,retry_id=jid)
     retry=post(client,"job_preview",req)
     assert retry["public_queries"]==qs[1:] and retry["checks"]==retry["batches"]==0
-    assert not start(client,req,retry)["prompt"]
+    denied = client.post(BASE+"job_start", json=dict(**SCOPE,ticket=retry["ticket"],confirmed=True))
+    assert denied.status_code == 400 and "单独确认" in denied.text and lookups == qs
+    retry = post(client, "job_preview", req)
+    assert not post(client, "job_start", dict(**SCOPE,ticket=retry["ticket"],confirmed=True,confirm_web=True))["prompt"]
     wait(client)
     assert lookups==qs+qs[1:] and len(launches)==1 and original.read_bytes()==initial
     assert not service.calls and not post(client,"job_history",dict(project="Beta"))["jobs"]
@@ -748,8 +756,15 @@ def test_reclassify_preserves_ids_review_and_retry(review):
     current=post(client,"open",dict(**SCOPE,rel_path=rel))
     assert current["version"]==data["version"] and current["proposals"]==data["proposals"]
     assert post(client,"job_record",dict(**SCOPE,id=job["id"]))["job"]["paths"]==[rel]
+    for renamed in ("访谈/一组", "整理"):
+        response = client.post("/api/subkb/rename", json=dict(**SCOPE,kb="primary",
+                               old_sub_kb=target,new_sub_kb=renamed))
+        assert response.is_success, response.text
+        target = renamed
+        assert post(client,"job_record",dict(**SCOPE,id=job["id"]))["job"]["paths"]==[target+"/"+source.name]
     start(client,dict(**SCOPE,retry_id=failed["id"]))
     assert wait(client)["done"]==failed["total"]
+    assert len(service.calls) == failed["total"] + 1
 
 
 def test_move_busy_conflict_rollback(review,monkeypatch):
@@ -761,6 +776,8 @@ def test_move_busy_conflict_rollback(review,monkeypatch):
     job=start(client,AGENT)["job"]
     assert client.post("/api/file/move",json=payload).status_code==409
     post(client,"job_stop",dict(**SCOPE,id=job["id"]))
+    assert not dest.parent.exists()
+    dest.parent.mkdir()
     dest.write_bytes(b"prior")
     assert client.post("/api/file/move",json=payload).status_code==409
     assert dest.read_bytes()==b"prior" and source.read_bytes()==original
@@ -771,3 +788,58 @@ def test_move_busy_conflict_rollback(review,monkeypatch):
     assert not client.post("/api/file/move",json=payload).is_success
     assert source.read_bytes()==original and not dest.exists()
     assert str(source.resolve()) in engine.primary_store.get_indexed_documents("Alpha")
+
+
+@pytest.mark.parametrize("sidecar", [".ocr.md", ".oxr.md"])
+def test_protect_policy_scan_and_transcript_during_review(review, sidecar):
+    import pymupdf
+    client, engine, _, source = review
+    archive = _archive_fixture(review)
+    archive.unlink()
+    pdf = archive.with_suffix(".pdf")
+    with pymupdf.open() as doc:
+        doc.new_page()
+        doc.save(pdf)
+    recognition = pdf.with_suffix(sidecar)
+    recognition.write_text("# 公告\n\n水利建设补贴按县级标准实施。", encoding="utf8")
+    root = source.parent
+    (root/"访谈/一组").mkdir(parents=True)
+    (root/"访谈备份").mkdir()
+    path = "访谈/一组/" + source.name
+    source.rename(root/path)
+    assert not engine.sync_primary().errors
+    args = dict(AGENT, include_policy=True, paths=[path])
+    pre = post(client, "job_preview", args)
+    assert "水利建设补贴" in str(pre["policy_references"])
+    job = start(client, args, pre)["job"]
+    for item in (pdf, recognition, root/path):
+        payload = dict(**SCOPE, kb="primary", rel_path=item.relative_to(root).as_posix(), target_sub_kb="新分类")
+        for action in ("move", "trash"):
+            assert client.post("/api/file/"+action, json=payload).status_code == 409
+            assert item.is_file() and not (root/"新分类").exists()
+
+    def rename(folder):
+        return client.post("/api/subkb/rename", json=dict(**SCOPE,kb="primary",old_sub_kb=folder,new_sub_kb="另"+folder))
+
+    for folder in ("访谈", "访谈/一组", "03_政策与档案", "03_政策与档案/项目文件"):
+        assert rename(folder).status_code == 409
+    assert rename("访谈备份").is_success
+    post(client, "job_stop", dict(**SCOPE, id=job["id"]))
+    assert rename("访谈").is_success
+    assert post(client, "job_record", dict(**SCOPE, id=job["id"]))["job"]["paths"] == ["另"+path]
+    moved = client.post("/api/file/move", json=dict(**SCOPE,kb="primary",
+                        rel_path=pdf.relative_to(root).as_posix(),target_sub_kb="新分类"))
+    assert moved.is_success and (root/"新分类"/pdf.name).exists() and (root/"新分类"/recognition.name).exists()
+
+
+def test_rename_keeps_candidate_evidence_and_consent(review, monkeypatch):
+    client, _, _, source = review
+    job = _discover(client, monkeypatch)
+    moved = client.post("/api/file/move",json=dict(**OPEN,kb="primary",target_sub_kb="访谈/一组"))
+    assert moved.is_success
+    assert client.post("/api/subkb/rename",json=dict(**SCOPE,kb="primary",
+                       old_sub_kb="访谈",new_sub_kb="录音")).is_success
+    candidates = post(client, "job_candidates", job)["candidates"]
+    assert candidates[0]["refs"][0]["path"] == "录音/一组/" + source.name
+    picked = dict(**job, items=[dict(index=0, query="民法典 施行日期")])
+    assert post(client, "job_web_preview", picked)["public_queries"] == ["民法典 施行日期"]

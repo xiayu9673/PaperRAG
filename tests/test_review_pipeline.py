@@ -125,8 +125,33 @@ def test_stale_edition_and_project_isolation(sample):
     assert post(client, "open", data)["stale"]
     assert not client.post("/api/ai/summarize-doc", json=dict(data, kb="primary", confirm_primary=True)).is_success
     assert not engine.sync_primary().errors
+    restored = search(client, "新的稿件")
+    assert len(restored) == 1 and restored[0]["review_stale"] and not restored[0]["review_version"]
+    assert not search(client, "青河村") and not search(client, "青何村")
+    assert not client.post("/api/ai/summarize-doc", json=dict(data, kb="primary", confirm_primary=True)).is_success
+    assert not client.post("/api/search", json=dict(kb="primary", query="新的稿件", tag="未匹配")).json()["hits"]
     post(client, "rebase", data)
-    assert search(client, "新的稿件")
+    updated = post(client, "open", data)
+    post(client, "confirm", dict(data, version=updated["version"]))
+    hit = search(client, "新的稿件")[0]
+    assert hit["review_version"] and not hit["review_stale"]
+
+
+def test_resynced_replacement_mixed_with_confirmed_and_changed_again(sample):
+    engine, client, src, _ = sample
+    post(client, "confirm", approve(client))
+    other = dict(project="Alpha", rel_path="报告.txt")
+    post(client, "confirm", dict(other, version=post(client, "open", other)["version"]))
+    src.write_text("受访者：供水管线的新进度。", encoding="utf8")
+    assert not engine.sync_primary().errors
+    hits = search(client, "供水管线")
+    assert {(h["relative_path"], bool(h["review_version"]), h["review_stale"]) for h in hits} == {
+        ("甲.txt", False, True), ("报告.txt", True, False)}
+    assert any(h["review_stale"] for h in search(client, "供水管线", mode="semantic"))
+    src.write_text("受访者：再次更新。", encoding="utf8")
+    assert not search(client, "新进度")
+    src.unlink()
+    assert not search(client, "新进度")
 
 
 def test_project_export_move_and_trash(sample, tmp_path):

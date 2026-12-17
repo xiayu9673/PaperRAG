@@ -233,9 +233,12 @@ class ReviewCore:
             )]
 
     def published_keys(self):
+        return {key: revision for key, (revision, _) in self.published_sources().items()}
+
+    def published_sources(self):
         with self.store._lock:
-            return {(r[0], r[1]): r[2] for r in self.db.execute(
-                """SELECT d.project,d.relative_path,d.published_id FROM review_documents d
+            return {(r[0], r[1]): (r[2], r[3]) for r in self.db.execute(
+                """SELECT d.project,d.relative_path,d.published_id,d.digest FROM review_documents d
                    LEFT JOIN doc_annotations a ON a.kb='primary' AND a.project=d.project
                        AND a.relative_path=d.relative_path
                    WHERE d.active=1 AND d.published_id!='' AND coalesce(a.material_kind,'') IN ('','interview')"""

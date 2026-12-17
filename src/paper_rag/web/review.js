@@ -886,7 +886,7 @@
         `<option value="${k}" ${k===view?"selected":""}>${names[k]}</option>`).join("")}
       </select></label>
       <label>文件格式<select name="format"><option value="docx">Word（.docx）</option><option value="md">Markdown（.md）</option></select></label>
-      <div class="review-caption">在保存窗口中选择知识库以外的位置。若浏览器直接下载，请到下载目录查看。修改记录可能包含原话和身份信息，分享前请核对。</div>
+      <div class="review-caption">在保存窗口中选择知识库以外的位置。若浏览器直接下载，请到下载目录查看。Word 无法保存的控制字符会在副本中显示为「�」。修改记录可能包含原话和身份信息，分享前请核对。</div>
       <div class="modal-footer">${closeBtn}<button type="submit" class="btn btn-primary">下载副本</button></div>`,
       form=>form.onsubmit=e=>{
         e.preventDefault();
@@ -939,7 +939,7 @@
         </select></label>
         <label>核验依据<input id="review-reason" name="reason" value="${esc(prefill.reason || prefill.evidence)}" /></label>
       </div>
-      <small class="review-caption">本机检查优先采用当前访谈词表，其次用本项目，最后用全局通用。词条只生成待核对建议，发言人仅限本稿。</small>
+      <small class="review-caption">本机检查遇到相同错写或同音专名时，优先采用当前访谈词表，其次用本项目，最后用全局通用。词条只生成待核对建议，发言人仅限本稿。</small>
       <div class="rv-line">
         <input id="review-import-file" type="file" accept=".csv,.xlsx" hidden />
         ${shortBtn('id="review-term-import"',"导入 Excel / CSV")}
@@ -1339,7 +1339,7 @@
   function showPreview(pre, paths) {
     const isAgent=pre.mode==="agent", recipient=isAgent ? clients[pre.agent] : pre.model+" · "+pre.base_url;
     const money=n=>Number(n).toLocaleString("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:5});
-    const checking=pre.discover && pre.public_queries?.length>0;
+    const checking=pre.public_queries?.length>0 && !pre.batches && !pre.checks;
     if(checking)return confirmSearch(pre);
     modal("确认清洗范围",`
       <dl class="confirm-fields rv-preview">
@@ -1366,6 +1366,8 @@
       <div class="modal-footer">${closeBtn}<button class="btn btn-primary" id="review-send" type="submit">${isAgent?"授权本次清洗":"确认并开始"}</button></div>`,
       form=>form.onsubmit=e=>{
         e.preventDefault();
+        // Older tasks can have both transcript batches and searches left. Require both screens.
+        if(pre.public_queries?.length) return confirmSearch(pre,()=>showPreview(pre,paths));
         guarded(query(form,"#review-send"),async()=>{
           const result=await post("job_start",{project:pre.project,ticket:pre.ticket,confirmed:true});
           if (project===pre.project && state.activeView==="cleaning") {setJob(result.job);watchJob();}
@@ -1604,7 +1606,8 @@
   function confirmSearch(pre,back){
     modal("确认联网核验",`
       <div class="review-caption">${esc(formatProjectName(pre.project))} · 独立 Codex 会话 · ${esc(selection(pre.choice))}</div>
-      <strong>本次只发送以下 ${pre.public_queries.length} 项公开关键词</strong>
+      ${pre.batches||pre.checks?'<p>确认后先按刚才核对的范围清洗剩余文稿，完成后再单独联网。</p>':""}
+      <strong>联网时只发送以下 ${pre.public_queries.length} 项公开关键词</strong>
       <ol class="rv-web-terms">${pre.public_queries.map(q=>`<li>${esc(q)}</li>`).join("")}</ol>
       <p class="rv-callout">搜索时助手可能改写关键词。不会附上访谈、文件名、词表或录音。请核对是否含有个人信息。联网会消耗额外额度。</p>
       <div class="modal-footer">${closeBtn}${back?shortBtn("data-edit-queries","返回修改"):""}
@@ -1616,7 +1619,7 @@
           const data=await post("job_start",{project:pre.project,ticket:pre.ticket,confirmed:true,confirm_web:true});
           if(project===pre.project && state.activeView==="cleaning"){setJob(data.job);watchJob();}
           if(form.isConnected)closeModal();
-          toast("已开始独立联网核验，可在执行记录查看进度或停止。","success");
+          toast(pre.batches||pre.checks?"已开始清洗，完成后将单独联网核验。":"已开始独立联网核验，可在执行记录查看进度或停止。","success");
         },form);
       };
     });

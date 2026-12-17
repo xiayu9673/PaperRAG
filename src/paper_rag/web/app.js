@@ -2051,6 +2051,8 @@ function renderFileTable() {
 /* =========================================================================
    Slide-Over Document Detail Drawer
    ========================================================================= */
+const updatedTranscriptNotice = "原件已更新，校对稿待重新核对";
+
 function focusedUrl(hit, offset) {
   const qs = new URLSearchParams({kb: hit.kb, project: hit.project || "", rel_path: hit.relative_path,
     doc_id: hit.doc_id, chunk_id: hit.chunk_id, chunk_index: hit.chunk_index});
@@ -2082,6 +2084,7 @@ function renderFocus(pane, doc, hit) {
   const section = document.createElement("section");
   section.className = "reading-window";
   section.innerHTML = `
+    ${hit.review_stale ? `<p class="badge badge-warn">${updatedTranscriptNotice}</p>` : ""}
     <div class="reading-actions">
       <strong>${f.review_version ? "忠实校对稿" : pdf ? "文字摘录" : f.excerpt ? "检索摘录" : "命中位置"} · ${esc(label)}</strong>
       <div>
@@ -2574,6 +2577,7 @@ async function runSearch(e) {
               <div class="hit-title">[${idx + 1}] ${esc(h.title)}</div>
               <div class="hit-meta">
                 <span class="badge ${h.kb === "theory" ? "badge-theory" : "badge-primary"}">${h.kb === "theory" ? `理论 · ${esc(formatSubKbName(h.topic) || "根目录")}` : `一手 · ${esc(formatProjectName(h.project))}${h.sub_kb ? ` / ${esc(formatSubKbName(h.sub_kb))}` : ""}`}</span>
+                ${h.review_stale ? `<span class="badge badge-warn">${updatedTranscriptNotice}</span>` : ""}
                 ${h.section ? `<span class="badge badge-neutral">${esc(h.section)}</span>` : ""}
                 ${h.location ? `<span class="badge badge-neutral">${esc(h.location)}</span>` : ""}
                 ${hasRerank && resp.reranked ? `<span class="badge badge-success" title="${esc(scoreTitle)}">${esc(scoreLabel)}</span>` : ""}
@@ -5921,7 +5925,7 @@ function _buildGlobalSearchItems(rawQuery) {
       return {
         kind: "hit",
         title: h.title || h.relative_path,
-        meta: `${scope}${h.review_version ? " · 忠实校对稿" : ""}${h.location ? ` · ${h.location}` : ""}`,
+        meta: `${h.review_stale ? updatedTranscriptNotice+" · " : ""}${scope}${h.review_version ? " · 忠实校对稿" : ""}${h.location ? ` · ${h.location}` : ""}`,
         excerpt: globalSearchExcerpt(h.content, q),
         badge: pct ? `相关 ${pct}` : "全文命中",
         badgeClass: "badge-success",

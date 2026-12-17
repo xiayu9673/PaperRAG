@@ -197,3 +197,28 @@ def test_bulk_new_file_archive_exclusion_spreadsheet_and_history(review):
         review.handle("term_delete",dict(**scope,id=term["id"]))
     assert review.handle("term_delete",dict(**scope,id=term["id"],term_scope="global"))["deleted"]==1
     assert not review.handle("terms",dict(project="乙",include_global=True))["terms"]
+
+
+def test_homophone_precedence_even_when_an_outer_layer_has_the_exact_spelling(review):
+    text = "青河村，晴河村，清河村，庆河村。"
+    _, a, _ = write(review, text)
+    _, b, _ = write(review, text, name="另一稿.txt")
+    _, c, _ = write(review, text, project="乙")
+    for layer, name in (("file", "青河村"), ("project", "庆河村"), ("global", "清河村")):
+        review.handle("term_add", dict(**a, term_scope=layer, canonical=name))
+    for doc, expected in ((a, "青河村"), (b, "庆河村"), (c, "清河村")):
+        assert review.handle("scan", doc)["added"] == 3
+        state = review.handle("open", doc)
+        assert all(p["suggestion"] == expected and p["status"] == "pending" and
+                   p["original"] != expected for p in state["proposals"])
+        assert state["segments"][0]["corrected"] == text
+        assert not review.handle("scan", doc)["added"]
+
+
+def test_homophone_priority_preserves_same_layer_exact_and_explicit_terms(review):
+    _, doc, _ = write(review, "青河村，清河村，晴河村。")
+    for name, alias in (("青河村", ""), ("清河村", ""), ("清河村", "晴河村")):
+        review.handle("term_add", dict(**doc, term_scope="project", canonical=name, alias=alias))
+    assert review.handle("scan", doc)["added"] == 1
+    proposal = review.handle("open", doc)["proposals"][0]
+    assert (proposal["original"], proposal["suggestion"]) == ("晴河村", "清河村")
