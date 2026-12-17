@@ -272,6 +272,11 @@ def exercise_archive(page, engine, base, requests):
     loc(".rv-policy-preview summary").click()
     screenshot(page,"核对档案摘录")
     page.keyboard.press("Escape")
+    loc("#review-glossary").click()
+    with page.expect_file_chooser() as chooser:
+        loc("#review-term-import").click()
+    chooser.value.set_files([])
+    page.keyboard.press("Escape")
     loc("#review-import").click()
     expect(loc("#review-upload-folder")).to_have_value("01_访谈转录")
     expect(loc("#review-upload-folder")).not_to_contain_text("政策与档案")

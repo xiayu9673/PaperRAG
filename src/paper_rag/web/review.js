@@ -683,7 +683,7 @@
       <small class="review-caption">词条只在本项目查找疑点。每个错写单独添加一条。发言人对照仅用于当前访谈。</small>
       <div class="rv-line">
         <input id="review-import-file" type="file" accept=".csv,.xlsx" hidden />
-        ${shortBtn('id="review-import"',"导入 Excel / CSV")}
+        ${shortBtn('id="review-term-import"',"导入 Excel / CSV")}
         <button class="btn btn-primary" type="submit" id="review-term-save">加入词表</button>
       </div>
       <small class="review-caption">导入文件首行列名依次为「标准写法」「已知错写」「类型」「核验依据」。支持 XLSX、CSV，限 4 MB。</small>
@@ -718,7 +718,7 @@
           },form);
         };
         const picker=$("review-import-file");
-        const btn=$("review-import");
+        const btn=query(form,"#review-term-import");
         btn.onclick=()=>picker.click();
         picker.onchange=()=>guarded(btn,async()=>{
           const f=picker.files[0];
