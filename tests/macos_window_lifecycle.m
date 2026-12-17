@@ -1,7 +1,73 @@
-// Use the real window factory, navigation delegate and close handlers.
+#import <Cocoa/Cocoa.h>
+#import <WebKit/WebKit.h>
+
+static void check(BOOL passed, NSString *message) {
+    if (!passed) {
+        fprintf(stderr, "%s\n", message.UTF8String);
+        exit(1);
+    }
+}
+
+// Keep real AppKit objects and close notifications, but never order a window
+// on the user's desktop. An alert sheet has its own opacity and animation.
+@interface SilentWindow : NSWindow
+@property(nonatomic) BOOL presented;
+@property(nonatomic, strong) NSWindow *pendingSheet;
+@property(nonatomic, copy) void (^reply)(NSModalResponse);
+@end
+
+@implementation SilentWindow
+- (void)makeKeyAndOrderFront:(id)sender { self.presented = YES; }
+- (BOOL)isVisible { return self.presented; }
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+- (void)orderWindow:(NSWindowOrderingMode)place relativeTo:(NSInteger)other {
+    check(place == NSWindowOut, @"Test tried to display a system window");
+    [super orderWindow:place relativeTo:other];
+}
+- (void)close {
+    self.presented = NO;
+    [super close];
+}
+- (NSWindow *)attachedSheet { return self.pendingSheet; }
+- (NSArray<NSWindow *> *)sheets { return self.pendingSheet ? @[self.pendingSheet] : @[]; }
+- (void)beginSheet:(NSWindow *)sheet completionHandler:(void (^)(NSModalResponse))handler {
+    check(!self.pendingSheet && !sheet.visible, @"Nested or visible sheet");
+    self.pendingSheet = sheet;
+    self.reply = handler;
+}
+- (void)endSheet:(NSWindow *)sheet { [self endSheet:sheet returnCode:NSModalResponseStop]; }
+- (void)endSheet:(NSWindow *)sheet returnCode:(NSModalResponse)answer {
+    check(sheet && sheet == self.pendingSheet, @"Unexpected sheet dismissal");
+    void (^handler)(NSModalResponse) = self.reply;
+    self.reply = nil;
+    self.pendingSheet = nil;
+    if (handler) handler(answer);
+    [NSNotificationCenter.defaultCenter postNotificationName:NSWindowDidEndSheetNotification object:self];
+}
+@end
+
+@interface SilentAlert : NSAlert
+@end
+@implementation SilentAlert
+- (void)beginSheetModalForWindow:(NSWindow *)window completionHandler:(void (^)(NSModalResponse))handler {
+    check([window isKindOfClass:SilentWindow.class], @"Unexpected alert parent");
+    check(handler && [self.messageText isEqual:@"工作台暂时无法打开"] && self.informativeText.length &&
+          self.buttons.count == 2 && [self.buttons[0].title isEqual:@"重新连接"] &&
+          [self.buttons[1].title isEqual:@"关闭窗口"], @"Missing recovery prompt or actions");
+    [window beginSheet:self.window completionHandler:handler];
+}
+@end
+
+// Substitute presentation only inside this test executable. The application
+// target compiles PaperRAGDesktop.m directly, with the original Cocoa classes.
+#define NSWindow SilentWindow
+#define NSAlert SilentAlert
 #define main studio_main
 #import "../scripts/PaperRAGDesktop.m"
 #undef main
+#undef NSAlert
+#undef NSWindow
 
 @interface TestDesktop : StudioDesktop
 @property(nonatomic, strong) NSURL *fixture;
@@ -29,21 +95,7 @@
     }];
 }
 - (NSURL *)home { return self.fixture; }
-- (NSWindow *)newWindow:(NSString *)title {
-    NSWindow *window = [super newWindow:title];
-    window.alphaValue = 0;
-    window.ignoresMouseEvents = YES;
-    window.animationBehavior = NSWindowAnimationBehaviorNone;
-    return window;
-}
 @end
-
-static void check(BOOL passed, NSString *message) {
-    if (!passed) {
-        fprintf(stderr, "%s\n", message.UTF8String);
-        exit(1);
-    }
-}
 
 static BOOL waitFor(BOOL (^condition)(void)) {
     NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:5];
@@ -127,7 +179,16 @@ static void checkRecovery(TestDesktop *desktop, NSString *helper) {
 
 int main(int argc, const char **argv) {
     @autoreleasepool {
-        [NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        NSApplication *app = NSApplication.sharedApplication;
+        [app setActivationPolicy:NSApplicationActivationPolicyProhibited];
+        check(app.activationPolicy == NSApplicationActivationPolicyProhibited && !app.active,
+              @"Window tests must run in the background");
+        for (NSNotificationName name in @[NSApplicationDidBecomeActiveNotification,
+                NSWindowDidBecomeKeyNotification, NSWindowDidBecomeMainNotification,
+                NSWindowWillBeginSheetNotification]) {
+            [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil
+                usingBlock:^(NSNotification *note) { check(NO, note.name); }];
+        }
         TestDesktop *desktop = [TestDesktop new];
         desktop.fixture = [NSURL URLWithString:@(argv[1])];
         [NSApp finishLaunching];
@@ -146,8 +207,16 @@ int main(int argc, const char **argv) {
         [desktop download:(id)NSNull.null decideDestinationUsingResponse:(id)NSNull.null suggestedFilename:@"example"
             completionHandler:^(NSURL *url) { if (!url) declined++; }];
         check(declined == 2 && desktop.window.sheets.count == 1, @"Nested panels");
+        [desktop webViewWebContentProcessDidTerminate:desktop.web];
+        check(desktop.delayedRecovery && desktop.window.attachedSheet == sheet,
+              @"Recovery did not wait for the existing dialog");
         [desktop.window endSheet:sheet];
-        check(waitFor(^BOOL{ return !desktop.window.attachedSheet; }), @"Attached sheet did not close");
+        check(waitFor(^BOOL{ return desktop.recoveryPending && desktop.window.attachedSheet; }),
+              @"Missing delayed recovery");
+        NSInteger priorLoads = desktop.loads;
+        [desktop.window endSheet:desktop.window.attachedSheet returnCode:NSAlertFirstButtonReturn];
+        check(waitFor(^BOOL{ return desktop.loads > priorLoads && !desktop.recoveryPending &&
+                                    !desktop.window.attachedSheet; }), @"Delayed retry did not finish");
         WKWebView *original = desktop.web;
         for (int round = 0; round < 3; round++) {
             openPreview(desktop);

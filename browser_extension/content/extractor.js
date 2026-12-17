@@ -184,6 +184,14 @@
   function academicSource() {
     const host = location.hostname.toLowerCase().replace(/\.$/, "");
     const path = location.pathname || "/";
+    // Leave CNKI's single-paper parser below in charge of article detail pages.
+    const cnki = /(^|\.)cnki\.(net|com\.cn|cn)$/.test(host);
+    const proxy = /(?:^|[.-])(?:webvpn|libvpn|vpn|ezproxy|wengine|carsi)(?:[.-]|$)/.test(host);
+    if ((cnki || proxy && document.querySelector(".result-table-list, #gridTable .fz14")) &&
+        !/\/kcms2?\/(?:article|detail)\//i.test(path) &&
+        !document.querySelector(".wx-tit h1, .paperDetail .paperDetail_tt, #ChDivSummary") &&
+        (document.querySelector(".result-table-list, #gridTable .fz14, .result-table .name a") ||
+         /\/(?:kns8s?\/)?(?:defaultresult|brief|search|result)(?:[./]|$)/i.test(path))) return "cnki";
     if (/(^|\.)wanfangdata\.com\.cn$/.test(host)) return "wanfang";
     if (/(^|\.)(cqvip\.com|vipslib\.com)$/.test(host)) return "vip";
     if (/^scholar\.google\.(?:com|cat|[a-z]{2}|(?:com|co)\.[a-z]{2})$/.test(host)) return "scholar";
@@ -198,7 +206,7 @@
 
   const platform = academicSource();
   if (platform) {
-    const brand = { wanfang: "万方", vip: "维普", scholar: "Google Scholar" }[platform];
+    const brand = { cnki:"知网", wanfang: "万方", vip: "维普", scholar: "Google Scholar" }[platform];
     const reject = (message, loading = false) => ({ page_kind: "unavailable", error: brand + " · " + message, loading });
     const all = (root, sel) => Array.from(root?.querySelectorAll(sel) || []);
     const text = (node) => cleanText(node?.innerText || node?.textContent);
@@ -340,11 +348,13 @@
       const actions = all(scope, 'a,button,[role="button"],.download-pdf,.pdf-download,[data-pdf-url]');
       for (const a of actions) {
         if (detail && a.closest(".references,.reference,.recommend,.related,.related-list,.ref-list,.normal-list,.result-item,.search-item,aside,footer")) continue;
-        const label = text(a) || a.getAttribute("title") || a.getAttribute("aria-label") || "";
+        const label = [text(a), a.getAttribute("title"), a.getAttribute("aria-label")].filter(Boolean).join(" ");
         const link = resolveAbsUrl(a.getAttribute("data-pdf-url")) || href(a) ||
           resolveAbsUrl(a.getAttribute("data-href") || a.getAttribute("data-url"));
         const explicit = /(?:PDF\s*(?:全文)?下载|下载\s*(?:全文)?PDF|^\[?PDF\]?$)/i.test(label) ||
-          a.matches(".download-pdf,.pdf-download,[data-pdf-url]");
+          a.matches(".download-pdf,.pdf-download,[data-pdf-url],.btn-dlpdf,a[name=pdfDown]") ||
+          (platform === "cnki" && a.matches("a.icon-download, a.icon-download-pdf") &&
+           !/caj/i.test(label) && /\/download\//i.test(link));
         const file = /\.pdf(?:$|[?#])/i.test(link);
         if (!explicit && !file && !/^(?:全文下载|下载全文)$/.test(label)) continue;
         hasButton = true;
@@ -363,6 +373,28 @@
       const authors = pieces.map(n => without(n, "sup, .tag, .number, .iconfont"));
       return tidyNames(authors.length ? authors : [without(node, ".label, .item, sup, em").replace(/^作者[:：]?/, "")]);
     };
+    if (platform === "cnki") {
+      const papers = [];
+      for (const row of all(document, ".result-table-list tr, #gridTable tr, .result-table tr, .result-table-list > li")) {
+        const name = row.querySelector("td.name a.fz14, .name a[href*='kcms'], a.fz14, .name a, .title a");
+        if (!name || row.closest("thead,[hidden],[aria-hidden=true]")) continue;
+        const title = titleClean(name);
+        if (!title) continue;
+        const source = first(row, [".source a", ".source", ".journal"]);
+        const info = first(row, [".date", ".year", ".publish-date"]);
+        const url = docUrl(href(name) || name.getAttribute("data-href") || name.getAttribute("data-url"));
+        const pdf = pdfInfo(row);
+        papers.push(entry({
+          title, url, authors: namesFrom(row.querySelector(".author,.authors,.author-name")),
+          journal:source, ...pubDetails(info), doi:doiFrom(get(row, ".doi") || url),
+          snippet:first(row, [".abstract",".summary"]).replace(/^摘要\s*[:：]?/, "").slice(0, 2000),
+          keywords:filterKeywords(all(row,".keywords a, .keyword a").map(text)), ...pdf,
+          has_caj_only:!pdf.has_pdf_btn && Boolean(row.querySelector(".btn-dlcaj, a[title*='CAJ' i]")),
+          preselected:Boolean(row.querySelector("input[type=checkbox]:checked:not(:disabled)")),
+        }));
+      }
+      return papers.length ? resultList(papers) : reject("请等待检索结果加载完成，或打开文献详情页。", true);
+    }
     const rows = all(document, wanfang
       ? ".result-list-container .normal-list, wf-article-list wf-article-item, .ivu-table-row, .result-list .perio-item, .result-item"
       : ".content-arrange > .item, .ml-ul li, .periodical-detail .el-table__row, .search-item, .list-item, .result-item, #articlelist dl, .j-d-articles li, .result-list dl, .article-list li");

@@ -4590,9 +4590,10 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
           </ul>
         </section>
         <section>
-          <h4>万方、维普与 Google Scholar</h4>
+          <h4>批量采集 · 知网、万方、维普与 Google Scholar</h4>
           <ul class="settings-steps">
-            <li><strong>选篇</strong>　在检索列表、维普期刊目录或 Scholar 作者主页中，先从插件顶部选择一篇。打开单篇详情可核对更多字段。</li>
+            <li><strong>选篇</strong>　在检索列表、维普期刊目录或 Scholar 作者主页中，打开插件勾选本页文献，每批最多 20 篇。选择统一子库后点「仅存题录」或「下载并入库」。找不到 PDF 时默认保存题录卡，可取消。</li>
+            <li><strong>继续采集</strong>　请保留原检索标签页。关闭弹窗后仍会逐篇处理，重新打开可查看进度或暂停。原站要求验证时先完成验证，再继续。重试只处理失败项。跨站 PDF 请使用系统下载目录。</li>
             <li><strong>核对</strong>　展开「核对卷期、页码、DOI 与摘要」。列表中的检索片段会注明来源，缺失或截断的字段可手动补全。</li>
             <li><strong>保存</strong>　有可用链接时可尝试保存 PDF。若原站要求登录或验证，请在原站操作。也可单独保存题录卡，稍后补全文献。</li>
           </ul>

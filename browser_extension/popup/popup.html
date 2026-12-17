@@ -40,10 +40,38 @@
     <a href="http://127.0.0.1:8765/#clipper" target="_blank" rel="noopener noreferrer"
        id="open-help" class="btn btn-ghost link-btn hidden">查看采集说明</a>
 
-    <label id="record-picker" class="field record-picker hidden">
-      <span id="record-count">选择文献</span>
-      <select id="field-record"></select>
-    </label>
+    <section id="batch-progress" class="batch-panel hidden" aria-label="批量采集进度">
+      <div class="batch-bar"><strong id="batch-status" role="status"></strong>
+        <button id="batch-clear" type="button" class="batch-link">关闭记录</button></div>
+      <progress id="batch-meter"></progress>
+      <div id="batch-summary" class="batch-note"></div>
+      <div id="batch-reason" class="banner banner-warn hidden"></div>
+      <div id="batch-results" class="batch-list"></div>
+      <div id="batch-controls" class="batch-bar"></div>
+    </section>
+
+    <div id="record-picker" class="field record-picker hidden">
+      <div class="batch-bar"><strong id="record-count">选择文献</strong>
+        <button type="button" id="batch-open" class="batch-link">批量采集</button></div>
+      <select id="field-record" aria-label="单篇核对"></select>
+    </div>
+    <section id="batch-picker" class="batch-panel hidden" aria-label="批量采集">
+      <div class="batch-bar">
+        <strong id="batch-count" role="status">已选 0 / 20 篇</strong>
+        <button type="button" class="batch-link" id="batch-all">全选</button>
+        <button type="button" class="batch-link" id="batch-none">清空</button>
+      </div>
+      <div id="batch-list" class="batch-list"></div>
+      <label class="field"><span>统一保存到</span><select id="batch-target"></select></label>
+      <label class="check-row"><input type="checkbox" id="batch-sync" checked />保存后自动同步，方便检索</label>
+      <label class="check-row"><input type="checkbox" id="batch-fallback" checked />找不到 PDF 时保存题录卡</label>
+      <div class="batch-note">每批最多 20 篇，逐篇下载。请保留本页，遇到验证会暂停。</div>
+      <div id="batch-external" class="batch-note hidden"></div>
+      <div class="batch-bar">
+        <button type="button" class="btn btn-secondary" id="batch-cards">仅存题录</button>
+        <button type="button" class="btn btn-primary" id="batch-pdfs">下载并入库</button>
+      </div>
+    </section>
 
     <div id="meta-bar" class="meta-bar hidden">
       <span class="kind-pill" id="page-kind-pill">识别中…</span>
@@ -120,5 +148,6 @@
     </form>
   </div>
   <script src="popup.js"></script>
+  <script src="batch.js"></script>
 </body>
 </html>

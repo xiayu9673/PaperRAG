@@ -108,3 +108,15 @@ def test_notification_center_copy_and_location():
     assert 'id="review-jobs"' not in html
     for name in ("btn-notifications", "notification-center", "toast-container", "task-dock"):
         assert html.count(f'id="{name}"') == 1
+
+
+def test_bulk_clipper_instructions_and_packaged_entry_points():
+    for text in (read("README.md"), read("USAGE.md"), read("安装与体验指南.md"),
+                 read("browser_extension/README.md"), read("src/paper_rag/web/app.js"),
+                 read(".github/workflows/release.yml"), read(release_log()),
+                 README_MAC_FULL_TXT, README_MAC_TEST_TXT, README_WIN_FULL_TXT, README_WIN_TEST_TXT):
+        for phrase in ("知网", "万方", "维普", "Google Scholar", "20 篇"):
+            assert phrase in text, phrase
+    assert '"batch.js"' in read("browser_extension/background/service_worker.js")
+    assert 'src="batch.js"' in read("browser_extension/popup/popup.html")
+    assert "每批最多 20 篇" in read("browser_extension/manifest.json")

@@ -200,17 +200,18 @@ function displayExtraction(result) {
   $("record-picker").classList.remove("hidden");
   $("record-count").textContent = `${result.page_label} · 本页识别 ${records.length} 条`;
   select.replaceChildren();
-  const prompt = new Option("请选择要保存的文献", "");
+  const prompt = new Option("单篇核对与编辑…", "");
   prompt.disabled = true;
   select.add(prompt);
   records.forEach((record, i) => {
     const prefix = [record.authors[0], record.year].filter(Boolean).join(" ");
     select.add(new Option(`${i + 1}. ${prefix ? prefix + " · " : ""}${record.title}`, String(i)));
   });
-  // Only one selected record reaches the worker, never the rest of the result page.
+  // The single-paper form and the multi-select queue have separate selections.
   select.onchange = () => {
     const record = records[Number(select.value)];
     if (!record || select.value === "") return;
+    globalThis.batchPicker?.hide();
     hideBanner();
     applyExtractedMeta({ ...record, list_item: true, page_label: result.page_label });
   };
@@ -220,6 +221,7 @@ function displayExtraction(result) {
     $("meta-bar").classList.add("hidden");
     $("clipper-form").classList.add("hidden");
   }
+  globalThis.batchPicker?.list(records);
 }
 
 function fillCitation(meta) {
@@ -570,6 +572,7 @@ if (typeof document !== "undefined") {
   document.addEventListener("DOMContentLoaded", async () => {
     updateHandoverSubText();
     const connected = await loadTargets();
+    await globalThis.batchPicker?.init();
     if (connected) {
       await refreshHandoverBanner();
       await extractCurrentTab();

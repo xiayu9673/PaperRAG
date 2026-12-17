@@ -191,7 +191,7 @@ def import_clipped_item(
         clean_title = "未命名网页文献"
 
     notes = []
-    source = {"wanfang": "万方", "vip": "维普", "scholar": "Google Scholar"}.get(platform)
+    source = {"cnki": "知网", "wanfang": "万方", "vip": "维普", "scholar": "Google Scholar"}.get(platform)
     if source:
         notes.append(f"采集来源：{source}")
         if url and (pdf_bytes is not None or downloaded_pdf_path is not None):
