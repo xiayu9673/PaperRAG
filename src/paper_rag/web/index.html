@@ -214,6 +214,9 @@
         </header>
 
         <!-- Upload Dropzone OR Read-only Shield -->
+        <label class="inline-check hidden" id="primary-upload-target">文件导入位置
+          <select id="primary-upload-folder" class="select-sm"></select>
+        </label>
         <div id="upload-dropzone" class="dropzone">
           <input type="file" id="file-upload-input" multiple accept=".pdf,.docx,.md,.markdown,.txt,.ris" hidden />
           <div class="dropzone-inner">
@@ -395,6 +398,7 @@
           </div>
           <div class="header-actions">
             <button type="button" class="btn btn-ghost" id="review-files-toggle" aria-controls="review-files">访谈稿</button>
+            <button type="button" class="btn btn-secondary hidden" id="review-import">导入访谈稿</button>
             <button type="button" class="btn btn-ghost" id="review-glossary">项目词表</button>
             <button type="button" class="btn btn-ghost" id="review-history">执行记录</button>
             <button type="button" class="btn btn-secondary" id="review-export">导出</button>

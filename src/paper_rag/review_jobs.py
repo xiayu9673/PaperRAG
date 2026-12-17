@@ -15,7 +15,7 @@ import re
 import secrets
 import time
 
-from paper_rag import review_agent, review_web
+from paper_rag import review_agent, review_policy, review_web
 from paper_rag.config import LlmConfig
 from paper_rag.feedback import InputProblem, explain
 from paper_rag.indexer import compute_file_sha256
@@ -66,7 +66,7 @@ def _remaining(job):
 
 
 def _public(job):
-    private = {"events", "attempts", "public_queries", "results", "candidates", "draft_queries", "verified_indices"}
+    private = {"events", "attempts", "public_queries", "results", "candidates", "draft_queries", "verified_indices", "initial_paths"}
     data = {k: v for k, v in job.items() if k not in private}
     data["candidate_count"] = _remaining(job)
     data["public_count"] = len(job.get("public_queries", []))
@@ -94,16 +94,21 @@ class Batch:
     context: list[str]
     terms: list[dict]
     check: bool = False
+    policy: list[dict] = field(default_factory=list)
 
     def payload(self):
         return {
             "stage": "一致性检查" if self.check else "逐段校对",
+            **({"policy_references": [review_policy.public_ref(ref) for ref in self.policy]} if self.policy else {}),
             "segments": [{k: segment[k] for k in ("segment_id", "speaker", "text")} for segment in self.segments],
         }
 
+    def instructions(self):
+        return POLICY + (review_policy.GUIDANCE if self.policy else "")
+
     def messages(self):
         content = {**self.payload(), "context": self.context, "terms": self.terms}
-        return [{"role": "system", "content": POLICY}, {"role": "user", "content": _json(content)}]
+        return [{"role": "system", "content": self.instructions()}, {"role": "user", "content": _json(content)}]
 
     def normalize(self, proposals):
         """Validate each reference against this exact batch, stripping all privileges."""
@@ -113,7 +118,7 @@ class Batch:
         items = []
         for p in proposals:
             if not isinstance(p, dict) or set(p) - {
-                "segment_id", "type", "original", "suggestion", "target", "reason", "start",
+                "segment_id", "type", "original", "suggestion", "target", "reason", "start", "reference_id",
             }:
                 raise InputProblem("助手只能提交待核对的建议，请按清洗格式重新提交。")
             if not all(isinstance(v, str) and len(v) <= 8000 for k, v in p.items() if k != "start"):
@@ -129,6 +134,12 @@ class Batch:
                 raise InputProblem("请核对建议的类型、目标版本及原句。")
             item = {**p, "segment_id": s["raw_id"], "suggestion": p.get("suggestion", ""),
                     "reason": p.get("reason", "")[:500]}
+            reference = item.pop("reference_id", "")
+            if reference:
+                ref = next((r for r in self.policy if r["id"] == reference), None)
+                if ref is None:
+                    raise InputProblem("这条建议引用了本批未提供的档案，请核对依据编号。")
+                item["evidence"] = review_policy.citation(ref)
             if kind == "speaker":
                 item.pop("start", None)
             else:
@@ -248,6 +259,9 @@ class Plan:
             "chars": sum(len(s["text"]) for b in full for s in b.segments),
             "batches": len(remaining) - checks, "checks": checks, "done": self.done,
             "terms": len({_json(t) for b in remaining for t in b.terms}),
+            "include_policy": self.options.get("include_policy", False),
+            "policy_references": [dict(batch=i, **review_policy.public_ref(r))
+                                  for i, b in enumerate(remaining, self.done+1) for r in b.policy],
             "model": None, "base_url": None, "currency": None, "cost_min": None, "cost_max": None,
             "requests": None, "choice": self.options.get("choice"),
             "discover": self.options.get("discover", False), "draft_queries": self.options.get("draft_queries", []),
@@ -379,7 +393,7 @@ class ReviewJobs:
         if not changed.rowcount:
             raise InputProblem("项目或任务已移除。已停止后续请求。")
 
-    def _plan(self, project, body):
+    def _plan(self, project, body, *, prior_paths=None):
         old, expected = None, ""
         retry_id = body.get("retry_id")
         if retry_id is not None:
@@ -391,6 +405,7 @@ class ReviewJobs:
             # Recover an interrupted launcher by copying a fresh instruction
             # instead of repeatedly starting a client which could not claim.
             body = dict(old)
+            prior_paths = old.get("initial_paths")
             if old["mode"] == "agent" and not (old.get("choice") or old.get("public_queries") or old.get("discover")):
                 body["launch"] = False
         mode, agent, paths = body.get("mode"), body.get("agent"), body.get("paths")
@@ -412,6 +427,10 @@ class ReviewJobs:
             model_endpoint(cfg.provider, cfg.base_url, cfg.model)
         options = {"mode": mode, "paths": paths, "include_terms": body.get("include_terms", False),
                    "agent": agent if mode == "agent" else "", "launch": mode == "agent" and body.get("launch", False)}
+        if type(body.get("include_policy", False)) is not bool:
+            raise InputProblem("请核对是否允许附上档案摘录。")
+        if body.get("include_policy"):
+            options["include_policy"] = True
         choice = body.get("choice", {})
         discover = body.get("discover", False)
         if type(discover) is not bool or (body.get("draft_queries") and not discover):
@@ -456,10 +475,18 @@ class ReviewJobs:
             if others:
                 batch.context.append("其他获准稿件中的专名候选，仅供核对：" + "、".join(sorted(others)[:100]))
         batches.extend(checks)
+        if options.get("include_policy"):
+            library = review_policy.PolicyLibrary(self.engine, project)
+            for batch in batches:
+                text = "\n".join(s["text"] for s in batch.segments)
+                batch.policy = library.search(text, automatic=True, limit=3)
         # The launch mechanism can be changed on retry. It is not part of
         # the material fingerprint. The preview ticket still binds that option.
-        stamp = _digest([project, str(root), {**options, "launch": False}, source, _identity(cfg) if cfg else None,
-                         _digest(POLICY), [_digest(batch.messages()) for batch in batches]])
+        stamp_paths = prior_paths or paths
+        stamp_versions = dict(zip(stamp_paths, source.values(), strict=True))
+        stamp = _digest([project, str(root), {**options, "paths": stamp_paths, "launch": False},
+                         stamp_versions, _identity(cfg) if cfg else None, _digest(POLICY),
+                         [_digest(batch.messages()) for batch in batches]])
         if old and expected != stamp:
             raise InputProblem("文稿、词条或接收方已变化，无法直接续跑。请核对后重新清洗。")
         if old and discover and old.get("cleaned") and old.get("public_queries"):
@@ -478,6 +505,7 @@ class ReviewJobs:
         stale = "原稿或项目已变化。后续请求已停止，请重新核对。"
         if not root or str(root) != plan.root or not self._exists(run):
             raise InputProblem(stale)
+        review_policy.check_sources(root, batch.policy)
         # A consistency batch also has limited context from the other selected
         # documents, so verify their original identity before granting it.
         for path in (plan.source if batch.check else (batch.path,)):
@@ -661,6 +689,7 @@ class ReviewJobs:
     def _candidates(self, job):
         # Reconstruct excerpts only for this local review panel. Never log or search them.
         rows, cache = [], {}
+        library = review_policy.PolicyLibrary(self.engine, job["project"])
         for i, entry in enumerate(job["candidates"]):
             if i in job.get("verified_indices", []):
                 continue
@@ -678,13 +707,14 @@ class ReviewJobs:
                 start = ref["start"]
                 snippet = cache[key][ref["segment_id"]][max(0, start-28):start+min(ref["length"], 100)+28]
                 refs.append({"path": ref["path"], "segment": ref["segment_id"], "excerpt": snippet})
-            rows.append({**entry, "index": i, "refs": refs})
+            policy = [review_policy.public_ref(r) for r in library.search(entry["query"], limit=2, automatic=True)]
+            rows.append({**entry, "index": i, "refs": refs, "policy": policy})
         return {"candidates": rows}
 
     def _web_plan(self, project, request):
         job, stamp = self._completed(project, request["web_for"])
         indices, queries = review_web.select(job, request["items"])
-        plan = self._plan(project, {**job, "public_queries": []})
+        plan = self._plan(project, {**job, "public_queries": []}, prior_paths=job.get("initial_paths"))
         if plan.fingerprint != stamp:
             raise InputProblem("访谈或词表已变化。请重新核对原稿，未执行搜索。")
         plan.previous = job
@@ -717,6 +747,9 @@ class ReviewJobs:
                **plan.options, "done": plan.done, "total": len(plan.batches), "added": plan.added,
                "chars_sent": 0, "usage": None, "detail": "准备发送" if config else "等待助手领取"}
         old = plan.previous
+        if old.get("initial_paths"):
+            job["initial_paths"] = old["initial_paths"]
+        job["policy_excerpt_count"] = sum(len(b.policy) for b in plan.batches[plan.done:])
         job.update(started_at=_now(), events=old.get("events", []), tools={}, api_calls=0,
                    attempts=old.get("attempts", []), results=old.get("results", []),
                    web_calls=0, web_usage=[], cleaned=old.get("cleaned", False),
@@ -930,7 +963,7 @@ class ReviewJobs:
                     if not batch.check:
                         run.job["chars_sent"] += sum(len(s["text"]) for s in batch.segments)
                     self._show(run, f"助手正在处理第 {index+1} 批。")
-                instructions = POLICY + (review_web.DISCOVER if run.job.get("discover") else "")
+                instructions = batch.instructions() + (review_web.DISCOVER if run.job.get("discover") else "")
                 return {**progress(), **batch.payload(), "batch_id": run.issued, "instructions": instructions}
             if (type(body.get("batch_id")) is not int or body["batch_id"] != index + 1
                     or run.issued != index + 1):

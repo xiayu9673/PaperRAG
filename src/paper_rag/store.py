@@ -337,6 +337,26 @@ class KnowledgeBaseStore:
                 )
                 return cur.rowcount > 0
 
+    @contextlib.contextmanager
+    def relocate_primary(self, project, old_src, new_src, new_rel, before_stamp, after_stamp):
+        """A folder change does not change text chunks, document IDs or embeddings."""
+        with self._lock, self._write_tx():
+            row = self._conn.execute(
+                "SELECT source_stamp FROM documents WHERE source_path=? AND project=?",
+                (old_src, project)).fetchone()
+            if row:
+                if self._conn.execute("SELECT 1 FROM documents WHERE source_path=?", (new_src,)).fetchone():
+                    raise ValueError("目标位置仍有旧索引，请先同步再移动。")
+                # Do not mark previously edited (unsynced) contents as current.
+                stamp = after_stamp if row[0] == before_stamp else row[0]
+                self._conn.execute(
+                    "UPDATE documents SET relative_path=?,source_path=?,sub_kb=?,source_stamp=? "
+                    "WHERE source_path=? AND project=?",
+                    (new_rel, new_src, new_rel.rpartition("/")[0], stamp, old_src, project))
+                self._local_epoch += 1
+                self._cache = None
+            yield bool(row and row[0] == before_stamp)
+
     def delete_document_by_source(self, source_path: str) -> bool:
         with self._lock:
             with self._write_tx():

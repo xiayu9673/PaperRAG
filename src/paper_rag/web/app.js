@@ -1761,6 +1761,12 @@ async function refreshBrowserView({ propagate = true } = {}) {
   $("btn-delete-subkb").classList.toggle("hidden", !isSpecificSub || isReadOnly);
 
   // Upload dropzone vs read-only shield
+  const chooseUpload=kb==="primary" && !isSpecificSub && !isReadOnly;
+  $("primary-upload-target")?.classList.toggle("hidden",!chooseUpload);
+  if(chooseUpload && $("primary-upload-folder")){
+    $("primary-upload-folder").innerHTML='<option value="">未归类资料</option>'+subList.map(s=>
+      `<option value="${esc(s.sub_kb)}">${esc(formatSubKbName(s.sub_kb))}</option>`).join("");
+  }
   $("upload-dropzone").classList.toggle("hidden", isReadOnly);
   $("readonly-banner").classList.toggle("hidden", !isReadOnly);
 
@@ -1999,7 +2005,9 @@ function renderFileTable() {
               ${showFilename ? `<span class="doc-filename">${esc(f.filename)}</span>` : ""}
             </div>
           </td>
-          ${isSpecificSub ? "" : `<td><span class="badge badge-neutral">${esc(formatSubKbName(f.sub_kb) || "未归类")}</span></td>`}
+          ${isSpecificSub ? "" : `<td>${kb==="primary" && !isReadOnly && !f.sub_kb
+            ? '<button type="button" class="btn btn-xs btn-secondary act-classify">选择子库</button>'
+            : `<span class="badge badge-neutral">${esc(formatSubKbName(f.sub_kb) || "未归类")}</span>`}</td>`}
           <td class="mono">${esc(f.year_or_date || "—")}</td>
           <td>${esc(f.author || "—")}</td>
           <td><div class="tag-list">${tagsHtml || '<span style="color:var(--ink-muted)">—</span>'}</div></td>
@@ -2042,6 +2050,7 @@ function renderFileTable() {
         if (btn.isConnected) btn.disabled = false;
       }
     });
+    tr.querySelector(".act-classify")?.addEventListener("click", () => openMoveFileModal(kb, project, rel));
     tr.querySelector(".act-move")?.addEventListener("click", () => {
       openMoveFileModal(kb, project, rel);
     });
@@ -2316,7 +2325,10 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
     $("ann-year").value = ann.year_or_date || "";
     $("ann-author").value = ann.author_or_role || "";
     $("ann-author-label").textContent = kb === "theory" ? "作者 / 期刊" : "受访者角色 / 来源";
-    $("ann-clean-status").value = ann.clean_status || "raw";
+    const policyDoc=doc.kb==="primary" && formatSubKbName(doc.relative_path).split("/").slice(0,-1).includes("政策与档案");
+    $("ann-clean-status").disabled=policyDoc;
+    $("ann-clean-status").title=policyDoc?"已核验的权威参考资料，不参与访谈清洗":"";
+    $("ann-clean-status").value = policyDoc?"verified":ann.clean_status || "raw";
     $("ann-clean-wrap").classList.toggle("hidden", kb !== "primary");
     $("ann-tags").value = (ann.tags || []).join(", ");
     $("ann-note").value = ann.note || "";
@@ -5326,7 +5338,7 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
   );
 }
 
-function openMoveFileModal(kb, project, rel_path) {
+function openMoveFileModal(kb, project, rel_path, onMoved=null) {
   const scopedProject =
     kb === "primary"
       ? project ||
@@ -5334,11 +5346,13 @@ function openMoveFileModal(kb, project, rel_path) {
         state.selectedProject
       : "";
   const projObj = kb === "primary" ? getPrimaryProjectObj(scopedProject) : null;
-  const targetProject = kb === "primary" ? projObj?.project || scopedProject : "";
-  const subList =
-    kb === "theory"
-      ? state.overview?.theory?.sub_kbs || []
-      : projObj?.sub_kbs || [];
+  if(kb==="primary" && (!projObj || projObj.project!==scopedProject || projObj.read_only))
+    return toast("这个项目当前无法移动原件，请核对项目或只读挂载设置。","error");
+  const targetProject = kb === "primary" ? scopedProject : "";
+  const subList = kb==="theory" ? state.overview?.theory?.sub_kbs || [] : [...(projObj?.sub_kbs || [])];
+  if(kb==="primary" && !subList.some(s=>formatSubKbName(s.sub_kb)==="访谈转录"))
+    subList.unshift({sub_kb:"01_访谈转录",create:true});
+  const current=rel_path.split("/").slice(0,-1).join("/");
   openModal(
     kb === "primary"
       ? `移动归类到「${formatProjectName(targetProject)}」其他子库`
@@ -5352,8 +5366,9 @@ function openMoveFileModal(kb, project, rel_path) {
       <label>
         <span>选择目标子库</span>
         <select name="target_sub_kb">
-          <option value="">（根目录 / 未归类）</option>
-          ${subList.map((s) => `<option value="${esc(s.sub_kb)}">${esc(formatSubKbName(s.sub_kb))}</option>`).join("")}
+          <option value="" ${current?"":"disabled"}>（根目录 / 未归类）</option>
+          ${subList.map((s) => `<option value="${esc(s.sub_kb)}" ${s.sub_kb===current?"disabled":""}
+            ${!current && kb==="primary" && formatSubKbName(s.sub_kb)==="访谈转录"?"selected":""}>${esc(formatSubKbName(s.sub_kb))}${s.create?"（新建）":""}</option>`).join("")}
         </select>
       </label>
       <div class="modal-footer">
@@ -5373,14 +5388,15 @@ function openMoveFileModal(kb, project, rel_path) {
           submitBtn.textContent = "移动中…";
         }
         try {
-          await api("/api/file/move", {
+          const moved=await api("/api/file/move", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ kb, project: targetProject, rel_path, target_sub_kb }),
           });
           invalidateFrontendSearchCache();
           closeModal();
-          toast("已移动归类（点击同步即可更新检索索引）", "success");
+          onMoved?.(moved.new_rel_path);
+          toast(moved.index_preserved?"已归类，检索索引和校对记录已保留。":"已归类，点击同步即可更新检索索引。", "success");
           await refreshAfterChange();
         } catch (err) {
           fieldIssue(e.target, err);
@@ -5555,19 +5571,21 @@ async function runSync(kb = "all", project = null, { triggerBtn = null } = {}) {
   }
 }
 
-async function uploadFiles(fileList) {
+async function uploadFiles(fileList, destination=null) {
   if (!fileList || !fileList.length) return;
   const allFiles = Array.from(fileList);
   const risFiles = allFiles.filter((f) => /\.ris$/i.test(f.name));
   const docFiles = allFiles.filter((f) => !/\.ris$/i.test(f.name));
 
   if (docFiles.length) {
-    const { kb, project, sub_kb } = state.browserScope;
-    const autoSync = $("chk-auto-sync").checked;
+    const { kb, project, sub_kb } = destination || state.browserScope;
+    const autoSync = destination ? true : $("chk-auto-sync").checked;
     const fd = new FormData();
     fd.append("kb", kb);
     fd.append("project", project);
-    fd.append("sub_kb", sub_kb === "__root__" ? "" : sub_kb);
+    const folder = !destination && kb==="primary" && (!sub_kb || sub_kb==="__root__")
+      ? $("primary-upload-folder")?.value || "" : sub_kb;
+    fd.append("sub_kb", folder === "__root__" ? "" : folder);
     fd.append("auto_sync", autoSync ? "true" : "false");
     let totalBytes = 0;
     for (const f of docFiles) {
@@ -5628,6 +5646,7 @@ async function uploadFiles(fileList) {
         (resp.rejected.length ? `，跳过 ${resp.rejected.length} 个不支持格式` : "") +
         batchNote;
       if (!showTaskIssues(resp)) toast(msg, resp.saved.length ? "success" : "error");
+      if (destination && resp.saved.length) destination.onSaved?.(resp.saved[0]);
       await refreshAfterChange();
     } catch (err) {
       setClientTaskState(taskId, {
@@ -6426,7 +6445,7 @@ function wireEvents() {
           year_or_date: $("ann-year").value,
           author_or_role: $("ann-author").value,
           tags,
-          clean_status: $("ann-clean-status").value,
+          clean_status: $("ann-clean-status").disabled ? undefined : $("ann-clean-status").value,
           note: $("ann-note").value,
         }),
       });

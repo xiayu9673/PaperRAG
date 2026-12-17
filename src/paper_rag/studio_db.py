@@ -8,6 +8,7 @@ document annotations, or future primary-source cleaning audit records.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import unicodedata
@@ -35,6 +36,12 @@ PRIMARY_STARTER_SUBKBS = [
 ]
 
 
+def is_policy_path(relative_path: str) -> bool:
+    """A policy folder (including its descendants) is curated evidence in this project."""
+    parts = normalize_relative_path(relative_path).split("/")[:-1]
+    return any(re.sub(r"^\d+_", "", part).strip() == "政策与档案" for part in parts)
+
+
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -58,6 +65,7 @@ class StudioStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(self.db_path), timeout=15.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._conn.create_function("policy_path", 1, is_policy_path, deterministic=True)
         self._conn.execute("PRAGMA journal_mode=WAL;")
         self._conn.execute("PRAGMA synchronous=NORMAL;")
         self._conn.execute("PRAGMA busy_timeout=10000;")
@@ -761,7 +769,8 @@ class StudioStore:
             "author_or_role": str(row["author_or_role"]),
             "tags": json.loads(str(row["tags_json"])) if row["tags_json"] else [],
             "read_status": str(row["read_status"]),
-            "clean_status": str(row["clean_status"]),
+            "clean_status": ("verified" if row["kb"] == "primary" and is_policy_path(row["relative_path"])
+                             else str(row["clean_status"])),
             "note": str(row["note"]),
             "ai_summary": str(row["ai_summary"]) if "ai_summary" in keys else "",
             "ai_summary_model": str(row["ai_summary_model"]) if "ai_summary_model" in keys else "",
@@ -793,7 +802,7 @@ class StudioStore:
                     "author_or_role": "",
                     "tags": [],
                     "read_status": "unread",
-                    "clean_status": "raw",
+                    "clean_status": "verified" if kb == "primary" and is_policy_path(norm_rel) else "raw",
                     "note": "",
                     "ai_summary": "",
                     "ai_summary_model": "",
@@ -888,6 +897,12 @@ class StudioStore:
                 if (clean_status in VALID_CLEAN_STATUSES)
                 else cur_val["clean_status"]
             )
+            if kb == "primary" and is_policy_path(norm_rel):
+                # Folder-derived verification must not replace a pre-existing manual status.
+                stored = self._conn.execute("SELECT clean_status FROM doc_annotations "
+                                            "WHERE kb='primary' AND project=? AND relative_path=?",
+                                            (eff_project, norm_rel)).fetchone()
+                new_clean = stored[0] if stored else "raw"
             new_note = note if note is not None else cur_val["note"]
             new_ai_summary = ai_summary if ai_summary is not None else cur_val["ai_summary"]
             new_ai_model = (
@@ -986,7 +1001,7 @@ class StudioStore:
         eff_project = "" if kb == "theory" else str(project or "").strip()
         norm_old = normalize_relative_path(old_rel)
         norm_new = normalize_relative_path(new_rel)
-        with self._lock:
+        with self._lock, self._conn:
             now = _utc_now()
             self._conn.execute(
                 """
@@ -1015,7 +1030,21 @@ class StudioStore:
                     """,
                     (norm_new, eff_project, norm_old),
                 )
-            self._conn.commit()
+                if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_jobs'").fetchone():
+                    for row in self._conn.execute("SELECT id,summary FROM review_jobs WHERE project=?",
+                                                  (eff_project,)).fetchall():
+                        job = json.loads(row["summary"])
+                        if norm_old not in job.get("paths", []):
+                            continue
+                        # Preserve the original material fingerprint across an in-project move.
+                        job.setdefault("initial_paths", job["paths"])
+                        job["paths"] = [norm_new if p == norm_old else p for p in job["paths"]]
+                        for item in job.get("candidates", []):
+                            for ref in item.get("refs", []):
+                                if ref["path"] == norm_old:
+                                    ref["path"] = norm_new
+                        self._conn.execute("UPDATE review_jobs SET summary=? WHERE id=?",
+                                           (json.dumps(job, ensure_ascii=False), row["id"]))
 
     def delete_annotation(
         self, kb: str, relative_path: str, project: str = ""
@@ -1139,34 +1168,34 @@ class StudioStore:
                 )
                 pending_cnt = int(
                     self._conn.execute(
-                        "SELECT COUNT(*) FROM cleaning_proposals WHERE version IN (SELECT version FROM review_documents WHERE active=1) AND project = ? AND status = 'pending'",
+                        "SELECT COUNT(*) FROM cleaning_proposals WHERE version IN (SELECT version FROM review_documents WHERE active=1 AND NOT policy_path(relative_path)) AND project = ? AND status = 'pending'",
                         (project,),
                     ).fetchone()[0]
                 )
                 approved_cnt = int(
                     self._conn.execute(
-                        "SELECT COUNT(*) FROM cleaning_proposals WHERE version IN (SELECT version FROM review_documents WHERE active=1) AND project = ? AND status = 'approved'",
+                        "SELECT COUNT(*) FROM cleaning_proposals WHERE version IN (SELECT version FROM review_documents WHERE active=1 AND NOT policy_path(relative_path)) AND project = ? AND status = 'approved'",
                         (project,),
                     ).fetchone()[0]
                 )
                 ann_rows = self._conn.execute(
-                    "SELECT clean_status, COUNT(*) AS cnt FROM doc_annotations WHERE kb = 'primary' AND project = ? GROUP BY clean_status",
+                    "SELECT CASE WHEN policy_path(relative_path) THEN 'verified' ELSE clean_status END AS clean_status, COUNT(*) AS cnt FROM doc_annotations WHERE kb = 'primary' AND project = ? GROUP BY 1",
                     (project,),
                 ).fetchall()
             else:
                 rule_cnt = int(self._conn.execute("SELECT COUNT(*) FROM cleaning_rules").fetchone()[0])
                 pending_cnt = int(
                     self._conn.execute(
-                        "SELECT COUNT(*) FROM cleaning_proposals WHERE version IN (SELECT version FROM review_documents WHERE active=1) AND status = 'pending'"
+                        "SELECT COUNT(*) FROM cleaning_proposals WHERE version IN (SELECT version FROM review_documents WHERE active=1 AND NOT policy_path(relative_path)) AND status = 'pending'"
                     ).fetchone()[0]
                 )
                 approved_cnt = int(
                     self._conn.execute(
-                        "SELECT COUNT(*) FROM cleaning_proposals WHERE version IN (SELECT version FROM review_documents WHERE active=1) AND status = 'approved'"
+                        "SELECT COUNT(*) FROM cleaning_proposals WHERE version IN (SELECT version FROM review_documents WHERE active=1 AND NOT policy_path(relative_path)) AND status = 'approved'"
                     ).fetchone()[0]
                 )
                 ann_rows = self._conn.execute(
-                    "SELECT clean_status, COUNT(*) AS cnt FROM doc_annotations WHERE kb = 'primary' GROUP BY clean_status"
+                    "SELECT CASE WHEN policy_path(relative_path) THEN 'verified' ELSE clean_status END AS clean_status, COUNT(*) AS cnt FROM doc_annotations WHERE kb = 'primary' GROUP BY 1"
                 ).fetchall()
 
             status_breakdown = {s: 0 for s in VALID_CLEAN_STATUSES}

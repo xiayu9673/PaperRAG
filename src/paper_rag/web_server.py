@@ -1263,6 +1263,40 @@ def create_app(
             if task_started and not task_settled:
                 task_tracker.fail_task(tid, "任务已取消或异常中断")
 
+    def _classify_primary(project, old_rel, target_sub):
+        # Keep annotation and document paths together. Do not re-parse a private transcript.
+        studio = active_engine.studio_store
+        with active_engine._primary_sync_lock, review_index.lock, studio._lock:
+            root, _ = _resolve_scope_root(active_engine, "primary", project, require_writable=True)
+            src = check_unlinked(root / old_rel, root)
+            dest = check_unlinked(root / target_sub / src.name, root)
+            new_rel = _canonical_rel_path(dest, root)
+            if dest.exists() or dest.is_symlink():
+                raise InputProblem("目标子库已有同名文件，请先核对。原件没有移动。")
+            if studio._conn.execute(
+                    "SELECT 1 FROM review_documents WHERE project=? AND relative_path=? AND active=1",
+                    (project, new_rel)).fetchone():
+                raise InputProblem("目标位置有另一份文稿的校对记录，请先核对，原件没有移动。")
+            before_stamp = source_stamp(src.stat())
+            old_src = str(src.resolve())
+            safe_move(src, dest)
+            migrated = False
+            try:
+                with active_engine.primary_store.relocate_primary(
+                        project, old_src, str(dest.resolve()), new_rel, before_stamp, source_stamp(dest.stat())) as synced:
+                    studio.move_annotation("primary", project, old_rel, new_rel)
+                    migrated = True
+            except Exception:
+                if not src.exists():
+                    safe_move(dest, src)
+                if migrated:
+                    studio.move_annotation("primary", project, new_rel, old_rel)
+                raise
+            # The corrected index is refreshed lazily by the next search.
+            review_index.prune()
+            return {"ok": True, "old_rel_path": old_rel, "new_rel_path": new_rel,
+                    "moved_companions": [], "index_preserved": synced}
+
     async def api_file_move(request: Request) -> JSONResponse:
         try:
             _check_early_query_writable(request)
@@ -1297,6 +1331,16 @@ def create_app(
 
             if any((dest_dir / comp.name).exists() or (dest_dir / comp.name).is_symlink() for comp in companions):
                 return _err("目标子库已存在同名关联文件，请先检查。", 409)
+            if kb == "primary" and not companions:
+                async with review_jobs.lock:
+                    running = review_jobs.running
+                    if running and running.plan.project == project and (
+                        old_rel in running.plan.source or any(
+                            ref["rel_path"] == old_rel for b in running.plan.batches for ref in b.policy)
+                    ):
+                        return _err("这份资料正在用于清洗，请等任务完成或停止后再归类。", 409)
+                    return JSONResponse(await anyio.to_thread.run_sync(
+                        _classify_primary, project, old_rel, target_sub))
             safe_move(src, dest)
             new_rel = _canonical_rel_path(dest, root)
             active_engine.studio_store.move_annotation(

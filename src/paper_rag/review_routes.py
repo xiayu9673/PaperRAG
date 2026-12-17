@@ -13,6 +13,8 @@ from starlette.responses import JSONResponse, Response
 from paper_rag.feedback import InputProblem, validate_query
 from paper_rag.indexer import compute_file_sha256
 from paper_rag.platform_utils import check_unlinked
+from paper_rag.review_policy import PolicyLibrary
+from paper_rag.studio_db import is_policy_path
 
 
 def project_export(engine, core, project):
@@ -52,7 +54,12 @@ def evidence(engine, core, body):
     if not any(s["id"] == body.get("segment_id") for s in state["segments"]):
         raise InputProblem("请先选中要核对的发言。")
     roots = engine.config.resolve_primary_projects()
-    hits = []
+    # Retrieve inside the archive first so general hits cannot crowd it out.
+    library = PolicyLibrary(engine, project)
+    hits = [dict(title=item["title"], location=item["location"], content=item["excerpt"],
+                 rel_path=item["rel_path"], project=project, kb="primary", authoritative=True,
+                 doc_id=item["doc_id"], chunk_id=item["chunk_id"], chunk_index=item["chunk_index"])
+            for item in library.search(query)]
     for kb, items in [
         ("primary", engine.search_primary(query, project=project, top_k=20, mode="keyword", rerank=False)),
         ("theory", engine.search_theory(query, top_k=12, mode="keyword", rerank=False)),
@@ -62,7 +69,7 @@ def evidence(engine, core, body):
         seen = set()
         for hit in items:
             if hit.relative_path in seen or (kb == "primary" and (
-                hit.project != project or hit.relative_path == body["rel_path"]
+                hit.project != project or hit.relative_path == body["rel_path"] or is_policy_path(hit.relative_path)
             )):
                 continue
             try:

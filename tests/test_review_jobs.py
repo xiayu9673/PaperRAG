@@ -645,3 +645,129 @@ def test_candidate_retry_never_resends_original_or_successful_terms(review,monke
     confirm(retry)
     assert not wait(client)["review_pending"]
     assert sent==["公开政策","公开统计","公开统计"]
+
+
+def _archive_fixture(review):
+    client, engine, _, source = review
+    path = source.parent / "03_政策与档案/项目文件/治理公告.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("青河村治理公告。水利建设补贴按县级标准实施。本项目档案编号甲。", encoding="utf8")
+    second = engine.config.primary_dir / "Beta/政策与档案/公告.md"
+    second.parent.mkdir()
+    second.write_text("水利建设补贴不得串入乙项目。", encoding="utf8")
+    source.write_text("说话人 1 00:03:21\n青何村的水利建设补贴是年前到位的吗？", encoding="utf8")
+    assert not engine.sync_primary().errors
+    return path
+
+
+def test_project_archives_are_evidence_not_transcripts(review):
+    client, engine, service, source = review
+    archive = _archive_fixture(review)
+    raw = archive.read_bytes()
+    rel = archive.relative_to(source.parent).as_posix()
+    state = post(client,"list",SCOPE)
+    assert state["policy_count"]==1 and rel not in [f["rel_path"] for f in state["files"]]
+    assert post(client,"list",dict(project="Beta"))["policy_count"]==1
+    for action in ("open","confirm","scan","propose"):
+        assert not client.post(BASE+action,json=dict(**SCOPE,rel_path=rel)).is_success
+    assert not client.post(BASE+"job_preview",json=dict(AGENT,paths=[rel])).is_success
+    assert any(hit.relative_path==rel for hit in engine.search_primary(
+        "水利建设补贴",project="Alpha",clean_status="verified",mode="keyword",rerank=False))
+    assert next(f for f in engine.list_live_files(kb="primary",project="Alpha")
+                if f["relative_path"]==rel)["clean_status"]=="verified"
+    opened = post(client,"open",OPEN)
+    doc = dict(**OPEN,version=opened["version"])
+    hit = dict(**doc,segment_id=opened["segments"][0]["id"],query="水利建设补贴")
+    matches = post(client,"evidence",hit)["hits"]
+    assert matches[0]["authoritative"] and matches[0]["rel_path"]==rel
+    assert "乙项目" not in str(matches)
+    post(client,"term_add",dict(**SCOPE,canonical="青河村",alias="青何村",kind="地名"))
+    post(client,"scan",doc)
+    assert any("治理公告" in item["evidence"] for item in post(client,"open",doc)["proposals"])
+    assert archive.read_bytes()==raw and not service.calls
+    archive.write_text("变更，未同步。",encoding="utf8")
+    assert not any(h.get("authoritative") for h in post(client,"evidence",hit)["hits"])
+
+
+def test_references_shared_only_as_previewed_and_validated(review):
+    client, engine, service, _ = review
+    archive = _archive_fixture(review)
+    model(engine)
+    post(client,"job_price",PRICE)
+    assert not post(client,"job_preview",API)["policy_references"]
+    start(client,API)
+    wait(client)
+    assert "本项目档案编号" not in str(service.calls)
+    service.calls.clear()
+    args = dict(API,include_policy=True)
+    pre = post(client,"job_preview",args)
+    assert pre["policy_references"] and "本项目档案编号" in str(pre) and "乙项目" not in str(pre)
+    assert not service.calls
+    start(client,args,pre)
+    wait(client)
+    assert service.calls[0]["policy_references"] and "本项目档案编号" in str(service.calls)
+    assert "乙项目" not in str(service.calls) and "rel_path" not in str(service.calls)
+    created = start(client,dict(AGENT,include_policy=True))
+    auth, code = credentials(created)
+    def tool(name,**kw):
+        return post(client,"bridge",dict(**auth,tool=name,**kw))
+    tool("claim_review_task",code=code)
+    batch = tool("get_review_batch")
+    ref = batch["policy_references"][0]
+    item = dict(proposal(batch["segments"][0]),reference_id="unknown")
+    assert not client.post(BASE+"bridge",json=dict(**auth,tool="submit_review_proposals",batch_id=1,
+                                                   proposals=[item])).is_success
+    item.update(reference_id=ref["id"],type="fact",suggestion="请核对政策和到账时间。")
+    tool("submit_review_proposals",batch_id=1,proposals=[item])
+    assert any("治理公告" in p["evidence"] for p in post(client,"open",OPEN)["proposals"])
+    archive.write_text("政策已更新",encoding="utf8")
+    assert not client.post(BASE+"bridge",json=dict(**auth,tool="get_review_batch")).is_success
+    wait(client,"error")
+
+
+def test_reclassify_preserves_ids_review_and_retry(review):
+    client,engine,service,source=review
+    assert not engine.sync_primary().errors
+    first=engine.primary_store.get_indexed_documents("Alpha")[str(source.resolve())]
+    model(engine)
+    post(client,"job_price",PRICE)
+    service.fail=2
+    job=start(client,API)["job"]
+    failed=wait(client,"error")
+    assert failed["done"]==1
+    data=post(client,"open",OPEN)
+    target="01_访谈转录"
+    moved=client.post("/api/file/move",json=dict(**OPEN,kb="primary",target_sub_kb=target))
+    assert moved.is_success and moved.json()["index_preserved"]
+    rel=moved.json()["new_rel_path"]
+    new=source.parent/rel
+    after=engine.primary_store.get_indexed_documents("Alpha")[str(new.resolve())]
+    assert (first["doc_id"],first["chunk_count"])==(after["doc_id"],after["chunk_count"])
+    assert after["sub_kb"]==target and after["relative_path"]==rel
+    assert engine.search_primary("青何村",project="Alpha",sub_kb=target,mode="keyword",rerank=False)
+    current=post(client,"open",dict(**SCOPE,rel_path=rel))
+    assert current["version"]==data["version"] and current["proposals"]==data["proposals"]
+    assert post(client,"job_record",dict(**SCOPE,id=job["id"]))["job"]["paths"]==[rel]
+    start(client,dict(**SCOPE,retry_id=failed["id"]))
+    assert wait(client)["done"]==failed["total"]
+
+
+def test_move_busy_conflict_rollback(review,monkeypatch):
+    client,engine,_,source=review
+    original=source.read_bytes()
+    assert not engine.sync_primary().errors
+    dest = source.parent / "01_访谈转录" / source.name
+    payload = dict(**OPEN,kb="primary",target_sub_kb=dest.parent.name)
+    job=start(client,AGENT)["job"]
+    assert client.post("/api/file/move",json=payload).status_code==409
+    post(client,"job_stop",dict(**SCOPE,id=job["id"]))
+    dest.write_bytes(b"prior")
+    assert client.post("/api/file/move",json=payload).status_code==409
+    assert dest.read_bytes()==b"prior" and source.read_bytes()==original
+    dest.unlink()
+    def fail(*_,**kw):
+        raise OSError()
+    monkeypatch.setattr(engine.studio_store,"move_annotation",fail)
+    assert not client.post("/api/file/move",json=payload).is_success
+    assert source.read_bytes()==original and not dest.exists()
+    assert str(source.resolve()) in engine.primary_store.get_indexed_documents("Alpha")

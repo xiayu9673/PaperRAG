@@ -9,7 +9,8 @@
     fold:"折叠片段", fact:"事实旁注", listen:"建议回听", text:"文字修正"};
   const names = {original:"原始转录稿", corrected:"忠实校对稿", readable:"易读整理稿", history:"修改记录"};
   const decisions = {pending:"待核对", approved:"已接受", rejected:"已保留原文"};
-  const supports = path => /\.(txt|md|markdown|docx)$/i.test(path) && !/\.(snapshot|ocr|oxr)\.md$/i.test(path);
+  const policyPath = path => formatSubKbName(path).split("/").slice(0,-1).some(s=>s.trim()==="政策与档案");
+  const supports = path => !policyPath(path) && /\.(txt|md|markdown|docx)$/i.test(path) && !/\.(snapshot|ocr|oxr)\.md$/i.test(path);
   const compact = (s, n=110) => s?.length > n ? s.slice(0,n) + "…" : s || "";
   const post = (action, body) => api("/api/review/" + action, {
     method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body),
@@ -20,6 +21,9 @@
   let project="", rel="", files=[], doc=null, view="original", target="", selected="";
   let filter="pending", type="", queueHidden=false, generation=0, saving=false;
   let requested=null, search="", panels=null, compactFiles=false;
+  let policyCount=0;
+  const projectInfo=()=>state.overview?.primary?.projects?.find(p=>p.project===project);
+  const writable=()=>!!projectInfo() && !projectInfo().read_only;
   const scope = () => ({project, rel_path:rel, version:doc?.version});
   const current = n => generation===n && state.activeView==="cleaning";
   const query = (root, selector) => root.querySelector(selector);
@@ -95,6 +99,7 @@
     }
     $("review-breadcrumb").textContent = project ? "一手资料库 / " + formatProjectName(project) : "一手资料库";
     $("review-glossary").disabled=!project;
+    hide("review-import",!writable());
     $("review-history").disabled=!project;
     $("review-history").textContent="执行记录";
     notice("");
@@ -106,13 +111,14 @@
     try {
       const list=await post("list",{project});
       if (!current(gen)) return;
+      policyCount=list.policy_count || 0;
       files=list.files.filter(f=>supports(f.rel_path));
       const path=desired?.path || rel;
       const chosen=files.find(f=>f.rel_path===path);
       if (!files.length) {
         resetDoc();
         renderFiles();
-        return empty("这个项目还没有访谈稿。支持 Word（.docx）、TXT 和 Markdown。", true);
+        return empty("这个项目还没有访谈稿。支持 Word（.docx）、TXT 和 Markdown。政策与档案仅作已核验参考。", true);
       }
       if (!chosen && desired?.path) notice("当前项目里找不到这份访谈稿，请核对文件位置。");
       await openFile(chosen || files[0], desired?.segmentId);
@@ -255,6 +261,8 @@
     const heads=$("review-reader-head");
     heads.innerHTML=`<div class="rv-line">
       <strong class="rv-ellipsis" title="${esc(rel)}">${esc(title)}</strong>
+      <small class="review-caption">${esc(formatSubKbName(rel.split("/").slice(0,-1).join("/")) || "未归类")}</small>
+      ${writable()?shortBtn('id="review-classify"',rel.includes("/")?"更改子库":"选择子库",saving):""}
       ${doc.stale ? "" : shortBtn('id="review-confirm"',doc.confirmed && !doc.dirty?"退回原稿":"确认校对稿")}
       ${doc.confirmed && doc.dirty ? shortBtn('id="review-revert"',"退回原稿"):""}
     </div>
@@ -268,6 +276,22 @@
     ${Object.entries(names).filter(([key])=>key!=="history").map(([key,n])=>`
       <button type="button" data-view-mode="${key}" aria-pressed="${key===view}">${n}</button>`).join("")}
     </div>`;
+    $("review-classify")?.addEventListener("click",()=>{
+      const before=scope();
+      openMoveFileModal("primary",before.project,before.rel_path,next=>{
+        if(project!==before.project || rel!==before.rel_path || doc?.version!==before.version)return;
+        const oldKey=audioKey();
+        if(!supports(next)){resetDoc();rel="";return;}
+        rel=next;
+        const newKey=audioKey();
+        if(links.has(oldKey)){links.set(newKey,links.get(oldKey));links.delete(oldKey);}
+        if(currentAudioKey===oldKey)currentAudioKey=newKey;
+        Promise.all([storageKey(oldKey),storageKey(newKey)]).then(([a,b])=>{
+          const hash=localStorage.getItem(a);
+          if(hash){localStorage.setItem(b,hash);localStorage.removeItem(a);}
+        }).catch(()=>{});
+      });
+    });
     if ($("review-toggle-queue")) {
       const b=$("review-toggle-queue");
       b.textContent+=queueHidden || !doc.pending && filter==="pending"?" · 记录":"";
@@ -507,7 +531,7 @@
 
   function findEvidence(s,term) {
     modal("在本地资料中查找依据",`
-      <p class="review-caption">仅检索当前项目与理论文献库。请核对具体出处，若有分歧可分别添加旁注。</p>
+      <p class="review-caption">优先查找本项目已核验的「政策与档案」，再列出其他资料和理论文献。政策规定与口述有出入时，请保留原话并添加旁注。</p>
       ${shortBtn("data-public-notes","查看已完成的联网核验并引用")}
       <label>政策名称、年份或专名<input name="query" value="${esc(compact(term || s.original,60))}" required /></label>
       <div class="modal-footer">${closeBtn}<button type="submit" class="btn btn-primary">查找依据</button></div>
@@ -521,7 +545,7 @@
           content.textContent="";
           const data=await post("evidence",{...base,segment_id:s.id,query:form.elements.query.value.trim()});
           content.innerHTML=data.hits.map((hit,i)=>`
-            <article><strong>${esc(hit.title)}</strong>
+            <article>${hit.authoritative?'<span class="badge badge-success">已核验 · 政策与档案</span> ':""}<strong>${esc(hit.title)}</strong>
               <div class="review-caption">${esc(hit.location)}</div>
               <div class="rv-sample">${esc(hit.content)}</div>
               <div class="rv-tools">
@@ -532,7 +556,7 @@
             </article>`).join("") || "没有找到相关资料。请换一个关键词或先同步资料。";
           content.querySelectorAll("button").forEach(btn=>btn.onclick=()=>{
             const hit=data.hits[Number(btn.dataset.hit ?? btn.dataset.term ?? btn.dataset.note)];
-            const ref=[hit.title,hit.location,compact(hit.content,130)].filter(Boolean).join(" · ");
+            const ref=[hit.authoritative?"政策与档案":"",hit.title,hit.location,compact(hit.content,130)].filter(Boolean).join(" · ");
             if (btn.dataset.note) propose(s,"fact",ref);
             else if (btn.dataset.term) glossary({original:term || "",evidence:ref});
             else {
@@ -983,12 +1007,15 @@
         ${row("处理批次",`正文 ${pre.batches} 批，一致性检查 ${pre.checks} 批`)}
         ${pre.done?row("保留进度",`已完成 ${pre.done} 批，仅重试剩余步骤`):""}
         ${row("项目词条",pre.terms+" 条")}
+        ${row("政策与档案",pre.include_policy?(pre.policy_references.length?"将发送 "+pre.policy_references.length+" 段摘录":"未匹配到可用摘录，不发送档案"):"仅在本机参考")}
         ${isAgent?row("启动方式",pre.launch?(pre.agent==="workbuddy"?"通过 WorkBuddy 开放平台转交指令和一次性领取码":"启动独立助手任务"):"复制清洗任务指令"):
           row("预计请求",pre.requests+" 次")+row("预计费用",`${money(pre.cost_min)} ～ ${money(pre.cost_max)} ${pre.currency==="CNY"?"人民币":"美元"}`)}
       </dl>
+      ${pre.policy_references?.length?`<details class="rv-policy-preview"><summary>核对将发给${isAgent?"助手":"模型"}的档案标题、位置和摘录</summary>
+        ${pre.policy_references.map(r=>`<div class="rv-sample">第 ${r.batch} 批 · ${esc(r.title)} · ${esc(r.location)}<br>${esc(r.excerpt)}</div>`).join("")}</details>`:""}
       <details><summary>核对文件清单</summary><div class="rv-sample">${paths.map(esc).join("\n")}</div></details>
       ${!pre.batches&&!pre.checks?'<div class="rv-callout">已完成校对，不再发送访谈文字。</div>':`
-      <div class="rv-callout">所选访谈全文及获准词条将分批交给${isAgent?"助手，助手可能将文字发给云端模型":"上述模型服务"}。不会发送原始录音。请确认有权分享这些内容。</div>`}
+      <div class="rv-callout">所选访谈全文及获准的词条和档案摘录将分批交给${isAgent?"助手，助手可能将文字发给云端模型":"上述模型服务"}。不会发送原始录音。请确认有权分享这些内容。</div>`}
       <small class="review-caption">${isAgent?"助手自行安排工具调用，可能消耗订阅额度或产生费用。请使用独立对话，仅开启清洗工具。":"费用按填写的模型单价估算，以服务商实际账单为准。停止后，已发出的请求仍可能计费。"}</small>
       <div class="modal-footer">${closeBtn}<button class="btn btn-primary" id="review-send" type="submit">${isAgent?"授权本次清洗":"确认并开始"}</button></div>`,
       form=>form.onsubmit=e=>{
@@ -1020,6 +1047,8 @@
       <div class="batch-list">${group.map((f,i)=>`
         <label class="batch-item"><input type="checkbox" data-idx="${i}" ${orig===f.rel_path?"checked":""} ${f.stale?"disabled":""} />
         <span>${esc(f.title || f.rel_path)}<small>${esc(f.rel_path)} ${f.stale?"· 请先核对变更":""}</small></span></label>`).join("")}</div>
+      <div class="review-caption">本项目「政策与档案」共 ${policyCount} 份，仅作权威参考，不参与清洗。请先同步新增档案。</div>
+      <label class="inline-check hidden" id="review-include-policy"><input type="checkbox" name="include_policy"/>附上本项目相关档案摘录，预览后再发送</label>
       <label class="inline-check hidden" id="review-include-terms"><input type="checkbox" name="include_terms"/>同时发送项目词条，包含可能涉及身份的专名</label>
       <div class="hidden rv-agent-options">
         <label>选择助手<select id="review-agent">${Object.entries(clients).map(([k,n])=>`<option value="${k}">${n}</option>`).join("")}</select></label>
@@ -1081,6 +1110,7 @@
           }[m];
           query(form,".rv-agent-options").classList.toggle("hidden",m!=="agent");
           query(form,"#review-include-terms").classList.toggle("hidden",m==="local");
+          query(form,"#review-include-policy").classList.toggle("hidden",m==="local" || !policyCount);
           info.classList.toggle("hidden",m!=="api");
           if(m==="api"){
             const ready=config?.price && config.configured;
@@ -1129,6 +1159,7 @@
           }
           const payload=retry?{project:proj,retry_id:retry.id}:
             {project:proj,mode:m,paths:chosen.map(f=>f.rel_path),include_terms:form.elements.include_terms.checked,
+              include_policy:!!policyCount && form.elements.include_policy.checked,
               agent:agent.value,launch:m==="agent" && launch.checked};
           if(!retry && direct()){
             if(model.value)payload.choice={model:model.value,effort:effort.value};
@@ -1165,6 +1196,7 @@
       ${j.mode==="agent"?row("助手回报的模型与强度",j.reported?selection(j.reported):"未回报"):""}
       ${j.mode==="local"?"":row("校对 Token",tokenText(j.usage))}
       ${j.api_calls?row("模型请求",j.api_calls+" 次"):""}
+      ${j.include_policy?row("已授权档案摘录",(j.policy_excerpt_count||0)+" 段"):""}
       ${tools.length?row("清洗工具调用",tools.join("，")):""}
       ${row("网页工具调用",j.web_calls==null?"旧任务未记录":j.web_calls+" 次")}
       ${(j.web_usage||[]).map((u,i)=>row("核验 Token "+(i+1),tokenText(u))).join("")}
@@ -1191,6 +1223,8 @@
           ${shortBtn("data-remove-candidate","移出本次选择")}</div>
           ${r.refs.length?refText(r.refs[0]):""}
           ${r.refs.length>1?`<details><summary>另有 ${r.refs.length-1} 处提及</summary>${r.refs.slice(1).map(refText).join("")}</details>`:""}
+          ${r.policy?.length?`<details class="rv-policy-preview"><summary>本项目已核验档案 · ${r.policy.length} 条本地参考</summary>
+            ${r.policy.map(p=>`<div class="rv-sample">${esc(p.title)} · ${esc(p.location)}<br>${esc(p.excerpt)}</div>`).join("")}</details>`:""}
           <label>拟发送的公开关键词<input type="text" autocomplete="off" maxlength="64" data-keywords value="${esc(r.query)}" /></label>`;
         host.append(el);
         query(el,"[data-pick]").onchange=e=>{r.selected=e.target.checked;update();};
@@ -1415,6 +1449,30 @@
     }
   }
 
+  $("review-import").onclick=()=>{
+    if(!writable())return;
+    const proj=project;
+    const folders=projectInfo().sub_kbs.map(s=>s.sub_kb).filter(k=>k && !policyPath(k+"/file"));
+    const preferred=folders.find(s=>formatSubKbName(s)==="访谈转录") || "01_访谈转录";
+    const choices=[preferred,...folders.filter(k=>k!==preferred)];
+    modal("导入访谈稿 · "+formatProjectName(proj),`
+      <label>访谈稿<input id="review-upload" type="file" accept=".docx,.txt,.md,.markdown" multiple required /></label>
+      <label>归入子库<select id="review-upload-folder">
+        ${choices.map(k=>`<option value="${esc(k)}">${esc(formatSubKbName(k))}${folders.includes(k)?"":"（新建）"}</option>`).join("")}</select></label>
+      <small>支持 Word、TXT 和 Markdown。导入后在本机同步，不自动发起 AI 清洗。政策与档案请在对应子库导入。</small>
+      <div class="modal-footer">${closeBtn}<button type="submit" class="btn btn-primary">导入并同步</button></div>`,
+      form=>form.onsubmit=e=>{
+        e.preventDefault();
+        const picked=Array.from(query(form,"#review-upload").files);
+        if(!picked.length || !picked.every(f=>supports(f.name)))return fieldIssue(form,error("请选择访谈稿，支持 DOCX、TXT 和 Markdown。"));
+        if(project!==proj || !writable())return fieldIssue(form,error("项目已变化，请重新选择。"));
+        const folder=query(form,"#review-upload-folder").value;
+        closeModal();
+        uploadFiles(picked,{kb:"primary",project:proj,sub_kb:folder,onSaved:path=>{
+          if(project===proj && state.activeView==="cleaning")requested={path};
+        }});
+      });
+  };
   $("review-start").onclick=()=>startDialog();
   $("review-glossary").onclick=()=>glossary();
   $("review-export").onclick=exportDialog;

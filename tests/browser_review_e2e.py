@@ -236,5 +236,62 @@ def exercise(page, engine, base, requests):
     print("PASS: agent handoff, scope consent and immediate revocation without extra price prompts", flush=True)
 
 
+def exercise_archive(page, engine, base, requests):
+    root = engine.config.primary_dir / "default"
+    source = root / "示例访谈.txt"
+    raw = "说话人 1 00:00:01\n水利建设补贴是怎么定的？".encode()
+    source.write_bytes(raw)
+    policy = root / "03_政策与档案/文件/项目公告.md"
+    policy.parent.mkdir(parents=True)
+    policy.write_text("公告原件：水利建设补贴按项目申报，核对凭证。", encoding="utf-8")
+    (root / "01_访谈转录").mkdir(exist_ok=True)
+    assert not engine.sync_primary().errors
+    page.goto(base, wait_until="domcontentloaded")
+    loc=page.locator
+    loc("#nav-cleaning").click()
+    loc('#review-files [data-file="示例访谈.txt"]').click()
+    expect(loc('#review-files [data-file*="政策与档案"]')).to_have_count(0)
+    loc("#review-classify").click()
+    expect(loc('[name=target_sub_kb]')).to_have_value("01_访谈转录")
+    loc("#btn-move-file-submit").click()
+    expect(loc('#review-files [data-file="01_访谈转录/示例访谈.txt"]')).to_have_attribute("aria-pressed","true")
+    assert (root/"01_访谈转录/示例访谈.txt").read_bytes()==raw and not source.exists()
+    loc(".rv-turn [data-evidence]").first.click()
+    loc(".rv-form [name=query]").fill("水利建设补贴")
+    loc(".rv-form [type=submit]").click()
+    expect(loc(".rv-evidence article").first).to_contain_text("已核验 · 政策与档案")
+    page.keyboard.press("Escape")
+    loc("#review-start").click()
+    expect(loc(".batch-list")).not_to_contain_text("项目公告")
+    loc("[name=review-method][value=agent]").check()
+    loc('#review-agent').select_option("workbuddy")
+    expect(loc("[name=include_policy]")).not_to_be_checked()
+    loc("[name=include_policy]").check()
+    loc("#review-preview").click()
+    expect(loc(".rv-policy-preview")).to_contain_text("核对凭证")
+    loc(".rv-policy-preview summary").click()
+    screenshot(page,"核对档案摘录")
+    page.keyboard.press("Escape")
+    loc("#review-import").click()
+    expect(loc("#review-upload-folder")).to_have_value("01_访谈转录")
+    expect(loc("#review-upload-folder")).not_to_contain_text("政策与档案")
+    loc("#review-upload").set_input_files(dict(name="新访谈.txt",mimeType="text/plain",buffer=raw))
+    loc(".rv-form [type=submit]").click()
+    expect(loc('#review-files [data-file="01_访谈转录/新访谈.txt"]')).to_have_attribute("aria-pressed","true")
+    loc('#primary-tree [data-sub="__root__"]').click()
+    expect(loc("#primary-upload-target")).to_be_visible()
+    loc(".act-classify").first.click()
+    expect(loc('[name=target_sub_kb]')).to_have_value("01_访谈转录")
+    page.keyboard.press("Escape")
+    loc('#primary-tree [data-sub="03_政策与档案"]').click()
+    loc('tr[data-rel*="项目公告"]').first.click()
+    expect(loc("#ann-clean-status")).to_be_disabled()
+    expect(loc("#ann-clean-status")).to_have_value("verified")
+    expect(loc("#btn-drawer-clean")).to_be_hidden()
+    assert not requests
+    print("PASS: interview destination, manual move, policy exclusion, local evidence priority and explicit preview",flush=True)
+
+
 if __name__ == "__main__":
     main(exercise)
+    main(exercise_archive)

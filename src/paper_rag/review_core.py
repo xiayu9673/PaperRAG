@@ -12,10 +12,11 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from paper_rag.feedback import InputProblem
+from paper_rag.review_policy import PolicyLibrary, citation
 from paper_rag.platform_utils import check_unlinked
 from paper_rag.review_rules import SPEAKER_KINDS, local_proposals, simple_format, terms_from_upload
 from paper_rag.review_text import TRANSCRIPT_FORMATS, mark_times, parse_turns
-from paper_rag.studio_db import _utc_now, normalize_relative_path
+from paper_rag.studio_db import _utc_now, is_policy_path, normalize_relative_path
 
 STALE = "原件已变化，旧记录已保留。请重新打开文稿，核对原件后再继续。"
 _TYPES = {"entity", "speaker", "number", "format", "fold", "fact", "listen", "text"}
@@ -44,7 +45,7 @@ def _identifier(body):
 
 
 def _supported(rel):
-    return (Path(rel).suffix.casefold() in TRANSCRIPT_FORMATS and not
+    return (not is_policy_path(rel) and Path(rel).suffix.casefold() in TRANSCRIPT_FORMATS and not
             rel.casefold().endswith((".ocr.md", ".oxr.md", ".snapshot.md")))
 
 
@@ -174,6 +175,8 @@ class ReviewCore:
 
     def _resolve(self, root, rel):
         path = normalize_relative_path(rel) if isinstance(rel, str) else ""
+        if is_policy_path(path):
+            raise InputProblem("「政策与档案」是本项目已核验的参考资料，请在访谈稿中点「查找依据」查阅。")
         if (not path or rel.startswith(("/", "\\")) or ":" in rel
                 or any(part.startswith(".") for part in path.split("/")) or not _supported(path)):
             raise InputProblem("请选择当前项目中的 TXT、Markdown 或 Word 访谈稿。")
@@ -229,9 +232,11 @@ class ReviewCore:
         with self.store._lock:
             return {(r[0], r[1]): r[2] for r in self.db.execute(
                 "SELECT project,relative_path,published_id FROM review_documents WHERE active=1 AND published_id!=''"
-            )}
+            ) if not is_policy_path(r[1])}
 
     def published(self, project, rel_path):
+        if is_policy_path(rel_path):
+            return None
         with self.store._lock:
             row = self._record(project, normalize_relative_path(rel_path))
             if not row or not row["published_id"]:
@@ -274,7 +279,8 @@ class ReviewCore:
             files.append({"rel_path": path, "title": f["title"], "stale": stale,
                           "confirmed": bool(row and row["published_id"] and not stale),
                           **{key: row[key] if row else 0 for key in ("total", "checked", "pending")}})
-        return {"files": files, "counts": counts}
+        return {"files": files, "counts": counts,
+                "policy_count": sum(is_policy_path(f["relative_path"]) for f in live)}
 
     def _terms(self, project):
         return [{"id": r["id"], "canonical": r["canonical_value"], "alias": r["source_pattern"],
@@ -341,6 +347,9 @@ class ReviewCore:
             for event in item["history"]:
                 seen.add((*key, event["suggestion"]))
         added = 0
+        # Match obvious name corrections on this machine, even when no references
+        # were shared with the agent. Matching a name does not approve a correction.
+        policy, evidence = None, {}
         for proposal in proposals:
             if not isinstance(proposal, dict):
                 raise InputProblem("修改建议格式不完整，请检查原句、建议和位置。")
@@ -353,6 +362,13 @@ class ReviewCore:
             if key in seen:
                 continue
             seen.add(key)
+            if kind == "entity" and source in ("local", "api", "agent") and 2 <= len(suggestion) <= 80:
+                policy = policy or PolicyLibrary(self.engine, row["project"])
+                if suggestion not in evidence:
+                    refs = policy.search(suggestion, limit=3, automatic=True)
+                    evidence[suggestion] = next((citation(r) for r in refs if suggestion in r["excerpt"]), "")
+                if evidence[suggestion] and evidence[suggestion] not in meta["evidence"]:
+                    meta["evidence"] = (evidence[suggestion] + "\n" + meta["evidence"]).strip()[:4096]
             now = _utc_now()
             meta["history"].append(dict(status="pending", suggestion=suggestion, at=now))
             self.db.execute(
