@@ -1,0 +1,174 @@
+"""Offline import suggestions. Return counts and reasons, never speech or names."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import re
+import unicodedata
+from pathlib import Path
+from xml.etree import ElementTree
+from zipfile import ZipFile
+
+from paper_rag.feedback import InputProblem
+from paper_rag.parsers import decode_text_bytes
+from paper_rag.review_text import TRANSCRIPT_FORMATS, _header, seconds
+from paper_rag.studio_db import is_policy_path
+
+# Only an explicit choice is stored. Existing untyped records retain their old behavior.
+KINDS = ("interview", "fieldnote", "minutes", "report", "policy", "other")
+_HINT = re.compile(r"访谈|采访|逐字稿|录音转写|对话实录|interview|transcript", re.I)
+_SPEAKER = re.compile(r"^(?:说话人|发言人|讲话人|讲者|访谈员|访谈者|访谈人|被访者|被访谈人|受访者|采访者|"
+                      r"采访人|研究者|调查员|提问|回答|问|答|主持人|speaker|interviewer|interviewee|[QA](?![a-z]))"
+                      r"[a-z0-9_一二三四五六七八九十甲乙丙丁-]{0,8}$", re.I)
+_PAIR = re.compile(r"^(?:问|答|提问|回答|[QA])\d*$", re.I)
+_FIELDS = re.compile(r"^(?:日期|时间|地点|姓名|单位|职务|人员|地址|主题|标题|目的|背景|记录|原因|结果|"
+                     r"结论|内容|问题|备注|主持|摘要|关键词|作者|来源|编号|链接|电话|工作|要求|项目|计划|"
+                     r"第.{1,4}项|.*(?:时间|地点|记录|主题|日期|单位|人员|安排|意见|内容))$")
+_ORAL = re.compile(r"嗯+|呃+|哎呀|那个那个|这个这个|我记得|我记不清|怎么说呢|就是说|哎不对|哈哈")
+_MARKERS = {
+    "fieldnote": ("田野笔记", "田野日志", "观察记录", "观察笔记", "田野日记", "调研日志", "参与式观察", "现场观察"),
+    "minutes": ("会议纪要", "会议记录", "参会人员", "出席人员", "会议议程", "会议决定", "会议要求", "会议时间"),
+    "report": ("工作总结", "工作汇报", "年度总结", "工作报告", "工作成效", "工作进展", "下一步工作", "述职报告"),
+    "policy": ("关于印发", "实施办法", "实施细则", "管理办法", "人民政府令", "办公厅文件", "特此通知", "施行之日起"),
+}
+_LABELS = {"fieldnote":"田野观察", "minutes":"会议纪要", "report":"工作总结", "policy":"政策文件"}
+_MAX_TEXT = 8 * 1024 * 1024
+_SAMPLE = 300_000
+
+
+def supported(name):
+    return (Path(name).suffix.lower() in TRANSCRIPT_FORMATS
+            and not name.lower().endswith((".snapshot.md", ".ocr.md", ".oxr.md")))
+
+
+def _body(stream, name):
+    if Path(name).suffix.lower() == ".docx":
+        # Only the main body. Do not follow relationships, import comments or unpack to disk.
+        with ZipFile(stream) as doc:
+            item = doc.getinfo("word/document.xml")
+            if item.file_size > 32 * 1024 * 1024:
+                raise ValueError
+            xml = doc.read(item)
+        if b"<!DOCTYPE" in xml or b"<!ENTITY" in xml:
+            raise ValueError
+        root = ElementTree.fromstring(xml)
+        blocks = []
+        for para in root.iterfind(".//{*}p"):
+            blocks.append("".join((el.text or "") if el.tag.endswith("}t") else "\n"
+                                  for el in para.iter() if el.tag.endswith(("}t", "}br", "}cr"))))
+        return "\n".join(blocks)
+    raw = stream.read(_MAX_TEXT + 1)
+    if len(raw) > _MAX_TEXT:
+        raise ValueError
+    text, warnings = decode_text_bytes(raw)
+    if warnings or "\0" in text:
+        raise ValueError
+    return text
+
+
+def _unclear(reason):
+    return {"kind":"unknown", "reasons":[reason]}
+
+
+def classify(text, filename=""):
+    """Require corroborating structural evidence. A weak signal alone never files a document."""
+    if not text.strip():
+        return _unclear("没有读到正文，请检查文件。")
+    sample = unicodedata.normalize("NFKC", text[:_SAMPLE])
+    name_hint = bool(_HINT.search(Path(filename).stem))
+    header = sample[:250].strip()
+    hints = []
+    speakers, clocks, roles, pairs = [], [], 0, 0
+    clock_order = True
+    for line in sample.splitlines():
+        if not line.strip():
+            continue
+        label = _header(line.strip()[:160].replace("**", ""))
+        if not label:
+            continue
+        who, stamp, _, _ = label
+        who = re.sub(r"\s+", "", who).casefold()
+        if _FIELDS.fullmatch(who):
+            continue
+        if stamp and (v := seconds(stamp)) is not None:
+            if clocks and v <= clocks[-1]:
+                clock_order = False
+            clocks.append(v)
+        if not who:
+            continue
+        known = _SPEAKER.fullmatch(who)
+        # Repeated short labels such as “甲、乙” or names may indicate exchanges.
+        if known or re.fullmatch(r"[\u3400-\u9fff]{1,4}|[a-z]{1,12}", who):
+            speakers.append(who)
+            roles += bool(known)
+            pairs += bool(_PAIR.fullmatch(who))
+    switches = sum(a != b for a,b in zip(speakers, speakers[1:]))
+    timed = len(clocks) >= 2 and clock_order
+    oral = len(list(_ORAL.finditer(sample)))
+    if roles:
+        hints.append(f"发现 {roles} 处说话人或问答标记")
+    if switches:
+        hints.append(f"发言标记交替 {switches} 次")
+    if timed:
+        hints.append(f"有 {len(clocks)} 个递增时间码")
+    elif len(clocks) >= 2:
+        hints.append("时间码重复或倒序")
+    if oral:
+        hints.append("包含口语停顿或自我修正")
+    if name_hint:
+        hints.append("文件名含访谈或转录提示")
+    explicit_exchange = roles >= 2 and switches >= 1 and (
+        pairs >= 2 or timed or roles >= 3 or "?" in sample or name_hint or
+        any(s.startswith(("受访", "被访", "采访", "访谈")) for s in speakers))
+    alternating_names = (switches >= 2 and len(set(speakers)) < len(speakers)
+                         and (timed or "?" in sample or oral or name_hint))
+    timed_dialogue = timed and (roles >= 2 or switches or len(clocks) >= 3 and (oral >= 2 or name_hint))
+    dialogue = explicit_exchange or alternating_names or timed_dialogue
+    # Titles and outline structure outweigh quoted dialogue in non-interview material.
+    heading = header.splitlines()[0][:60].strip("#* ")
+    others = []
+    for kind, markers in _MARKERS.items():
+        seen = [m for m in markers if m in sample]
+        if any(m in heading for m in markers[:6]) or len(seen) >= 2:
+            others.append(kind)
+    if "policy" not in others and re.search(r"^.{0,24}关于.{1,50}的(?:通知|决定|公告|意见|批复)$", heading):
+        others.append("policy")
+    if re.search(r"访谈提纲|采访提纲|访谈方案|访谈计划|访谈问卷|访谈指南|访谈总结|访谈纪要|常见问题|政策问答", heading):
+        return _unclear("标题可能是提纲、计划或整理纪要，请核实是否保留了逐句对话。")
+    if len(others)>1 or (others and dialogue):
+        return _unclear("同时出现不同材料的写作特征，请核对类型。")
+    if others:
+        kind = others[0]
+        result = {"kind":kind,"reasons":[f"正文标题或多个栏目符合{_LABELS[kind]}的写法"]}
+    elif dialogue:
+        result = {"kind":"interview","reasons":hints}
+    else:
+        result = {"kind":"unknown","reasons":hints+["未发现足够的连续对话"]}
+    if len(text)>_SAMPLE:
+        result["reasons"].append("依据开头 30 万字判断")
+    return result
+
+
+def ticket(key, project, filename, stream):
+    """Bind preview to the bytes that the user selected. Nothing is retained server-side."""
+    stream.seek(0)
+    digest = hashlib.file_digest(stream, "sha256").digest()
+    stream.seek(0)
+    return hmac.digest(key, project.encode()+b"\0"+filename.encode()+b"\0"+digest, "sha256").hex()
+
+
+def inspect_upload(key, project, name, stream):
+    signature = ticket(key, project, name, stream)
+    try:
+        info = classify(_body(stream, name), name)
+    except Exception:
+        info = _unclear("无法安全读取正文，可能是格式、编码或文件大小问题。请核实或跳过。")
+    return {**info, "ticket":signature}
+
+
+def validate_kind(kind, path):
+    if kind not in KINDS:
+        raise InputProblem("请为每份材料选择类型。")
+    if is_policy_path(path) and kind == "interview":
+        raise InputProblem("「政策与档案」是已核验的参考资料，请将访谈稿放在其他子库。")
+    return kind

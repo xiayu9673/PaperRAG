@@ -1941,7 +1941,8 @@ function renderFileTable() {
     }
     if (statusF === "pending" && f.sync_status === "synced") return false;
     if (statusF === "warning" && !f.has_warning) return false;
-    if (kb === "primary" && cleanF !== "all" && f.clean_status !== cleanF) return false;
+    if (kb === "primary" && cleanF !== "all" && (f.clean_status !== cleanF ||
+        f.material_kind && f.material_kind!=="interview" && !policyFolder(f.sub_kb))) return false;
     return true;
   });
 
@@ -1966,7 +1967,8 @@ function renderFileTable() {
 
   tbody.innerHTML = filtered
     .map((f) => {
-      const [cLabel, cCls] = CLEAN_STATUS_LABELS[f.clean_status] || CLEAN_STATUS_LABELS.raw;
+      const [cLabel, cCls] = f.material_kind && f.material_kind!=="interview" && !policyFolder(f.sub_kb)
+        ? ["无需清洗","badge-neutral"] : CLEAN_STATUS_LABELS[f.clean_status] || CLEAN_STATUS_LABELS.raw;
       const pendingBadge =
         f.sync_status === "pending_new"
           ? `<span class="badge badge-warn">待同步</span>`
@@ -1999,6 +2001,7 @@ function renderFileTable() {
                       }</span>`
                     : ""
                 }
+                ${kb==="primary" && materialLabels[f.material_kind]?`<span class="badge badge-neutral">${esc(materialLabels[f.material_kind])}</span>`:""}
                 ${pendingBadge}
                 ${f.has_warning ? `<span class="badge badge-danger" title="${esc(f.warnings.join("；"))}">⚠ ${esc(f.warning_kind || "需检查")}</span>` : ""}
               </div>
@@ -2017,7 +2020,7 @@ function renderFileTable() {
               <button class="icon-btn act-reveal" title="在 ${esc(getPlatformUi().file_manager)} 显示">📂</button>
               ${
                 !isReadOnly
-                  ? `<button class="icon-btn act-move" title="移动到其他子库">⇄</button>
+                  ? `<button class="icon-btn act-move" title="${kb==='primary'?'更改类型或子库':'移动到其他子库'}">⇄</button>
                      <button class="icon-btn act-trash" title="移入${esc(getPlatformUi().trash_name)}">🗑</button>`
                   : ""
               }
@@ -2232,7 +2235,9 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
     if (reqSeq !== state.drawerReqSeq) return;
     state.drawerDoc = doc;
     const reviewBtn = $("btn-drawer-clean");
-    if (reviewBtn && doc.kb === "primary" && window.ReviewUI?.supports(doc.relative_path)) {
+    const materialKind=doc.annotation?.material_kind;
+    const nonInterview=materialKind && materialKind!=="interview";
+    if (reviewBtn && doc.kb === "primary" && !nonInterview && window.ReviewUI?.supports(doc.relative_path)) {
       reviewBtn.classList.remove("hidden");
       reviewBtn.onclick = () => window.openReview(doc.project, doc.relative_path);
     }
@@ -2326,10 +2331,10 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
     $("ann-author").value = ann.author_or_role || "";
     $("ann-author-label").textContent = kb === "theory" ? "作者 / 期刊" : "受访者角色 / 来源";
     const policyDoc=doc.kb==="primary" && formatSubKbName(doc.relative_path).split("/").slice(0,-1).includes("政策与档案");
-    $("ann-clean-status").disabled=policyDoc;
+    $("ann-clean-status").disabled=Boolean(policyDoc || nonInterview);
     $("ann-clean-status").title=policyDoc?"已核验的权威参考资料，不参与访谈清洗":"";
     $("ann-clean-status").value = policyDoc?"verified":ann.clean_status || "raw";
-    $("ann-clean-wrap").classList.toggle("hidden", kb !== "primary");
+    $("ann-clean-wrap").classList.toggle("hidden", kb !== "primary" || Boolean(nonInterview && !policyDoc));
     $("ann-tags").value = (ann.tags || []).join(", ");
     $("ann-note").value = ann.note || "";
     renderDrawerAiSummary(doc);
@@ -5353,6 +5358,8 @@ function openMoveFileModal(kb, project, rel_path, onMoved=null) {
   if(kb==="primary" && !subList.some(s=>formatSubKbName(s.sub_kb)==="访谈转录"))
     subList.unshift({sub_kb:"01_访谈转录",create:true});
   const current=rel_path.split("/").slice(0,-1).join("/");
+  const typeable=kb==="primary" && isTextMaterial(rel_path);
+  const known=typeable ? (onMoved ? "interview" : state.browserFiles?.find(f=>f.relative_path===rel_path)?.material_kind || "") : "";
   openModal(
     kb === "primary"
       ? `移动归类到「${formatProjectName(targetProject)}」其他子库`
@@ -5363,12 +5370,15 @@ function openMoveFileModal(kb, project, rel_path, onMoved=null) {
         文件：<code>${esc(rel_path)}</code>
         ${kb === "primary" ? `<div style="margin-top:4px">所属项目：<strong>${esc(formatProjectName(targetProject))}</strong></div>` : ""}
       </div>
+      ${typeable?`<label>材料类型<select name="material_kind">${materialOptions(known,"保留原设置")}</select></label>
+        <small>可以只改类型。标为非访谈后不再出现在清洗列表，原有校对历史保留。</small>
+        ${!policyFolder(current)?'<div class="rv-line"><button type="button" class="btn btn-sm btn-secondary" data-reclassify>本机识别</button><span role="status" class="review-caption" data-recognition></span></div>':""}`:""}
       <label>
         <span>选择目标子库</span>
         <select name="target_sub_kb">
-          <option value="" ${current?"":"disabled"}>（根目录 / 未归类）</option>
-          ${subList.map((s) => `<option value="${esc(s.sub_kb)}" ${s.sub_kb===current?"disabled":""}
-            ${!current && kb==="primary" && formatSubKbName(s.sub_kb)==="访谈转录"?"selected":""}>${esc(formatSubKbName(s.sub_kb))}${s.create?"（新建）":""}</option>`).join("")}
+          <option value="" ${current||typeable?"":"disabled"}>（根目录 / 未归类）</option>
+          ${subList.map((s) => `<option value="${esc(s.sub_kb)}" ${s.sub_kb===current?(typeable?"selected":"disabled"):""}
+            ${!current && kb==="primary" && (!known || known==="interview") && formatSubKbName(s.sub_kb)==="访谈转录"?"selected":""}>${esc(formatSubKbName(s.sub_kb))}${s.create?"（新建）":""}</option>`).join("")}
         </select>
       </label>
       <div class="modal-footer">
@@ -5378,11 +5388,44 @@ function openMoveFileModal(kb, project, rel_path, onMoved=null) {
     </form>
     `,
     (root) => {
-      root.querySelector("#modal-move-form").addEventListener("submit", async (e) => {
+      const moveForm=root.querySelector("#modal-move-form");
+      let ticket=null;
+      if(typeable && moveForm.elements?.material_kind){
+        moveForm.elements.material_kind.onchange=()=>{
+          const kind=moveForm.elements.material_kind.value;
+          const paths=(projObj.sub_kbs||[]).map(s=>s.sub_kb);
+          const selected=kind==="interview" && policyFolder(current) ? recommendedFolder(kind,paths):current;
+          moveForm.elements.target_sub_kb.innerHTML=filingOptions(kind,paths,selected);
+        };
+        const detect=moveForm.querySelector("[data-reclassify]");
+        if(detect)detect.onclick=async()=>{
+          const submit=moveForm.querySelector("[type=submit]");
+          const status=moveForm.querySelector("[data-recognition]");
+          const type=moveForm.elements.material_kind,folder=moveForm.elements.target_sub_kb;
+          detect.disabled=submit.disabled=type.disabled=folder.disabled=true;
+          status.textContent="正在本机识别…";
+          try{
+            const fd=new FormData();
+            fd.append("project",targetProject);fd.append("rel_path",rel_path);
+            const result=await api("/api/file/classify",{method:"POST",body:fd});
+            if(!moveForm.isConnected)return;
+            const row=result.items[0];
+            ticket=row.ticket;
+            const paths=(projObj.sub_kbs||[]).map(s=>s.sub_kb);
+            type.value=row.kind==="unknown"?"":row.kind;
+            type.required=true;
+            folder.innerHTML=filingOptions(type.value,paths,type.value?recommendedFolder(type.value,paths):current);
+            status.textContent=(type.value?"建议选用"+materialLabels[type.value]+"。":"需要你判断。")+row.reasons.join("，");
+          }catch(err){status.textContent=issueMessage(err);}
+          finally{detect.disabled=submit.disabled=type.disabled=folder.disabled=false;}
+        };
+      }
+      moveForm.addEventListener("submit", async (e) => {
         e.preventDefault();
         const submitBtn = root.querySelector("#btn-move-file-submit");
         if (submitBtn?.disabled) return;
         const target_sub_kb = String(new FormData(e.target).get("target_sub_kb") || "");
+        const material_kind=typeable?e.target.elements.material_kind.value:"";
         if (submitBtn) {
           submitBtn.disabled = true;
           submitBtn.textContent = "移动中…";
@@ -5391,12 +5434,12 @@ function openMoveFileModal(kb, project, rel_path, onMoved=null) {
           const moved=await api("/api/file/move", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ kb, project: targetProject, rel_path, target_sub_kb }),
+            body: JSON.stringify({ kb, project: targetProject, rel_path, target_sub_kb, material_kind, ticket }),
           });
           invalidateFrontendSearchCache();
           closeModal();
-          onMoved?.(moved.new_rel_path);
-          toast(moved.index_preserved?"已归类，检索索引和校对记录已保留。":"已归类，点击同步即可更新检索索引。", "success");
+          onMoved?.(moved.new_rel_path,material_kind);
+          toast(moved.type_only?"已更新材料类型，文件位置未变。":moved.index_preserved?"已归类，检索索引和校对记录已保留。":"已归类，点击同步即可更新检索索引。", "success");
           await refreshAfterChange();
         } catch (err) {
           fieldIssue(e.target, err);
@@ -5571,6 +5614,154 @@ async function runSync(kb = "all", project = null, { triggerBtn = null } = {}) {
   }
 }
 
+const materialLabels={interview:"访谈转录",fieldnote:"田野笔记",minutes:"会议纪要",report:"工作总结",policy:"政策文件",other:"其他材料"};
+const materialFolders={interview:"01_访谈转录",fieldnote:"02_田野笔记",minutes:"会议纪要",report:"工作总结",policy:"03_政策与档案"};
+function isTextMaterial(name){
+  return /\.(?:txt|md|markdown|docx)$/i.test(name) && !/\.(?:ocr|oxr|snapshot)\.md$/i.test(name);
+}
+function policyFolder(folder){
+  return formatSubKbName(folder).split("/").some(part=>part.trim()==="政策与档案");
+}
+function materialOptions(kind, placeholder="请选择类型"){
+  return '<option value="">'+esc(placeholder)+'</option>'+Object.entries(materialLabels).map(([id,label])=>
+    `<option value="${id}" ${id===kind?"selected":""}>${label}</option>`).join("");
+}
+function recommendedFolder(kind, paths){
+  const target=materialFolders[kind];
+  if(!target)return "";
+  return paths.find(path=>formatSubKbName(path)===formatSubKbName(target)) || target;
+}
+function filingOptions(kind, paths, chosen){
+  const preferred=recommendedFolder(kind,paths);
+  const options=[...new Set(["",preferred,...paths])];
+  return options.filter(p=>kind!=="interview" || !policyFolder(p)).map(p=>{
+    const label=p?formatSubKbName(p)+(paths.includes(p)?"":"（新建）"):"未归类资料";
+    return `<option value="${esc(p)}" ${p===chosen?"selected":""}>${esc(label)}</option>`;
+  }).join("");
+}
+
+// Both import entry points use the same preview. No upload task starts until the
+// user approves the per-file decisions. Selecting again invalidates earlier replies.
+function openMaterialImport(destination, initialFiles=null) {
+  const {project, sub_kb="", autoSync=true}=destination;
+  const current=()=>state.overview?.primary?.projects?.find(p=>p.project===project);
+  if(!current() || current().read_only)return toast("请先选择可写的一手资料项目。","error");
+  const paths=(current().sub_kbs||[]).map(s=>s.sub_kb).filter(Boolean);
+  const fixed=sub_kb==="__root__"?"":sub_kb;
+  openModal("识别与确认归类 · "+formatProjectName(project),`
+    <form class="modal-form rv-form material-import" id="material-import">
+      ${initialFiles?"":'<label>选择一份或多份材料<input type="file" multiple id="review-upload" accept=".docx,.txt,.md,.markdown"></label>'}
+      <p class="review-caption">本机识别 Word、TXT 和 Markdown，不调用 AI。请核对每份材料的类型和子库。只有标为「访谈转录」的文字材料进入清洗列表。</p>
+      <div role="status" data-material-status>选择文件后显示建议和判断依据。</div>
+      <div data-material-rows></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" onclick="closeModal()">取消</button>
+        <button class="btn btn-primary" type="submit" id="confirm-material-import" disabled>确认导入</button>
+      </div>
+    </form>`,root=>{
+    const form=root.querySelector("#material-import"), status=form.querySelector("[data-material-status]");
+    const box=form.querySelector("[data-material-rows]"), confirm=form.querySelector("[type=submit]");
+    let files=[], results=[], serial=0, busy=false;
+    const update=()=>{
+      let pending=0, count=0;
+      for(const row of box.querySelectorAll("[data-material-row]")){
+        const skip=!row.querySelector("[data-keep]").checked;
+        const kind=row.querySelector("[data-material-kind]"), folder=row.querySelector("[data-material-folder]");
+        const label=row.querySelector("[data-manual-choice]");
+        label.textContent=kind.value && kind.value!==results[Number(row.dataset.materialRow)].kind?"已手动选择"+materialLabels[kind.value]:"";
+        if(!skip){count++;if(!kind.value)pending++;}
+        kind.disabled=folder.disabled=skip;
+        row.querySelector("[data-policy-note]").hidden=skip || !policyFolder(folder.value);
+      }
+      const extra=files.length-results.length;
+      const more=extra?`，另有 ${extra} 个其他格式文件按原导入流程处理`:"";
+      status.textContent=(pending?`还有 ${pending} 份材料需要你选择类型`:`已选择 ${count} 份文字材料`)+more;
+      confirm.textContent=autoSync?"确认导入并同步":"确认导入";
+      confirm.disabled=busy || !!pending || !(count+extra);
+    };
+    async function preview(selected){
+      const seq=++serial;
+      busy=true; confirm.disabled=true; box.innerHTML="";
+      form.querySelector(".field-issue")?.remove();
+      files=Array.from(selected);
+      results=[];
+      const texts=files.filter(f=>isTextMaterial(f.name));
+      if(!texts.length || (!initialFiles && texts.length!==files.length)){
+        status.textContent="请选择 DOCX、TXT 或 Markdown 文件。";return;
+      }
+      status.textContent=`正在本机识别 ${texts.length} 份材料…`;
+      const fd=new FormData();
+      fd.append("project",project);
+      texts.forEach(f=>fd.append("files",f));
+      try{
+        const response=await api("/api/file/classify?kb=primary&project="+encodeURIComponent(project),{method:"POST",body:fd});
+        if(!form.isConnected || seq!==serial)return;
+        if(response.items?.length!==texts.length)throw new StudioProblem("清单已变化，请重新选择文件。");
+        results=response.items;
+        box.innerHTML=results.map((r,i)=>{
+          const kind=r.kind==="unknown"?"":r.kind;
+          const suggested=recommendedFolder(kind,paths);
+          const chosen=fixed && !(kind==="interview" && policyFolder(fixed)) ? fixed : suggested;
+          return `<article data-material-row="${i}">
+            <label class="inline-check"><input type="checkbox" data-keep checked>
+              <strong>${esc(texts[i].name)}</strong></label>
+            <div class="material-recommendation">${kind?"推荐归入"+esc(formatSubKbName(suggested)):"类型待判断"}${kind && fixed && chosen!==suggested?" · 已保留你选择的导入位置":""}</div>
+            <small>${esc(r.reasons.join("，"))}</small>
+            <small data-manual-choice></small>
+            <div class="rv-pair">
+              <label>材料类型<select data-material-kind>${materialOptions(kind)}</select></label>
+              <label>归入子库<select data-material-folder ${i===0?'id="review-upload-folder"':""}>${filingOptions(kind,paths,chosen)}</select></label>
+            </div>
+            <small data-policy-note hidden>归入「政策与档案」后会被视为已核验的参考资料，请确认已有依据。</small>
+          </article>`;
+        }).join("");
+        busy=false;update();
+      }catch(err){
+        if(form.isConnected && seq===serial){
+          status.textContent="识别未完成，尚未导入。";
+          fieldIssue(form,err);
+          const retry=document.createElement("button");
+          retry.type="button";retry.textContent="重试识别";retry.className="btn btn-secondary";
+          retry.onclick=()=>preview(files);box.append(retry);
+        }
+      }
+    }
+    box.onchange=e=>{
+      if(e.target.hasAttribute("data-material-kind")){
+        const kind=e.target.value, folder=e.target.closest("article").querySelector("[data-material-folder]");
+        folder.innerHTML=filingOptions(kind,paths,recommendedFolder(kind,paths));
+      }
+      update();
+    };
+    form.onsubmit=e=>{
+      e.preventDefault();
+      if(busy || confirm.disabled)return;
+      if(!current() || current().read_only || state.selectedProject!==project)
+        return fieldIssue(form,new StudioProblem("当前项目已变化，请重新选择文件。"));
+      const kept=[],decisions=[];
+      let i=0;
+      for(const file of files){
+        if(!isTextMaterial(file.name)){
+          kept.push(file);
+          if(!/\.ris$/i.test(file.name))decisions.push(null);
+          continue;
+        }
+        const row=box.querySelector(`[data-material-row="${i}"]`), info=results[i++];
+        if(!row.querySelector("[data-keep]").checked)continue;
+        const kind=row.querySelector("[data-material-kind]").value;
+        if(!kind)return;
+        kept.push(file);
+        decisions.push({kind,sub_kb:row.querySelector("[data-material-folder]").value,ticket:info.ticket});
+      }
+      if(!kept.length)return;
+      busy=true;confirm.disabled=true;closeModal();
+      uploadFiles(kept,{...destination,decisions});
+    };
+    if(initialFiles)preview(initialFiles);
+    else form.querySelector("#review-upload").onchange=e=>preview(e.target.files);
+  },{wide:true});
+}
+
 async function uploadFiles(fileList, destination=null) {
   if (!fileList || !fileList.length) return;
   const allFiles = Array.from(fileList);
@@ -5579,12 +5770,20 @@ async function uploadFiles(fileList, destination=null) {
 
   if (docFiles.length) {
     const { kb, project, sub_kb } = destination || state.browserScope;
-    const autoSync = destination ? true : $("chk-auto-sync").checked;
+    const autoSync = destination ? destination.autoSync : $("chk-auto-sync").checked;
     const fd = new FormData();
     fd.append("kb", kb);
     fd.append("project", project);
     const folder = !destination && kb==="primary" && (!sub_kb || sub_kb==="__root__")
       ? $("primary-upload-folder")?.value || "" : sub_kb;
+    if (!destination && kb==="primary" && docFiles.some(f=>isTextMaterial(f.name))) {
+      openMaterialImport({kb,project,sub_kb:folder,autoSync},allFiles);
+      return;
+    }
+    if(destination?.decisions){
+      fd.append("classifications",JSON.stringify(destination.decisions));
+      fd.append("confirmed","true");
+    }
     fd.append("sub_kb", folder === "__root__" ? "" : folder);
     fd.append("auto_sync", autoSync ? "true" : "false");
     let totalBytes = 0;
@@ -5646,7 +5845,7 @@ async function uploadFiles(fileList, destination=null) {
         (resp.rejected.length ? `，跳过 ${resp.rejected.length} 个不支持格式` : "") +
         batchNote;
       if (!showTaskIssues(resp)) toast(msg, resp.saved.length ? "success" : "error");
-      if (destination && resp.saved.length) destination.onSaved?.(resp.saved[0]);
+      if(destination?.onSaved && resp.interviews?.length)destination.onSaved(resp.interviews[0]);
       await refreshAfterChange();
     } catch (err) {
       setClientTaskState(taskId, {

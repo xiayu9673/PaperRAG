@@ -119,6 +119,7 @@ class StudioStore:
                     ai_summary_model TEXT NOT NULL DEFAULT '',
                     ai_summary_updated_at TEXT NOT NULL DEFAULT '',
                     metadata_probed INTEGER NOT NULL DEFAULT 0,
+                    material_kind TEXT NOT NULL DEFAULT '',
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (kb, project, relative_path)
                 );
@@ -204,6 +205,8 @@ class StudioStore:
                         self._conn.execute(
                             f"ALTER TABLE doc_annotations ADD COLUMN {col_name} TEXT NOT NULL DEFAULT ''"
                         )
+                if "material_kind" not in cols:
+                    self._conn.execute("ALTER TABLE doc_annotations ADD COLUMN material_kind TEXT NOT NULL DEFAULT ''")
                 if "metadata_probed" not in cols:
                     self._conn.execute(
                         "ALTER TABLE doc_annotations ADD COLUMN metadata_probed INTEGER NOT NULL DEFAULT 0"
@@ -764,6 +767,7 @@ class StudioStore:
             "kb": str(row["kb"]),
             "project": str(row["project"]),
             "relative_path": str(row["relative_path"]),
+            "material_kind": str(row["material_kind"]),
             "title": str(row["title"]),
             "year_or_date": str(row["year_or_date"]),
             "author_or_role": str(row["author_or_role"]),
@@ -797,6 +801,7 @@ class StudioStore:
                     "kb": kb,
                     "project": eff_project,
                     "relative_path": norm_rel,
+                    "material_kind": "",
                     "title": "",
                     "year_or_date": "",
                     "author_or_role": "",
@@ -995,8 +1000,19 @@ class StudioStore:
                 )
             self._conn.commit()
 
+    def _write_kind(self, project: str, rel: str, kind: str) -> None:
+        self._conn.execute(
+            "INSERT INTO doc_annotations (kb, project, relative_path, material_kind, updated_at) "
+            "VALUES ('primary',?,?,?,'') ON CONFLICT(kb,project,relative_path) "
+            "DO UPDATE SET material_kind=excluded.material_kind",
+            (project, normalize_relative_path(rel), kind))
+
+    def set_material_kind(self, project: str, rel: str, kind: str) -> None:
+        with self._lock, self._conn:
+            self._write_kind(project, rel, kind)
+
     def move_annotation(
-        self, kb: str, project: str, old_rel: str, new_rel: str
+        self, kb: str, project: str, old_rel: str, new_rel: str, *, material_kind: str = ""
     ) -> None:
         eff_project = "" if kb == "theory" else str(project or "").strip()
         norm_old = normalize_relative_path(old_rel)
@@ -1012,6 +1028,8 @@ class StudioStore:
                 (norm_new, now, kb, eff_project, norm_old),
             )
             if kb == "primary" and eff_project:
+                if material_kind:
+                    self._write_kind(eff_project, norm_new, material_kind)
                 if norm_old != norm_new:
                     self._conn.execute(
                         "UPDATE review_documents SET active=0 WHERE project=? AND relative_path=?",
@@ -1160,43 +1178,24 @@ class StudioStore:
 
     def cleaning_summary(self, project: str | None = None) -> dict[str, Any]:
         with self._lock:
-            if project:
-                rule_cnt = int(
-                    self._conn.execute(
-                        "SELECT COUNT(*) FROM cleaning_rules WHERE project = ?", (project,)
-                    ).fetchone()[0]
-                )
-                pending_cnt = int(
-                    self._conn.execute(
-                        "SELECT COUNT(*) FROM cleaning_proposals WHERE version IN (SELECT version FROM review_documents WHERE active=1 AND NOT policy_path(relative_path)) AND project = ? AND status = 'pending'",
-                        (project,),
-                    ).fetchone()[0]
-                )
-                approved_cnt = int(
-                    self._conn.execute(
-                        "SELECT COUNT(*) FROM cleaning_proposals WHERE version IN (SELECT version FROM review_documents WHERE active=1 AND NOT policy_path(relative_path)) AND project = ? AND status = 'approved'",
-                        (project,),
-                    ).fetchone()[0]
-                )
-                ann_rows = self._conn.execute(
-                    "SELECT CASE WHEN policy_path(relative_path) THEN 'verified' ELSE clean_status END AS clean_status, COUNT(*) AS cnt FROM doc_annotations WHERE kb = 'primary' AND project = ? GROUP BY 1",
-                    (project,),
-                ).fetchall()
-            else:
-                rule_cnt = int(self._conn.execute("SELECT COUNT(*) FROM cleaning_rules").fetchone()[0])
-                pending_cnt = int(
-                    self._conn.execute(
-                        "SELECT COUNT(*) FROM cleaning_proposals WHERE version IN (SELECT version FROM review_documents WHERE active=1 AND NOT policy_path(relative_path)) AND status = 'pending'"
-                    ).fetchone()[0]
-                )
-                approved_cnt = int(
-                    self._conn.execute(
-                        "SELECT COUNT(*) FROM cleaning_proposals WHERE version IN (SELECT version FROM review_documents WHERE active=1 AND NOT policy_path(relative_path)) AND status = 'approved'"
-                    ).fetchone()[0]
-                )
-                ann_rows = self._conn.execute(
-                    "SELECT CASE WHEN policy_path(relative_path) THEN 'verified' ELSE clean_status END AS clean_status, COUNT(*) AS cnt FROM doc_annotations WHERE kb = 'primary' GROUP BY 1"
-                ).fetchall()
+            rule_cnt = self._conn.execute(
+                "SELECT COUNT(*) FROM cleaning_rules WHERE (? IS NULL OR project=?)",
+                (project or None, project)).fetchone()[0]
+            totals = dict(self._conn.execute(
+                """SELECT p.status, COUNT(*) FROM cleaning_proposals p
+                   JOIN review_documents d ON d.version=p.version AND d.active=1
+                   LEFT JOIN doc_annotations a ON a.kb='primary' AND a.project=d.project
+                       AND a.relative_path=d.relative_path
+                   WHERE NOT policy_path(d.relative_path) AND coalesce(a.material_kind,'') IN ('','interview')
+                       AND (? IS NULL OR p.project=?) GROUP BY p.status""",
+                (project or None, project)))
+            pending_cnt = totals.get("pending", 0)
+            approved_cnt = totals.get("approved", 0)
+            ann_rows = self._conn.execute(
+                """SELECT CASE WHEN policy_path(relative_path) THEN 'verified' ELSE clean_status END AS clean_status,
+                          COUNT(*) AS cnt FROM doc_annotations WHERE kb='primary'
+                       AND (material_kind IN ('','interview') OR policy_path(relative_path))
+                       AND (? IS NULL OR project=?) GROUP BY 1""", (project or None, project)).fetchall()
 
             status_breakdown = {s: 0 for s in VALID_CLEAN_STATUSES}
             for r in ann_rows:

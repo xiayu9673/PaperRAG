@@ -173,13 +173,15 @@ class ReviewCore:
             raise InputProblem("项目已变更，请刷新后重新选择。")
         return projects[project]
 
-    def _resolve(self, root, rel):
+    def _resolve(self, project, root, rel):
         path = normalize_relative_path(rel) if isinstance(rel, str) else ""
         if is_policy_path(path):
             raise InputProblem("「政策与档案」是本项目已核验的参考资料，请在访谈稿中点「查找依据」查阅。")
         if (not path or rel.startswith(("/", "\\")) or ":" in rel
                 or any(part.startswith(".") for part in path.split("/")) or not _supported(path)):
             raise InputProblem("请选择当前项目中的 TXT、Markdown 或 Word 访谈稿。")
+        if self.store.get_annotation("primary", path, project).get("material_kind") not in ("", "interview"):
+            raise InputProblem("这份资料已归为非访谈材料。需要校对时，请先在资料列表中更改类型。")
         target = check_unlinked(root / path, root)
         if not target.is_file():
             raise InputProblem("未找到原件。请核对文件位置或外部磁盘连接，再重新打开文稿。")
@@ -231,17 +233,21 @@ class ReviewCore:
     def published_keys(self):
         with self.store._lock:
             return {(r[0], r[1]): r[2] for r in self.db.execute(
-                "SELECT project,relative_path,published_id FROM review_documents WHERE active=1 AND published_id!=''"
+                """SELECT d.project,d.relative_path,d.published_id FROM review_documents d
+                   LEFT JOIN doc_annotations a ON a.kb='primary' AND a.project=d.project
+                       AND a.relative_path=d.relative_path
+                   WHERE d.active=1 AND d.published_id!='' AND coalesce(a.material_kind,'') IN ('','interview')"""
             ) if not is_policy_path(r[1])}
 
     def published(self, project, rel_path):
-        if is_policy_path(rel_path):
+        if (is_policy_path(rel_path) or
+                self.store.get_annotation("primary", rel_path, project).get("material_kind") not in ("", "interview")):
             return None
         with self.store._lock:
             row = self._record(project, normalize_relative_path(rel_path))
             if not row or not row["published_id"]:
                 return None
-            _, path = self._resolve(self._project(project), rel_path)
+            _, path = self._resolve(project, self._project(project), rel_path)
             self._assert_source(row, path)
             return {"version": row["published_id"], "source_version": row["version"],
                     "segments": json.loads(row["published_json"])}
@@ -267,7 +273,7 @@ class ReviewCore:
         files = []
         for f in live:
             path = f["relative_path"]
-            if not _supported(path):
+            if not _supported(path) or f.get("material_kind", "") not in ("", "interview"):
                 continue
             row = records.get(path)
             stale = False
@@ -276,7 +282,7 @@ class ReviewCore:
                     stale = _digest(check_unlinked(root / path, root)) != row["digest"]
                 except (OSError, PermissionError):
                     stale = True
-            files.append({"rel_path": path, "title": f["title"], "stale": stale,
+            files.append({"rel_path": path, "title": f["title"], "stale": stale, "material_kind": f.get("material_kind", ""),
                           "confirmed": bool(row and row["published_id"] and not stale),
                           **{key: row[key] if row else 0 for key in ("total", "checked", "pending")}})
         return {"files": files, "counts": counts,
@@ -302,7 +308,7 @@ class ReviewCore:
                 raise InputProblem("请填写词条的标准写法。")
             if kind in SPEAKER_KINDS:
                 kind = "speaker"
-                path, target = self._resolve(root, rel)
+                path, target = self._resolve(project, root, rel)
                 record = self._record(project, path)
                 if record:
                     self._assert_source(record, target)
@@ -387,7 +393,7 @@ class ReviewCore:
         if not isinstance(proposals, list):
             raise InputProblem("请提交待核对的修改建议列表。")
         root = self._project(project)
-        path, target = self._resolve(root, rel_path)
+        path, target = self._resolve(project, root, rel_path)
         with self._transaction():
             row = self._record(project, path)
             if not row or row["version"] != version:
@@ -567,7 +573,7 @@ class ReviewCore:
                 if not changed:
                     raise InputProblem("未找到该词条，请刷新词表。")
                 return {"deleted": changed}
-        path, target = self._resolve(root, rel)
+        path, target = self._resolve(project, root, rel)
         with self._transaction():
             row = self._record(project, path)
             digest = _digest(target)
@@ -612,7 +618,7 @@ class ReviewCore:
                 ):
                     history.append((version, self._proposals(version["version"])))
             else:
-                _, target = self._resolve(root, body.get("rel_path"))
+                _, target = self._resolve(project, root, body.get("rel_path"))
                 self._assert_source(row, target)
             doc = self._document(row, False)
         return download(path, body.get("format"), body.get("target"), doc, history)

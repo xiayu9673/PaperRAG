@@ -134,3 +134,12 @@
 .rv-candidates .rv-sample { margin:0; }
 .rv-candidates label input[type=text] { width:100%; }
 .rv-web-terms { padding-left:24px; line-height:1.8; overflow-wrap:anywhere; }
+.material-import [data-material-status] { font-weight:600; font-size:14px; }
+.material-import [data-material-rows] { display:grid; gap:12px; max-height:49vh; overflow:auto; }
+.material-import [data-material-row] { display:grid; gap:6px; border:1px solid var(--border); border-radius:10px; padding:14px; min-width:0; }
+.material-import [data-material-row]:has([data-keep]:not(:checked)) { opacity:.65; }
+.material-import .material-recommendation { font-size:13px; color:var(--cleaning); font-weight:600; }
+.material-import [data-policy-note] { color:var(--warning); }
+.material-import select { min-width:0; width:100%; }
+.material-import .rv-pair { margin-top:5px; }
+@media (max-width:600px) { .material-import .rv-pair { grid-template-columns:minmax(0,1fr); } }

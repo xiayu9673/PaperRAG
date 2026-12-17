@@ -1972,6 +1972,7 @@ class DualKnowledgeEngine:
                         "author_or_role": ann["author_or_role"],
                         "tags": ann["tags"],
                         "clean_status": "verified" if kb == "primary" and is_policy_path(rel) else ann["clean_status"],
+                        "material_kind": ann.get("material_kind", ""),
                         "has_ai_summary": bool((ann.get("ai_summary") or "").strip()),
                         "note": ann["note"],
                     }

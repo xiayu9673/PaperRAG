@@ -278,10 +278,10 @@
     </div>`;
     $("review-classify")?.addEventListener("click",()=>{
       const before=scope();
-      openMoveFileModal("primary",before.project,before.rel_path,next=>{
+      openMoveFileModal("primary",before.project,before.rel_path,(next,kind)=>{
         if(project!==before.project || rel!==before.rel_path || doc?.version!==before.version)return;
         const oldKey=audioKey();
-        if(!supports(next)){resetDoc();rel="";return;}
+        if(!supports(next) || (kind && kind!=="interview")){resetDoc();rel="";return;}
         rel=next;
         const newKey=audioKey();
         if(links.has(oldKey)){links.set(newKey,links.get(oldKey));links.delete(oldKey);}
@@ -1452,26 +1452,9 @@
   $("review-import").onclick=()=>{
     if(!writable())return;
     const proj=project;
-    const folders=projectInfo().sub_kbs.map(s=>s.sub_kb).filter(k=>k && !policyPath(k+"/file"));
-    const preferred=folders.find(s=>formatSubKbName(s)==="访谈转录") || "01_访谈转录";
-    const choices=[preferred,...folders.filter(k=>k!==preferred)];
-    modal("导入访谈稿 · "+formatProjectName(proj),`
-      <label>访谈稿<input id="review-upload" type="file" accept=".docx,.txt,.md,.markdown" multiple required /></label>
-      <label>归入子库<select id="review-upload-folder">
-        ${choices.map(k=>`<option value="${esc(k)}">${esc(formatSubKbName(k))}${folders.includes(k)?"":"（新建）"}</option>`).join("")}</select></label>
-      <small>支持 Word、TXT 和 Markdown。导入后在本机同步，不自动发起 AI 清洗。政策与档案请在对应子库导入。</small>
-      <div class="modal-footer">${closeBtn}<button type="submit" class="btn btn-primary">导入并同步</button></div>`,
-      form=>form.onsubmit=e=>{
-        e.preventDefault();
-        const picked=Array.from(query(form,"#review-upload").files);
-        if(!picked.length || !picked.every(f=>supports(f.name)))return fieldIssue(form,error("请选择访谈稿，支持 DOCX、TXT 和 Markdown。"));
-        if(project!==proj || !writable())return fieldIssue(form,error("项目已变化，请重新选择。"));
-        const folder=query(form,"#review-upload-folder").value;
-        closeModal();
-        uploadFiles(picked,{kb:"primary",project:proj,sub_kb:folder,onSaved:path=>{
-          if(project===proj && state.activeView==="cleaning")requested={path};
-        }});
-      });
+    openMaterialImport({kb:"primary",project:proj,sub_kb:"",autoSync:true,onSaved:path=>{
+      if(project===proj && state.activeView==="cleaning")requested={path};
+    }});
   };
   $("review-start").onclick=()=>startDialog();
   $("review-glossary").onclick=()=>glossary();

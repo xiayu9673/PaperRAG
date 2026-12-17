@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hmac
+import secrets
 import json
 import logging
 import os
@@ -38,6 +40,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
+from paper_rag import materials
 from paper_rag.clipper import import_clipped_item, unpacked_clipper_origin, validate_downloads_pdf_path
 from paper_rag.config import (
     MountConflict,
@@ -99,6 +102,7 @@ from paper_rag.ris_importer import (
 from paper_rag.studio_db import (
     VALID_CLEAN_STATUSES,
     VALID_READ_STATUSES,
+    is_policy_path,
     normalize_relative_path,
 )
 from paper_rag.summary_batch import SummaryBatch, SummaryTargetChanged
@@ -1134,6 +1138,69 @@ def create_app(
         except Exception as exc:
             return _err(exc, 400, action="open")
 
+    classification_key = secrets.token_bytes(32)
+
+    async def api_material_preview(request: Request) -> JSONResponse:
+        """Read the chosen uploads on loopback. Do not write to the project or start a sync."""
+        try:
+            _check_early_query_writable(request)
+            async with request.form() as form:
+                project = str(form.get("project", ""))
+                root, _ = _resolve_scope_root(active_engine, "primary", project, require_writable=True)
+                existing = form.get("rel_path")
+                if existing:
+                    rel = _prepare_rel_path_for_fs(existing)
+                    src = check_unlinked(root / rel, root)
+                    if not src.is_file() or not materials.supported(src.name) or is_policy_path(_canonical_rel_path(src, root)):
+                        raise InputProblem("请选择当前项目内可识别的文字材料。")
+                    with src.open("rb") as stream:
+                        info = await anyio.to_thread.run_sync(
+                            materials.inspect_upload, classification_key, project, src.name, stream)
+                    return JSONResponse({"items":[info]}, headers={"Cache-Control":"no-store"})
+                uploads = form.getlist("files")
+                if not uploads:
+                    raise InputProblem("请选择要识别的文件。")
+                rows = []
+                for item in uploads:
+                    name = _safe_filename(getattr(item, "filename", "") or "")
+                    if not materials.supported(name):
+                        raise InputProblem("本机识别支持 DOCX、TXT 和 Markdown 正文。")
+                    rows.append(await anyio.to_thread.run_sync(
+                        materials.inspect_upload, classification_key, project, name, item.file))
+                return JSONResponse({"items": rows}, headers={"Cache-Control": "no-store"})
+        except PermissionError as exc:
+            return _err(exc, 403, action="upload")
+        except Exception as exc:
+            return _err(exc, 400, action="upload")
+
+    async def _import_decisions(form, uploads, kb, project, root):
+        if "classifications" not in form:
+            return {}
+        if kb != "primary" or form.get("confirmed") != "true":
+            raise InputProblem("请先核对材料类型和目标子库，再确认导入。")
+        choices = json.loads(str(form["classifications"]))
+        if not isinstance(choices, list) or len(choices) != len(uploads):
+            raise InputProblem("文件清单已变化，请重新选择。")
+        result = {}
+        for index, (item, choice) in enumerate(zip(uploads, choices), 1):
+            filename = getattr(item, "filename", "") or ""
+            if not materials.supported(filename):
+                if choice is not None:
+                    raise InputProblem("只有访谈或文字材料可使用类型识别。")
+                continue
+            name = _safe_filename(filename)
+            if not isinstance(choice, dict) or not isinstance(choice.get("sub_kb"), str):
+                raise InputProblem("请逐份核对材料类型和子库。")
+            sub = _sanitize_sub_kb(choice["sub_kb"])
+            folder = check_unlinked(root / sub, root)
+            kind = materials.validate_kind(choice.get("kind"), sub + "/" + name)
+            actual = await anyio.to_thread.run_sync(materials.ticket, classification_key, project, name, item.file)
+            expected = choice.get("ticket")
+            if not isinstance(expected, str) or not expected.isascii() or not hmac.compare_digest(actual, expected):
+                raise InputProblem("文件、项目或后台已变化，请重新识别并确认。")
+            result[index] = (folder, kind)
+        return result
+
     async def api_file_upload(request: Request) -> JSONResponse:
         req_tid = _get_client_task_id(request)
         task_started = False
@@ -1152,12 +1219,11 @@ def create_app(
                     active_engine, kb, project, require_writable=True
                 )
                 sub_kb = _sanitize_sub_kb(sub_kb_raw)
-                dest_dir = _assert_within_root(root / sub_kb if sub_kb else root, root)
-                dest_dir.mkdir(parents=True, exist_ok=True)
-
+                default_dir = check_unlinked(root / sub_kb if sub_kb else root, root)
                 uploads = form.getlist("files")
                 if not uploads:
                     return _err("未收到上传文件。")
+                decisions = await _import_decisions(form, uploads, kb, project, root)
 
                 steps = [("save", "保存文件")]
                 if auto_sync:
@@ -1173,6 +1239,7 @@ def create_app(
                 task_started = True
 
                 saved: list[str] = []
+                interviews: list[str] = []
                 rejected: list[dict[str, str]] = []
                 total_up = len(uploads)
                 save_ceiling = 20.0 if auto_sync else 100.0
@@ -1194,11 +1261,17 @@ def create_app(
                         rejected.append({"file": display_name, "reason": "请检查文件名和格式，支持 PDF、Word、Markdown 和文本文件。"})
                         continue
                     try:
+                        dest_dir, kind = decisions.get(idx_up, (default_dir, ""))
+                        dest_dir = check_unlinked(dest_dir, root)
+                        dest_dir.mkdir(parents=True, exist_ok=True)
                         dest_path, out_f = _open_unique_file_exclusive(dest_dir, fname)
                         try:
                             with out_f:
                                 while chunk := await item.read(UPLOAD_CHUNK_BYTES):
                                     out_f.write(chunk)
+                            if kind:
+                                active_engine.studio_store.set_material_kind(
+                                    project, _canonical_rel_path(dest_path, root), kind)
                         except BaseException:
                             dest_path.unlink(missing_ok=True)
                             raise
@@ -1206,6 +1279,8 @@ def create_app(
                         rejected.append({"file": display_name, "reason": explain(exc, "upload")})
                         continue
                     saved.append(_canonical_rel_path(dest_path, root))
+                    if kind == "interview":
+                        interviews.append(saved[-1])
 
                 sync_report = None
                 if auto_sync and saved:
@@ -1244,6 +1319,7 @@ def create_app(
                         "ok": True,
                         "task_id": tid,
                         "saved": saved,
+                        "interviews": interviews,
                         "rejected": rejected,
                         "feedback": feedback,
                         "sync_report": sync_report,
@@ -1263,7 +1339,7 @@ def create_app(
             if task_started and not task_settled:
                 task_tracker.fail_task(tid, "任务已取消或异常中断")
 
-    def _classify_primary(project, old_rel, target_sub):
+    def _classify_primary(project, old_rel, target_sub, kind, ticket):
         # Keep annotation and document paths together. Do not re-parse a private transcript.
         studio = active_engine.studio_store
         with active_engine._primary_sync_lock, review_index.lock, studio._lock:
@@ -1271,6 +1347,15 @@ def create_app(
             src = check_unlinked(root / old_rel, root)
             dest = check_unlinked(root / target_sub / src.name, root)
             new_rel = _canonical_rel_path(dest, root)
+            if ticket is not None:
+                with src.open("rb") as stream:
+                    actual = materials.ticket(classification_key, project, src.name, stream)
+                if not isinstance(ticket, str) or not ticket.isascii() or not hmac.compare_digest(actual, ticket):
+                    raise InputProblem("重新识别后文件已变化，请再次识别并核对。")
+            if old_rel == new_rel:
+                studio.set_material_kind(project, old_rel, kind)
+                review_index.prune()
+                return {"ok": True, "new_rel_path": old_rel, "type_only": True}
             if dest.exists() or dest.is_symlink():
                 raise InputProblem("目标子库已有同名文件，请先核对。原件没有移动。")
             if studio._conn.execute(
@@ -1284,7 +1369,7 @@ def create_app(
             try:
                 with active_engine.primary_store.relocate_primary(
                         project, old_src, str(dest.resolve()), new_rel, before_stamp, source_stamp(dest.stat())) as synced:
-                    studio.move_annotation("primary", project, old_rel, new_rel)
+                    studio.move_annotation("primary", project, old_rel, new_rel, material_kind=kind)
                     migrated = True
             except Exception:
                 if not src.exists():
@@ -1324,9 +1409,14 @@ def create_app(
             dest_dir = check_unlinked(root / target_sub if target_sub else root, root)
             dest_dir.mkdir(parents=True, exist_ok=True)
             dest = check_unlinked(dest_dir / src.name, root)
-            if dest.resolve() == src.resolve():
+            kind = body.get("material_kind", "")
+            if kind:
+                if kb != "primary" or companions or not materials.supported(src.name):
+                    raise InputProblem("只能调整本项目文字材料的类型。")
+                materials.validate_kind(kind, _canonical_rel_path(dest, root))
+            if dest.resolve() == src.resolve() and not kind:
                 return JSONResponse({"ok": True, "new_rel_path": old_rel})
-            if dest.exists():
+            if dest.exists() and dest.resolve() != src.resolve():
                 return _err("目标子库已存在同名文件。请先核对文件，或选择其他子库。", 409)
 
             if any((dest_dir / comp.name).exists() or (dest_dir / comp.name).is_symlink() for comp in companions):
@@ -1340,7 +1430,7 @@ def create_app(
                     ):
                         return _err("这份资料正在用于清洗，请等任务完成或停止后再归类。", 409)
                     return JSONResponse(await anyio.to_thread.run_sync(
-                        _classify_primary, project, old_rel, target_sub))
+                        _classify_primary, project, old_rel, target_sub, kind, body.get("ticket")))
             safe_move(src, dest)
             new_rel = _canonical_rel_path(dest, root)
             active_engine.studio_store.move_annotation(
@@ -3975,6 +4065,7 @@ def create_app(
         Route("/api/file/raw", api_file_raw, methods=["GET"]),
         Route("/api/file/snapshot", api_file_snapshot, methods=["GET"]),
         Route("/api/file/reveal", api_file_reveal, methods=["POST"]),
+        Route("/api/file/classify", api_material_preview, methods=["POST"]),
         Route("/api/file/upload", api_file_upload, methods=["POST"]),
         Route("/api/file/move", api_file_move, methods=["POST"]),
         Route("/api/file/trash", api_file_trash, methods=["POST"]),

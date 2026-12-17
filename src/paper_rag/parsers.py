@@ -990,8 +990,11 @@ def _parse_docx(path: Path) -> ParsedDocument:
 
 
 def _read_text_with_fallback(path: Path) -> tuple[str, list[str]]:
+    return decode_text_bytes(path.read_bytes())
+
+
+def decode_text_bytes(raw_bytes: bytes) -> tuple[str, list[str]]:
     warnings: list[str] = []
-    raw_bytes = path.read_bytes()
     encodings: list[str] = []
     if raw_bytes.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
         encodings.append("utf-32")
