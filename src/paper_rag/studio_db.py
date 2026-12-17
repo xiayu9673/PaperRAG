@@ -56,6 +56,16 @@ def normalize_relative_path(raw: str) -> str:
     return "/".join(parts)
 
 
+# Older workspaces stored undo of a new manual edit as "pending". Recognize
+# only this exact history pattern, without rewriting decisions or old databases.
+WITHDRAWN_EDIT = """CASE WHEN p.created_by='manual' AND p.status IN ('pending','rejected')
+    AND json_valid(p.metadata_json) THEN coalesce(
+        json_extract(p.metadata_json,'$.history[#-1].action')='undo_edit'
+        AND json_extract(p.metadata_json,'$.history[#-2].action')='edit'
+        AND json_type(p.metadata_json,'$.history[#-2].prior')='null', 0)
+    ELSE 0 END"""
+
+
 class StudioStore:
     """SQLite WAL store for visual workbench state and v2 cleaning extension hooks."""
 
@@ -1279,12 +1289,12 @@ class StudioStore:
                 "SELECT COUNT(*) FROM cleaning_rules WHERE (? IS NULL OR project=?)",
                 (project or None, project)).fetchone()[0]
             totals = dict(self._conn.execute(
-                """SELECT p.status, COUNT(*) FROM cleaning_proposals p
+                f"""SELECT p.status, COUNT(*) FROM cleaning_proposals p
                    JOIN review_documents d ON d.version=p.version AND d.active=1
                    LEFT JOIN doc_annotations a ON a.kb='primary' AND a.project=d.project
                        AND a.relative_path=d.relative_path
                    WHERE NOT policy_path(d.relative_path) AND coalesce(a.material_kind,'') IN ('','interview')
-                       AND (? IS NULL OR p.project=?) GROUP BY p.status""",
+                       AND NOT ({WITHDRAWN_EDIT}) AND (? IS NULL OR p.project=?) GROUP BY p.status""",
                 (project or None, project)))
             pending_cnt = totals.get("pending", 0)
             approved_cnt = totals.get("approved", 0)

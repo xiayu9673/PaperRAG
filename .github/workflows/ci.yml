@@ -114,6 +114,7 @@ jobs:
           import tomllib
           from pathlib import Path
           from zipfile import ZipFile
+          from scripts.check_package import check_review_files
 
           changelogs = sorted(p.as_posix() for p in Path("docs").glob("CHANGELOG_*.md") if p.is_file())
           assert changelogs, "No docs/CHANGELOG_*.md files found"
@@ -121,13 +122,12 @@ jobs:
 
           # Detect any non-placeholder macOS/Windows personal user paths (Chinese placeholders like 你的用户名 are allowed)
           personal_path_rx = re.compile(r"/Users/([A-Za-z0-9._-]+)")
-          text_suffixes = {".toml", ".md", ".txt", ".sh", ".command", ".bat", ".ps1", ".py", ".js", ".html", ".css", ".json"}
+          text_suffixes = {".toml", ".md", ".txt", ".sh", ".command", ".bat", ".ps1", ".py", ".m", ".js", ".html", ".css", ".json"}
 
           def assert_common_guardrails(zf: ZipFile, root: str, label: str) -> None:
               names = zf.namelist()
               name_set = set(names)
-              for feature in ("review_core.py", "review_mcp.py", "review_agent.py", "review_index.py", "web/review.js", "web/review.css", "skills/paper-rag-review/SKILL.md"):
-                  assert f"{root}/src/paper_rag/{feature}" in name_set
+              check_review_files(zf, root, label)
               for req in (f"{root}/config.example.toml", f"{root}/LICENSE", f"{root}/{latest_changelog}"):
                   assert req in name_set, f"[{label}] Missing required entry: {req}"
               assert not any(Path(n).name.casefold() == "config.toml" for n in names), f"[{label}] Upgrade would overwrite user settings"

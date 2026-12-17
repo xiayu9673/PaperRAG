@@ -5,11 +5,12 @@ import base64
 import csv
 import io
 import re
-import zipfile
+import unicodedata
 from collections import defaultdict
 from pathlib import Path
 
 from paper_rag.feedback import InputProblem
+from paper_rag.office_input import validate_package
 
 SPEAKER_KINDS = {"speaker", "说话人", "发言人", "角色"}
 # Only whitespace and punctuation changes qualify for *paragraph* approval.
@@ -52,19 +53,34 @@ def terms_from_upload(body: dict) -> list[dict]:
                 text = blob.decode("gb18030")
             return _term_rows(csv.reader(io.StringIO(text)))
         from openpyxl import load_workbook
-        with zipfile.ZipFile(io.BytesIO(blob)) as archive:
-            if sum(entry.file_size for entry in archive.infolist()) > 32 * 1024**2:
-                raise InputProblem("表格展开后过大，请将词条另存为 CSV 再导入。")
-        workbook = load_workbook(io.BytesIO(blob), read_only=True, data_only=False, keep_links=False)
+        stream = io.BytesIO(blob)
+        validate_package(stream, spreadsheet=True)
+        workbook = load_workbook(stream, read_only=True, data_only=False, keep_links=False)
         try:
             sheet = workbook.active
-            return _term_rows(sheet.iter_rows(values_only=True, max_col=8))
+            def cells():
+                for row in sheet.iter_rows(max_col=8):
+                    if any(cell.data_type == "f" for cell in row):
+                        raise InputProblem("词表中含有公式，请将公式粘贴为纯文本再导入。")
+                    yield [cell.value for cell in row]
+            return _term_rows(cells())
         finally:
             workbook.close()
     except InputProblem:
         raise
     except Exception as exc:
         raise InputProblem("未能读取词表，请检查文件和表头后重新选择。") from exc
+
+
+def _formula(value):
+    # Keep signed values, handles and literal research terms intact.
+    text = unicodedata.normalize("NFKC", value).lstrip(" \t\r\n\ufeff\u200b")
+    if text.startswith("="):
+        return True
+    if not text.startswith(("+", "-", "@")):
+        return False
+    return bool(re.search(r"[()|]|^[-+@]\s*(?:cmd\b|powershell\b|[=+@])|"
+                          r"^[-+@]\s*(?:\$?[A-Z]{1,3}\$?\d+|\d+(?:\.\d+)?)\s*[-+*/^&:]", text, re.I))
 
 
 def _term_rows(rows):
@@ -78,7 +94,8 @@ def _term_rows(rows):
         values = {name: str(v if v is not None else "").strip() for name, v in zip(headings, row)}
         if not any(values.values()):
             continue
-        if not values.get("标准写法") or any(v.startswith("=") for v in values.values()):
+        aliases = re.split(r"[,，、;；\n]+", values.get("已知错写", ""))
+        if not values.get("标准写法") or any(_formula(v) for v in [*values.values(), *aliases]):
             raise InputProblem(f"第 {line} 行缺少标准写法或包含公式，请改成文字。")
         result.append({"canonical": values["标准写法"], "alias": values.get("已知错写", ""),
                        "kind": values.get("类型", "") or "专名", "reason": values.get("核验依据", "")})

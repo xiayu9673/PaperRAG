@@ -261,7 +261,7 @@ def undo(core, project, root, body):
             turns = {s["id"]:s for s in json.loads(row["segments_json"])}
             for _, item in items:
                 prior = item["history"][-1]["prior"]
-                restored = {**item, **(prior or {"status":"pending"})}
+                restored = {**item, **(prior or {"status":"rejected"})}
                 meta = _anchor(turns[item["segment_id"]], restored)
                 now = _utc_now()
                 meta["history"] = item["history"] + [

@@ -43,6 +43,9 @@ def _history(items):
                     if event.get("prior"):
                         yield 0, "修正前类型　" + _TYPES[event["prior"]["type"]]
                 elif event.get("action") == "undo_edit":
+                    if proposal.get("withdrawn_edit"):
+                        yield 0, f"{event['at']}　已撤销新增修正，仅保留修改历史"
+                        continue
                     yield 0, "已撤销本次人工修正"
                 yield 0, f"{event['at']}　{_STATUS[event['status']]}　{event['suggestion']}"
                 if event.get("evidence") and event["evidence"] != proposal["evidence"]:

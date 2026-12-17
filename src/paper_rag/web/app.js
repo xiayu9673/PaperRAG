@@ -76,6 +76,12 @@ function esc(str) {
 
 let notificationTimer;
 
+function notificationRestingLabel(button) {
+  const needsReview = button.dataset.indicator === "attention";
+  button.title = needsReview ? "通知中心有需要处理的消息，请查看后单独关闭" : "通知中心";
+  $("notification-label").textContent = needsReview ? "需处理" : "通知中心";
+}
+
 function showNotificationCenter(open) {
   const panel = $("notification-center");
   const button = $("btn-notifications");
@@ -98,8 +104,7 @@ function flashNotification(label, kind, message, duration = 3000) {
   $("notification-label").textContent = label;
   notificationTimer = setTimeout(() => {
     delete button.dataset.flash;
-    button.title = "通知中心";
-    $("notification-label").textContent = "通知中心";
+    notificationRestingLabel(button);
   }, duration);
 }
 
@@ -117,7 +122,9 @@ function toast(msg, kind = "info", durationMs = 3000) {
     el.appendChild(close);
   }
   container.appendChild(el);
-  if (container.childElementCount > 30) container.firstElementChild.remove();
+  if (container.childElementCount > 30) {
+    (container.querySelector(".toast:not(.error)") || container.firstElementChild)?.remove();
+  }
   const label = kind === "error" ? "需处理"
     : String(msg).includes("已复制") ? "已复制"
     : String(msg).length <= 5 ? msg
@@ -490,7 +497,9 @@ function renderTaskDock() {
   }
   const modalTask = $("modal-body")?.querySelector("#modal-task-progress")?.dataset?.taskId;
   if (modalTask) map.delete(modalTask);
+  const problem = t => t.status === "error" || t.status === "attention";
   const items = Array.from(map.values()).sort((a, b) => {
+    if (problem(a) !== problem(b)) return problem(a) ? -1 : 1;
     if (a.status === "running" && b.status !== "running") return -1;
     if (b.status === "running" && a.status !== "running") return 1;
     return String(b.updated_at || "").localeCompare(String(a.updated_at || ""));
@@ -505,7 +514,11 @@ function renderTaskDock() {
   if (button) {
     if (attention || running) button.dataset.indicator = attention ? "attention" : "running";
     else delete button.dataset.indicator;
+    button.setAttribute?.("aria-label", attention ? "通知中心，有消息需处理" : "通知中心");
+    if (!button.dataset.flash) notificationRestingLabel(button);
   }
+  const clearable = items.some(t => t.status !== "running" && !problem(t))
+    || messages?.querySelector(".toast:not(.error)");
   const empty = !items.length && !count;
   $("notification-empty")?.classList.toggle("hidden", !empty);
   dock.classList.toggle("hidden", empty);
@@ -535,12 +548,13 @@ function renderTaskDock() {
   dock.innerHTML = `
     <div class="task-dock-header">
       <span>${esc(headerLabel)}</span>
-      ${count || items.length > running ? `<button type="button" class="btn btn-xs btn-ghost" id="btn-task-clear">清除已结束</button>` : ""}
+      ${clearable ? `<button type="button" class="btn btn-xs btn-ghost" id="btn-task-clear" title="保留进行中和需要处理的消息">清除已结束</button>` : ""}
     </div>
     <div class="task-dock-body">
       ${items
         .map((t) => {
-          if (t.kind === "review" && window.ReviewUI) return window.ReviewUI.taskCard(t);
+          const dismiss = problem(t) ? '<button type="button" class="btn btn-xs btn-ghost" data-dismiss-problem>知道了，关闭</button>' : "";
+          if (t.kind === "review" && window.ReviewUI) return window.ReviewUI.taskCard(t, dismiss);
           const queued = isTaskQueued(t);
           return `<div class="task-card ${esc(t.status || "running")}" data-task-id="${esc(t.task_id)}">
             ${t.title && t.stage_label ? `<div class="tiny-meta" style="margin-bottom:3px;color:var(--ink-muted)">${esc(t.title)}</div>` : ""}
@@ -553,6 +567,7 @@ function renderTaskDock() {
               <summary>查看详情和处理办法（${t.meta.issues.length}）</summary>
               ${t.meta.issues.map(item => `<div><strong>${esc(item.file)}</strong> · ${esc(item.reason)}</div>`).join("")}
             </details>` : ""}
+            ${dismiss}
           </div>`;
         })
         .join("")}
@@ -587,18 +602,21 @@ function renderTaskDock() {
     }
     try { await stopDiagnosis(job.task_id); } catch (err) { toast(issueMessage(err), "error"); }
   });
+  const dismissTask = t => {
+    if (!t || t.status === "running") return;
+    state.tasks.reviewJobs.delete(t.task_id);
+    state.tasks.dismissed.add(t.task_id);
+    state.tasks.clientUploads.delete(t.task_id);
+  };
+  dock.querySelectorAll?.("[data-dismiss-problem]").forEach(btn => {
+    btn.onclick = () => {
+      dismissTask(map.get(btn.closest(".task-card").dataset.taskId));
+      renderTaskDock();
+    };
+  });
   dock.querySelector("#btn-task-clear")?.addEventListener("click", () => {
-    if (messages) messages.innerHTML = "";
-    items
-      .filter((t) => t.status !== "running")
-      .forEach((t) => {
-        state.tasks.reviewJobs.delete(t.task_id);
-        state.tasks.dismissed.add(t.task_id);
-        const clientTask = state.tasks.clientUploads.get(t.task_id);
-        if (clientTask && clientTask.status !== "running") {
-          state.tasks.clientUploads.delete(t.task_id);
-        }
-      });
+    messages?.querySelectorAll?.(".toast:not(.error)").forEach(el => el.remove());
+    items.filter(t => !problem(t)).forEach(dismissTask);
     renderTaskDock();
   });
 }
@@ -2491,7 +2509,7 @@ async function runSearch(e) {
     bar.classList.remove("hidden", "is-done");
     bar.innerHTML = `
       <div class="search-progress-row">
-        <span class="search-progress-stage">● 正在初始化检索管道…</span>
+        <span class="search-progress-stage">● 正在准备检索…</span>
         <span class="search-progress-timing">已发送至后台检索引擎</span>
       </div>
       <div class="task-progress-track compact" style="margin-top:6px"><div class="task-progress-fill indeterminate"></div></div>
@@ -6770,12 +6788,39 @@ function wireEvents() {
 
 window.closeModal = closeModal;
 
+// Keep only navigation coordinates across a native reload. No text or audio is serialized.
+window.prepareStudioReload = () => {
+  if (isModalOpen() || isDocDrawerOpen() || document.querySelector("dialog[open],.rv-form")) {
+    toast("请先保存或关闭编辑窗口，再重新载入。","error");
+    return false;
+  }
+  const snap = captureNavSnapshot();
+  if (snap.view === "cleaning") snap.review = window.ReviewUI?.position();
+  history.replaceState({studioReturn:snap}, "");
+  return true;
+};
+
+async function restoreStudioPosition() {
+  const snap = window.history?.state?.studioReturn;
+  if (!snap) return;
+  history.replaceState(null, "");
+  if (snap.view === "search") switchView("search");
+  const exists = project => state.overview?.primary?.projects?.some(p=>p.project===project);
+  if (snap.view === "cleaning" && exists(snap.selectedProject)) {
+    window.openReview(snap.selectedProject, snap.review?.path, snap.review?.segmentId);
+  } else if (snap.view === "browser" && snap.browserScope) {
+    const {kb,project,sub_kb} = snap.browserScope;
+    if (kb==="theory" || (kb==="primary" && exists(project))) await openBrowserScope(kb,project,sub_kb);
+  }
+}
+
 document.addEventListener("DOMContentLoaded", async () => {
   wireEvents();
   initTaskStream();
   try {
     await refreshOverview();
     pushNavHistory();
+    await restoreStudioPosition();
     if (window.location?.hash === "#clipper") await openSettingsModal("clipper");
     if (window.location?.hash === "#mcp") await openSettingsModal("mcp");
   } catch (err) {

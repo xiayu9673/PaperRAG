@@ -418,6 +418,10 @@ def test_source_is_observed_official_https_only():
     url = "https://www.gov.cn/abc/test.pdf"
     links = set(web._links([{"url": url+"#page=2"}, {"url":"https://www.gov.cn.evil.example/"}]))
     assert links == {url}
+    assert web._source_url("https://WWW.GOV.CN/AbC#page=4")=="https://www.gov.cn/AbC"
+    assert web._result(json.dumps(dict(url="https://WWW.GOV.CN/abc/test.pdf", title="公告",
+                                      quote="原文", conclusion="样例")), links)["url"] == url
+    assert not web._source_url("https://WWW.GOV.CN:444/file")
     result = dict(url=url+"#page=1", title="公告", quote="原文", conclusion="样例")
     assert web._result(json.dumps(result),links)["url"] == url
     for bad in ("javascript:alert(1)", "https://www.gov.cn@evil.example", "http://www.gov.cn/test",
@@ -438,6 +442,8 @@ def test_public_worker_has_no_interview_or_mcp_access(monkeypatch):
             pass
 
     async def output():
+        for line in (b"checking cli version", b"", b"null", b"[]", b'{"type":"item.completed","item":"skip"}'):
+            yield line
         url="https://www.gov.cn/test"
         item=dict(type="web_search",id="1",results=[{"url":url}])
         for obj in (item,item,dict(type="agent_message",text=json.dumps(

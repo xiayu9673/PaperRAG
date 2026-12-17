@@ -157,3 +157,47 @@ def test_schema_upgrade_preserves_annotations(tmp_path):
         assert doc["note"]=="人工记录" and doc["material_kind"]==""
     finally:
         store.close()
+
+
+def test_policy_heading_after_letterhead_and_number():
+    prefix = "某市人民政府文件\n\n政办发〔2024〕12号\n\n办公室\n2024年4月\n"
+    title = "关于加强公共服务建设的通知"
+    assert classify(prefix+title)["kind"] == "policy"
+    assert classify(prefix+title+"\n问：开会了吗？\n答：是。")["kind"] == "unknown"
+    assert classify(prefix+"讨论\n"+title)["kind"] == "unknown"
+    assert classify("问：关于就业的通知\n答：我记不清。")["kind"] == "interview"
+    assert classify(" "*300+"\n"+title)["kind"] == "policy"
+
+
+@pytest.mark.parametrize("path", [".hidden.txt", ".folder/sample.md", "访谈/.name.docx"])
+def test_hidden_documents_not_classified(library, path):
+    client, engine, root = library
+    file = root/path
+    file.parent.mkdir(exist_ok=True)
+    file.write_text(TEXT, encoding="utf8")
+    assert client.post(PREVIEW, data=dict(project="Alpha", rel_path=path)).status_code == 403
+
+
+def test_unknown_review_action_precedes_version_check(library):
+    client, engine, root = library
+    (root/"sample.txt").write_text(TEXT, encoding="utf8")
+    bad = client.post("/api/review/unknown",json=dict(project="Alpha",rel_path="sample.txt"))
+    assert bad.status_code == 400 and "未知校对操作" in bad.text and "原件已变化" not in bad.text
+
+
+def test_same_scope_no_change_sync_keeps_latest_and_preserves_failures(library):
+    client, _, _ = library
+    for project in ("Beta", "Alpha", "Alpha"):
+        response = client.post("/api/sync", json={"kb": "primary", "project": project})
+        assert response.is_success, response.text
+    recent = [t for t in client.get("/api/tasks").json()["recent"] if t["kind"] == "sync"]
+    assert len(recent) == 2 and recent[0]["task_id"] == response.json()["task_id"]
+    assert all(t["meta"]["no_changes"] for t in recent)
+    from paper_rag.task_tracker import TaskTracker
+    tracker = TaskTracker(max_recent=3)
+    tracker.fail_task(tracker.start_task("sync", "失败", steps=[]).task_id, "无法读取")
+    tracker.finish_task(tracker.start_task("sync", "变更", steps=[]).task_id)
+    for _ in range(20):
+        task = tracker.start_task("sync", "同步", steps=[])
+        tracker.finish_task(task.task_id, meta_update={"no_changes":True})
+    assert [r["title"] for r in tracker.snapshot()["recent"]] == ["同步", "变更", "失败"]

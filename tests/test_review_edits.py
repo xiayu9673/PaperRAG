@@ -56,6 +56,11 @@ def test_review_listen_direct_batch_explicit_selection_and_undo(review):
     restored=review.handle("open",a)
     assert restored["proposals"][0]["type"]=="listen" and restored["proposals"][0]["status"]=="pending"
     assert restored["segments"][0]["corrected"]=="📝青何村，青何村。"
+    assert len(restored["proposals"]) == restored["pending"] == 2  # original agent and later scan
+    assert review.handle("open", b)["pending"] == 0 and not review.handle("open", b)["proposals"]
+    assert "已撤销新增修正" in review.export(dict(b, format="md", target="history"))[1].decode()
+    retry = review.handle("edit_preview", dict(edit(a, turns[0]), reach="project", proposal_id=pid))
+    assert any(item["path"] == b["rel_path"] and not item.get("blocked") for item in retry["items"])
     assert review.handle("open",b)["segments"][0]["corrected"]=="青何村？"
     assert len(review.handle("terms",dict(**a,include_global=True))["terms"])==2
 
@@ -222,3 +227,19 @@ def test_homophone_priority_preserves_same_layer_exact_and_explicit_terms(review
     assert review.handle("scan", doc)["added"] == 1
     proposal = review.handle("open", doc)["proposals"][0]
     assert (proposal["original"], proposal["suggestion"]) == ("晴河村", "清河村")
+
+
+def test_legacy_undo_visible_only_in_history_without_rewriting_database(review):
+    _, doc, turns = write(review, "青何村。")
+    plan = review.handle("edit_preview", edit(doc,turns[0]))
+    group = commit(review, doc, plan, [0])
+    review.handle("edit_undo",dict(**doc,edit=group["edit"]))
+    with review.db:
+        review.db.execute("UPDATE cleaning_proposals SET status='pending' WHERE version=?", (doc["version"],))
+    assert review.handle("open", doc)["proposals"] == []
+    assert review.handle("list", doc)["files"][0]["pending"] == 0
+    assert review.store.cleaning_summary(doc["project"])["pending_proposals"] == 0
+    assert review.db.execute("SELECT status FROM cleaning_proposals WHERE version=?", (doc["version"],)).fetchone()[0]=="pending"
+    assert "已撤销新增修正" in review.export(dict(doc, format="md", target="history"))[1].decode()
+    review.handle("propose", edit(doc,turns[0]))
+    assert review.handle("open", doc)["pending"]==1

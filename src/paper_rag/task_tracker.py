@@ -305,6 +305,14 @@ class TaskTracker:
                 task.meta.update(meta_update)
             self._refresh_timing(task)
             snap = task.to_dict()
+            if task.kind == "sync" and task.status == "done" and task.meta.get("no_changes"):
+                # Remove redundant successes before they can evict failures from the bounded feed.
+                scope = (task.meta.get("kb"), task.meta.get("project"))
+                for previous in tuple(self._recent):
+                    meta = previous.get("meta") or {}
+                    if (previous["kind"] == "sync" and previous["status"] == "done"
+                            and meta.get("no_changes") and (meta.get("kb"), meta.get("project")) == scope):
+                        self._recent.remove(previous)
             self._recent.appendleft(snap)
         self._notify(force=True)
         return snap

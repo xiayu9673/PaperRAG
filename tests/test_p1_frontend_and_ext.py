@@ -1129,7 +1129,7 @@ def test_p1_21_browser_and_drawer_race_conditions(tmp_path: Path) -> None:
 
 
 def test_p1_22_task_dock_error_card_clear_and_gsearch_author(tmp_path: Path) -> None:
-    """P1-22: Failed upload task dock card shows failure header and clears cleanly; ⌘K search matches both f.author and f.author_or_role."""
+    """P1-22: Failed uploads stay visible until individually dismissed; ⌘K search matches both f.author and f.author_or_role."""
     res = _run_js_harness(
         """
         // --- Part 1: Failed clientUploads task in task dock ---
@@ -1148,15 +1148,16 @@ def test_p1_22_task_dock_error_card_clear_and_gsearch_author(tmp_path: Path) -> 
         const errorDockHtml = dock.innerHTML;
         const showsCompletedWrongly = errorDockHtml.includes('已完成（');
         const showsFailureHeader = errorDockHtml.includes('处理失败');
-        const hasClearBtn = errorDockHtml.includes('id="btn-task-clear"');
+        const hasDismissButton = errorDockHtml.includes('data-dismiss-problem');
 
-        // Click "清空已完成"
+        // A bulk clear never dismisses a failure.
         getEl('btn-task-clear').dispatchEvent('click');
         const hiddenAfterClear = dock.classList.contains('hidden');
         const clientUploadsSizeAfterClear = state.tasks.clientUploads.size;
         const dismissedHasErr = state.tasks.dismissed.has('upload-err-1');
 
         // Mixed done + error header
+        state.tasks.clientUploads.clear();
         state.tasks.dismissed.clear();
         state.tasks.recent = [{
           task_id: 'sync-done-1',
@@ -1221,7 +1222,7 @@ def test_p1_22_task_dock_error_card_clear_and_gsearch_author(tmp_path: Path) -> 
           visibleWithError,
           showsCompletedWrongly,
           showsFailureHeader,
-          hasClearBtn,
+          hasDismissButton,
           hiddenAfterClear,
           clientUploadsSizeAfterClear,
           dismissedHasErr,
@@ -1238,10 +1239,10 @@ def test_p1_22_task_dock_error_card_clear_and_gsearch_author(tmp_path: Path) -> 
     assert res["visibleWithError"] is True
     assert res["showsCompletedWrongly"] is False
     assert res["showsFailureHeader"] is True
-    assert res["hasClearBtn"] is True
-    assert res["hiddenAfterClear"] is True
-    assert res["clientUploadsSizeAfterClear"] == 0
-    assert res["dismissedHasErr"] is True
+    assert res["hasDismissButton"] is True
+    assert res["hiddenAfterClear"] is False
+    assert res["clientUploadsSizeAfterClear"] == 1
+    assert res["dismissedHasErr"] is False
     assert res["mixedShowsBoth"] is True
 
     assert len(res["embeddedAuthorHits"]) == 1

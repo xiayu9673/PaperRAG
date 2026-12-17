@@ -13,6 +13,7 @@ import pymupdf
 
 from paper_rag.feedback import InputProblem
 from paper_rag.parsers import is_scan_page
+from paper_rag.pdf_worker import pdf_task
 
 _CHAPTER_HINT_RE = re.compile(r"^(?:卷[一二三四五六七八九十百千\d]+|第[一二三四五六七八九十百千\d]+[篇卷章])")
 
@@ -43,6 +44,7 @@ def _normalize_toc_hierarchy(toc: list[list[Any]]) -> list[list[Any]]:
     return normalized
 
 
+@pdf_task
 def printed_start_hint(pdf_path: Path) -> int | None:
     """Suggest an offset only when PaperRAG's own slice metadata fits this PDF."""
     try:
@@ -72,6 +74,7 @@ def _open_pdf(path: Path) -> pymupdf.Document:
         raise
 
 
+@pdf_task
 def inspect_pdf_toc(pdf_path: Path) -> dict[str, Any]:
     """Inspect a PDF's page count, scanned likelihood, metadata, and TOC bookmarks."""
     resolved = pdf_path.resolve()
@@ -175,6 +178,7 @@ def inspect_pdf_toc(pdf_path: Path) -> dict[str, Any]:
     }
 
 
+@pdf_task
 def slice_pdf_pages(
     src_path: Path,
     dest_path: Path,

@@ -110,6 +110,7 @@ jobs:
           from pathlib import Path, PurePosixPath
           from zipfile import ZipFile
 
+          from scripts.check_package import check_review_files
           tag = os.environ["GITHUB_REF_NAME"]
           changelogs = list(Path("docs").glob(f"CHANGELOG_*_{tag}.md"))
           assert len(changelogs) == 1, f"Missing or ambiguous release log for {tag}"
@@ -120,6 +121,7 @@ jobs:
                   with ZipFile(path) as zf:
                       assert zf.namelist().count(f"{name}/config.example.toml") == 1, path
                       assert not any(PurePosixPath(n).name.casefold() == "config.toml" for n in zf.namelist()), path
+                      check_review_files(zf, name, platform)
                       entries = zf.namelist()
                       assert len(entries) == len(set(entries)), path
                       assert zf.testzip() is None, f"Damaged archive {path}"
@@ -157,6 +159,8 @@ jobs:
 
           先备份，等待任务完成。将新包内容合并到原安装目录，保留 \`config.toml\` 和 \`knowledge_base\`，请勿整夹替换。重新运行原目录里的安装脚本。Chrome 和 Edge 请分别重新加载采集插件。新版直接连接本机，**无需配对码**。
 
+          macOS 12 及以上可用命令行开发者工具构建原生窗口。快照独立预览，下载请从工作台发起。升级时核对旧启动器的配置归属。
+
           ### 一手资料清洗
 
           关联录音按时间码回听，核对项目词表和发言人，逐条审批。忠实校对稿确认后用于研究检索与摘要。原始转录稿可对照，易读整理稿供阅读。支持导出 Word、Markdown 和修改记录。
@@ -165,11 +169,11 @@ jobs:
 
           单篇访谈移入回收站或废纸篓后，本机保留标注和校对历史。请把内容相同的原件还原到原项目原位置，再同步。删除整个项目会清除本机归档。口述时间写在发言人冒号后，录音时间码建议加方括号。诊断只附带本次入选范围内的缺口信息。
 
-          选中访谈原话可直接编辑，回听后也能修正。可以预览本稿或同项目访谈中的相同表述，只应用已选位置。保存时可选择当前访谈、本项目或全局通用词表。发言人对照仅限本稿，全局词条默认不发送。本机检查遇到同音词时也优先采用本稿词表。原件更新并同步后，可检索新版原文，请重新核对校对稿。
+          选中访谈原话可直接编辑，回听后也能修正。可以预览本稿或同项目访谈中的相同表述，只应用已选位置。成组撤销时，已有建议恢复原状态，新增的直接修改只留历史。保存时可选择当前访谈、本项目或全局通用词表。发言人对照仅限本稿，全局词条默认不发送。本机检查遇到同音词时也优先采用本稿词表。原件更新并同步后，可检索新版原文，请重新核对校对稿。
 
           导入一手文字材料时，本机根据正文推荐类型和子库。逐份核对或修改，确认后才保存。只有确认为访谈转录的新材料进入清洗列表。本项目「政策与档案」及其下级目录只作已核验参考，不参与清洗。只有单独勾选并确认后才向助手或外部 API 提供相关档案摘录。
 
-          点左下角「通知中心」查看任务进度和操作提示。清洗完成提示约 3 秒后收起，仍可展开用量明细。清除已结束通知不会停止任务或删除校对建议。
+          点左下角「通知中心」查看任务进度和操作提示。清洗完成提示约 3 秒后收起，仍可展开用量明细。「清除已结束」保留进行中任务和需处理的消息。错误可单独关闭，同一范围没有变更的同步只显示最近一次。
           从工作台启动 Codex 可选模型和思考强度。可选「自动识别待核验事实」，无需手填关键词。校对后到「执行记录」勾选、编辑候选。联网核验和重试都需单独确认关键词。请勿填写个人信息。在「一手资料清洗 → 执行记录」核对进度、助手用量和来源。
 
           ### 缺口诊断与阅读

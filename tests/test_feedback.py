@@ -1,6 +1,7 @@
 """Cross-surface failure and recovery tests. All data is synthetic."""
 import errno
 import json
+import plistlib
 import subprocess
 import sys
 from pathlib import Path
@@ -162,6 +163,14 @@ def test_mac_launch_failure_stops_before_browser(tmp_path, monkeypatch):
     monkeypatch.setattr(build_macos_app, "_generate_icns", lambda p: p.write_bytes(b"icon"))
     bundle = tmp_path / "test.app"
     build_macos_app.build_bundle(bundle)
+    info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
+    if int(build_macos_app.platform.mac_ver()[0].split(".")[0]) >= 12:
+        assert info["CFBundleExecutable"] == "PaperRAGDesktop"
+        assert info["LSUIElement"] is False
+        assert info["CFBundleIconFile"] == "AppIcon"
+        desktop = bundle / "Contents/MacOS/PaperRAGDesktop"
+        assert b"WebKit.framework" in subprocess.check_output(["otool", "-L", str(desktop)])
+        subprocess.run(["codesign", "--verify", "--strict", str(bundle)], check=True)
     script = (bundle / "Contents/MacOS/PaperRAGStudio").read_text()
     # Exercise the generated startup control flow without starting a real service or browser.
     config = tmp_path / "config.toml"
@@ -192,8 +201,75 @@ fake_start() { touch "$MARKER"; }
         assert run.returncode == expected, (body, run.stderr)
         assert (b"ready" in run.stdout) == (expected == 0)
         assert not marker.exists()
-        if expected == 2:
-            native = source.replace("echo 关闭", "touch $MARKER")
-            run = subprocess.run(["bash", "-c", native, "studio", "--ensure-backend"],
-                                 env=env, capture_output=True, timeout=5)
-            assert run.returncode == 2 and not marker.exists()
+        native = source.replace("echo 关闭", 'touch "$MARKER"')
+        run = subprocess.run(["bash", "-c", native, "studio", "--ensure-backend"],
+                             env=env, capture_output=True, timeout=5)
+        assert run.returncode == expected and not run.stdout and not marker.exists()
+    offline = source.replace("fake_probe() {", "fake_probe() { return 1; ").replace("sleep 0.2", ":")
+    offline = offline.replace("echo 关闭", "echo dialog >&2; echo 关闭")
+    run = subprocess.run(["bash", "-c", offline, "studio", "--ensure-backend"],
+                         env=env, capture_output=True, timeout=5)
+    assert run.returncode == 1 and not run.stderr, "Native recovery must not open a second dialog"
+
+
+def test_mac_failed_build_keeps_installed_launcher(tmp_path, monkeypatch):
+    from scripts import build_macos_app
+    app = tmp_path / "Studio.app"
+    app.mkdir()
+    (app / "old").write_text("working")
+    def fail_build(_):
+        raise RuntimeError("compiler unavailable")
+    monkeypatch.setattr(build_macos_app, "_build_desktop", fail_build)
+    with pytest.raises(RuntimeError, match="compiler unavailable"):
+        build_macos_app.build_bundle(app)
+    assert (app / "old").read_text() == "working"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS desktop launcher")
+def test_mac_native_desktop_and_applications_share_one_app(tmp_path, monkeypatch):
+    from scripts import build_macos_app
+    apps = tmp_path / "Applications"
+    apps.mkdir()
+    desktop = tmp_path / "Desktop"
+    (desktop / build_macos_app.APP_NAME).mkdir(parents=True)
+
+    def native_build(target):
+        binary = target / "Contents/MacOS/PaperRAGDesktop"
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        binary.touch()
+
+    monkeypatch.setattr(build_macos_app, "build_bundle", native_build)
+    for _ in range(2):
+        app, link = build_macos_app.install_app_bundles(apps, tmp_path / "Fallback", desktop)
+        assert link.is_symlink() and link.samefile(app)
+
+
+@pytest.mark.parametrize("identity", ["same", "other", "unknown"] + ([] if sys.platform=="win32" else ["symlink"]))
+def test_mac_upgrade_archives_only_verified_fallback(tmp_path, monkeypatch, identity):
+    from scripts import build_macos_app as mac
+    import shlex
+    apps, user, desktop = [tmp_path / name for name in ("System", "User", "Desktop")]
+    apps.mkdir()
+    for folder in (tmp_path / "with space", tmp_path / "other"):
+        folder.mkdir()
+        (folder / "config.toml").touch()
+    root = tmp_path/"with space"
+    monkeypatch.setattr(mac, "PROJECT_ROOT", root)
+    old = user/mac.APP_NAME
+    folder = tmp_path/"linked" if identity == "symlink" else old
+    (folder/"Contents/MacOS").mkdir(parents=True)
+    if identity == "symlink":
+        user.mkdir()
+        old.symlink_to(folder, target_is_directory=True)
+    (folder/"Contents/Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleIdentifier": mac.LAUNCH_AGENT_LABEL if identity != "unknown" else "other.app",
+        "CFBundleExecutable": "PaperRAGDesktop"}))
+    cfg = (tmp_path/"other" if identity=="other" else root)/"config.toml"
+    (folder/"Contents/MacOS/PaperRAGStudio").write_text("CONFIG_PATH="+shlex.quote(str(cfg))+"\n")
+    monkeypatch.setattr(mac, "build_bundle", lambda target: target.mkdir(parents=True))
+    mac.install_app_bundles(apps,user,desktop)
+    backups = list(user.glob(".PaperRAG-previous-*/launcher.backup"))
+    if identity == "same":
+        assert not old.exists() and len(backups) == 1 and (backups[0]/"Contents/Info.plist").exists()
+    else:
+        assert old.is_dir() and not backups

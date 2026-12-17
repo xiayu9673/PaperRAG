@@ -1151,6 +1151,8 @@ def create_app(
                 existing = form.get("rel_path")
                 if existing:
                     rel = _prepare_rel_path_for_fs(existing)
+                    if any(part.startswith(".") for part in rel.split("/")):
+                        raise PermissionError("不能识别隐藏文件或隐藏文件夹中的材料，请选择其他文件。")
                     src = check_unlinked(root / rel, root)
                     if not src.is_file() or not materials.supported(src.name) or is_policy_path(_canonical_rel_path(src, root)):
                         raise InputProblem("请选择当前项目内可识别的文字材料。")
@@ -2328,6 +2330,7 @@ def create_app(
                 + (f"，{len(issues) - failures} 条提醒" if len(issues) > failures else ""),
                 summary=f"已同步，新增 {added} 份、更新 {updated} 份、清理 {deleted} 份",
                 detail=f"新增 {added}，更新 {updated}，清理 {deleted}",
+                meta_update={"no_changes": not (added or updated or deleted or issues)},
             )
             task_settled = True
             return JSONResponse({"ok": True, "task_id": tid, "report": report, "feedback": feedback})
@@ -4170,7 +4173,11 @@ def create_app(
             review_index.close()
             await diagnoses.close()
             await batches.close()
-            clipper_sync_executor.shutdown(wait=False, cancel_futures=True)
+            # A running import can still be using SQLite and the embedding model.
+            # Drain it off the event loop before releasing those native resources.
+            await anyio.to_thread.run_sync(
+                lambda: clipper_sync_executor.shutdown(wait=True, cancel_futures=True)
+            )
             if owns_engine:
                 active_engine.close()
 

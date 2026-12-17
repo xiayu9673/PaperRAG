@@ -21,6 +21,9 @@ from docx.oxml.text.paragraph import CT_P
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 
+from paper_rag.office_input import read_word
+from paper_rag.pdf_worker import pdf_task, run_pdf
+
 SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".md", ".markdown", ".txt"}
 SKIP_FILENAMES = {"_README.md", "README.md", ".DS_Store"}
 
@@ -436,22 +439,29 @@ def extract_front_page_metadata(text: str, *, filename: str = "") -> dict[str, s
     return {"year": year, "author": author}
 
 
+@pdf_task
+def _pdf_front(path: Path) -> tuple[str, list[str]] | None:
+    author, parts = "", []
+    try:
+        with pymupdf.open(str(path)) as doc:
+            if doc.needs_pass and not doc.authenticate(""):
+                return None
+            author = clean_author_metadata((doc.metadata or {}).get("author") or "")
+            for idx in range(min(2, len(doc))):
+                parts.append(doc[idx].get_text("text") or "")
+    except Exception:
+        pass  # Preserve any usable metadata from a partially readable document.
+    return author, parts
+
+
 def extract_file_front_metadata(path: Path) -> dict[str, str]:
     """Lightweight probe to extract front-page year & author from a file without full parse."""
     ext = path.suffix.lower()
     if ext == ".pdf":
-        pdf_author = ""
-        front_parts: list[str] = []
-        try:
-            with pymupdf.open(str(path)) as doc:
-                if doc.needs_pass and not doc.authenticate(""):
-                    return {"year": _extract_year_from_filename(path.name), "author": ""}
-                meta = doc.metadata or {}
-                pdf_author = clean_author_metadata(meta.get("author") or "")
-                for idx in range(min(2, len(doc))):
-                    front_parts.append(doc[idx].get_text("text") or "")
-        except Exception:
-            pass
+        front = _pdf_front(path)
+        if front is None:
+            return {"year": _extract_year_from_filename(path.name), "author": ""}
+        pdf_author, front_parts = front
         front_text = "\n".join(front_parts).strip()
         if len(re.sub(r"\s+", "", front_text)) < 50:
             # Scanned PDF: also inspect sibling .oxr.md / .ocr.md if present
@@ -479,7 +489,7 @@ def extract_file_front_metadata(path: Path) -> dict[str, str]:
 
     if ext == ".docx":
         try:
-            doc = DocxDocument(str(path))
+            doc = read_word(path)
             doc_author = clean_author_metadata(doc.core_properties.author or "")
             paras: list[str] = []
             for p in doc.paragraphs[:25]:
@@ -641,6 +651,7 @@ def _detect_heading(line: str) -> str | None:
     return None
 
 
+@pdf_task
 def get_pdf_page_count(path: Path) -> int:
     """Return total page count of a PDF without holding it open (0 if locked/encrypted)."""
     with pymupdf.open(str(path)) as doc:
@@ -652,6 +663,17 @@ def get_pdf_page_count(path: Path) -> int:
 def iter_pdf_page_batches(
     path: Path, batch_pages: int = 30
 ) -> Iterator[PdfBatchResult]:
+    # Advancing (not constructing) a generator executes the native calls. Let
+    # other requests run while the caller indexes each batch or stops early.
+    batches = _pdf_batches(path, batch_pages)
+    try:
+        while (batch := run_pdf(next, batches, None)) is not None:
+            yield batch
+    finally:
+        run_pdf(batches.close)
+
+
+def _pdf_batches(path: Path, batch_pages: int) -> Iterator[PdfBatchResult]:
     """Parse a PDF in isolated page-range batches, releasing PyMuPDF C cache between batches."""
     batch_pages = max(1, int(batch_pages))
     with pymupdf.open(str(path)) as probe:
@@ -916,7 +938,7 @@ def _extract_docx_notes_and_comments(doc: DocxDocument) -> list[tuple[str, str]]
 
 
 def _parse_docx(path: Path) -> ParsedDocument:
-    doc = DocxDocument(str(path))
+    doc = read_word(path)
     props = doc.core_properties
     title = (props.title or "").strip() or path.stem
     author = clean_author_metadata(props.author or "")

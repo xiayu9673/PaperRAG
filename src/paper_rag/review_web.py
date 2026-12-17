@@ -44,7 +44,7 @@ def _official(url):
     try:
         parsed = urlsplit(url)
         host = parsed.hostname or ""
-        return (parsed.scheme == "https" and host == parsed.netloc and
+        return (parsed.scheme == "https" and parsed.netloc.isascii() and host == parsed.netloc.lower() and
                 bool(re.fullmatch(r"[a-z0-9.-]+", host)) and any(
                     host == domain or host.endswith("." + domain) for domain in (
                         "gov.cn", "gov", "gov.uk", "gov.au", "gc.ca", "canada.ca", "go.jp", "go.kr",
@@ -59,7 +59,10 @@ def _source_url(value):
         return ""
     # PDF viewers and search often attach different page anchors to the same file.
     url = re.sub(r"#page=\d+$", "", value.strip())
-    return url if _official(url) else ""
+    if not _official(url):
+        return ""
+    parsed = urlsplit(url)
+    return parsed._replace(netloc=parsed.hostname).geturl()
 
 
 def _links(obj):
@@ -109,15 +112,24 @@ async def verify(question, choice, on_search, on_usage):
                 await proc.stdin.drain()
                 proc.stdin.close()
                 async for line in proc.stdout:
-                    event = json.loads(line)
+                    try:
+                        event = json.loads(line)
+                    except (ValueError, RecursionError):
+                        continue  # CLI notices are not evidence or model responses.
+                    if not isinstance(event, dict):
+                        continue
                     usage = review_agent.usage_event("codex", line)
                     if usage:
                         on_usage(usage)
                     if event.get("type") != "item.completed":
                         continue
-                    item = event.get("item") or {}
+                    item = event.get("item")
+                    if not isinstance(item, dict):
+                        continue
                     if item.get("type") == "web_search":
                         key = item.get("call_id") or item.get("id")
+                        if not isinstance(key, (str, int, type(None))):
+                            continue
                         if not key or key not in seen:
                             seen.add(key)
                             on_search()

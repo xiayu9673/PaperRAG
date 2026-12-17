@@ -48,8 +48,21 @@ def check_notification_layout(page):
         expect(loc(selector)).to_be_hidden()
         assert loc(selector).evaluate("el => getComputedStyle(el).position !== 'fixed'")
     page.evaluate("document.fonts.ready")
-    for width in (850, 1024, 1360):
+    page.evaluate("""() => {
+      toast("本机校对模拟出错", "error", 50);
+      setClientTaskState("check-error", {title:"模拟上传失败", kind:"upload", status:"error",
+        stage_label:"上传失败", error:"模拟错误", show_in_dock:true});
+      toast("正常消息", "success", 50);
+    }""")
+    expect(loc("#notification-label")).to_have_text("需处理")
+    for width in (850, 940, 1024, 1360):
         page.set_viewport_size({"width":width,"height":680})
+        assert loc(".brand-title").evaluate("el=>el.scrollWidth<=el.clientWidth+1"),width
+        assert loc(".notification-icon").evaluate("""el=>{
+            const icon=el.getBoundingClientRect(), dot=getComputedStyle(el,"::after");
+            const label=document.querySelector("#notification-label").getBoundingClientRect();
+            return parseFloat(dot.width)>0 && icon.right-parseFloat(dot.right)<label.left;
+        }"""),width
         buttons = loc(".footer-actions button")
         expect(buttons).to_have_count(2)
         boxes = buttons.evaluate_all("""buttons => buttons.map(b => {
@@ -74,7 +87,16 @@ def check_notification_layout(page):
         }""")
         page.keyboard.press("Escape")
         expect(panel).to_be_hidden()
-    print("PASS: notification and settings buttons equal and legible at 850/1024/1360, no floating cards or review banner",flush=True)
+    loc("#btn-notifications").click()
+    loc("#btn-task-clear").click()
+    expect(loc("#toast-container .toast.error")).to_have_count(1)
+    expect(loc("#toast-container .toast.success")).to_have_count(0)
+    loc("[data-task-id=check-error] [data-dismiss-problem]").click()
+    expect(loc("#notification-label")).to_have_text("需处理")
+    loc(".toast.error button").click()
+    expect(loc("#notification-label")).to_have_text("通知中心")
+    page.keyboard.press("Escape")
+    print("PASS: title, footer buttons and alert marker at 850/940/1024/1360, bulk clear preserves errors",flush=True)
 
 
 def exercise(page, engine, base, requests):
@@ -163,6 +185,15 @@ def exercise(page, engine, base, requests):
     screenshot(page,"校对工作台")
     print("PASS: single-file scope, pricing gate, 60-minute WAV playback, seek, rate and loop without upload", flush=True)
 
+    page.set_viewport_size({"width":1024,"height":768})
+    loc(".rv-proposal").first.evaluate("""el=>{
+        const note=el.querySelector(".rv-footnote")||document.createElement("div");
+        note.className="rv-footnote";note.textContent="长篇政策出处".repeat(250);
+        el.appendChild(note);
+    }""")
+    assert loc(".rv-proposal .rv-footnote").last.evaluate("e=>e.scrollHeight>e.clientHeight && e.clientHeight>0")
+    expect(loc("#review-queue [data-decision=approved]")).to_be_in_viewport(ratio=1)
+    screenshot(page,"长引用与核对操作")
     loc("#review-queue [data-decision=approved]").click()
     expect(loc("#review-queue")).to_be_hidden()
     loc("[data-view-mode=corrected]").click()
@@ -216,7 +247,7 @@ def exercise(page, engine, base, requests):
         screenshot(page,"模型与联网核验")
         loc("#review-preview").click()
         expect(loc(".rv-preview")).to_contain_text("test-large")
-        expect(loc(".rv-preview")).to_contain_text("high")
+        expect(loc(".rv-preview")).to_contain_text("test-large · 高")
         expect(loc(".rv-preview")).to_contain_text("民法典")
         assert not requests and not uploads
         page.keyboard.press("Escape")
@@ -357,6 +388,10 @@ def exercise_archive(page, engine, base, requests):
     loc("#btn-move-file-submit").click()
     expect(loc('#review-files [data-file="01_访谈转录/示例访谈.txt"]')).to_have_attribute("aria-pressed","true")
     assert (root/"01_访谈转录/示例访谈.txt").read_bytes()==raw and not source.exists()
+    assert page.evaluate("prepareStudioReload()")
+    page.reload(wait_until="domcontentloaded")
+    expect(loc('#review-files [data-file="01_访谈转录/示例访谈.txt"]')).to_have_attribute("aria-pressed","true")
+    assert page.evaluate("history.state") is None
     loc(".rv-turn [data-evidence]").first.click()
     loc(".rv-form [name=query]").fill("水利建设补贴")
     loc(".rv-form [type=submit]").click()
@@ -364,6 +399,8 @@ def exercise_archive(page, engine, base, requests):
     page.keyboard.press("Escape")
     loc("#review-start").click()
     expect(loc(".batch-list")).not_to_contain_text("项目公告")
+    expect(loc(".batch-list")).not_to_contain_text("01_访谈转录")
+    expect(loc(".batch-list")).to_contain_text("访谈转录 / 示例访谈.txt")
     loc("[name=review-method][value=agent]").check()
     loc('#review-agent').select_option("workbuddy")
     expect(loc("[name=include_policy]")).not_to_be_checked()
@@ -383,6 +420,11 @@ def exercise_archive(page, engine, base, requests):
     talk = dict(name="新访谈.txt",mimeType="text/plain",buffer=raw)
     loc("#review-upload").set_input_files([talk,note])
     expect(loc("[data-material-row]")).to_have_count(2)
+    assert loc("[data-policy-note]").first.evaluate("""el=>{
+        const ref=document.createElement("span"); ref.style.color="var(--warn)";
+        el.appendChild(ref);const valid=getComputedStyle(ref).color===getComputedStyle(el).color;
+        ref.remove();return valid;
+    }""")
     expect(loc("[data-material-kind]").first).to_have_value("")
     expect(loc("#confirm-material-import")).to_be_disabled()
     expect(loc("[data-material-kind]").last).to_have_value("fieldnote")
@@ -485,6 +527,7 @@ def exercise_edits(page, engine, base, requests):
     loc("[data-undo-group]").click()
     loc("dialog.action-dialog").get_by_text("撤销修改",exact=True).click()
     expect(loc(".rv-edit-saved")).to_have_count(0)
+    assert read(second)["pending"] == 0
     assert read(second)["segments"][0]["corrected"]=="您也去过青何村吗？"
     loc("#review-glossary").click()
     expect(loc(".rv-terms")).to_contain_text("本项目")

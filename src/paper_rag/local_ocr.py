@@ -28,6 +28,7 @@ from typing import Any, Callable
 import pymupdf
 
 from paper_rag.platform_utils import check_unlinked, write_recognition
+from paper_rag.pdf_worker import pdf_session
 
 from paper_rag.feedback import OperationProblem
 
@@ -351,6 +352,20 @@ def _format_page_heading(page_no: int, printed_page_start: int | None) -> str:
     return f"## [原文页码 p.{page_no}]"
 
 
+def _render_batch(doc: pymupdf.Document, start: int, end: int, dpi: int, root: Path) -> list[Path]:
+    images = []
+    for idx in range(start, end + 1):
+        path = root / f"page_{idx + 1:04d}.png"
+        doc[idx].get_pixmap(dpi=dpi, alpha=False).save(str(path))
+        images.append(path)
+    try:
+        pymupdf.TOOLS.store_shrink(100)
+    except Exception:
+        pass
+    gc.collect()
+    return images
+
+
 def parse_pdf_with_local_ocr(
     pdf_path: Path,
     *,
@@ -395,13 +410,7 @@ def parse_pdf_with_local_ocr(
     recognized_pages = 0
     total_chars = 0
 
-    with pymupdf.open(str(resolved_pdf)) as doc:
-        if doc.needs_pass and not doc.authenticate(""):
-            raise ValueError("PDF 文件已加密（需要密码），无法执行本地 OCR。")
-        total_pages = len(doc)
-        if total_pages == 0:
-            raise ValueError("PDF 文件页数为 0，无法执行本地 OCR。")
-
+    with pdf_session(resolved_pdf, "本地 OCR") as (total_pages, pdf):
         total_batches = (total_pages + per_batch - 1) // per_batch
         batch_idx = 0
         for start_idx in range(0, total_pages, per_batch):
@@ -427,16 +436,8 @@ def parse_pdf_with_local_ocr(
                 )
 
             with tempfile.TemporaryDirectory(prefix="paper_rag_ocr_") as tmp_dir:
-                tmp_root = Path(tmp_dir)
-                img_paths: list[Path] = []
-                page_nos: list[int] = []
-                for idx in range(start_idx, end_idx + 1):
-                    page = doc[idx]
-                    pix = page.get_pixmap(dpi=render_dpi, alpha=False)
-                    img_file = tmp_root / f"page_{idx + 1:04d}.png"
-                    pix.save(str(img_file))
-                    img_paths.append(img_file)
-                    page_nos.append(idx + 1)
+                img_paths = pdf(_render_batch, start_idx, end_idx, render_dpi, Path(tmp_dir))
+                page_nos = range(page_start, page_end + 1)
 
                 if progress_cb is not None:
                     progress_cb(
@@ -487,12 +488,6 @@ def parse_pdf_with_local_ocr(
                         page_sections.append(f"{heading}\n\n{cleaned}")
                     else:
                         page_sections.append(f"{heading}\n\n<!-- 本地 OCR 未识别到文本内容 -->")
-
-            try:
-                pymupdf.TOOLS.store_shrink(100)
-            except Exception:
-                pass
-            gc.collect()
 
             if progress_cb is not None:
                 progress_cb(

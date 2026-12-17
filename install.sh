@@ -135,7 +135,7 @@ check_python_312_plus() {
 }
 
 install_chrome() {
-  log "正在为当前电脑自动安装 Google Chrome（独立桌面窗口所需）..."
+  log "正在为兼容模式的工作台安装 Google Chrome..."
   if command -v brew >/dev/null 2>&1; then
     if brew install --cask google-chrome; then
       ok "已通过 Homebrew 安装 Google Chrome"
@@ -187,7 +187,7 @@ ensure_xcode_clt() {
     ok "Xcode Command Line Tools 与 swiftc 已就绪"
     return 0
   fi
-  warn "未检测到 Xcode Command Line Tools（用于本地离线 Mac Vision OCR 文字识别）"
+  warn "未检测到 Xcode Command Line Tools（用于构建原生桌面窗口和本地离线 OCR）"
   if [ "$CHECK_ONLY" -eq 1 ]; then
     return 1
   fi
@@ -197,7 +197,7 @@ ensure_xcode_clt() {
   fi
   log "正在唤起系统 Xcode Command Line Tools 安装弹窗，请在弹出窗口中点击「安装」..."
   xcode-select --install >/dev/null 2>&1 || true
-  log "等待安装完成中（若暂时不需要本地离线 OCR，可输入 s 并按回车跳过此步）..."
+  log "等待安装完成中（输入 s 并按回车可跳过，改用浏览器打开工作台）..."
   while true; do
     if xcode-select -p >/dev/null 2>&1 && command -v swiftc >/dev/null 2>&1; then
       ok "Xcode Command Line Tools 安装完成"
@@ -236,9 +236,11 @@ echo ""
 log "1/6 检测 Xcode Command Line Tools..."
 ensure_xcode_clt || true
 
-# ---- Step 2: Check / Install Chrome or Edge ----
-log "2/6 检测 Google Chrome / Microsoft Edge..."
-if BROWSER_APP="$(find_chrome_or_edge)"; then
+# ---- Step 2: Native WebKit or browser fallback ----
+log "2/6 检测桌面窗口支持..."
+if [ "$(/usr/bin/sw_vers -productVersion | cut -d. -f1)" -ge 12 ] && xcode-select -p >/dev/null 2>&1; then
+  ok "使用原生工作台。按 ⌘W 关闭窗口后，点程序坞里的应用图标可重新打开。"
+elif BROWSER_APP="$(find_chrome_or_edge)"; then
   ok "已安装独立窗口浏览器: $BROWSER_APP"
 else
   warn "未检测到 Google Chrome 或 Microsoft Edge"

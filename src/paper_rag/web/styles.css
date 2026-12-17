@@ -561,17 +561,23 @@ html, body {
 }
 #btn-notifications[data-flash="error"] { color: #92400e; background: var(--warn-soft); }
 #btn-notifications .footer-control-label { color: inherit; }
-#btn-notifications[data-indicator]::after {
+.notification-icon { position:relative; display:inline-flex; flex-shrink:0; }
+#btn-notifications[data-indicator] .notification-icon::after {
   content: "";
   position: absolute;
-  top: 5px;
-  right: 6px;
+  top: -2px;
+  right: -2px;
   background: var(--cleaning);
   width: 6px;
   height: 6px;
   border-radius: 50%;
 }
-#btn-notifications[data-indicator="attention"]::after { background: var(--warn); }
+#btn-notifications[data-indicator="attention"] .notification-icon::after { background: var(--warn); }
+#btn-notifications[data-indicator="attention"]:not([data-flash]) { background:var(--warn-soft);color:#92400e; }
+.notification-feed:has(.toast.error) { display:flex; flex-direction:column; }
+.notification-feed:has(.toast.error) .toast-container { display:contents; }
+.notification-feed:has(.toast.error) > *, .notification-feed .toast { flex-shrink:0; }
+.notification-feed .toast.error { order:-1; margin-bottom:6px; }
 @media (max-width: 940px) {
   .footer-settings-btn, .footer-settings-left { gap: 4px; font-size: 12px; }
   .footer-settings-btn { padding-inline: 3px; }

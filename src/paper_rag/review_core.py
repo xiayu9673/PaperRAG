@@ -16,7 +16,7 @@ from paper_rag.review_policy import PolicyLibrary, citation
 from paper_rag.platform_utils import check_unlinked
 from paper_rag.review_rules import SPEAKER_KINDS, effective_terms, local_proposals, simple_format, terms_from_upload
 from paper_rag.review_text import TRANSCRIPT_FORMATS, mark_times, parse_turns
-from paper_rag.studio_db import _utc_now, is_policy_path, normalize_relative_path
+from paper_rag.studio_db import WITHDRAWN_EDIT, _utc_now, is_policy_path, normalize_relative_path
 
 STALE = "原件已变化，旧记录已保留。请重新打开文稿，核对原件后再继续。"
 _TYPES = {"entity", "speaker", "number", "format", "fold", "fact", "listen", "text"}
@@ -213,10 +213,17 @@ class ReviewCore:
             self.db.execute("BEGIN IMMEDIATE")
             yield
 
-    def _proposals(self, version):
-        return [_proposal(r) for r in self.db.execute(
-            "SELECT * FROM cleaning_proposals WHERE version=? ORDER BY id", (version,)
-        )]
+    def _proposals(self, version, *, history=False):
+        result = []
+        for row in self.db.execute(
+                f"SELECT p.*, ({WITHDRAWN_EDIT}) AS withdrawn FROM cleaning_proposals p WHERE version=? ORDER BY id",
+                (version,)):
+            if row["withdrawn"]:
+                if history:
+                    result.append(dict(_proposal(row), withdrawn_edit=True))
+            else:
+                result.append(_proposal(row))
+        return result
 
     def _assert_source(self, row, target):
         root = self._project(row["project"])
@@ -272,9 +279,10 @@ class ReviewCore:
                 ]
             }
             records = {r["relative_path"]: r for r in self.db.execute(
-                """SELECT relative_path,digest,version,published_id,json_array_length(segments_json) AS total,
+                f"""SELECT relative_path,digest,version,published_id,json_array_length(segments_json) AS total,
                        coalesce(json_array_length(progress_json,'$.checked'),0) AS checked,
-                       (SELECT count(*) FROM cleaning_proposals p WHERE p.version=d.version AND p.status='pending') AS pending
+                       (SELECT count(*) FROM cleaning_proposals p WHERE p.version=d.version AND p.status='pending'
+                           AND NOT ({WITHDRAWN_EDIT})) AS pending
                    FROM review_documents d WHERE project=? AND active=1""", (project,)
             )}
         files = []
@@ -655,6 +663,9 @@ class ReviewCore:
                 if not changed:
                     raise InputProblem("未找到该词条，请刷新词表。")
                 return {"deleted": changed}
+        if action not in {"open", "rebase", "propose", "decide", "approve_format",
+                          "time", "check", "confirm", "unconfirm", "scan"}:
+            raise InputProblem("未知校对操作，请刷新工作台。")
         path, target = self._resolve(project, root, rel)
         with self._transaction():
             row = self._record(project, path)
@@ -686,8 +697,6 @@ class ReviewCore:
                 terms = effective_terms(self._terms(project, include_global=True), path)
                 rules = local_proposals(list(turns.values()), terms, path)
                 result = {"added": self._insert(row, rules, "local")}
-            else:
-                raise InputProblem("未知校对操作，请刷新工作台。")
             self._assert_source(row, target)
             return result
 
@@ -706,7 +715,7 @@ class ReviewCore:
                     "SELECT * FROM review_documents WHERE project=? AND relative_path=? ORDER BY id",
                     (project, path),
                 ):
-                    history.append((version, self._proposals(version["version"])))
+                    history.append((version, self._proposals(version["version"], history=True)))
             else:
                 _, target = self._resolve(project, root, body.get("rel_path"))
                 self._assert_source(row, target)

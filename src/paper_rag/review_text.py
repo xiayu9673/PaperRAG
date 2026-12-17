@@ -4,10 +4,10 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from docx import Document
 from docx.text.paragraph import Paragraph
 
 from paper_rag.feedback import InputProblem
+from paper_rag.office_input import read_word
 from paper_rag.parsers import _format_docx_table, _iter_docx_items, _read_text_with_fallback
 
 TRANSCRIPT_FORMATS = {".docx", ".txt", ".md", ".markdown"}
@@ -100,7 +100,7 @@ def parse_turns(path: Path) -> list[dict]:
             # Interview scope is the main body. Do not silently include private
             # Word comments, footnotes or metadata in an external review request.
             blocks = [item.text if isinstance(item, Paragraph) else _format_docx_table(item)
-                      for item in _iter_docx_items(Document(str(path)))]
+                      for item in _iter_docx_items(read_word(path))]
         except Exception as exc:
             raise InputProblem("无法打开 Word 文稿，请检查文件能否正常阅读。") from exc
         lines = ((idx, line) for idx, text in enumerate((b for b in blocks if b.strip()), 1)

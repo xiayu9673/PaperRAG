@@ -7,9 +7,9 @@ import re
 import unicodedata
 from pathlib import Path
 from xml.etree import ElementTree
-from zipfile import ZipFile
 
 from paper_rag.feedback import InputProblem
+from paper_rag.office_input import word_body
 from paper_rag.parsers import decode_text_bytes
 from paper_rag.review_text import TRANSCRIPT_FORMATS, _header, seconds
 from paper_rag.studio_db import is_policy_path
@@ -44,14 +44,7 @@ def supported(name):
 def _body(stream, name):
     if Path(name).suffix.lower() == ".docx":
         # Only the main body. Do not follow relationships, import comments or unpack to disk.
-        with ZipFile(stream) as doc:
-            item = doc.getinfo("word/document.xml")
-            if item.file_size > 32 * 1024 * 1024:
-                raise ValueError
-            xml = doc.read(item)
-        if b"<!DOCTYPE" in xml or b"<!ENTITY" in xml:
-            raise ValueError
-        root = ElementTree.fromstring(xml)
+        root = ElementTree.fromstring(word_body(stream))
         blocks = []
         for para in root.iterfind(".//{*}p"):
             blocks.append("".join((el.text or "") if el.tag.endswith("}t") else "\n"
@@ -76,13 +69,15 @@ def classify(text, filename=""):
         return _unclear("没有读到正文，请检查文件。")
     sample = unicodedata.normalize("NFKC", text[:_SAMPLE])
     name_hint = bool(_HINT.search(Path(filename).stem))
-    header = sample[:250].strip()
+    headings = []
     hints = []
     speakers, clocks, roles, pairs = [], [], 0, 0
     clock_order = True
     for line in sample.splitlines():
         if not line.strip():
             continue
+        if len(headings) < 5:
+            headings.append(line.strip().strip("#* ")[:100])
         label = _header(line.strip()[:160].replace("**", ""))
         if not label:
             continue
@@ -125,13 +120,17 @@ def classify(text, filename=""):
     timed_dialogue = timed and (roles >= 2 or switches or len(clocks) >= 3 and (oral >= 2 or name_hint))
     dialogue = explicit_exchange or alternating_names or timed_dialogue
     # Titles and outline structure outweigh quoted dialogue in non-interview material.
-    heading = header.splitlines()[0][:60].strip("#* ")
+    heading = headings[0] if headings else ""
     others = []
     for kind, markers in _MARKERS.items():
         seen = [m for m in markers if m in sample]
         if any(m in heading for m in markers[:6]) or len(seen) >= 2:
             others.append(kind)
-    if "policy" not in others and re.search(r"^.{0,24}关于.{1,50}的(?:通知|决定|公告|意见|批复)$", heading):
+    # A letterhead and document number can precede a policy title.
+    if "policy" not in others and any(
+            re.fullmatch(r"[^:。?!]{0,24}关于.{1,60}的(?:通知|决定|公告|意见|批复|通告)", title)
+            or re.match(r"^(?:关于印发|.{1,32}人民政府令)", title)
+            for title in headings):
         others.append("policy")
     if re.search(r"访谈提纲|采访提纲|访谈方案|访谈计划|访谈问卷|访谈指南|访谈总结|访谈纪要|常见问题|政策问答", heading):
         return _unclear("标题可能是提纲、计划或整理纪要，请核实是否保留了逐句对话。")

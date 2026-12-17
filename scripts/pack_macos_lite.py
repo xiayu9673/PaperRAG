@@ -101,6 +101,7 @@ _EXECUTABLES = ("install.sh", "双击安装.command")
 _DIRS = ("src", "browser_extension")
 _SCRIPTS = (
     "scripts/build_macos_app.py",
+    "scripts/PaperRAGDesktop.m",
     "scripts/build_extension_icons.py",
     "scripts/package_for_sharing.py",
 )
