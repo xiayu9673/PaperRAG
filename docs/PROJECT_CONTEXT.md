@@ -22,6 +22,7 @@
   - `llm_client.py` 支持 Gemini 和 Anthropic 原生接口、DeepSeek 与 OpenAI 兼容接口。`summary_batch.py` 处理选择范围、跳过策略、并发上限、取消与汇总。单篇及批量结果写入 `studio.db`，不改写原件。
   - `store.py` / `indexer.py`：双库 SQLite WAL + FTS5（`jieba`）+ 向量 RRF 混合检索与增量同步
   - `gap_diagnosis.py` 负责本地预览、全面诊断、快速抽样、停止和断点重试。`reading.py` 核对检索结果与源文件，按需返回命中处前后文。
+  - 点左下角「通知中心」查看任务进度和操作提示。清洗完成提示约 3 秒后收起，仍可展开用量明细。清除已结束通知不会停止任务或删除校对建议。
   - `studio_db.py`：持久化 `sub_kb_settings`、`gap_items`、`doc_annotations`、`ai_reports` 与清洗工作台的文稿、版本、进度和词表 `cleaning_rules` / `cleaning_proposals`
   - `review_core.py`、`review_text.py` 和 `review_rules.py` 处理原稿版本、发言段、词条、逐条审批与重定位。`review_index.py` 单独保存可重建的工作台确认稿索引。`review_export.py` 生成 Word 或 Markdown。
   - `review_jobs.py` 管理全文授权、费率、断点、跨段检查。`review_agent.py` 和 `review_mcp.py` 对接清洗助手。`paper-rag-review` 单独提供 7 个工具，不能批准建议或访问未授权的其他项目。`web/review.js` 仅在浏览器端播放录音。

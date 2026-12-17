@@ -165,15 +165,20 @@ def exercise(page, engine, base, requests):
         ])
     result = event.value.json()
     assert len(result["saved"]) == 2 and len(result["feedback"]["issues"]) == 1
-    dock = loc("#task-dock")
+    expect(loc("#notification-center")).to_be_hidden()
+    loc("#btn-notifications").click()
+    dock = loc("#notification-center #task-dock")
     card = dock.locator(".task-card.attention").filter(has_text="已保存 2 份").first
     check_error(card, "1 份需要检查")
     expect(card).to_contain_text("1 份可检索")
     card.locator("summary").click()
     expect(card).to_contain_text("测试乙.docx")
     expect(loc(".toast.success").filter(has_text="成功导入 2 个文件")).to_have_count(0)
+    loc("#btn-close-notifications").click()
     loc("#btn-sync-all").click()
+    loc("#btn-notifications").click()
     check_error(dock.locator(".task-card.attention").filter(has_text="同步未完成").first, "1 份失败")
+    loc("#btn-close-notifications").click()
     loc("#file-upload-input").set_input_files(
         {"name": "空白材料.txt", "mimeType": "text/plain", "buffer": b" \n "})
     row = loc("#file-table-body tr").filter(has_text="空白材料")

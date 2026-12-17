@@ -131,15 +131,45 @@ def exercise(page, engine, base, requests):
 
     with patch("paper_rag.review_jobs._ask", check_batch):
         loc("#review-send").click()
-        expect(loc("#review-jobs")).to_contain_text("模拟本批失败")
+        loc("#btn-notifications").click()
+        card = loc("#notification-center .review-job")
+        expect(card).to_contain_text("模拟本批失败")
         assert len(sent) == 2
         page.reload(wait_until="domcontentloaded")
         loc("#nav-cleaning").click()
-        loc("#review-jobs [data-resume]").click()
+        loc("#btn-notifications").click()
+        card.locator("[data-resume]").click()
         expect(loc(".rv-preview")).to_contain_text("已完成 1 批")
         assert len(sent) == 2
+        # Measure the actual button transition, including jobs that finish before click() returns.
+        loc("#notification-label").evaluate("""label=>{
+            const times=window.reviewNoticeTimes={};
+            const observer=new MutationObserver(()=>{
+                if(label.textContent==="清洗完成") times.start ??= performance.now();
+                if(label.textContent==="通知中心" && times.start!==undefined){
+                    times.elapsed=performance.now()-times.start;
+                    observer.disconnect();
+                }
+            });
+            observer.observe(label,{childList:true,characterData:true,subtree:true});
+        }""")
         loc("#review-send").click()
-        expect(loc("#review-jobs")).to_contain_text("校对完成")
+        expect(loc("#notification-center")).to_be_hidden()
+        expect(loc("#notification-label")).to_have_text("清洗完成")
+        expect(loc("#notification-label")).to_have_text("通知中心", timeout=5000)
+        elapsed=page.evaluate("window.reviewNoticeTimes.elapsed")
+        assert 2700 <= elapsed <= 5000, elapsed
+        print(f"PASS: notification completion label reverted after {elapsed:.0f} ms", flush=True)
+        loc("#btn-notifications").click()
+        expect(card).to_have_count(1)
+        expect(card).to_contain_text("校对完成")
+        page.reload(wait_until="domcontentloaded")
+        loc("#btn-notifications").click()
+        expect(card).to_have_count(1)
+        expect(card).to_contain_text("校对完成")
+        expect(card.locator("[data-resume]")).to_have_count(0)
+        expect(loc("#notification-label")).to_have_text("通知中心")
+        loc("#btn-close-notifications").click()
         assert sent[1] == sent[2] and sent.count(sent[0]) == 1
     assert requests == []
     assert transcript.read_bytes() == original.encode()

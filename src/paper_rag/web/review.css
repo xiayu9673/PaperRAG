@@ -76,8 +76,6 @@
 .rv-callout { color:var(--ink-secondary); }
 .rv-warning { color:var(--primary); }
 .rv-sample { max-height:152px; overflow:auto; white-space:pre-wrap; }
-#review-jobs { background:white; border:1px solid var(--border); padding:8px 14px; border-radius:10px; font-size:13px; }
-#review-jobs strong { color:var(--cleaning); }
 #review-player { background:white; padding:10px 14px; border-radius:12px; border:1px solid var(--border); gap:10px; }
 #review-playback { flex:1; min-width:0; }
 #review-player .mono { font-size:11.5px; }

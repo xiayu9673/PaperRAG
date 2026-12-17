@@ -125,16 +125,23 @@
       <!-- Bottom Sync Bar -->
       <div class="sidebar-footer">
         <button class="btn btn-primary btn-full sidebar-sync-btn" id="btn-sync-all" title="正在读取索引状态…">立即增量同步双库</button>
-        <button type="button" class="footer-settings-btn" id="btn-open-settings" title="网页快照、文献采集、AI 模型接口、本地精排与 MCP 接入">
-          <span class="footer-settings-left">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="3" />
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        <div class="footer-actions">
+          <button type="button" class="footer-settings-btn" id="btn-open-settings" title="网页快照、文献采集、AI 模型接口、本地精排与 MCP 接入">
+            <span class="footer-settings-left">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="3" />
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+              </svg>
+              <span class="footer-control-label">扩展与设置</span>
+            </span>
+          </button>
+          <button type="button" class="footer-settings-btn" id="btn-notifications" aria-label="通知中心" aria-controls="notification-center" aria-expanded="false">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21a2.6 2.6 0 0 0 4 0"/>
             </svg>
-            <span class="footer-control-label">扩展与设置</span>
-          </span>
-          <span class="footer-settings-chevron" aria-hidden="true">›</span>
-        </button>
+            <span id="notification-label" class="footer-control-label" role="status">通知中心</span>
+          </button>
+        </div>
       </div>
     </aside>
 
@@ -284,10 +291,11 @@
         <div class="card">
           <div class="table-toolbar">
             <input type="search" id="filter-search" class="search-input" placeholder="筛选文件名、标题、作者/受访者、标签…" />
-            <select id="filter-status" class="select-sm">
+            <select id="filter-status" class="select-sm" aria-label="按资料状态筛选">
               <option value="all">全部状态</option>
               <option value="pending">仅看未同步</option>
               <option value="warning">仅看需检查的资料</option>
+              <option value="summary">仅看已有 AI 学术摘要</option>
             </select>
             <select id="filter-clean-status" class="select-sm hidden">
               <option value="all">全部清洗状态</option>
@@ -406,7 +414,6 @@
           </div>
         </header>
         <div id="review-notice" class="model-issue hidden" role="status"></div>
-        <div id="review-jobs" class="hidden" aria-live="polite"></div>
         <div id="review-layout">
           <aside id="review-files" aria-label="访谈稿列表"></aside>
           <div id="review-reader">
@@ -544,11 +551,17 @@
     </div>
   </div>
 
-  <!-- Task Progress Dock (Floating Bottom-Right) -->
-  <div id="task-dock" class="task-dock hidden" aria-live="polite"></div>
-
-  <!-- Toast Container -->
-  <div id="toast-container" class="toast-container"></div>
+  <section id="notification-center" class="notification-center hidden" aria-labelledby="notification-title">
+    <header>
+      <strong id="notification-title">通知中心</strong>
+      <button type="button" class="icon-btn" id="btn-close-notifications" aria-label="关闭通知中心">✕</button>
+    </header>
+    <div class="notification-feed">
+      <div id="task-dock" class="task-dock hidden"></div>
+      <div id="toast-container" class="toast-container"></div>
+      <p id="notification-empty">暂无通知</p>
+    </div>
+  </section>
 
   <script src="/assets/app.js"></script>
   <script src="/assets/review.js"></script>

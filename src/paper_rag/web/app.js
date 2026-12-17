@@ -52,14 +52,14 @@ const state = {
     pollAttempt: 0,
     pollActive: false,
     visibilityBound: false,
-    collapsed: false,
+    reviewJobs: new Map(),
+    finished: new Set(),
+    receivedSnapshot: false,
     dismissed: new Set(),
     listeners: new Map(),
     clientUploads: new Map(),
     lastUploadTaskId: "",
     uploadHideTimer: null,
-    autoDismissTimers: new Map(),
-    seenDoneAt: new Map(),
   },
 };
 
@@ -74,24 +74,56 @@ function esc(str) {
     .replaceAll("'", "&#39;");
 }
 
-function toast(msg, kind = "info", durationMs = 3600) {
+let notificationTimer;
+
+function showNotificationCenter(open) {
+  const panel = $("notification-center");
+  const button = $("btn-notifications");
+  panel.classList.toggle("hidden", !open);
+  button.setAttribute("aria-expanded", String(open));
+  if (open) {
+    renderTaskDock();
+    window.ReviewUI?.refreshNotifications?.();
+    $("btn-close-notifications").focus();
+  }
+}
+
+// Only the brief feedback inside the button expires. The feed remains available.
+function flashNotification(label, kind, message, duration = 3000) {
+  const button = $("btn-notifications");
+  if (!button) return;
+  clearTimeout(notificationTimer);
+  button.dataset.flash = kind;
+  button.title = String(message || label);
+  $("notification-label").textContent = label;
+  notificationTimer = setTimeout(() => {
+    delete button.dataset.flash;
+    button.title = "通知中心";
+    $("notification-label").textContent = "通知中心";
+  }, duration);
+}
+
+function toast(msg, kind = "info", durationMs = 3000) {
   const container = $("toast-container");
   const el = document.createElement("div");
   el.className = `toast ${kind}`;
   el.textContent = msg;
   if (kind === "error") {
-    // Only use this fallback for actions without their own form or task card.
-    container.querySelector(".toast.error")?.remove();
     el.setAttribute("role", "alert");
     const close = document.createElement("button");
     close.type = "button";
     close.textContent = "关闭";
-    close.addEventListener("click", () => el.remove());
+    close.addEventListener("click", () => { el.remove(); renderTaskDock(); });
     el.appendChild(close);
-  } else {
-    setTimeout(() => el.remove(), durationMs);
   }
   container.appendChild(el);
+  if (container.childElementCount > 30) container.firstElementChild.remove();
+  const label = kind === "error" ? "需处理"
+    : String(msg).includes("已复制") ? "已复制"
+    : String(msg).length <= 5 ? msg
+    : String(msg).includes("已保存") ? "已保存" : "新通知";
+  flashNotification(label, kind, msg, durationMs);
+  renderTaskDock();
 }
 
 class StudioProblem extends Error {}
@@ -398,95 +430,35 @@ function renderUploadInlineProgress() {
   }
 }
 
-function _clearTaskAutoDismiss(taskId) {
-  const timer = state.tasks.autoDismissTimers.get(taskId);
-  if (timer) {
-    clearTimeout(timer);
-    state.tasks.autoDismissTimers.delete(taskId);
-  }
-  state.tasks.seenDoneAt.delete(taskId);
+function taskFinished(task) {
+  const {finished} = state.tasks;
+  if (finished.has(task.task_id) || task.show_in_dock === false) return;
+  finished.add(task.task_id);
+  if (finished.size > 80) finished.delete(finished.values().next().value);
+  if (task.status === "stopped") return flashNotification("已停止", "info", task.detail);
+  const ok = task.status === "done";
+  const label = task.kind === "review" ? "清洗完成" : "任务完成";
+  flashNotification(ok ? label : "需处理", ok ? "success" : "error", task.summary || task.error || task.detail);
 }
 
-function scheduleDoneAutoDismiss(task) {
-  if (!task || task.status !== "done") return false;
-  if (state.tasks.dismissed.has(task.task_id)) return true;
-
-  const tsRaw = task.finished_at || task.updated_at;
-  const parsedTs = tsRaw ? Date.parse(tsRaw) : NaN;
-  let remaining = 3000;
-  if (Number.isFinite(parsedTs)) {
-    const ageMs = Date.now() - parsedTs;
-    if (ageMs >= 3000) {
-      _clearTaskAutoDismiss(task.task_id);
-      state.tasks.dismissed.add(task.task_id);
-      return true;
-    }
-    remaining = Math.max(250, 3000 - Math.max(0, ageMs));
-  } else {
-    let firstSeen = state.tasks.seenDoneAt.get(task.task_id);
-    if (!firstSeen) {
-      firstSeen = Date.now();
-      state.tasks.seenDoneAt.set(task.task_id, firstSeen);
-    }
-    const elapsed = Date.now() - firstSeen;
-    if (elapsed >= 3000) {
-      _clearTaskAutoDismiss(task.task_id);
-      state.tasks.dismissed.add(task.task_id);
-      return true;
-    }
-    remaining = Math.max(250, 3000 - elapsed);
-  }
-
-  if (!state.tasks.autoDismissTimers.has(task.task_id)) {
-    const tid = setTimeout(() => {
-      state.tasks.autoDismissTimers.delete(task.task_id);
-      state.tasks.seenDoneAt.delete(task.task_id);
-      state.tasks.dismissed.add(task.task_id);
-      renderTaskDock();
-    }, remaining);
-    state.tasks.autoDismissTimers.set(task.task_id, tid);
-  }
-  return false;
-}
-
-function extractTaskDocStats(task) {
-  let syncCurrent = 0;
-  let syncTotal = 0;
-  let uploadedTotal = 0;
-
-  const label = String(task?.stage_label || "");
-  const mSync = label.match(/(?:向量化|解析|导入文献|处理)\s*(\d+)\s*\/\s*(\d+)/);
-  if (mSync) {
-    syncCurrent = Number(mSync[1]);
-    syncTotal = Number(mSync[2]);
-  }
-
-  const steps = Array.isArray(task?.steps) ? task.steps : [];
-  for (const s of steps) {
-    if (s && (s.id === "import" || s.id === "save")) {
-      const mStep = String(s.detail || "").match(/(\d+)\s*\/\s*(\d+)/);
-      if (mStep) {
-        uploadedTotal = Number(mStep[2]);
-        break;
-      }
+function recordReviewJob(job) {
+  if (!job?.task_id || state.tasks.dismissed.has(job.task_id)) return;
+  const jobs = state.tasks.reviewJobs;
+  const previous = jobs.get(job.task_id);
+  if (previous && previous.status !== "running" && job.status === "running") return;
+  // Resuming a review creates a new progress task for the same job.
+  for (const [id, row] of jobs) {
+    if (row.id === job.id && id !== job.task_id) {
+      state.tasks.dismissed.add(id);
+      jobs.delete(id);
     }
   }
-
-  if (!uploadedTotal) {
-    const mTitle = String(task?.title || "").match(/(\d+)\s*[份篇条]/);
-    if (mTitle) uploadedTotal = Number(mTitle[1]);
+  jobs.set(job.task_id, job);
+  if (jobs.size > 12) jobs.delete(jobs.keys().next().value);
+  if (previous?.status === "running" && job.status !== "running") {
+    taskFinished({...job, kind:"review"});
   }
-  if (!uploadedTotal) {
-    const mSum = String(task?.summary || "").match(/(\d+)\s*[份篇]/);
-    if (mSum) uploadedTotal = Number(mSum[1]);
-  }
-
-  return {
-    syncCurrent,
-    syncTotal,
-    uploadedTotal,
-    effectiveTotal: uploadedTotal || syncTotal || 1,
-  };
+  renderTaskDock();
 }
 
 function renderTaskDock() {
@@ -496,22 +468,26 @@ function renderTaskDock() {
   const map = new Map();
   for (const t of state.tasks.clientUploads.values()) {
     if (t.show_in_dock === false || state.tasks.dismissed.has(t.task_id)) continue;
-    if (t.status === "done" && scheduleDoneAutoDismiss(t)) continue;
     map.set(t.task_id, t);
   }
   for (const t of state.tasks.recent || []) {
     if (t.show_in_dock === false || state.tasks.dismissed.has(t.task_id)) continue;
-    if (t.status === "done" && scheduleDoneAutoDismiss(t)) continue;
     map.set(t.task_id, t);
   }
   for (const t of state.tasks.active || []) {
     if (t.show_in_dock !== false) {
-      if (t.status === "running") _clearTaskAutoDismiss(t.task_id);
       state.tasks.dismissed.delete(t.task_id);
       map.set(t.task_id, t);
     }
   }
 
+  for (const [id, job] of state.tasks.reviewJobs) {
+    if (state.tasks.dismissed.has(id)) continue;
+    const task = map.get(id);
+    if (task && task.status !== "running" && job.status === "running") continue;
+    map.set(id, {...task, kind: "review", task_id: id, status: job.status, job,
+      meta: {...task?.meta, project: job.project, job_id: job.id}});
+  }
   const modalTask = $("modal-body")?.querySelector("#modal-task-progress")?.dataset?.taskId;
   if (modalTask) map.delete(modalTask);
   const items = Array.from(map.values()).sort((a, b) => {
@@ -520,94 +496,56 @@ function renderTaskDock() {
     return String(b.updated_at || "").localeCompare(String(a.updated_at || ""));
   });
 
-  if (!items.length) {
-    dock.classList.add("hidden");
+  const messages = $("toast-container");
+  const count = messages?.childElementCount || 0;
+  const running = items.filter(t => t.status === "running").length;
+  const errors = items.filter(t => t.status === "error" || t.status === "attention").length;
+  const attention = errors || messages?.querySelector(".toast.error");
+  const button = $("btn-notifications");
+  if (button) {
+    if (attention || running) button.dataset.indicator = attention ? "attention" : "running";
+    else delete button.dataset.indicator;
+  }
+  const empty = !items.length && !count;
+  $("notification-empty")?.classList.toggle("hidden", !empty);
+  dock.classList.toggle("hidden", empty);
+  if (empty) {
     dock.innerHTML = "";
     return;
   }
 
-  const runningItems = items.filter((t) => t.status === "running");
-  const hasActiveWorking = runningItems.some(
-    (t) => t.stage !== "queued" && ((t.percent || 0) > 0 || (t.current || 0) > 0)
-  );
-  const isTaskQueued = (t) =>
-    t &&
-    t.status === "running" &&
-    (t.stage === "queued" ||
-      (hasActiveWorking && (t.percent || 0) === 0 && (t.stage === "scan" || t.stage === "sync")));
-  const activeWorking = runningItems.filter((t) => !isTaskQueued(t));
-  const queuedItems = runningItems.filter((t) => isTaskQueued(t));
-
-  let headerLabel = "";
-  let headerTitle = "";
-  const formatSingleDocSummary = (t, extraSuffix = "") => {
-    if (t.kind === "gap_analysis") return t.stage_label;
-    const st = extractTaskDocStats(t);
-    if (st.syncTotal > 0 && st.uploadedTotal > st.syncTotal) {
-      const dedupCount = st.uploadedTotal - st.syncTotal;
-      headerTitle = `共导入 ${st.uploadedTotal} 篇，自动跳过 ${dedupCount} 篇重复文件，正在为 ${st.syncTotal} 篇新文献建索引`;
-      return `后台处理文献中（${st.syncCurrent}/${st.syncTotal} 篇 · 去重 ${dedupCount} 篇${extraSuffix}）`;
-    }
-    if (st.syncTotal > 0) {
-      return `后台处理文献中（${st.syncCurrent}/${st.syncTotal} 篇${extraSuffix}）`;
-    }
-    if (st.uploadedTotal > 0) {
-      return `后台处理文献中（${st.uploadedTotal} 篇${extraSuffix}）`;
-    }
-    return extraSuffix ? `后台处理中（${extraSuffix.replace(/^\s*·\s*/, "")}）` : "后台处理中（1 项）";
-  };
-
-  if (activeWorking.length === 1) {
-    const qNote = queuedItems.length ? ` · ${queuedItems.length} 项排队` : "";
-    headerLabel = formatSingleDocSummary(activeWorking[0], qNote);
-  } else if (runningItems.length === 1) {
-    headerLabel = formatSingleDocSummary(runningItems[0]);
-  } else if (runningItems.length > 1) {
-    const sumDocs = activeWorking.reduce(
-      (acc, t) => acc + extractTaskDocStats(t).effectiveTotal,
-      0
-    );
-    const qNote = queuedItems.length ? ` · ${queuedItems.length} 项排队` : "";
-    headerLabel = `后台处理文献中（共 ${sumDocs} 篇${qNote}）`;
-  } else {
-    const errorItems = items.filter((t) => t.status === "error");
-    const doneItems = items.filter((t) => t.status === "done");
-    const attention = items.filter(t => t.status === "attention");
-    if (attention.length) {
-      headerLabel = `有 ${attention.length + errorItems.length} 项任务需要检查`;
-    } else if (errorItems.length && !doneItems.length) {
-      headerLabel = `处理失败（${errorItems.length} 项）`;
-    } else if (errorItems.length && doneItems.length) {
-      const doneDocs = doneItems.reduce((acc, t) => acc + extractTaskDocStats(t).effectiveTotal, 0);
-      headerLabel = `已完成 ${doneDocs} 篇 · ${errorItems.length} 项失败`;
-    } else {
-      const sumDocs = items.reduce((acc, t) => acc + extractTaskDocStats(t).effectiveTotal, 0);
-      headerLabel = `已完成（${sumDocs} 篇文献）`;
-    }
-  }
-
-  dock.classList.remove("hidden");
-  dock.classList.toggle("collapsed", state.tasks.collapsed);
+  const done = items.filter(t => t.status === "done").length;
+  const failed = items.filter(t => t.status === "error").length;
+  const stopped = items.filter(t => t.status === "stopped").length;
+  const headerLabel = [
+    running && `${running} 项进行中`,
+    done && `已完成 ${done} 项`,
+    failed && (done ? `${failed} 项失败` : `处理失败（${failed} 项）`),
+    (errors-failed) && `${errors-failed} 项需检查`,
+    stopped && `已停止 ${stopped} 项`,
+    !items.length && "最近消息",
+  ].filter(Boolean).join(" · ");
+  const priorScroll = dock.parentElement?.scrollTop;
+  const working = items.some(t => t.status === "running" && t.stage !== "queued" && (t.percent > 0 || t.current > 0));
+  const isTaskQueued = t => t.status === "running" && (t.stage === "queued" ||
+    (working && !t.percent && (t.stage === "scan" || t.stage === "sync")));
 
   const expanded = new Set();
   dock.querySelectorAll?.(".task-card details[open]").forEach(el => expanded.add(el.closest(".task-card").dataset.taskId));
   dock.innerHTML = `
     <div class="task-dock-header">
-      <span${headerTitle ? ` title="${esc(headerTitle)}"` : ""}>${esc(headerLabel)}</span>
-      <div class="task-dock-actions">
-        ${items.some((t) => t.status !== "running") ? `<button type="button" class="btn btn-xs btn-ghost" id="btn-task-clear">清除已结束任务</button>` : ""}
-        <button type="button" class="btn btn-xs btn-ghost" id="btn-task-toggle">${state.tasks.collapsed ? "展开" : "收起"}</button>
-      </div>
+      <span>${esc(headerLabel)}</span>
+      ${count || items.length > running ? `<button type="button" class="btn btn-xs btn-ghost" id="btn-task-clear">清除已结束</button>` : ""}
     </div>
     <div class="task-dock-body">
       ${items
         .map((t) => {
+          if (t.kind === "review" && window.ReviewUI) return window.ReviewUI.taskCard(t);
           const queued = isTaskQueued(t);
           return `<div class="task-card ${esc(t.status || "running")}" data-task-id="${esc(t.task_id)}">
             ${t.title && t.stage_label ? `<div class="tiny-meta" style="margin-bottom:3px;color:var(--ink-muted)">${esc(t.title)}</div>` : ""}
             ${renderTaskProgressHtml(t, { compact: true, showSteps: t.status === "running", isQueued: queued })}
             ${t.kind === "summary_batch" ? batchTaskActions(t) : ""}
-            ${t.kind === "review" && t.meta?.project ? '<button type="button" class="btn btn-xs btn-ghost review-show">查看清洗任务</button>' : ""}
             ${t.kind === "gap_analysis" ? `
               <button type="button" class="btn btn-xs btn-ghost gap-open">查看诊断</button>
               ${t.status === "running" && !t.meta?.stopping ? '<button type="button" class="btn btn-xs btn-secondary gap-stop">停止后续请求</button>' : ""}` : ""}
@@ -635,25 +573,26 @@ function renderTaskDock() {
       btn.disabled = false;
     }
   }));
-  dock.querySelectorAll?.(".review-show").forEach(btn => btn.onclick = () => {
-    const job = items.find(t => t.task_id === btn.closest(".task-card").dataset.taskId);
-    if (job) window.openReview(job.meta.project);
+  if (priorScroll) dock.parentElement.scrollTop = priorScroll;
+  dock.querySelectorAll?.(".review-job button").forEach(btn => btn.onclick = () => {
+    const task = map.get(btn.closest(".task-card").dataset.taskId);
+    if (task) window.ReviewUI.taskAction(btn, task);
   });
   dock.querySelectorAll?.(".gap-open, .gap-stop").forEach(btn => btn.onclick = async () => {
     const job = items.find(t => t.task_id === btn.closest(".task-card").dataset.taskId);
     if (!job) return;
-    if (btn.classList.contains("gap-open")) return openAiGapAnalysisModal(job.meta.scope);
+    if (btn.classList.contains("gap-open")) {
+      showNotificationCenter(false);
+      return openAiGapAnalysisModal(job.meta.scope);
+    }
     try { await stopDiagnosis(job.task_id); } catch (err) { toast(issueMessage(err), "error"); }
   });
-  dock.querySelector("#btn-task-toggle")?.addEventListener("click", () => {
-    state.tasks.collapsed = !state.tasks.collapsed;
-    renderTaskDock();
-  });
   dock.querySelector("#btn-task-clear")?.addEventListener("click", () => {
+    if (messages) messages.innerHTML = "";
     items
       .filter((t) => t.status !== "running")
       .forEach((t) => {
-        _clearTaskAutoDismiss(t.task_id);
+        state.tasks.reviewJobs.delete(t.task_id);
         state.tasks.dismissed.add(t.task_id);
         const clientTask = state.tasks.clientUploads.get(t.task_id);
         if (clientTask && clientTask.status !== "running") {
@@ -670,6 +609,33 @@ function applyTaskSnapshot(snap) {
   $("offline-notice")?.classList.add("hidden");
   const active = Array.isArray(snap.active) ? snap.active : [];
   const recent = Array.isArray(snap.recent) ? snap.recent : [];
+  // Active first, then newest results. A retry supersedes the old attempt, even on reload.
+  const seenReviews = new Set();
+  for (const t of [...active, ...recent]) {
+    if (t.kind !== "review" || !t.meta?.job_id) continue;
+    if (seenReviews.has(t.meta.job_id)) {
+      state.tasks.dismissed.add(t.task_id);
+      state.tasks.reviewJobs.delete(t.task_id);
+      continue;
+    }
+    seenReviews.add(t.meta.job_id);
+    // Polling in the reader pauses when the user switches pages. Keep the card live.
+    const job = state.tasks.reviewJobs.get(t.task_id);
+    if (job?.status === "running") {
+      state.tasks.reviewJobs.set(t.task_id, {
+        ...job, status: t.status, detail: t.error || t.summary || t.detail || job.detail,
+        done: t.current ?? job.done, added: t.meta.added ?? job.added,
+        chars_sent: t.meta.chars_sent ?? job.chars_sent, usage: t.meta.usage ?? job.usage,
+      });
+    }
+  }
+  const previous = new Set(state.tasks.recent.map(t => t.task_id));
+  if (state.tasks.receivedSnapshot) {
+    for (const t of [...recent].reverse()) {
+      if (!previous.has(t.task_id) && !state.tasks.dismissed.has(t.task_id)) taskFinished(t);
+    }
+  }
+  state.tasks.receivedSnapshot = true;
   const latestBatch = recent.find(t => t.kind === "summary_batch");
   if (latestBatch && latestBatch.task_id !== state.lastSummaryBatch) {
     state.lastSummaryBatch = latestBatch.task_id;
@@ -887,7 +853,6 @@ function xhrPostFormData(url, formData, taskId, onUploadProgress) {
 
 function showTaskIssues(response) {
   if (!response.feedback?.issues?.length) return false;
-  state.tasks.collapsed = false;
   const id = response.task_id;
   if (!state.tasks.recent.some(t => t.task_id === id)) {
     setClientTaskState(id, {status: "attention", stage_label: response.feedback.message,
@@ -1236,7 +1201,6 @@ function renderSidebar() {
       <button class="tree-item kb-theory depth-${s.depth} ${isActive ? "active" : ""}" data-kb="theory" data-sub="${esc(s.sub_kb)}" title="${esc(s.description || formatSubKbName(s.sub_kb))}">
         <span class="tree-name">${esc(formatSubKbName(s.name))}</span>
         <span class="tree-badges">
-          ${s.open_gap_count > 0 ? `<span class="gap-mini" title="${s.open_gap_count} 条待补缺口">缺${s.open_gap_count}</span>` : ""}
           <span class="count-pill" title="${s.file_count} 份">${s.file_count}</span>
         </span>
       </button>
@@ -1304,7 +1268,6 @@ function renderSidebar() {
         <button class="tree-item kb-primary depth-${s.depth} ${isActive ? "active" : ""}" data-kb="primary" data-project="${esc(curProj.project)}" data-sub="${esc(s.sub_kb)}" title="${esc(s.description || formatSubKbName(s.sub_kb))}">
           <span class="tree-name">${esc(formatSubKbName(s.name))}</span>
           <span class="tree-badges">
-            ${s.open_gap_count > 0 ? `<span class="gap-mini" title="${s.open_gap_count} 条待补缺口">缺${s.open_gap_count}</span>` : ""}
             <span class="count-pill" title="${s.file_count} 份">${s.file_count}</span>
           </span>
         </button>
@@ -1941,6 +1904,7 @@ function renderFileTable() {
     }
     if (statusF === "pending" && f.sync_status === "synced") return false;
     if (statusF === "warning" && !f.has_warning) return false;
+    if (statusF === "summary" && !f.has_ai_summary) return false;
     if (kb === "primary" && cleanF !== "all" && (f.clean_status !== cleanF ||
         f.material_kind && f.material_kind!=="interview" && !policyFolder(f.sub_kb))) return false;
     return true;
@@ -1993,6 +1957,7 @@ function renderFileTable() {
             <div class="doc-title-cell">
               <div class="doc-title-line">
                 <span class="ext-pill">${esc(f.extension.replace(".", ""))}</span>
+                ${f.has_ai_summary ? '<span class="badge badge-teal" title="已有 AI 学术摘要，点开资料即可查看">AI 摘要</span>' : ""}
                 <span>${esc(f.title)}</span>
                 ${
                   f.derived_text_rel_path
@@ -2658,6 +2623,7 @@ async function refreshCleaningView() {
 let onModalClose = null;
 
 function openModal(title, html, onReady, opts = {}) {
+  if ($("notification-center")?.classList.contains("hidden") === false) showNotificationCenter(false);
   onModalClose = opts.onClose || null;
   $("modal-title").textContent = title;
   $("modal-body").innerHTML = html;
@@ -4345,10 +4311,14 @@ function renderDrawerAiSummary(doc, expanded = false) {
           confirm_primary: doc.kb === "primary",
         }),
       });
+      // The reader may have closed the drawer while the summary was running.
+      const file = state.browserFiles.find(f => f.relative_path === doc.relative_path &&
+        f.kb === doc.kb && (f.project || "") === (doc.project || ""));
+      if (file && !file.has_ai_summary) {
+        file.has_ai_summary = true;
+        if (state.activeView === "browser") renderFileTable();
+      }
       if (state.drawerDoc === doc) {
-        const f = state.browserFiles.find(f => f.relative_path === doc.relative_path &&
-          f.kb === doc.kb && (f.project || "") === (doc.project || ""));
-        if (f) f.has_ai_summary = true;
         state.drawerDoc.annotation = resp.annotation || {
           ...(state.drawerDoc.annotation || {}),
           ai_summary: resp.ai_summary,
@@ -4384,9 +4354,8 @@ function openBatchSummary() {
     return openLlmSettingsModal();
   }
   if (state.tasks.active.some(t => t.kind === "summary_batch")) {
-    state.tasks.collapsed = false;
-    renderTaskDock();
-    return toast("已有批量摘要任务，进度见右下角。");
+    showNotificationCenter(true);
+    return;
   }
   const { kb, project, sub_kb } = state.browserScope;
   const files = state.browserFiles.slice();
@@ -4472,8 +4441,7 @@ function openBatchSummary() {
           }),
         });
         if (form.isConnected) closeModal();
-        state.tasks.collapsed = false;
-        toast(`已提交 ${res.total} 份，进度见右下角。`, "success");
+        toast(`已提交 ${res.total} 份，进度见通知中心。`, "success");
         await refreshTasksOnce();
       } catch (err) {
         delete form.dataset.busy;
@@ -6292,6 +6260,18 @@ function wireEvents() {
     runSync("all", null, { triggerBtn: $("btn-sync-all") })
   );
   $("btn-open-settings")?.addEventListener("click", () => openSettingsModal("clipper"));
+  const notifications = $("notification-center");
+  const notifyButton = $("btn-notifications");
+  notifyButton.addEventListener("click", () => showNotificationCenter(notifications.classList.contains("hidden")));
+  $("btn-close-notifications").addEventListener("click", () => {
+    showNotificationCenter(false);
+    notifyButton.focus();
+  });
+  document.addEventListener("pointerdown", e => {
+    if (!notifications.classList.contains("hidden") && !notifications.contains(e.target) && !notifyButton.contains(e.target)) {
+      showNotificationCenter(false);
+    }
+  });
   $("btn-banner-sync").addEventListener("click", async () => {
     const btn = $("btn-banner-sync");
     const s = state.overview?.summary || {};
@@ -6754,6 +6734,11 @@ function wireEvents() {
       e.preventDefault();
       navigateHistory(1);
     } else if (e.key === "Escape") {
+      if (!notifications.classList.contains("hidden")) {
+        showNotificationCenter(false);
+        notifyButton.focus();
+        return;
+      }
       closeProjectMenu();
       if (state.gsearch.open) {
         closeGlobalSearchPalette();

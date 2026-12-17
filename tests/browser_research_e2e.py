@@ -179,7 +179,7 @@ def exercise(page, engine, base, requests):
     assert "PAPER_RAG_CONFIG" not in text and "sync_knowledge_base" in text and "add_kb_gap" in text
     page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=base)
     prompt_copy.click()
-    expect(page.get_by_text("已复制接入指令，请粘贴到助手的新对话中", exact=True)).to_be_visible()
+    expect(page.locator("#notification-label")).to_have_text("已复制")
     expect_clipboard(page, text)
     attach.check()
     extended = prompt.input_value()
@@ -193,7 +193,7 @@ def exercise(page, engine, base, requests):
     preview = page.locator("#mcp-preview")
     assert tomllib.loads(preview.input_value())["mcp_servers"]["paper-rag"]["env"]["PAPER_RAG_MCP_READ_ONLY"] == "1"
     copy.click()
-    expect(page.get_by_text("已复制本机 MCP 配置", exact=True)).to_be_visible()
+    expect(page.locator("#notification-label")).to_have_text("已复制")
     expect_clipboard(page, preview.input_value())
     page.locator("#mcp-mode").select_option("full")
     page.locator("#mcp-format").select_option("json")
@@ -206,7 +206,13 @@ def exercise(page, engine, base, requests):
     expect(prompt).to_be_hidden()
     expect(copy).to_be_visible()
     page.locator("#btn-modal-close").click()
+    page.locator("#btn-notifications").click()
+    messages = page.locator("#notification-center #toast-container")
+    expect(messages).to_be_visible()
+    expect(messages).to_contain_text("已复制接入指令，请粘贴到助手的新对话中")
+    expect(messages).to_contain_text("已复制本机 MCP 配置")
     page.locator("#btn-open-settings").click()
+    expect(page.locator("#notification-center")).to_be_hidden()
     page.locator('[data-settings-tab="mcp"]').click()
     expect(prompt).to_be_visible()
     expect(copy).to_be_hidden()
@@ -237,7 +243,10 @@ def exercise(page, engine, base, requests):
     page.locator("#batch-concurrency").select_option("2")
     page.locator("#batch-start").click()
     expect(page.locator("#modal-backdrop")).to_be_hidden()
-    expect(page.locator("#task-dock")).to_contain_text("已完成批量摘要")
+    page.locator("#btn-notifications").click()
+    expect(page.locator("#notification-center #task-dock")).to_contain_text("已完成批量摘要")
+    page.keyboard.press("Escape")
+    expect(page.locator("#notification-center")).to_be_hidden()
     assert len(requests) == 4
     page.locator("#btn-batch-summary").click()
     page.locator("#batch-all").click()
@@ -393,6 +402,15 @@ def exercise_diagnosis_and_citations(page, engine, requests):
     assert len(requests) == start + 1 and "私人手记" in str(requests[-1])
     assert loc("#modal-ai-gap-form").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
     page.keyboard.press("Escape")
+    loc("#btn-notifications").click()
+    finished=loc("#notification-center .task-card.done").filter(has=loc(".gap-open")).first
+    expect(finished).to_contain_text("诊断完成")
+    finished.locator(".gap-open").click()
+    expect(loc("#notification-center")).to_be_hidden()
+    expect(loc("#ai-gap-report-area .gap-coverage")).to_contain_text("快速诊断")
+    assert len(requests) == start+1
+    page.keyboard.press("Escape")
+    print("PASS: notification center opens the completed diagnosis without a new model request",flush=True)
     print("PASS: scope, explicit preflight, interrupted analysis, confirmed retry, project routing, quick sample")
 
 

@@ -32,8 +32,49 @@ async def fake_reader(agent, port, prompt, ready, report, choice):
             seg = batch["segments"][0]
             items = [dict(segment_id=seg["segment_id"], type="verify", original=seg["text"], start=0,
                           target="corrected", suggestion="试点政策 施行时间", reason="政策时间")] if not n else []
+            if not n:
+                items.append(dict(segment_id=seg["segment_id"], type="listen", original=seg["text"],
+                                  start=0, target="corrected", suggestion="回听开头的提问", reason="模拟回听建议"))
             await call("submit_review_proposals", batch_id=n+1, proposals=items)
         await call("finish_review_task")
+        report({"input_tokens": 3210, "output_tokens": 123, "cache_tokens": 2000})
+
+
+def check_notification_layout(page):
+    loc = page.locator
+    expect(loc("#review-jobs")).to_have_count(0)
+    for selector in ("#task-dock", "#toast-container"):
+        expect(loc("#notification-center "+selector)).to_have_count(1)
+        expect(loc(selector)).to_be_hidden()
+        assert loc(selector).evaluate("el => getComputedStyle(el).position !== 'fixed'")
+    page.evaluate("document.fonts.ready")
+    for width in (850, 1024, 1360):
+        page.set_viewport_size({"width":width,"height":680})
+        buttons = loc(".footer-actions button")
+        expect(buttons).to_have_count(2)
+        boxes = buttons.evaluate_all("""buttons => buttons.map(b => {
+          const r=b.getBoundingClientRect(), label=b.querySelector('.footer-control-label');
+          const text=label.getBoundingClientRect();
+          return {width:r.width,top:r.top,bottom:r.bottom,left:r.left,right:r.right,
+            fits:label.scrollWidth<=label.clientWidth+1 && text.left>=r.left && text.right<=r.right
+              && text.height<=r.height && b.scrollWidth<=b.clientWidth+1};
+        })""")
+        a,b=boxes
+        assert abs(a["width"]-b["width"])<=1 and a["top"]==b["top"], (width,boxes)
+        assert 0<=a["left"]<a["right"]<=b["left"]<b["right"]<=width and b["bottom"]<=680
+        assert a["fits"] and b["fits"],(width,boxes)
+        loc("#btn-notifications").click()
+        panel=loc("#notification-center")
+        expect(panel).to_be_visible()
+        assert panel.evaluate("""el=>{
+            const r=el.getBoundingClientRect(), feed=el.querySelector('.notification-feed');
+            return r.left>=0 && r.top>=0 && r.right<=innerWidth &&
+              r.bottom<=document.querySelector('#btn-notifications').getBoundingClientRect().top &&
+              feed.scrollWidth<=feed.clientWidth+1;
+        }""")
+        page.keyboard.press("Escape")
+        expect(panel).to_be_hidden()
+    print("PASS: notification and settings buttons equal and legible at 850/1024/1360, no floating cards or review banner",flush=True)
 
 
 def exercise(page, engine, base, requests):
@@ -69,6 +110,12 @@ def exercise(page, engine, base, requests):
     expect(loc(".rv-terms")).to_contain_text("青河村")
     page.keyboard.press("Escape")
     loc("#review-start").click()
+    expect(loc(".rv-options label")).to_have_text(["智能助手", "本机检查", "外部 API"])
+    expect(loc("[name=review-method][value=local]")).to_be_checked()
+    expect(loc("#review-preview")).to_have_text("开始检查")
+    loc("[name=review-method][value=agent]").check()
+    expect(loc("#review-agent")).to_be_visible()
+    expect(loc("#review-preview")).to_have_text("预览清洗范围")
     loc("[name=review-method][value=api]").check()
     expect(loc("#review-price-info")).to_contain_text("单价")
     expect(loc("#review-preview")).to_be_disabled()
@@ -144,6 +191,7 @@ def exercise(page, engine, base, requests):
     expect(loc(".rv-turn.rv-active")).to_contain_text("青河村")
     expect(loc("#review-play")).to_be_visible()
     print("PASS: publish, corrected retrieval, both citations, exact turn and local recording restored", flush=True)
+    check_notification_layout(page)
     page.set_viewport_size({"width": 1024,"height": 768})
     loc("#review-history").click()
     loc("[data-record]").first.click()
@@ -189,8 +237,30 @@ def exercise(page, engine, base, requests):
         loc("#review-preview").click()
         expect(loc(".rv-preview")).to_contain_text("仅识别候选")
         loc("#review-send").click()
-        expect(loc("#review-history")).to_contain_text("待确认")
+        expect(loc("#review-history")).to_contain_text("待确认", timeout=12000)
         assert not sent
+        # Use real task events and persisted job status from the simulated assistant.
+        loc("#nav-dashboard").click()
+        loc("#btn-notifications").click()
+        receipt=loc("#notification-center .review-job")
+        expect(receipt).to_have_count(1)
+        expect(receipt).to_contain_text("新增 1 条建议")
+        expect(receipt).to_contain_text("2/2 批")
+        receipt.locator("summary").click()
+        expect(receipt.locator("details .review-caption")).to_contain_text("输入 3210 / 输出 123 / 缓存 2000")
+        page.keyboard.press("Escape")
+        page.reload(wait_until="domcontentloaded")
+        loc("#btn-notifications").click()
+        expect(receipt).to_have_count(1)
+        expect(receipt).to_contain_text("Codex")
+        receipt.locator("summary").click()
+        expect(receipt.locator("details .review-caption")).to_contain_text("输入 3210 / 输出 123 / 缓存 2000")
+        expect(loc("#notification-label")).to_have_text("通知中心")
+        screenshot(page,"通知中心用量回看")
+        receipt.locator("[data-review-open]").click()
+        expect(loc("#notification-center")).to_be_hidden()
+        expect(loc("#review-history")).to_contain_text("待确认")
+        print("PASS: review progress, proposals and reported usage survive navigation and reload without duplicate cards",flush=True)
         loc("#review-history").click()
         loc("[data-record]").first.click()
         loc("[data-check-items]").click()
@@ -229,8 +299,39 @@ def exercise(page, engine, base, requests):
     prompt = loc("#review-instruction").input_value()
     assert "claim_review_task" in prompt and "青河村" not in prompt and sample.name not in prompt
     page.keyboard.press("Escape")
-    loc("#review-jobs [data-stop]").click()
-    expect(loc("#review-jobs")).to_contain_text("已停止")
+    expect(loc("#notification-center")).to_be_hidden()
+    loc("#btn-notifications").click()
+    cards = loc("#notification-center .review-job")
+    expect(cards.filter(has_text="Codex")).to_contain_text("已完成")
+    card = cards.filter(has_text="WorkBuddy")
+    expect(card).to_contain_text("WorkBuddy")
+    # Clearing past notifications must leave the running grant and stored evidence intact.
+    def evidence():
+        response=page.request.post(base+"/api/review/job_history",headers={"Origin":base},data={"project":"default"})
+        assert response.ok
+        jobs=response.json()["jobs"]
+        suggestions=engine.studio_store.list_cleaning_proposals(project="default",relative_path=sample.name)
+        return [(j["id"],j["status"],j["added"]) for j in jobs],suggestions
+    before=evidence()
+    assert any(j[1]=="running" for j in before[0]) and any(j[1]=="done" and j[2] for j in before[0])
+    assert any(r["status"]=="pending" and r["created_by"]=="agent" for r in before[1])
+    expect(cards).to_have_count(2)
+    expect(cards.first).to_contain_text("WorkBuddy")
+    expect(loc("#review-jobs")).to_have_count(0)
+    loc("#btn-task-clear").click()
+    expect(cards).to_have_count(1)
+    expect(card).to_contain_text("进行中")
+    expect(loc("#toast-container .toast")).to_have_count(0)
+    assert page.evaluate("async () => Boolean(await refreshTasksOnce())")
+    expect(cards).to_have_count(1)
+    assert evidence()==before
+    card.locator("[data-stop]").click()
+    expect(card).to_contain_text("已停止")
+    assert any(j[1]=="stopped" for j in evidence()[0])
+    assert evidence()[1]==before[1]
+    print("PASS: clearing finished notifications preserves active tasks, pending suggestions and history, stop remains available",flush=True)
+    page.keyboard.press("Escape")
+    expect(loc("#notification-center")).to_be_hidden()
     assert not requests and not uploads
     assert sample.read_bytes() == raw
     print("PASS: agent handoff, scope consent and immediate revocation without extra price prompts", flush=True)

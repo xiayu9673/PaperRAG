@@ -485,15 +485,6 @@ html, body {
   border-radius: 999px;
 }
 
-.gap-mini {
-  font-size: 10px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--danger-soft);
-  color: var(--danger);
-  font-weight: 600;
-}
-
 .sidebar-footer {
   padding: 10px 12px;
   border-top: 1px solid var(--border-hairline);
@@ -515,11 +506,17 @@ html, body {
   flex-shrink: 0;
 }
 
-.footer-settings-btn {
-  width: 100%;
-  height: 32px;
+.footer-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
   margin-top: 7px;
-  padding: 0 10px;
+}
+
+.footer-settings-btn {
+  min-width: 0;
+  height: 32px;
+  padding: 0 6px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: rgba(255, 255, 255, 0.65);
@@ -529,7 +526,7 @@ html, body {
   font-weight: 500;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: center;
   gap: 8px;
   cursor: pointer;
   transition: background 0.14s ease, border-color 0.14s ease;
@@ -552,11 +549,32 @@ html, body {
   color: var(--ink);
 }
 
-.footer-settings-chevron {
-  color: var(--ink-muted);
-  font-size: 15px;
-  line-height: 1;
-  flex-shrink: 0;
+#btn-notifications {
+  position: relative;
+  gap: 6px;
+}
+#btn-notifications[aria-expanded="true"],
+#btn-notifications[data-flash="success"] {
+  color: var(--cleaning);
+  background: var(--cleaning-soft);
+  border-color: rgba(15, 118, 110, .24);
+}
+#btn-notifications[data-flash="error"] { color: #92400e; background: var(--warn-soft); }
+#btn-notifications .footer-control-label { color: inherit; }
+#btn-notifications[data-indicator]::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  background: var(--cleaning);
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+#btn-notifications[data-indicator="attention"]::after { background: var(--warn); }
+@media (max-width: 940px) {
+  .footer-settings-btn, .footer-settings-left { gap: 4px; font-size: 12px; }
+  .footer-settings-btn { padding-inline: 3px; }
 }
 
 .footer-control-label {
@@ -1439,6 +1457,14 @@ html, body {
   min-width: 200px;
 }
 
+@media (forced-colors: none) {
+  #filter-status {
+    appearance: none;
+    padding-right: 32px;
+    background: var(--bg-surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='m2 4 4 4 4-4' fill='none' stroke='%2357534e' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 10px center / 12px 12px;
+  }
+}
+
 .table-count {
   font-size: 12px;
   color: var(--ink-muted);
@@ -2086,36 +2112,30 @@ html, body {
   margin-top: 6px;
 }
 
-/* Toasts */
+/* Short messages share the notification feed with long-running tasks. */
 .toast-container {
-  position: fixed;
-  right: 20px;
-  bottom: 20px;
-  z-index: 80;
   display: flex;
-  flex-direction: column;
-  gap: 8px;
+  flex-direction: column-reverse;
+  gap: 6px;
 }
 
 .toast {
-  padding: 10px 14px;
-  border-radius: var(--radius-md);
-  background: var(--ink);
-  color: #fff;
-  font-size: 13px;
-  box-shadow: var(--shadow-lg);
-  max-width: 380px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
 }
-
+.toast.success { color: var(--cleaning); background: var(--cleaning-soft); }
 .toast.error {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 12px;
-  max-width: min(380px, calc(100vw - 40px));
   background: var(--warn-soft);
-  border: 1px solid #f3d8ad;
   color: #78350f;
-  overflow-wrap: anywhere;
 }
 .toast.error button {
   flex-shrink: 0;
@@ -2146,8 +2166,6 @@ html, body {
 }
 .task-card .batch-failures { margin-top: 6px; }
 .task-card .batch-failures summary { color: var(--theory); }
-.modal-backdrop:not(.hidden) ~ .task-dock { z-index: 55; }
-.toast.success { background: var(--success); }
 
 /* Global Search Palette */
 .global-search-backdrop {
@@ -2490,51 +2508,46 @@ html, body {
   line-height: 1.5;
 }
 
-/* Floating Bottom-Right Task Dock */
-.task-dock {
+/* Keep the two footer controls available while reading notifications. */
+.notification-center {
   position: fixed;
-  right: 18px;
-  bottom: 18px;
-  width: min(370px, calc(100vw - 32px));
-  z-index: 65;
+  left: 12px;
+  bottom: 94px;
+  width: min(396px, calc(100vw - 24px));
+  max-height: min(560px, calc(100vh - 106px));
+  z-index: 48;
+  display: flex;
+  flex-direction: column;
   background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
+  border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
   overflow: hidden;
 }
-
-.task-dock-header {
+.notification-center > header, .task-dock-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 9px 12px;
-  background: var(--bg-canvas);
+}
+.notification-center > header {
+  padding: 10px 12px 9px 16px;
   border-bottom: 1px solid var(--border-hairline);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink);
+  font-size: 15px;
 }
-
-.task-dock-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.task-dock-body {
-  max-height: 320px;
-  overflow-y: auto;
-  padding: 8px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.task-dock.collapsed .task-dock-body {
-  display: none;
-}
+.notification-feed { overflow-y: auto; overscroll-behavior: contain; padding: 8px 10px; }
+#notification-empty { color: var(--ink-muted); font-size: 13px; text-align: center; margin: 22px 0; }
+.task-dock-header { font-size: 12px; color: var(--ink-secondary); padding: 0 2px 8px; }
+.task-dock-header button { flex-shrink: 0; }
+.task-dock-body { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); }
+.task-dock-body:not(:empty) { margin-bottom: 8px; }
+.notification-center .task-card { overflow-wrap: anywhere; }
+.notification-center .task-card-title { white-space: normal; }
+.notification-center .task-card-foot { flex-wrap: wrap; }
+.notification-center .task-card .btn { margin-top: 6px; }
+.notification-center .review-stats { font-size: 12px; color: var(--ink-secondary); line-height: 1.6; }
+.notification-center .review-job details { margin-top: 5px; }
+.notification-center .review-job summary { cursor: pointer; color: var(--theory); font-size: 12px; }
 
 .task-card {
   padding: 9px 10px;
@@ -2599,7 +2612,7 @@ html, body {
 .drawer-pane::-webkit-scrollbar,
 .gsearch-results::-webkit-scrollbar,
 .ris-preview-list::-webkit-scrollbar,
-.task-dock-body::-webkit-scrollbar,
+.notification-feed::-webkit-scrollbar,
 .table-wrap::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -2614,8 +2627,8 @@ html, body {
 .gsearch-results::-webkit-scrollbar-corner,
 .ris-preview-list::-webkit-scrollbar-track,
 .ris-preview-list::-webkit-scrollbar-corner,
-.task-dock-body::-webkit-scrollbar-track,
-.task-dock-body::-webkit-scrollbar-corner,
+.notification-feed::-webkit-scrollbar-track,
+.notification-feed::-webkit-scrollbar-corner,
 .table-wrap::-webkit-scrollbar-track,
 .table-wrap::-webkit-scrollbar-corner {
   background: transparent;
@@ -2625,7 +2638,7 @@ html, body {
 .drawer-pane::-webkit-scrollbar-thumb,
 .gsearch-results::-webkit-scrollbar-thumb,
 .ris-preview-list::-webkit-scrollbar-thumb,
-.task-dock-body::-webkit-scrollbar-thumb,
+.notification-feed::-webkit-scrollbar-thumb,
 .table-wrap::-webkit-scrollbar-thumb {
   background-color: transparent;
   border-radius: 999px;
@@ -2655,8 +2668,8 @@ html, body {
 .gsearch-results.is-scrolling::-webkit-scrollbar-thumb,
 .ris-preview-list:hover::-webkit-scrollbar-thumb,
 .ris-preview-list.is-scrolling::-webkit-scrollbar-thumb,
-.task-dock-body:hover::-webkit-scrollbar-thumb,
-.task-dock-body.is-scrolling::-webkit-scrollbar-thumb {
+.notification-feed:hover::-webkit-scrollbar-thumb,
+.notification-feed.is-scrolling::-webkit-scrollbar-thumb {
   background-color: rgba(28, 25, 23, 0.22);
 }
 
@@ -2664,8 +2677,8 @@ html, body {
 .gsearch-results.is-scrolling::-webkit-scrollbar-thumb:hover,
 .ris-preview-list:hover::-webkit-scrollbar-thumb:hover,
 .ris-preview-list.is-scrolling::-webkit-scrollbar-thumb:hover,
-.task-dock-body:hover::-webkit-scrollbar-thumb:hover,
-.task-dock-body.is-scrolling::-webkit-scrollbar-thumb:hover {
+.notification-feed:hover::-webkit-scrollbar-thumb:hover,
+.notification-feed.is-scrolling::-webkit-scrollbar-thumb:hover {
   background-color: rgba(28, 25, 23, 0.38);
 }
 
@@ -2674,7 +2687,7 @@ html, body {
   .drawer-pane,
   .gsearch-results,
   .ris-preview-list,
-  .task-dock-body,
+  .notification-feed,
   .table-wrap {
     scrollbar-width: thin;
     scrollbar-color: transparent transparent;
@@ -2686,8 +2699,8 @@ html, body {
   .gsearch-results.is-scrolling,
   .ris-preview-list:hover,
   .ris-preview-list.is-scrolling,
-  .task-dock-body:hover,
-  .task-dock-body.is-scrolling {
+  .notification-feed:hover,
+  .notification-feed.is-scrolling {
     scrollbar-color: rgba(28, 25, 23, 0.24) transparent;
   }
 }

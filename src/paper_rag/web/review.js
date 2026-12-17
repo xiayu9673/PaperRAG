@@ -632,7 +632,7 @@
         `<option value="${k}" ${k===view?"selected":""}>${names[k]}</option>`).join("")}
       </select></label>
       <label>文件格式<select name="format"><option value="docx">Word（.docx）</option><option value="md">Markdown（.md）</option></select></label>
-      <div class="review-caption">文件将下载到浏览器的下载目录。请选择知识库以外的位置，避免重复入库。修改记录可能包含原话和身份信息，分享前请核对。</div>
+      <div class="review-caption">在保存窗口中选择知识库以外的位置。若浏览器直接下载，请到下载目录查看。修改记录可能包含原话和身份信息，分享前请核对。</div>
       <div class="modal-footer">${closeBtn}<button type="submit" class="btn btn-primary">下载副本</button></div>`,
       form=>form.onsubmit=e=>{
         e.preventDefault();
@@ -857,6 +857,13 @@
     attach(file,key);
   };
   function forgetProject(proj) {
+    for (const [id, record] of state.tasks.reviewJobs) {
+      if (record.project===proj) {
+        state.tasks.reviewJobs.delete(id);
+        state.tasks.dismissed.add(id);
+      }
+    }
+    renderTaskDock();
     for (const [key] of links) {
       if (JSON.parse(key)[0]!==proj) continue;
       links.delete(key);
@@ -936,24 +943,75 @@
   const jobLabels={running:"进行中",error:"未完成",stopped:"已停止",done:"已完成"};
   function setJob(j) {
     job=j;
-    const host=$("review-jobs");
-    hide("review-jobs",!j);
-    if(!j){host.innerHTML="";return;}
-    const agent=j.mode==="agent", active=j.status==="running";
-    const controls=active ? shortBtn("data-stop",agent?"撤销并停止":"停止后续请求"):
-      j.status==="done"?"":shortBtn("data-resume","仅重试未完成步骤");
-    const usage=j.usage ? `已用 Token　输入 ${j.usage.input_tokens} / 输出 ${j.usage.output_tokens}${j.usage.cache_tokens==null?"":` / 缓存 ${j.usage.cache_tokens}`}` : "Token 用量未提供";
-    host.innerHTML=`<div class="rv-line"><strong>${esc(agent?clients[j.agent] || "助手":"模型清洗")} · ${esc(jobLabels[j.status] || "需检查")}</strong>
-        <small>已完成 ${j.done}/${j.total} 批 · 新增 ${j.added} 条建议</small>
-        <div>${controls}${active?"":'<button class="icon-btn" data-dismiss-job aria-label="收起任务记录">✕</button>'}</div></div>
-      <div class="review-caption">${esc(j.detail || "")}${agent?`　已交给助手 ${j.chars_sent||0} 字 · ${esc(usage)} · 客户端未提供剩余额度`:""}</div>`;
-    const stop=query(host,"[data-stop]");
-    if (stop) stop.onclick=()=>guarded(stop,async()=>{
-      const data=await post("job_stop",{project:j.project,id:j.id});
-      if(project===j.project) {setJob(data.job);watchJob();}
-    });
-    query(host,"[data-dismiss-job]")?.addEventListener("click",()=>hide("review-jobs"));
-    query(host,"[data-resume]")?.addEventListener("click",()=>startDialog(j));
+    recordReviewJob(j);
+  }
+
+  // A reopened workbench initially has only the task stream. Retrieve the assistant
+  // name and stop status on demand, without restarting a job or sending any text.
+  async function refreshNotifications() {
+    const {active,recent,reviewJobs,dismissed}=state.tasks;
+    for (const t of [...active,...recent]) {
+      if (t.kind!=="review" || !t.meta?.job_id || dismissed.has(t.task_id)) continue;
+      const saved=reviewJobs.get(t.task_id);
+      if (saved && saved.status!=="error") continue;
+      try {
+        const result=await post("job_status",{project:t.meta.project,id:t.meta.job_id});
+        if (result.job?.task_id===t.task_id) recordReviewJob(result.job);
+      } catch { /* The stream still supplies progress if details are unavailable. */ }
+    }
+  }
+
+  function taskCard(t) {
+    const j=t.job;
+    const active=t.status==="running";
+    const name=j?.mode==="api" ? "模型" : clients[j?.agent] || "一手资料";
+    const usage=j?.usage || t.meta?.usage;
+    const chars=j?.chars_sent ?? t.meta?.chars_sent;
+    const total=j?.total ?? t.total;
+    const done=j?.done ?? t.current;
+    const added=j?.added ?? t.meta?.added;
+    const controls=active ? shortBtn("data-stop",!j?"停止任务":j.mode==="api"?"停止后续请求":"撤销并停止"):
+      t.status==="done"?"":shortBtn("data-resume","仅重试未完成步骤");
+    const more=usage || chars || j?.mode==="agent";
+    const detail=j?.detail || t.error || t.summary || t.detail;
+    return `<div class="task-card review-job ${esc(t.status)}" data-task-id="${esc(t.task_id)}">
+      <div class="task-card-head">
+        <strong class="task-card-title">${esc(name)} 清洗 · ${esc(jobLabels[t.status] || "需检查")}</strong>
+        <span class="task-card-pct">${esc(done || 0)}/${esc(total || 0)} 批</span>
+      </div>
+      <div class="review-stats">${esc(formatProjectName(t.meta?.project))} · 新增 ${esc(added || 0)} 条建议</div>
+      ${detail && (!more || t.status!=="done")?`<div class="task-card-detail">${esc(detail)}</div>`:""}
+      ${more?`<details><summary>用量明细</summary>
+        <div class="review-caption">${detail && t.status==="done"?esc(detail)+"<br>":""}已交给助手 ${esc(chars || 0)} 字<br>
+        ${usage?`已用 Token　输入 ${esc(usage.input_tokens)} / 输出 ${esc(usage.output_tokens)}${usage.cache_tokens==null?"":` / 缓存 ${esc(usage.cache_tokens)}`}`:"Token 用量未提供"}<br>
+        客户端未提供剩余额度</div></details>`:""}
+      ${shortBtn("data-review-open","查看清洗任务")} ${controls}
+    </div>`;
+  }
+
+  async function taskAction(button, task) {
+    const scope={project:task.meta.project,id:task.meta.job_id};
+    if ("reviewOpen" in button.dataset) {
+      showNotificationCenter(false);
+      window.openReview(scope.project,task.job?.paths?.[0]);
+      return;
+    }
+    button.disabled=true;
+    try {
+      if ("stop" in button.dataset) {
+        const result=await post("job_stop",scope);
+        recordReviewJob(result.job);
+        if(result.job.status==="stopped") flashNotification("已停止","info",result.job.detail);
+        if(project===scope.project && state.activeView==="cleaning") watchJob();
+      } else if ("resume" in button.dataset) {
+        const {job:retry}=await post("job_status",scope);
+        if (!retry || retry.task_id!==task.task_id) throw error("任务进度已更新，请重新核对。");
+        const pre=await post("job_preview",{project:scope.project,retry_id:retry.id});
+        showNotificationCenter(false);
+        showPreview(pre,retry.paths);
+      }
+    } catch(err) { toast(issueMessage(err),"error"); }
+    finally { if(button.isConnected) button.disabled=false; }
   }
   async function watchJob(){
     clearTimeout(pollTimer);
@@ -1022,12 +1080,14 @@
         e.preventDefault();
         guarded(query(form,"#review-send"),async()=>{
           const result=await post("job_start",{project:pre.project,ticket:pre.ticket,confirmed:true});
-          if (project===pre.project) {setJob(result.job);watchJob();}
+          if (project===pre.project && state.activeView==="cleaning") {setJob(result.job);watchJob();}
+          else recordReviewJob(result.job);
           if (!form.isConnected) return;
           if(result.prompt && (!pre.launch || result.launch_error)) agentInstructions(result);
           else {
             closeModal();
-            toast("清洗任务已提交，可随时停止后续请求。","success");
+            if(!state.tasks.finished.has(result.job.task_id))
+              flashNotification("清洗已提交","success","点通知中心查看进度或停止后续请求");
           }
         },form);
       });
@@ -1037,9 +1097,9 @@
     if (!group.length) return;
     modal("开始清洗 · "+formatProjectName(proj),`
       <div class="rv-options">
+        <label><input type="radio" name="review-method" value="agent" />智能助手</label>
         <label><input type="radio" name="review-method" value="local" checked />本机检查</label>
         <label><input type="radio" name="review-method" value="api" />外部 API</label>
-        <label><input type="radio" name="review-method" value="agent" />智能助手</label>
       </div>
       <div class="review-caption" id="review-method-help"></div>
       <div class="rv-line"><strong id="review-chosen"></strong>
@@ -1460,5 +1520,5 @@
   $("review-glossary").onclick=()=>glossary();
   $("review-export").onclick=exportDialog;
   $("review-files-toggle").onclick=()=>showFiles(!layout.classList.contains("with-files"));
-  window.ReviewUI={refresh,leave,settings,forgetProject,prepareRemoval,supports};
+  window.ReviewUI={refresh,leave,settings,forgetProject,prepareRemoval,supports,taskCard,taskAction,refreshNotifications};
 })();

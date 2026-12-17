@@ -96,3 +96,15 @@ def test_diagnosis_and_reading_copy():
         for feature in ("全面诊断", "快速诊断", "已有 AI 摘要", "手写备注", "复制原文及出处"):
             assert feature in text
     assert "Ollama" not in read("docs/PROJECT_CONTEXT.md")
+
+
+def test_notification_center_copy_and_location():
+    for text in (read("README.md"), read("USAGE.md"), read("安装与体验指南.md"),
+                 read(release_log()), read(".github/workflows/release.yml"),
+                 README_MAC_FULL_TXT, README_MAC_TEST_TXT, README_WIN_FULL_TXT, README_WIN_TEST_TXT):
+        assert "通知中心" in text
+        assert not any(label in text for label in ("右下角任务栏", "右下角任务坞", "右下角任务会"))
+    html = read("src/paper_rag/web/index.html")
+    assert 'id="review-jobs"' not in html
+    for name in ("btn-notifications", "notification-center", "toast-container", "task-dock"):
+        assert html.count(f'id="{name}"') == 1
