@@ -36,6 +36,12 @@ def _history(items):
                       + "\n理由　" + (proposal["reason"] or "未提供")
                       + "\n依据　" + (proposal["evidence"] or "未提供"))
             for event in proposal["history"]:
+                if event.get("action") == "edit":
+                    yield 0, f"人工修正 · 同批共 {event['count']} 处 · 批次 {event['edit']}"
+                    if event.get("prior"):
+                        yield 0, "修正前类型　" + _TYPES[event["prior"]["type"]]
+                elif event.get("action") == "undo_edit":
+                    yield 0, "已撤销本次人工修正"
                 yield 0, f"{event['at']}　{_STATUS[event['status']]}　{event['suggestion']}"
                 if event.get("evidence") and event["evidence"] != proposal["evidence"]:
                     yield 0, "当时依据　" + event["evidence"]

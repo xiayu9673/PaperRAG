@@ -432,6 +432,108 @@ def exercise_archive(page, engine, base, requests):
     print("PASS: interview destination, manual move, policy exclusion, local evidence priority and explicit preview",flush=True)
 
 
+def exercise_edits(page, engine, base, requests):
+    from paper_rag.review_core import ReviewCore
+    root=engine.config.primary_dir/"default"
+    first=root/"校对演示.txt"
+    second=root/"其他访谈.txt"
+    first.write_text("说话人 1 00:04:00\n在青何村还是青何村？\n说话人 2 00:05:00\n青何村。", encoding="utf8")
+    second.write_text("采访者：您也去过青何村吗？", encoding="utf8")
+    raw=[f.read_bytes() for f in (first,second)]
+    assert not engine.sync_primary().errors
+    core=ReviewCore(engine)
+    def read(f):
+        return core.handle("open",dict(project="default",rel_path=f.name))
+    read(second)
+    state=read(first)
+    core.add_proposals("default",first.name,state["version"],[dict(segment_id=state["segments"][0]["id"],
+        original="青何村",start=1,type="listen",target="corrected",suggestion="",reason="请核对地名")],"agent")
+    loc=page.locator
+    page.set_viewport_size({"width":1280,"height":830})
+    page.goto(base,wait_until="domcontentloaded")
+    loc("#nav-cleaning").click()
+    loc('#review-files [data-file="校对演示.txt"]').click()
+    expect(loc(".rv-diff")).to_contain_text("请先回听核实")
+    loc("[data-direct-proposal]").click()
+    expect(loc("#review-direct-text")).to_have_value("青何村")
+    loc("#review-direct-text").fill("青河村")
+    loc(".rv-form [data-save-term][value=project]").check()
+    screenshot(page,"回听后直接修正")
+    loc("#review-direct-next").click()
+    expect(loc(".rv-body").first).to_have_text("在青河村还是青何村？")
+    expect(loc(".rv-edit-saved")).to_contain_text("新增 1 条词条")
+    loc("[data-repeat-saved]").click()
+    expect(loc("#review-reach")).to_have_value("file")
+    page.keyboard.press("Escape")
+    loc("#review-toggle-queue").click()
+    loc("#review-status").select_option("approved")
+    loc("[data-same]").click()
+    loc("#review-reach").select_option("project")
+    loc("#review-direct-next").click()
+    expect(loc("[data-match]")).to_have_count(4)
+    expect(loc("[data-match]:disabled")).to_have_count(1)
+    expect(loc("[data-match]:checked")).to_have_count(0)
+    loc("[data-check-all]").click()
+    loc("[data-match]").nth(2).uncheck()
+    expect(loc("[data-picked]")).to_contain_text("已选 2 处 · 2 份")
+    screenshot(page,"跨稿逐处预览")
+    assert read(second)["segments"][0]["corrected"]=="您也去过青何村吗？"
+    loc("#review-bulk-apply").click()
+    expect(loc(".rv-edit-saved")).to_contain_text("已修改 2 份")
+    assert read(second)["segments"][0]["corrected"]=="您也去过青河村吗？"
+    assert read(first)["segments"][1]["corrected"]=="青何村。"
+    loc("[data-undo-group]").click()
+    loc("dialog.action-dialog").get_by_text("撤销修改",exact=True).click()
+    expect(loc(".rv-edit-saved")).to_have_count(0)
+    assert read(second)["segments"][0]["corrected"]=="您也去过青何村吗？"
+    loc("#review-glossary").click()
+    expect(loc(".rv-terms")).to_contain_text("本项目")
+    loc("[data-reuse]").first.click()
+    loc("#review-term-scope").select_option("global")
+    loc("#review-term-save").click()
+    expect(loc(".rv-terms")).to_contain_text("全局通用")
+    loc("#review-term-filter").select_option("")
+    expect(loc(".rv-terms [data-delete]")).to_have_count(2)
+    screenshot(page,"分层词表")
+    page.keyboard.press("Escape")
+    # Select the second occurrence in a corrected view containing an earlier edit.
+    loc('[data-view-mode="corrected"]').click()
+    loc(".rv-body").first.evaluate("""el=>{
+      const sel=getSelection(), i=el.textContent.lastIndexOf('青何村');
+      if(i<0)throw Error('missing second match');
+      const r=document.createRange();
+      r.setStart(el.firstChild,i);r.setEnd(el.firstChild,i+3);
+      sel.removeAllRanges();sel.addRange(r);
+    }""")
+    loc(".rv-edit-selection").click()
+    loc("#review-direct-text").fill("青合古村")
+    loc("#review-direct-next").click()
+    expect(loc(".rv-body").first).to_have_text("在青河村还是青合古村？")
+    loc(".rv-turn [data-direct]").first.click()
+    loc("#review-direct-text").fill("去青河村还是青合古村？")
+    loc("#review-direct-next").click()
+    expect(loc(".rv-body").first).to_have_text("去青河村还是青合古村？")
+    loc('[data-view-mode="original"]').click()
+    expect(loc(".rv-body").first).to_have_text("在青何村还是青何村？")
+    # Accept a modified assistant recommendation and save its *final* spelling only in this file.
+    core.add_proposals("default",first.name,state["version"],[dict(segment_id=state["segments"][1]["id"],
+        original="青何村",start=0,type="entity",target="corrected",suggestion="青河村",reason="模拟建议")],"agent")
+    loc('#review-files [data-file="校对演示.txt"]').click()
+    expect(loc(".rv-proposal")).to_contain_text("模拟建议")
+    loc('#review-queue [data-save-term][value=file]').check()
+    loc("[data-adjust]").click()
+    expect(loc('.rv-form [data-save-term][value=file]')).to_be_checked()
+    loc(".rv-form [name=suggestion]").fill("清河村")
+    loc(".rv-form [type=submit]").click()
+    expect(loc(".rv-form")).to_have_count(0)
+    loc("#review-glossary").click()
+    loc("#review-term-filter").select_option("file")
+    expect(loc(".rv-terms")).to_contain_text("清河村")
+    assert raw==[f.read_bytes() for f in (first,second)] and not requests
+    print("PASS: direct listening correction, manual selection, project preview, selective approval, group undo and glossary reuse",flush=True)
+
+
 if __name__ == "__main__":
     main(exercise)
     main(exercise_archive)
+    main(exercise_edits)

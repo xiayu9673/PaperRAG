@@ -87,6 +87,21 @@ def _term_rows(rows):
     return result
 
 
+def effective_terms(terms, path):
+    """Select one layer for each spelling. Keep independent speaker labels separate."""
+    precedence = {"file": 0, "project": 1, "global": 2}
+    result, seen = [], set()
+    for term in sorted(terms, key=lambda t: precedence[t["scope"]]):
+        if term["rel_path"] and term["rel_path"] != path:
+            continue
+        key = (term["kind"] == "speaker", term["alias"] or term["canonical"])
+        if key in seen:
+            continue
+        result.append(term)
+        seen.add(key)
+    return result
+
+
 def local_proposals(segments: list[dict], terms: list[dict], rel_path: str):
     """Match source spans once. Never apply rules recursively to their own output."""
     from pypinyin import lazy_pinyin
@@ -96,6 +111,8 @@ def local_proposals(segments: list[dict], terms: list[dict], rel_path: str):
     phonetic = defaultdict(list)
     keep = set()
     for term in terms:
+        if term.get("rel_path") and term["rel_path"] != rel_path:
+            continue
         alias, canonical = term["alias"], term["canonical"]
         if term["kind"] == "speaker":
             if term["rel_path"] == rel_path:

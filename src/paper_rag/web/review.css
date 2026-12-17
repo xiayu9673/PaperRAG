@@ -141,3 +141,19 @@
 .material-import select { min-width:0; width:100%; }
 .material-import .rv-pair { margin-top:5px; }
 @media (max-width:600px) { .material-import .rv-pair { grid-template-columns:minmax(0,1fr); } }
+.rv-edit-selection { position:absolute; z-index:5; box-shadow:var(--shadow-sm); }
+.rv-save-layers { display:flex; flex-wrap:wrap; gap:6px 12px; padding:8px 10px; margin:4px 0; min-width:0; border:1px solid var(--border); border-radius:8px; }
+.rv-save-layers legend { font-weight:500; font-size:13px; }
+.rv-save-layers label.inline-check { display:inline-flex; align-items:center; gap:5px; font-size:13px; margin:0; }
+.rv-save-layers small { display:block; flex-basis:100%; font-size:12px; line-height:1.5; color:var(--ink-muted); }
+.rv-save-layers input,.rv-edit-hit input { accent-color:var(--cleaning); }
+.rv-edit-list { display:grid; max-height:45vh; overflow-y:auto; gap:6px; }
+.rv-form label.rv-edit-hit { padding:10px; display:flex; flex-direction:row; align-items:flex-start; gap:10px; font-weight:400; line-height:1.7; cursor:pointer; border-radius:8px; border:1px solid var(--border); }
+.rv-edit-hit input { margin-top:5px; flex-shrink:0; }
+.rv-edit-hit small { display:block; }
+.rv-edit-hit:has(input:checked),.rv-edit-saved { background:#e9f5f0; }
+.rv-edit-hit:has(input:disabled) { opacity:.65; cursor:default; }
+.rv-edit-hit mark { background:#ffe5a4; }
+.rv-edit-saved { font-size:13px; border-radius:8px; padding:6px 10px; margin-bottom:6px; color:var(--cleaning); }
+#review-direct-text { font-size:15px; line-height:1.75; }
+#review-queue [data-direct-proposal] { margin:6px 0; }

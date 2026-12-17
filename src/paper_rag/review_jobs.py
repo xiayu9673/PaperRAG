@@ -22,6 +22,7 @@ from paper_rag.indexer import compute_file_sha256
 from paper_rag.llm_client import _default_chat_transport, model_endpoint
 from paper_rag.platform_utils import check_unlinked
 from paper_rag.studio_db import normalize_relative_path
+from paper_rag.review_rules import effective_terms
 
 MAX_TEXT = 4000
 MAX_OUTPUT = 4096
@@ -259,6 +260,7 @@ class Plan:
             "chars": sum(len(s["text"]) for b in full for s in b.segments),
             "batches": len(remaining) - checks, "checks": checks, "done": self.done,
             "terms": len({_json(t) for b in remaining for t in b.terms}),
+            "include_global_terms": self.options.get("include_global_terms", False),
             "include_policy": self.options.get("include_policy", False),
             "policy_references": [dict(batch=i, **review_policy.public_ref(r))
                                   for i, b in enumerate(remaining, self.done+1) for r in b.policy],
@@ -427,6 +429,10 @@ class ReviewJobs:
             model_endpoint(cfg.provider, cfg.base_url, cfg.model)
         options = {"mode": mode, "paths": paths, "include_terms": body.get("include_terms", False),
                    "agent": agent if mode == "agent" else "", "launch": mode == "agent" and body.get("launch", False)}
+        if type(body.get("include_global_terms", False)) is not bool:
+            raise InputProblem("请核对是否允许附上全局词条。")
+        if body.get("include_global_terms"):
+            options["include_global_terms"] = True
         if type(body.get("include_policy", False)) is not bool:
             raise InputProblem("请核对是否允许附上档案摘录。")
         if body.get("include_policy"):
@@ -452,7 +458,9 @@ class ReviewJobs:
                     raise InputProblem("请同时选择模型和思考强度。")
             if queries:
                 options["public_queries"] = queries
-        terms = self.core.handle("terms", {"project": project})["terms"] if options["include_terms"] else []
+        global_terms = options.get("include_global_terms", False)
+        terms = self.core.handle("terms", {"project": project, "include_global": global_terms})["terms"] \
+            if options["include_terms"] or global_terms else []
         source, batches, checks = {}, [], []
         root = self.engine.config.resolve_primary_projects().get(project)
         for i, path in enumerate(paths, 1):
@@ -460,7 +468,9 @@ class ReviewJobs:
             if doc["stale"]:
                 raise InputProblem("有原稿已变化。请先在工作台核对新版本。")
             source[path] = doc["version"]
-            current = list(_batches(path, list(_parts(doc["segments"], i)), terms))
+            allowed = [t for t in effective_terms(terms, path)
+                       if (global_terms if t["scope"] == "global" else options["include_terms"])]
+            current = list(_batches(path, list(_parts(doc["segments"], i)), allowed))
             batches.extend(current)
             checks.extend(_consistency_batches(path, current))
         # Cross-document consistency is limited to names in the selected

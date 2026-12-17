@@ -69,6 +69,7 @@
   }
 
   function leave() {
+    selectionButton.classList.add("hidden");
     generation++;
     clearTimeout(pollTimer);
     stopPlayer();
@@ -253,13 +254,244 @@
     finally { saving=false; if(button) button.disabled=false; }
   }
 
+  const layerNames={file:"当前访谈",project:"本项目",global:"全局通用"};
+  const editTypes=["entity","text","number","speaker","format"];
+  const learnable=(k,a,b)=>["text","entity","speaker"].includes(k) && a.trim() && b.trim() &&
+    !/[\r\n]/.test(a+b) && Math.max(Array.from(a).length,Array.from(b).length)<=100;
+  const saveLayers=kind=>`<fieldset class="rv-save-layers">
+    <legend>同时加入词表（可选）</legend>
+    ${Object.entries(layerNames).filter(([k])=>kind!=="speaker"||k==="file").map(([k,v])=>
+      `<label class="inline-check"><input type="checkbox" data-save-term value="${k}"/>${v}</label>`).join("")}
+    <small>${kind==="speaker"?"发言人对照仅适用于本稿。":"全局词条可在其他一手项目使用，请勿加入私人身份或敏感信息。"}</small>
+  </fieldset>`;
+  const layersIn=el=>Array.from(el.querySelectorAll("[data-save-term]:checked"),n=>n.value);
+  let recentEdit=null;
+  function undoGroup(edit,count){
+    const before=scope();
+    confirmAction("撤销这次修改",`将一起撤销这次确认的 ${count} 处修改。已有建议恢复之前的状态，新修正回到待核对。已加入的词条单独保留。已发布的校对稿需重新确认后才更新检索。`,"撤销修改")
+      .then(async ok=>{
+        if(!ok || before.project!==project || before.version!==doc?.version)return;
+        const result=await mutate("edit_undo",{edit},{target,filter:"pending",selected:""});
+        if(result){recentEdit=null;await refresh();toast("已撤销 "+result.changed+" 处修改。","success");}
+      });
+  }
+
+  function selectedSpan(){
+    const sel=window.getSelection();
+    if(!sel || !sel.rangeCount || sel.isCollapsed)return null;
+    const range=sel.getRangeAt(0);
+    const body=range.startContainer.parentElement?.closest(".rv-body");
+    if(!body || !turns.contains(body) || !body.contains(range.endContainer))return null;
+    const before=range.cloneRange();
+    before.selectNodeContents(body);
+    before.setEnd(range.startContainer,range.startOffset);
+    return {segment:body.closest("[data-segment]").dataset.segment, text:sel.toString(),
+      pos:Array.from(before.toString()).length, rect:range.getBoundingClientRect()};
+  }
+  const selectionButton=document.createElement("button");
+  selectionButton.type="button";
+  selectionButton.className="btn btn-primary btn-sm rv-edit-selection hidden";
+  selectionButton.textContent="编辑选中文字";
+  layout.appendChild(selectionButton);
+  selectionButton.onmousedown=e=>e.preventDefault();
+  function updateSelection(){
+    const span=selectedSpan();
+    selectionButton.classList.add("hidden");
+    if(!span || !doc || doc.stale || !span.text.trim() || state.activeView!=="cleaning" || isModalOpen())return;
+    const box=layout.getBoundingClientRect();
+    if(span.rect.bottom<box.top || span.rect.top>box.bottom)return;
+    selectionButton.style.left=Math.max(6,Math.min(box.width-130,span.rect.left-box.left))+"px";
+    selectionButton.style.top=Math.max(4,Math.min(box.height-38,span.rect.top-box.top<40?
+      span.rect.bottom-box.top+3:span.rect.top-box.top-36))+"px";
+    selectionButton.classList.remove("hidden");
+  }
+  document.addEventListener("selectionchange",updateSelection);
+  turns.addEventListener("scroll",()=>selectionButton.classList.add("hidden"));
+  turns.addEventListener("mousedown",e=>{if(e.target.closest("[data-direct]"))e.preventDefault();});
+  selectionButton.onclick=()=>{
+    const span=selectedSpan(),s=byId(span?.segment);
+    if(s)directEdit(s,span);
+  };
+
+  // View coordinates differ from original offsets after accepted replacements.
+  // Only allow ranges in unchanged text or a single existing correction.
+  function toOriginal(s,pos,length){
+    let delta=0;
+    if(view!=="original"){
+      const revisions=doc.proposals.filter(p=>p.segment_id===s.id && p.status==="approved" &&
+        ["text","entity","number","format"].includes(p.type) &&
+        (p.target==="corrected" || view==="readable" && !s.folded)).sort((a,b)=>a.start-b.start);
+      for(const p of revisions){
+        const left=p.start+delta, right=left+Array.from(p.suggestion).length;
+        if(pos+length<=left)break;
+        if(pos>=right){delta+=right-left-(p.end-p.start);continue;}
+        if(pos>=left && pos+length<=right)return {existing:p,within:pos-left};
+        throw error("选区跨过了已接受的修改。请分开编辑，或切回原始转录稿选择。");
+      }
+    }
+    return {start:pos-delta};
+  }
+  function changedPart(before,after){
+    const a=Array.from(before),b=Array.from(after);
+    let start=0,end=a.length,stop=b.length;
+    while(start<end && start<stop && a[start]===b[start])start++;
+    while(start<end && start<stop && a[end-1]===b[stop-1]){end--;stop--;}
+    if(start===end && start>0)start--;
+    else if(start===end){end++;stop++;}
+    return {start,length:end-start,suggestion:b.slice(start,stop).join("")};
+  }
+  function directEdit(s,span=null,p=null,reach="one"){
+    if(!s || doc.stale || saving)return;
+    selectionButton.classList.add("hidden");
+    if(span && span.segment!==s.id)span=null;
+    try{
+      const range=span && toOriginal(s,span.pos,Array.from(span.text).length);
+      if(range?.existing)p=range.existing;
+      const whole=!span && !p;
+      const initial=p?.type==="listen"?p.original:p?.suggestion??span?.text??
+        (s.folded && view==="readable"?s.corrected:s[view]);
+      const kind=p && p.type!=="listen"?p.type:"text";
+      const draft={base:scope(),s,proposal_id:p?.id,approved:p?.status==="approved",whole,kind,reach,initial,
+        original:p?.original??span?.text??initial,start:p?.start??range?.start??0,
+        target:p?.target || (view==="readable"?"readable":"corrected"),value:initial,layers:p?.status==="pending" && p.id===Number(selected)?layersIn(queue):[]};
+      if(p?.type==="listen")draft.target="corrected";
+      editDialog(draft);
+    }catch(err){notice(issueMessage(err));}
+  }
+  function editDialog(d){
+    const {s,whole,kind,original,base}=d;
+    const reusable=!whole && original.trim() && Array.from(original).length<=100 && !original.includes("\n");
+    modal("直接编辑 · "+names[d.target],`
+      <small>${esc(base.rel_path)} · ${esc(s.location)} ${s.start==null?"":" · "+timestamp(s.start)}</small>
+      ${whole?'<small>可以直接改这一段。要查找同类表述或加入词表，请在文稿里先选中对应词句。</small>':
+        `<div class="rv-sample">原文　${esc(original)}</div>`}
+      <label>修改为<textarea id="review-direct-text" rows="${whole?8:3}" maxlength="120000">${esc(d.value)}</textarea></label>
+      ${!whole?`<label>应用范围<select id="review-reach">
+        <option value="one">仅当前一处</option>
+        <option value="file">本稿相同表述</option>
+        ${kind==="speaker"?"":'<option value="project">本项目访谈稿中的相同表述</option>'}
+      </select></label>`:""}
+      ${reusable && ["speaker","entity","text"].includes(kind)?saveLayers(kind):""}
+      <small>只更新工作台文稿，不改原件。${kind==="speaker"?"只匹配发言人标签。":"按原文逐字匹配，不按语义推断。"}</small>
+      <div class="modal-footer">${closeBtn}<button type="submit" id="review-direct-next" class="btn btn-primary">保存修改</button></div>`,form=>{
+      const field=query(form,"textarea"),range=query(form,"#review-reach"),submit=query(form,"#review-direct-next");
+      if(range)range.value=d.reach;
+      for(const el of form.querySelectorAll("[data-save-term]"))el.checked=d.layers.includes(el.value);
+      const sync=()=>{
+        d.value=field.value;d.reach=range?.value||"one";d.layers=layersIn(form);
+        submit.textContent=d.reach==="one"?"保存修改":"预览匹配位置";
+        submit.disabled=d.value===original || (d.reach==="one" && d.initial!==original && d.value===d.initial && d.approved);
+      };
+      form.onchange=field.oninput=sync;
+      sync();
+      field.focus();
+      if(!whole)field.select();
+      form.onsubmit=e=>{
+        e.preventDefault();
+        guarded(submit,async()=>{
+          if(base.project!==project || doc?.version!==base.version)throw error("文稿已切换，请重新选择。");
+          const patch={...base,segment_id:s.id,proposal_id:d.proposal_id,reach:d.reach,type:kind,
+            original,start:d.start,suggestion:d.value,target:d.target};
+          if(whole){
+            const part=changedPart(d.initial,d.value);
+            const mapped=toOriginal(s,part.start,part.length);
+            if(mapped.existing){
+              const p=mapped.existing;
+              const where=mapped.within;
+              const str=Array.from(p.suggestion);
+              Object.assign(patch,{proposal_id:p.id,type:p.type,original:p.original,start:p.start,target:p.target,
+                suggestion:str.slice(0,where).join("")+part.suggestion+str.slice(where+part.length).join("")});
+            }else{
+              patch.start=mapped.start;
+              patch.original=Array.from(s.original).slice(patch.start,patch.start+part.length).join("");
+              patch.suggestion=part.suggestion;
+            }
+          }
+          if(d.layers.length && !learnable(kind,patch.original,patch.suggestion))
+            throw error("词条需要不超过 100 字的单行写法。请调整内容或取消加入词表。");
+          const preview=await post("edit_preview",patch);
+          if(!form.isConnected)return;
+          if(d.reach==="one")await commitEdit(d,preview,[0],form);
+          else previewEdits(d,preview);
+        },form);
+      };
+    });
+  }
+  async function commitEdit(d,preview,selectedRows,form){
+    if(d.base.project!==project || doc?.version!==d.base.version)throw error("文稿已切换，请重新选择。");
+    const result=await post("edit_apply",{...d.base,ticket:preview.ticket,confirmed:true,selected:selectedRows,save_to:d.layers});
+    if(form.isConnected)closeModal();
+    if(d.base.project!==project || state.activeView!=="cleaning")return;
+    recentEdit={...result,project,version:d.base.version};
+    view=d.target;target=d.s.id;selected="";type="";filter="pending";queueHidden=false;
+    await refresh();
+    if(project===d.base.project && doc?.version===d.base.version){
+      view=d.target;target=d.s.id;renderDocument(true);
+    }
+  }
+  function previewEdits(d,pre){
+    const available=pre.items.filter(x=>!x.blocked);
+    const picked=new Set(available.filter(x=>x.here).map(x=>x.slot));
+    modal("核对相同表述",`
+      <div class="rv-diff"><span>${esc(d.original)}</span><div>${esc(d.value||"删除这段文字")}</div></div>
+      <small>查找 ${pre.files} 份访谈，匹配 ${pre.items.length} 处，${pre.items.length-available.length} 处受保护。只改勾选位置，请核对专名、数字和上下文。</small>
+      ${pre.excluded.length?`<details><summary>未纳入 ${pre.excluded.length} 份材料</summary>${pre.excluded.map(x=>`<small>${esc(x.path)} · ${esc(x.reason)}</small><br>`).join("")}</details>`:""}
+      ${d.layers.length?`<small>同时加入词表　${d.layers.map(k=>layerNames[k]).join("、")}</small>`:""}
+      <div class="rv-line"><strong data-picked></strong><span>${shortBtn("data-check-all",pre.items.length>80?"全选已显示位置":"全选可用位置")}${shortBtn("data-check-none","清空")}</span></div>
+      <div class="rv-edit-list"></div>
+      <small>不会覆盖已有决定。各稿件仍需分别确认校对稿后才更新研究检索。</small>
+      <div class="modal-footer">${closeBtn}${shortBtn("data-return-edit","返回修改")}
+        <button type="submit" id="review-bulk-apply" class="btn btn-primary">应用所选修改</button></div>`,form=>{
+      const host=query(form,".rv-edit-list"),submit=query(form,"#review-bulk-apply");
+      let shown=0;
+      const stats=()=>{
+        query(form,"[data-picked]").textContent=`已选 ${picked.size} 处 · ${new Set([...picked].map(i=>pre.items[i].path)).size} 份`;
+        submit.disabled=!picked.size;
+      };
+      function append(){
+        query(host,"[data-more]")?.remove();
+        const rows=pre.items.slice(shown,shown+80);shown+=rows.length;
+        host.insertAdjacentHTML("beforeend",rows.map(x=>`
+          <label class="rv-edit-hit"><input type="checkbox" data-match="${x.slot}" ${picked.has(x.slot)?"checked":""} ${x.blocked?"disabled":""}/>
+          <span><small>${[x.path,x.location,x.time,x.speaker,x.here?"当前处":"",x.blocked].filter(Boolean).map(esc).join(" · ")}</small>
+          ${esc(x.before)}<mark>${esc(d.original)}</mark>${esc(x.after)}</span></label>`).join(""));
+        if(shown<pre.items.length){
+          host.insertAdjacentHTML("beforeend",shortBtn("data-more","继续查看"));
+          query(host,"[data-more]").onclick=append;
+        }
+      }
+      append();stats();
+      host.onchange=e=>{
+        const n=Number(e.target.dataset.match);
+        if(e.target.checked)picked.add(n);else picked.delete(n);
+        stats();
+      };
+      const all=check=>{
+        picked.clear();if(check)available.filter(x=>x.slot<shown).forEach(x=>picked.add(x.slot));
+        host.querySelectorAll("[data-match]").forEach(el=>el.checked=!el.disabled && check);stats();
+      };
+      query(form,"[data-check-all]").onclick=()=>all(true);
+      query(form,"[data-check-none]").onclick=()=>all(false);
+      query(form,"[data-return-edit]").onclick=()=>editDialog(d);
+      form.onsubmit=e=>{
+        e.preventDefault();
+        guarded(submit,()=>commitEdit(d,pre,[...picked],form),form);
+      };
+    },true);
+  }
+
   function renderDocument(focus=false) {
     if (!doc) return;
     const start=doc.segments.findIndex(s=>s.id===target);
     const at=Math.max(0,Math.floor(start/PAGE_SIZE)*PAGE_SIZE);
     const title=files.find(f=>f.rel_path===rel)?.title || rel;
     const heads=$("review-reader-head");
-    heads.innerHTML=`<div class="rv-line">
+    const justSaved=recentEdit?.version===doc.version && doc.proposals.find(
+      p=>p.id===recentEdit.current_id && p.status==="approved" && p.history.at(-1)?.edit===recentEdit.edit);
+    heads.innerHTML=`${recentEdit?.project===project && recentEdit.version===doc.version?`<div class="rv-edit-saved rv-line">
+      <span>已修改 ${recentEdit.files} 份访谈的 ${recentEdit.changed} 处${recentEdit.terms_added?" · 新增 "+recentEdit.terms_added+" 条词条":""}，原件未改动。</span>
+      <span>${justSaved?shortBtn("data-repeat-saved","应用到同类表述"):""}${shortBtn("data-undo-group","撤销这次修改")}${shortBtn("data-close-edit","关闭")}</span>
+    </div>`:""}<div class="rv-line">
       <strong class="rv-ellipsis" title="${esc(rel)}">${esc(title)}</strong>
       <small class="review-caption">${esc(formatSubKbName(rel.split("/").slice(0,-1).join("/")) || "未归类")}</small>
       ${writable()?shortBtn('id="review-classify"',rel.includes("/")?"更改子库":"选择子库",saving):""}
@@ -276,6 +508,9 @@
     ${Object.entries(names).filter(([key])=>key!=="history").map(([key,n])=>`
       <button type="button" data-view-mode="${key}" aria-pressed="${key===view}">${n}</button>`).join("")}
     </div>`;
+    query(heads,"[data-repeat-saved]")?.addEventListener("click",()=>directEdit(byId(justSaved.segment_id),null,justSaved,"file"));
+    query(heads,"[data-undo-group]")?.addEventListener("click",()=>undoGroup(recentEdit.edit,recentEdit.changed));
+    query(heads,"[data-close-edit]")?.addEventListener("click",()=>{recentEdit=null;renderDocument();});
     $("review-classify")?.addEventListener("click",()=>{
       const before=scope();
       openMoveFileModal("primary",before.project,before.rel_path,(next,kind)=>{
@@ -351,6 +586,7 @@
         ${view!=="original" && (s.original!==s[view] || (s.speaker||"")!==(s[view+"_speaker"]||s.speaker||"")) ?
             `<details><summary>对照原话</summary><p class="rv-compare">${esc(s.speaker)}　${esc(s.original)}</p></details>`:""}
         <div class="rv-tools">
+          ${shortBtn("data-direct","直接编辑",doc.stale)}
           ${shortBtn("data-edit","提出修改",doc.stale)}
           ${shortBtn("data-time","时间码",doc.stale)}
           ${shortBtn("data-evidence","查找依据",doc.stale)}
@@ -396,7 +632,7 @@
         <span>${at+1} / ${rows.length}</span>${shortBtn("data-step=1","下一条",at===rows.length-1)}</div>
       <div class="rv-proposal">
         <strong>${esc(kinds[p.type] || "修改")} · ${esc(decisions[p.status])}</strong>
-        <div class="review-caption">${esc(source[p.source] || p.source)} · ${esc(p.type==="fact"?"仅作旁注":names[p.target])}</div>
+        <div class="review-caption">${p.history.at(-1)?.edit && p.source!=="manual"?"人工修正 · ":""}${esc(source[p.source] || p.source)} · ${esc(p.type==="fact"?"仅作旁注":names[p.target])}</div>
         <div class="rv-diff">
           <span>${esc(compact(p.original || "未标注",220))}</span>
           <div>${esc(p.type==="fold"?"仅在易读稿折叠":p.type==="listen"?"请先回听核实":p.suggestion || "移除此处")}</div>
@@ -408,9 +644,16 @@
         <div class="rv-tools">${shortBtn("data-locate", "定位原句")}
         ${s.start!=null?shortBtn("data-listen","回听原音"):""}
         ${shortBtn("data-evidence","查找依据")}</div>
+        ${p.status==="pending" && learnable(p.type,p.original,p.suggestion)?saveLayers(p.type):""}
+        ${p.type==="listen" && p.status!=="rejected"?
+          '<button class="btn btn-sm btn-primary" type="button" data-direct-proposal>回听后直接修正</button>':""}
+        ${editTypes.includes(p.type) && p.status!=="rejected"?
+          shortBtn("data-same","应用到同类表述"):""}
+        ${p.status==="approved" && p.history.at(-1)?.edit?
+          shortBtn("data-undo-edit","撤销这次修改（"+p.history.at(-1).count+" 处）"):""}
         <div class="rv-tools">
         ${p.status==="pending"? `
-          <button type="button" class="btn btn-sm btn-primary" data-decision="approved">接受</button>
+          <button type="button" class="btn btn-sm btn-primary" data-decision="approved">${p.type==="listen"?"仅保留回听提示":"接受"}</button>
           ${!["fold","listen"].includes(p.type)?shortBtn("data-adjust","修改后接受"):""}
           ${shortBtn('data-decision="rejected"',"保留原文")}
           ${matching.length? shortBtn("data-preview-format","预览本段格式调整"):""}`:
@@ -437,17 +680,27 @@
     bind("[data-listen]",()=>{focus(p);playTurn(s);});
     bind("[data-evidence]",()=>findEvidence(s,p.suggestion || p.original));
     bind("[data-add-term]",()=>glossary(p));
+    bind("[data-direct-proposal]",()=>directEdit(s,null,p));
+    bind("[data-same]",()=>directEdit(s,null,p,"file"));
+    bind("[data-undo-edit]",()=>undoGroup(p.history.at(-1).edit,p.history.at(-1).count));
     const next=rows[at+1] || rows[at-1];
     const advance={selected:next?String(next.id):"",target:next?.segment_id || s.id};
-    queue.querySelectorAll("[data-decision]").forEach(b=>b.onclick=()=>mutate("decide",{id:p.id,status:b.dataset.decision},advance));
+    queue.querySelectorAll("[data-decision]").forEach(b=>b.onclick=async()=>{
+      const layers=b.dataset.decision==="approved"?layersIn(queue):[];
+      const result=await mutate("decide",{id:p.id,status:b.dataset.decision,save_to:layers},advance);
+      if(result && layers.length)toast(result.terms_added?"已接受并加入词表。":"已接受，词条已存在。","success");
+    });
     bind("[data-adjust]",()=>modal("修改后接受",`
         <div class="rv-sample">${esc(s.original)}</div>
         <label>${p.type==="fact"?"研究旁注":"确认写法"}<textarea rows="4" name="suggestion">${esc(p.suggestion)}</textarea></label>
         ${p.type==="fact"?`<label>核验依据<textarea rows="3" name="evidence" required>${esc(p.evidence)}</textarea></label>
           <small>请填写来源及可核对的位置。也可以关闭弹窗，点「查找依据」另加一条有来源的旁注。</small>`:""}
+        ${learnable(p.type,p.original,p.suggestion)?saveLayers(p.type):""}
         <div class="modal-footer">${closeBtn}<button type="submit" class="btn btn-primary">修改后接受</button></div>`,
-        form=>form.onsubmit=e=>{e.preventDefault();mutate("decide",{id:p.id,status:"approved",suggestion:form.elements.suggestion.value,
-            ...(p.type==="fact"?{evidence:form.elements.evidence.value.trim()}:{})},advance,form);}));
+        form=>{
+          for(const el of form.querySelectorAll("[data-save-term]"))el.checked=layersIn(queue).includes(el.value);
+          form.onsubmit=e=>{e.preventDefault();mutate("decide",{id:p.id,status:"approved",suggestion:form.elements.suggestion.value,save_to:layersIn(form),
+            ...(p.type==="fact"?{evidence:form.elements.evidence.value.trim()}:{})},advance,form);};}));
     bind("[data-preview-format]",()=>modal("核对本段格式调整",`
       <p class="review-caption">仅处理下列低风险项目。涉及专名、数字及说话人的建议请逐条确认。</p>
       <div class="rv-sample">${esc(s.original)}</div>
@@ -581,6 +834,7 @@
     const s=byId(node.dataset.segment);
     if(!s || doc.stale) return;
     const b=button?.dataset || {};
+    if("direct" in b)return directEdit(s,selectedSpan());
     if("edit" in b) return propose(s);
     if("time" in b) return editTime(s);
     if("evidence" in b) return findEvidence(s);
@@ -668,7 +922,12 @@
   }
   function glossary(prefill={}) {
     const proj=project, path=rel;
-    modal("项目词表 · "+formatProjectName(proj),`
+    modal("词表 · "+formatProjectName(proj),`
+      <label>保存或导入到<select name="term_scope" id="review-term-scope">
+        ${path?'<option value="file">当前访谈</option>':""}
+        <option selected value="project">本项目</option><option value="global">全局通用</option>
+      </select></label>
+      <small id="review-layer-note"></small>
       <div class="rv-pair">
         <label>标准写法<input id="review-canonical" name="canonical" required value="${esc(prefill.suggestion)}" placeholder="如 青河村" /></label>
         <label>已知错写或代号<input id="review-alias" name="alias" value="${esc(prefill.original)}" placeholder="如 青何村" /></label>
@@ -680,37 +939,65 @@
         </select></label>
         <label>核验依据<input id="review-reason" name="reason" value="${esc(prefill.reason || prefill.evidence)}" /></label>
       </div>
-      <small class="review-caption">词条只在本项目查找疑点。每个错写单独添加一条。发言人对照仅用于当前访谈。</small>
+      <small class="review-caption">本机检查优先采用当前访谈词表，其次用本项目，最后用全局通用。词条只生成待核对建议，发言人仅限本稿。</small>
       <div class="rv-line">
         <input id="review-import-file" type="file" accept=".csv,.xlsx" hidden />
         ${shortBtn('id="review-term-import"',"导入 Excel / CSV")}
         <button class="btn btn-primary" type="submit" id="review-term-save">加入词表</button>
       </div>
       <small class="review-caption">导入文件首行列名依次为「标准写法」「已知错写」「类型」「核验依据」。支持 XLSX、CSV，限 4 MB。</small>
+      <label>查看词表<select id="review-term-filter"><option value="">全部适用词条</option>
+        ${path?'<option value="file">当前访谈</option>':""}
+        <option value="project">本项目</option><option value="global">全局通用</option>
+      </select></label>
       <div class="rv-terms"></div>
       <div class="modal-footer">${closeBtn}</div>`,form=>{
+        const layer=form.elements.term_scope,kind=form.elements.kind,viewer=query(form,"#review-term-filter");
+        const describe=()=>{
+          if(kind.value==="speaker")layer.value="file";
+          layer.disabled=kind.value==="speaker";
+          query(form,"#review-layer-note").textContent=layer.value==="global"?
+            "所有一手资料项目可使用。请勿加入私人身份或敏感信息，删除项目不会清除全局词条。":
+            layer.value==="file"?"仅在本稿生效 · "+path:"同一项目内的访谈可复用。";
+        };
+        layer.onchange=kind.onchange=describe;describe();
         const refreshTerms=async()=>{
-          const data=await post("terms",{project:proj});
+          const data=await post("terms",{project:proj,rel_path:path,include_global:true});
+          if(!path)data.terms=data.terms.filter(t=>t.scope!=="file");
+          if(viewer.value)data.terms=data.terms.filter(t=>t.scope===viewer.value);
           if(!form.isConnected)return;
           const area=query(form,".rv-terms");
           area.innerHTML=data.terms.map((t,i)=>`<div class="rv-line">
             <span><strong>${esc(t.canonical)}</strong>${t.alias?" ← "+esc(t.alias):""}
-            <small>${t.kind==="speaker"? "发言人 · "+esc(t.rel_path):esc(t.kind)} ${esc(t.reason)}</small></span>
-            ${shortBtn(`data-delete="${i}"`,"移除")}</div>`).join("")||'<div class="review-caption">项目词表为空，添加后即可在本机检查。</div>';
-          area.querySelectorAll("button").forEach(btn=>btn.onclick=()=>guarded(btn,async()=>{
+            <small>${esc(layerNames[t.scope])} · ${t.kind==="speaker"? "发言人 · "+esc(t.rel_path):esc(t.kind)} ${esc(t.reason)}</small></span>
+            ${t.kind==="speaker"?"":shortBtn(`data-reuse="${i}"`,"复制到…")}
+            ${shortBtn(`data-delete="${i}"`,"移除")}</div>`).join("")||'<div class="review-caption">当前范围没有词条。</div>';
+          area.querySelectorAll("[data-reuse]").forEach(btn=>btn.onclick=()=>{
+            const t=data.terms[Number(btn.dataset.reuse)];
+            form.elements.canonical.value=t.canonical;
+            form.elements.alias.value=t.alias;
+            form.elements.reason.value="";
+            kind.value=t.kind;if(!kind.value)kind.value="专名";
+            describe();layer.focus();
+            query(form,"#review-layer-note").textContent="请选择目标词表，核对后点击「加入词表」。";
+          });
+          area.querySelectorAll("[data-delete]").forEach(btn=>btn.onclick=()=>guarded(btn,async()=>{
             const t=data.terms[Number(btn.dataset.delete)];
-            if(!await confirmAction("移除词条",`将移除「${t.canonical}」的这条对照，已接受的修改会保留。`,"移除词条"))return;
-            await post("term_delete",{project:proj,id:t.id});
+            if(!await confirmAction("移除词条",`将从「${layerNames[t.scope]}」词表移除「${t.canonical}」的对照，已接受的修改会保留。`,"移除词条"))return;
+            await post("term_delete",{project:proj,id:t.id,term_scope:t.scope,rel_path:path});
             await refreshTerms();
           },form));
         };
+        viewer.onchange=()=>refreshTerms().catch(err=>report(err,form));
         refreshTerms().catch(err=>report(err,form));
         form.onsubmit=e=>{
           e.preventDefault();
           guarded($("review-term-save"),async()=>{
             const fields=Object.fromEntries(new FormData(form));
-            await post("term_add",{project:proj,...fields,...(fields.kind==="speaker"?{rel_path:path}:{})});
+            const dest=layer.value;
+            await post("term_add",{project:proj,...fields,term_scope:dest,rel_path:path});
             form.reset();
+            layer.value=dest;viewer.value=dest;describe();
             form.elements.canonical.value="";
             form.elements.alias.value="";
             form.elements.reason.value="";
@@ -731,7 +1018,8 @@
             reader.onerror=()=>reject(error("无法读取词表，请检查文件。"));
             reader.readAsDataURL(f);
           });
-          const result=await post("term_import",{project:proj,filename:f.name,base64,rel_path:path});
+          const result=await post("term_import",{project:proj,filename:f.name,base64,rel_path:path,term_scope:layer.value});
+          viewer.value=layer.value;
           await refreshTerms();
           toast(`已导入 ${result.added} 条词条`,"success");
         },form);
@@ -1064,7 +1352,7 @@
         ${row("转录文字",`${pre.files} 份 · ${Number(pre.chars).toLocaleString("zh-CN")} 字`)}
         ${row("处理批次",`正文 ${pre.batches} 批，一致性检查 ${pre.checks} 批`)}
         ${pre.done?row("保留进度",`已完成 ${pre.done} 批，仅重试剩余步骤`):""}
-        ${row("项目词条",pre.terms+" 条")}
+        ${row("随稿词条",pre.terms+" 条"+(pre.include_global_terms?" · 允许匹配全局词条":" · 不发送全局词条"))}
         ${row("政策与档案",pre.include_policy?(pre.policy_references.length?"将发送 "+pre.policy_references.length+" 段摘录":"未匹配到可用摘录，不发送档案"):"仅在本机参考")}
         ${isAgent?row("启动方式",pre.launch?(pre.agent==="workbuddy"?"通过 WorkBuddy 开放平台转交指令和一次性领取码":"启动独立助手任务"):"复制清洗任务指令"):
           row("预计请求",pre.requests+" 次")+row("预计费用",`${money(pre.cost_min)} ～ ${money(pre.cost_max)} ${pre.currency==="CNY"?"人民币":"美元"}`)}
@@ -1109,7 +1397,8 @@
         <span>${esc(f.title || f.rel_path)}<small>${esc(f.rel_path)} ${f.stale?"· 请先核对变更":""}</small></span></label>`).join("")}</div>
       <div class="review-caption">本项目「政策与档案」共 ${policyCount} 份，仅作权威参考，不参与清洗。请先同步新增档案。</div>
       <label class="inline-check hidden" id="review-include-policy"><input type="checkbox" name="include_policy"/>附上本项目相关档案摘录，预览后再发送</label>
-      <label class="inline-check hidden" id="review-include-terms"><input type="checkbox" name="include_terms"/>同时发送项目词条，包含可能涉及身份的专名</label>
+      <label class="inline-check hidden" id="review-include-terms"><input type="checkbox" name="include_terms"/>同时发送适用的本稿和项目词条，可能含专名</label>
+      <label class="inline-check hidden" id="review-include-global"><input type="checkbox" name="include_global_terms"/>同时发送匹配的全局通用词条</label>
       <div class="hidden rv-agent-options">
         <label>选择助手<select id="review-agent">${Object.entries(clients).map(([k,n])=>`<option value="${k}">${n}</option>`).join("")}</select></label>
         <div id="review-agent-detail" class="review-caption"></div>
@@ -1170,6 +1459,7 @@
           }[m];
           query(form,".rv-agent-options").classList.toggle("hidden",m!=="agent");
           query(form,"#review-include-terms").classList.toggle("hidden",m==="local");
+          query(form,"#review-include-global").classList.toggle("hidden",m==="local");
           query(form,"#review-include-policy").classList.toggle("hidden",m==="local" || !policyCount);
           info.classList.toggle("hidden",m!=="api");
           if(m==="api"){
@@ -1218,7 +1508,7 @@
             return;
           }
           const payload=retry?{project:proj,retry_id:retry.id}:
-            {project:proj,mode:m,paths:chosen.map(f=>f.rel_path),include_terms:form.elements.include_terms.checked,
+            {project:proj,mode:m,paths:chosen.map(f=>f.rel_path),include_terms:form.elements.include_terms.checked,include_global_terms:form.elements.include_global_terms.checked,
               include_policy:!!policyCount && form.elements.include_policy.checked,
               agent:agent.value,launch:m==="agent" && launch.checked};
           if(!retry && direct()){

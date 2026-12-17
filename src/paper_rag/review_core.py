@@ -14,7 +14,7 @@ from pathlib import Path
 from paper_rag.feedback import InputProblem
 from paper_rag.review_policy import PolicyLibrary, citation
 from paper_rag.platform_utils import check_unlinked
-from paper_rag.review_rules import SPEAKER_KINDS, local_proposals, simple_format, terms_from_upload
+from paper_rag.review_rules import SPEAKER_KINDS, effective_terms, local_proposals, simple_format, terms_from_upload
 from paper_rag.review_text import TRANSCRIPT_FORMATS, mark_times, parse_turns
 from paper_rag.studio_db import _utc_now, is_policy_path, normalize_relative_path
 
@@ -163,6 +163,7 @@ class ReviewCore:
         self.engine = engine
         self.store = engine.studio_store
         self.db = self.store._conn
+        self.edit_tickets = {}
 
     def _project(self, project):
         if not isinstance(project, str) or not project.strip():
@@ -288,48 +289,84 @@ class ReviewCore:
         return {"files": files, "counts": counts,
                 "policy_count": sum(is_policy_path(f["relative_path"]) for f in live)}
 
-    def _terms(self, project):
+    def _terms(self, project, include_global=False):
+        rows = self.store.list_cleaning_rules(project)
+        if include_global:
+            with self.store._lock:
+                rows += [dict(r) for r in self.db.execute(
+                    "SELECT * FROM cleaning_rules WHERE project='' AND rule_type='global_glossary' ORDER BY id DESC")]
         return [{"id": r["id"], "canonical": r["canonical_value"], "alias": r["source_pattern"],
-                 "kind": r["kind"] or "专名", "reason": r["rationale"], "rel_path": r["relative_path"]}
-                for r in self.store.list_cleaning_rules(project)
-                if r["enabled"] and r["rule_type"] == "entity_glossary"]
+                 "kind": r["kind"] or "专名", "reason": r["rationale"], "rel_path": r["relative_path"],
+                 "scope": "global" if not r["project"] else "file" if r["relative_path"] else "project"}
+                for r in rows if r["enabled"] and r["rule_type"] in ("entity_glossary", "global_glossary")]
 
-    def _add_terms(self, project, root, terms, rel):
-        existing = {(t["canonical"], t["alias"], t["kind"], t["rel_path"]) for t in self._terms(project)}
+    def _add_terms(self, project, root, terms, rel, scope=None, *, literal=False):
+        if scope not in (None, "file", "project", "global"):
+            raise InputProblem("请选择当前访谈、项目或全局通用词表。")
+        def key(layer, path, kind, value):
+            return (layer, path, kind == "speaker", value)
+        existing = {}
+        for t in self._terms(project, include_global=scope == "global"):
+            existing.setdefault(key(t["scope"], t["rel_path"], t["kind"], t["alias"]), set()).add(t["canonical"])
         now = _utc_now()
         added = 0
+        checked_path = None
         for term in terms:
             canonical = _field(term, "canonical", 100).strip()
             alias = _field(term, "alias", 1024).strip()
             kind = _field(term, "kind", 40).strip() or "专名"
             reason = _field(term, "reason", 1024).strip()
-            path = ""
+            layer = scope or ("file" if kind in SPEAKER_KINDS else "project")
             if not canonical:
                 raise InputProblem("请填写词条的标准写法。")
             if kind in SPEAKER_KINDS:
                 kind = "speaker"
-                path, target = self._resolve(project, root, rel)
-                record = self._record(project, path)
-                if record:
-                    self._assert_source(record, target)
-                else:
-                    self._new_record(project, path, target, _digest(target))
-                if not alias or alias == canonical:
-                    raise InputProblem("说话人代号仅限当前访谈，请填写原标签。")
-            for value in re.split(r"[,，、;；\n]+", alias) if alias else [""]:
+                if layer != "file" or not alias or alias == canonical:
+                    raise InputProblem("发言人代号只能加入当前访谈词表，请填写不同的原标签和新写法。")
+            path = ""
+            if layer == "file":
+                if checked_path is None:
+                    checked_path, target = self._resolve(project, root, rel)
+                    record = self._record(project, checked_path)
+                    if record:
+                        self._assert_source(record, target)
+                    else:
+                        self._new_record(project, checked_path, target, _digest(target))
+                path = checked_path
+            values = [alias] if literal or not alias else re.split(r"[,，、;；\n]+", alias)
+            for value in values:
                 value = value.strip()
-                key = canonical, value, kind, path
-                if key in existing or (not value and alias):
+                known = existing.setdefault(key(layer, path, kind, value), set())
+                if canonical in known or (not value and alias):
                     continue
+                if value and known:
+                    raise InputProblem("这一层词表已有该错写的其他标准写法。请先核对旧词条，或改用更具体的词表。")
+                if value == canonical:
+                    raise InputProblem("标准写法与错写相同，请核对后再加入。")
+                global_term = layer == "global"
                 self.db.execute(
                     """INSERT INTO cleaning_rules(project,rule_type,source_pattern,canonical_value,rationale,
                        kind,relative_path,enabled,confirmed_by_human,created_at,updated_at)
-                       VALUES(?,'entity_glossary',?,?,?,?,?,1,1,?,?)""",
-                    (project, value, canonical, reason, kind, path, now, now),
+                       VALUES(?,?,?,?,?,?,?,1,1,?,?)""",
+                    ("" if global_term else project, "global_glossary" if global_term else "entity_glossary",
+                     value, canonical, reason, kind, path, now, now),
                 )
-                existing.add(key)
+                known.add(canonical)
                 added += 1
         return {"added": added}
+
+    def _remember(self, project, root, path, original, suggestion, kind, layers):
+        if not isinstance(layers, list) or any(k not in ("file", "project", "global") for k in layers):
+            raise InputProblem("请重新选择保存词条的范围。")
+        if not layers:
+            return 0
+        if (kind not in ("speaker", "entity", "text") or not original.strip() or not suggestion.strip()
+                or max(len(original), len(suggestion)) > 100 or "\n" in original + suggestion):
+            raise InputProblem("只有简短的文字、专名或发言人修正可加入词表，请取消勾选或缩短词条。")
+        term = dict(canonical=suggestion, alias=original, kind="speaker" if kind == "speaker" else "专名",
+                    reason="人工核对")
+        return sum(self._add_terms(project, root, [term], path, scope, literal=True)["added"]
+                   for scope in dict.fromkeys(layers))
 
     def _document(self, row, stale):
         proposals = self._proposals(row["version"])
@@ -347,8 +384,11 @@ class ReviewCore:
         """All sources, including agents, can only create pending, source-verified proposals."""
         turns = {s["id"]: s for s in json.loads(row["segments_json"])}
         seen = set()
+        accepted = set()
         for item in self._proposals(row["version"]):
             key = (item["segment_id"], item["target"], item["type"], item["start"], item["original"])
+            if item["status"] == "approved" and item["type"] not in _ANNOTATIONS:
+                accepted.add((item["segment_id"],item["start"],item["original"],item["suggestion"]))
             seen.add((*key, item["suggestion"]))
             for event in item["history"]:
                 seen.add((*key, event["suggestion"]))
@@ -365,7 +405,8 @@ class ReviewCore:
             kind = proposal["type"]
             original, suggestion = proposal.get("original", ""), proposal.get("suggestion", "")
             key = (turn["id"], meta["target"], kind, meta["start"], original, suggestion)
-            if key in seen:
+            if key in seen or (source == "local" and kind == "entity" and
+                               (turn["id"],meta["start"],original,suggestion) in accepted):
                 continue
             seen.add(key)
             if kind == "entity" and source in ("local", "api", "agent") and 2 <= len(suggestion) <= 80:
@@ -560,16 +601,29 @@ class ReviewCore:
         root = self._project(project)
         if action == "list":
             return self._list(project, root)
+        if action in ("edit_preview", "edit_apply", "edit_undo"):
+            from paper_rag import review_edits
+            edit = {"edit_preview": review_edits.preview, "edit_apply": review_edits.apply,
+                    "edit_undo": review_edits.undo}[action]
+            return edit(self, project, root, body)
         if action == "terms":
-            return {"terms": self._terms(project)}
+            rows = self._terms(project, include_global=body.get("include_global") is True)
+            if rel:
+                rows = [t for t in rows if not t["rel_path"] or t["rel_path"] == rel]
+            return {"terms": rows}
         if action in {"term_add", "term_import"}:
             terms = [body] if action == "term_add" else terms_from_upload(body)
             with self._transaction():
-                return self._add_terms(project, root, terms, rel)
+                return self._add_terms(project, root, terms, rel, body.get("term_scope"))
         if action == "term_delete":
             with self._transaction():
-                changed = self.db.execute("DELETE FROM cleaning_rules WHERE project=? AND id=?",
-                                          (project, _identifier(body))).rowcount
+                if body.get("term_scope") == "global":
+                    changed = self.db.execute("DELETE FROM cleaning_rules WHERE project='' AND rule_type='global_glossary' AND id=?",
+                                              (_identifier(body),)).rowcount
+                else:
+                    changed = self.db.execute("DELETE FROM cleaning_rules WHERE project=? AND id=? "
+                                              "AND (relative_path='' OR relative_path=?)",
+                                              (project, _identifier(body), rel or "")).rowcount
                 if not changed:
                     raise InputProblem("未找到该词条，请刷新词表。")
                 return {"deleted": changed}
@@ -591,10 +645,15 @@ class ReviewCore:
                 result = {"added": self._insert(row, [body], "manual")}
             elif action in {"decide", "approve_format"}:
                 result = self._decide(row, body, turns, batch=action == "approve_format")
+                if action == "decide" and body.get("status") == "approved" and body.get("save_to"):
+                    chosen = next(p for p in self._proposals(row["version"]) if p["id"] == _identifier(body))
+                    result["terms_added"] = self._remember(project, root, path, chosen["original"],
+                                                          chosen["suggestion"], chosen["type"], body["save_to"])
             elif action in {"time", "check", "confirm", "unconfirm"}:
                 result = self._progress(row, action, body, turns)
             elif action == "scan":
-                rules = local_proposals(list(turns.values()), self._terms(project), path)
+                terms = effective_terms(self._terms(project, include_global=True), path)
+                rules = local_proposals(list(turns.values()), terms, path)
                 result = {"added": self._insert(row, rules, "local")}
             else:
                 raise InputProblem("未知校对操作，请刷新工作台。")
