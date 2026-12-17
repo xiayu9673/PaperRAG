@@ -111,7 +111,12 @@ globalThis.batchPicker = (() => {
     });
     if (focus && job.status !== "done") results.scrollTop = focus.offsetTop - 45;
     else results.scrollTop = scroll;
+    // Progress events update the rows above. Keep the same button under the
+    // pointer (and keyboard focus) until the set of available actions changes.
     const controls = $("batch-controls");
+    const state = job.id + ":" + job.status;
+    if (controls.dataset.state === state) return;
+    controls.dataset.state = state;
     controls.replaceChildren();
     function button(id, caption, primary=false) {
       const btn = text("button", caption);

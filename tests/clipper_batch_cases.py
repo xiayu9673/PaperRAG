@@ -44,6 +44,7 @@ def _page(host, n, *, duplicates=False):
 def exercise_batches(context, tab, popup, engine, worker, root):
     html, status, files = {}, {}, {}
     requests = Counter()
+    held_pdf = []
 
     def respond(route):
         url = urlsplit(route.request.url)
@@ -57,6 +58,11 @@ def exercise_batches(context, tab, popup, engine, worker, root):
                 with pymupdf.open() as pdf:
                     pdf.new_page().insert_text((50, 50), "Batch document "+url.netloc+url.path)
                     files[key] = pdf.tobytes()
+            if key == (CQ, "/item-1.pdf") and requests[key] == 1:
+                # Pause while the first transfer is still in flight. Do not race
+                # a click against the one-second gap between two fast fixtures.
+                held_pdf.append(route)
+                return
             route.fulfill(content_type="application/pdf", body=files[key])
         elif url.path == "/paper/2":
             assert not url.query
@@ -148,11 +154,15 @@ def exercise_batches(context, tab, popup, engine, worker, root):
     assert requests[WS, "/item-1.pdf"] == 1 and requests[WS,"/item-2.pdf"] == 2
     close(panel)
     panel = open_page(CQ,2)
-    panel.locator("#batch-pdfs").click()
-    expect(panel.locator("#batch-results [data-state=saved]")).to_have_count(1)
+    with context.expect_event("request", predicate=lambda req: req.url == f"https://{CQ}/item-1.pdf"):
+        panel.locator("#batch-pdfs").click()
     panel.locator("#batch-pause").click()
+    expect(panel.locator("#batch-status")).to_contain_text("本篇完成后暂停")
+    assert len(held_pdf) == 1
+    held_pdf.pop().fulfill(content_type="application/pdf", body=files[CQ, "/item-1.pdf"])
     expect(panel.locator("#batch-status")).to_contain_text("已暂停")
-    assert requests[CQ,"/item-2.pdf"] == 0
+    expect(panel.locator("#batch-results [data-state=saved]")).to_have_count(1)
+    assert requests[CQ,"/item-1.pdf"] == 1 and requests[CQ,"/item-2.pdf"] == 0
     panel.locator("#batch-resume").click()
     done(panel,2)
     expect(panel.locator("#batch-summary")).to_contain_text("PDF 2")
@@ -182,6 +192,10 @@ def exercise_batches(context, tab, popup, engine, worker, root):
     panel = open_page(CQ, 21)
     panel.locator("#batch-sync").uncheck()
     panel.locator("#batch-pdfs").click()
+    pause = panel.locator("#batch-pause")
+    pause.evaluate("el => window.firstPauseButton = el")
+    expect(panel.locator("#batch-results [data-state=duplicate]")).to_have_count(2,timeout=15000)
+    assert pause.evaluate("el => window.firstPauseButton === el"), "Progress replaced the pause button"
     done(panel,20)
     expect(panel.locator("#batch-summary")).to_contain_text("PDF 18 · 题录 0 · 重复 2")
     assert requests[CQ,"/item-21.pdf"] == 0
