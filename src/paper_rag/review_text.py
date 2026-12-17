@@ -54,7 +54,25 @@ def _header(line: str) -> tuple[str, str, str, str] | None:
     if match := _TIME.search(candidate, 0, 96):
         prefix = candidate[:match.start()]
         label = prefix.rstrip(" \t[【（(:：*")
-        if not label or (prefix != label and re.fullmatch(_LABEL, label, re.I)):
+        # After a speaker separator, an unbracketed time is speech. It may
+        # even be the entire answer. A clock in brackets is an explicit cue.
+        bracketed = prefix.rstrip(" *\t").endswith(("[", "【", "（", "("))
+        spoken = prefix.rstrip(" *\t").endswith((":", "：")) and not bracketed
+        following = candidate[match.end():]
+        short_clock = match[1].replace("：", ":").count(":") == 1
+        attached = (short_clock and not bracketed and bool(following) and
+                    not following[0].isspace() and following[0] not in ":：*" and
+                    not _RANGE.match(following))
+        # In “我说的是8:30” the colon belongs to the time, not to a
+        # fictitious speaker named “我说的是8”. Do not fall through to _WITHOUT.
+        if prefix and prefix == label and not re.search(r"[:：]", prefix):
+            return None
+        if (short_clock and not bracketed and not spoken and prefix and
+                not _LABEL_ONLY.fullmatch(label) and not re.search(r"[:：]", prefix)):
+            return None
+        if attached and not spoken and _LABEL_ONLY.fullmatch(label):
+            return label, "", "", candidate[match.start():]
+        if not spoken and not attached and (not label or (prefix != label and re.fullmatch(_LABEL, label, re.I))):
             name = label
             clock = match[1]
             tail = candidate[match.end():].lstrip(" \t]】)）")

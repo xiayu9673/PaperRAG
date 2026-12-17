@@ -62,6 +62,7 @@ class StudioStore:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
         self._lock = threading.RLock()
+        self._project_epochs: dict[str, int] = {}
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(self.db_path), timeout=15.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
@@ -144,6 +145,11 @@ class StudioStore:
                 -- Non-destructive architecture: raw files remain permanently read-only;
                 -- AI/human proposals and entity glossaries live cleanly here.
                 -- ============================================================
+                CREATE TABLE IF NOT EXISTS review_trash (
+                    project TEXT NOT NULL, relative_path TEXT NOT NULL, digest TEXT NOT NULL,
+                    payload TEXT NOT NULL, trashed_at TEXT NOT NULL,
+                    PRIMARY KEY(project,relative_path,digest)
+                );
                 CREATE TABLE IF NOT EXISTS review_documents (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     project TEXT NOT NULL,
@@ -436,7 +442,7 @@ class StudioStore:
                         "UPDATE review_documents SET active=0 WHERE project=? AND substr(relative_path,1,?)=?",
                         (project, len(new_sub_kb) + 1, new_sub_kb + "/"),
                     )
-                    for table in ("review_documents", "cleaning_rules"):
+                    for table in ("review_documents", "cleaning_rules", "review_trash"):
                         self._conn.execute(
                             f"UPDATE {table} SET relative_path=? || substr(relative_path,?) "
                             "WHERE project=? AND substr(relative_path,1,?)=?",
@@ -542,6 +548,11 @@ class StudioStore:
                 self._conn.rollback()
                 raise
 
+    def project_epoch(self, project: str) -> int:
+        """Distinguish an in-flight task's grant from a same-path re-mount."""
+        with self._lock:
+            return self._project_epochs.get(project, 0)
+
     def rename_project_references(self, old_project: str, new_project: str) -> None:
         """Migrate sub-KB settings, gaps, annotations, and cleaning records to a renamed project."""
         with self._lock:
@@ -571,6 +582,8 @@ class StudioStore:
             )
             if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_jobs'").fetchone():
                 self._conn.execute("DELETE FROM review_jobs WHERE project=?", (old_project,))
+            self._project_epochs[old_project] = self.project_epoch(old_project) + 1
+            self._conn.execute("UPDATE review_trash SET project=? WHERE project=?", (new_project, old_project))
             self._conn.execute("UPDATE review_documents SET active=0 WHERE project=?", (new_project,))
             self._conn.execute(
                 "UPDATE review_documents SET project=? WHERE project=?", (new_project, old_project)
@@ -615,6 +628,8 @@ class StudioStore:
             )
             if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_jobs'").fetchone():
                 self._conn.execute("DELETE FROM review_jobs WHERE project=?", (project,))
+            self._project_epochs[project] = self.project_epoch(project) + 1
+            self._conn.execute("DELETE FROM review_trash WHERE project=?", (project,))
             self._conn.execute("DELETE FROM review_documents WHERE project=?", (project,))
             self._conn.execute(
                 "DELETE FROM cleaning_rules WHERE project = ?",
@@ -1064,14 +1079,84 @@ class StudioStore:
                         self._conn.execute("UPDATE review_jobs SET summary=? WHERE id=?",
                                            (json.dumps(job, ensure_ascii=False), row["id"]))
 
+    _review_tables = ("review_documents", "cleaning_rules", "cleaning_proposals", "doc_annotations")
+
+    def _archive_review(self, project, rel, digest):
+        # Store and remove in the same SQLite transaction. IDs and version hashes
+        # must survive: approvals, change groups and history refer to them.
+        payload = {}
+        for table in self._review_tables:
+            kb = " AND kb='primary'" if table == "doc_annotations" else ""
+            payload[table] = [dict(r) for r in self._conn.execute(
+                f"SELECT * FROM {table} WHERE project=? AND relative_path=?{kb}", (project, rel))]
+        if not any(payload.values()):
+            return
+        self._conn.execute(
+            "INSERT OR IGNORE INTO review_trash(project,relative_path,digest,payload,trashed_at) VALUES(?,?,?,?,?)",
+            (project, rel, digest, json.dumps(payload, ensure_ascii=False), _utc_now()))
+
+    def archived_review_paths(self, project):
+        with self._lock:
+            return {r[0] for r in self._conn.execute(
+                "SELECT relative_path FROM review_trash WHERE project=?", (project,))}
+
+    def _restore_review(self, project, rel, digest):
+        """Caller holds the Studio transaction. Only revive a byte-identical source."""
+        key = (project, rel, digest)
+        archived = self._conn.execute(
+            "SELECT payload FROM review_trash WHERE project=? AND relative_path=? AND digest=?", key).fetchone()
+        if not archived:
+            return False
+        if self._conn.execute("SELECT 1 FROM review_documents WHERE project=? AND relative_path=? AND active=1",
+                              (project, rel)).fetchone():
+            return False  # another edited document occupies the original path
+        payload = json.loads(archived["payload"])
+        for table in self._review_tables:
+            columns = [r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})")]
+            for item in payload[table]:
+                item.update(project=project, relative_path=rel)
+                if table == "doc_annotations":
+                    current = self._conn.execute(
+                        "SELECT * FROM doc_annotations WHERE kb='primary' AND project=? AND relative_path=?",
+                        (project, rel)).fetchone()
+                    if current:
+                        # The importer may have populated an empty metadata row
+                        # or the researcher may already have edited some fields.
+                        for k in columns:
+                            if current[k] not in (None, "", "[]", "unread", "raw", 0):
+                                item[k] = current[k]
+                        self._conn.execute(
+                            "DELETE FROM doc_annotations WHERE kb='primary' AND project=? AND relative_path=?",
+                            (project, rel))
+                fields = [k for k in columns if k in item]
+                self._conn.execute(
+                    f"INSERT INTO {table}({','.join(fields)}) VALUES({','.join('?' for _ in fields)})",
+                    [item[k] for k in fields])
+        self._conn.execute("DELETE FROM review_trash WHERE project=? AND relative_path=? AND digest=?", key)
+        return True
+
+    def restore_review(self, project, rel, digest):
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            return self._restore_review(project, rel, digest)
+
     def delete_annotation(
-        self, kb: str, relative_path: str, project: str = ""
+        self, kb: str, relative_path: str, project: str = "", *, archive_digest: str | None = None
     ) -> bool:
         """Delete document annotation (and primary cleaning proposals) for a trashed/removed file."""
         eff_project = "" if kb == "theory" else str(project or "").strip()
         norm_rel = normalize_relative_path(relative_path)
         with self._lock:
             try:
+                if kb == "primary" and eff_project:
+                    self._conn.execute("BEGIN IMMEDIATE")
+                    if archive_digest is None:
+                        original = self._conn.execute(
+                            "SELECT digest FROM review_documents WHERE project=? AND relative_path=? AND active=1",
+                            (eff_project, norm_rel)).fetchone()
+                        archive_digest = original["digest"] if original else ""
+                    if archive_digest:
+                        self._archive_review(eff_project, norm_rel, archive_digest)
                 cur = self._conn.execute(
                     """
                     DELETE FROM doc_annotations

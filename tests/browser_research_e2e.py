@@ -372,6 +372,7 @@ def exercise_diagnosis_and_citations(page, engine, requests):
     run.click()
     dialog = loc("dialog.action-dialog")
     expect(dialog).to_contain_text("汇总 1 次")
+    expect(dialog).to_contain_text("已有缺口")
     expect(dialog).to_contain_text("working-example")
     expect(dialog).to_contain_text("https://")
     assert len(requests) == calls

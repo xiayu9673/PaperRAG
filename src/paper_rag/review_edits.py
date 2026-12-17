@@ -111,7 +111,7 @@ def preview(core, project, root, body):
             digest = _digest(file)
             with core.store._lock:
                 row = core._record(project, rel)
-                if row and row["digest"] != digest:
+                if row and (row["digest"] != digest or core._old_clock_parse(row, file)):
                     raise InputProblem(STALE)
                 if rel == path and (not row or row["version"] != body.get("version")):
                     raise InputProblem(STALE)

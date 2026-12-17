@@ -178,6 +178,14 @@ class Diagnosis:
         )
 
 
+def _identity(engine, name, path):
+    try:
+        stat = path.stat()
+    except (OSError, AttributeError):
+        return None
+    return (str(path), stat.st_dev, stat.st_ino, engine.studio_store.project_epoch(name))
+
+
 def plan_diagnosis(engine, scope, body):
     engine.reload_config_if_changed()
     cfg = engine.config.llm
@@ -196,6 +204,7 @@ def plan_diagnosis(engine, scope, body):
     if (kb == "primary" and project not in roots) or (kb != "primary" and project) or (kb == "all" and sub):
         raise InputProblem("选定的诊断范围已失效，请重新选择项目或子库。")
     roots = {name: path for name, path in roots.items() if not project or name == project}
+    identities = {name: _identity(engine, name, path) for name, path in roots.items()}
     projects = {f"P{i}": name for i, name in enumerate(sorted(roots), 1)}
     sources = ([("", "")] if kb != "primary" else []) + list(projects.items())
     grouped = defaultdict(lambda: defaultdict(list))
@@ -227,19 +236,25 @@ def plan_diagnosis(engine, scope, body):
             size = 0
         size += len(line) + int(bool(size))
         batches[-1].append((path, line))
-    aliases = {name: code for code, name in projects.items()}
+    chosen = [json.loads(line) for batch in batches for _, line in batch]
+    selected_projects = {row["project"]: projects[row["project"]] for row in chosen if "project" in row}
+    aliases = {name: code for code, name in selected_projects.items()}
+    has_theory = any("project" not in row for row in chosen)
+    # Apply the consent boundary before truncation, including the quick sample.
     existing = [
         {"kb": g["kb"], "project": aliases.get(g["project"], ""), "sub_kb": g["sub_kb"], "title": g["title"]}
         for g in engine.studio_store.list_gaps(kb=None if kb == "all" else kb, project=project or None)
-        if _in_scope(g["sub_kb"], sub) and (g["kb"] != "primary" or g["project"] in aliases)
-    ]
-    stamp = _fingerprint([opts, scope, stats, batches, existing, projects, cfg.provider, cfg.base_url, cfg.model,
-                          str(engine.config.theory_dir), [str(roots[p]) for p in projects.values()]])
-    chosen = [json.loads(line) for batch in batches for _, line in batch]
+        if _in_scope(g["sub_kb"], sub) and (g["project"] in aliases if g["kb"] == "primary" else has_theory)
+    ][:30]
+    identities = {name: identities[name] for name in aliases}
+    if any(value is None for value in identities.values()):
+        raise InputProblem("所选项目暂时不可用，请检查挂载目录。")
+    stamp = _fingerprint([opts, scope, stats, batches, existing, selected_projects, cfg.provider, cfg.base_url,
+                          cfg.model, str(engine.config.theory_dir), identities])
     stats.update(
         selected_primary=sum("project" in row for row in chosen),
-        project_codes={row["project"]: projects[row["project"]] for row in chosen if "project" in row},
-        selected_projects=len({row["project"] for row in chosen if "project" in row}),
+        project_codes=selected_projects, gap_count=len(existing),
+        selected_projects=len(selected_projects),
         total_projects=sum(bool(k) for k in grouped),
         summary_count=sum("已有摘要" in row for row in chosen),
         note_count=sum("手写备注" in row for row in chosen),
@@ -251,7 +266,7 @@ def plan_diagnosis(engine, scope, body):
         if not progress or progress["id"] != retry or progress["coverage"].get("fingerprint") != stamp:
             raise InputProblem("资料、设置或进度已变化。已完成的结果保留，请核对后重新诊断。")
         results = progress["coverage"]["parts"]
-    return Diagnosis(scope, opts, cfg, roots, batches, stats, existing, stamp,
+    return Diagnosis(scope, opts, cfg, identities, batches, stats, existing, stamp,
                      results, list(_merges(len(batches))))
 
 
@@ -306,9 +321,27 @@ class GapJobs:
             self.stop(self.job_id)
             await self.task
 
+    def _validate(self, plan):
+        self.engine.reload_config_if_changed()
+        if self.engine.config.llm != plan.config:
+            raise InputProblem("模型设置已变化，已停止后续请求。请重新核对设置。")
+        if plan.roots:
+            current = self.engine.config.resolve_primary_projects()
+            if any(_identity(self.engine, name, current.get(name)) != original
+                   for name, original in plan.roots.items()):
+                raise InputProblem("一手资料项目已变更，已停止诊断并丢弃本次返回内容。请重新核对范围。")
+
+    def _save(self, plan, final):
+        # Share the project lifecycle lock with remove/rename, never across a model call.
+        with self.engine._primary_sync_lock:
+            self._validate(plan)
+            if final:
+                plan.finish(self.engine.studio_store)
+            else:
+                plan.checkpoint(self.engine.studio_store)
+
     async def _execute(self, plan):
         tid = self.job_id
-        store = self.engine.studio_store
         n = len(plan.inventory)
         steps = [(i, []) for i in range(n)] + plan.merges
         try:
@@ -317,13 +350,7 @@ class GapJobs:
                     continue
                 if self.stopping:
                     raise InputProblem("已停止安排新请求。")
-                self.engine.reload_config_if_changed()
-                if self.engine.config.llm != plan.config:
-                    raise InputProblem("模型设置已变化，已停止后续请求。请重新核对设置。")
-                if plan.roots:
-                    current = self.engine.config.resolve_primary_projects()
-                    if any(current.get(k) != v or not v.is_dir() for k, v in plan.roots.items()):
-                        raise InputProblem("一手资料项目已变更，后续请求已停止。请重新核对范围。")
+                self._validate(plan)
                 label = f"正在汇总分析 {i-n+1}/{len(plan.merges)}" if children else f"正在诊断第 {i+1}/{n} 批"
                 done = len(plan.results)
                 self.tracker.update_task(
@@ -333,8 +360,8 @@ class GapJobs:
                 result = await anyio.to_thread.run_sync(plan.ask, i, children, self.transport)
                 plan.results[str(i)] = result
                 if i != steps[-1][0]:
-                    plan.checkpoint(store)
-            plan.finish(store)
+                    await anyio.to_thread.run_sync(self._save, plan, False)
+            await anyio.to_thread.run_sync(self._save, plan, True)
             self.tracker.update_task(tid, current=len(steps), total=len(steps))
             self.tracker.finish_task(tid, summary=f"诊断完成，已分析 {plan.coverage()['completed']} 份题录")
         except Exception as exc:

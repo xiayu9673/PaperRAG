@@ -1360,6 +1360,7 @@ class DualKnowledgeEngine:
                 )
                 continue
 
+            archived = self.studio_store.archived_review_paths(proj_name)
             for file_path in iter_indexable_files(proj_dir):
                 source_str = str(file_path.resolve())
                 seen_sources.add(source_str)
@@ -1375,6 +1376,8 @@ class DualKnowledgeEngine:
                     report.errors.append({"file": display_name, "error": explain(exc, "index")})
                     continue
 
+                if rel_path in archived and self.studio_store.restore_review(proj_name, rel_path, file_hash):
+                    annotations[(proj_name, rel_path)] = self.studio_store.get_annotation("primary", rel_path, proj_name)
                 prev = existing.get(source_str)
                 imported_title = annotations.get((proj_name, rel_path), {}).get("title")
                 if (

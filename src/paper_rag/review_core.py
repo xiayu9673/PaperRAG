@@ -164,6 +164,7 @@ class ReviewCore:
         self.store = engine.studio_store
         self.db = self.store._conn
         self.edit_tickets = {}
+        self._clock_checks = {}
 
     def _project(self, project):
         if not isinstance(project, str) or not project.strip():
@@ -199,9 +200,9 @@ class ReviewCore:
         if _digest(target) != digest:
             raise InputProblem(STALE)
         self.db.execute(
-            """INSERT INTO review_documents(project,relative_path,version,digest,segments_json,created_at)
-               VALUES(?,?,?,?,?,?)""",
-            (project, path, uuid.uuid4().hex, digest, _encode(turns), _utc_now()),
+            """INSERT INTO review_documents(project,relative_path,version,digest,segments_json,created_at,progress_json)
+               VALUES(?,?,?,?,?,?,?)""",
+            (project, path, uuid.uuid4().hex, digest, _encode(turns), _utc_now(), _encode({"clock_parser": 2})),
         )
         return self._record(project, path)
 
@@ -250,6 +251,8 @@ class ReviewCore:
                 return None
             _, path = self._resolve(project, self._project(project), rel_path)
             self._assert_source(row, path)
+            if self._old_clock_parse(row, path):
+                raise InputProblem("旧版可能把口述时间当成录音位置，请在清洗工作台重新核对。")
             return {"version": row["published_id"], "source_version": row["version"],
                     "segments": json.loads(row["published_json"])}
 
@@ -539,9 +542,21 @@ class ReviewCore:
         )
         return {"ok": True, "published_id": published}
 
+    def _old_clock_parse(self, row, target):
+        # A version's original segments are immutable. Do not silently rewrite
+        # approved transcripts or move annotations when upgrading the parser.
+        if json.loads(row["progress_json"]).get("clock_parser") == 2:
+            return False
+        version = row["version"]
+        if version not in self._clock_checks:
+            old = json.loads(row["segments_json"])
+            self._clock_checks[version] = any(s.get("clock") for s in old) and old != parse_turns(target)
+        return self._clock_checks[version]
+
     def _rebase(self, row, target, digest):
         """Offer only unambiguous earlier changes, always with fresh human approval."""
-        if digest == row["digest"]:
+        matching_source = digest == row["digest"]
+        if matching_source and not self._old_clock_parse(row, target):
             raise InputProblem("当前原稿没有变化，无需重新定位。")
         progress = json.loads(row["progress_json"])
         event = {"action": "rebase", "at": _utc_now()}
@@ -551,12 +566,22 @@ class ReviewCore:
             "UPDATE review_documents SET active=0,progress_json=? WHERE id=?", (_encode(progress), row["id"])
         )
         # A replacement file can refer to a different recording, even under the same name.
-        self.db.execute(
-            "DELETE FROM cleaning_rules WHERE project=? AND relative_path=? AND kind='speaker'",
-            (row["project"], row["relative_path"]),
-        )
+        if not matching_source:
+            self.db.execute(
+                "DELETE FROM cleaning_rules WHERE project=? AND relative_path=? AND kind='speaker'",
+                (row["project"], row["relative_path"]),
+            )
         fresh = self._new_record(row["project"], row["relative_path"], target, digest)
         segments = json.loads(fresh["segments_json"])
+        if matching_source:
+            # Transfers are safe only for unchanged turns at the very same source location.
+            by_line = {(s["location"], s["speaker"], s["original"]): s["id"] for s in segments}
+            ids = {s["id"]: new for s in json.loads(row["segments_json"])
+                   if (new := by_line.get((s["location"], s["speaker"], s["original"])))}
+            retained = {"clock_parser": 2,
+                        "checked": [ids[k] for k in progress.get("checked", []) if k in ids],
+                        "times": {ids[k]: v for k, v in progress.get("times", {}).items() if k in ids}}
+            self.db.execute("UPDATE review_documents SET progress_json=? WHERE id=?", (_encode(retained), fresh["id"]))
         exact = defaultdict(list)
         for segment in segments:
             exact[(segment["speaker"], segment["original"])].append(segment)
@@ -632,13 +657,16 @@ class ReviewCore:
             row = self._record(project, path)
             digest = _digest(target)
             if action == "open":
+                if not row and self.store._restore_review(project, path, digest):
+                    row = self._record(project, path)
                 row = row or self._new_record(project, path, target, digest)
-                return self._document(row, row["digest"] != digest)
+                repair = row["digest"] == digest and self._old_clock_parse(row, target)
+                return {**self._document(row, row["digest"] != digest or repair), "clock_repair": repair}
             if not row or row["version"] != body.get("version"):
                 raise InputProblem(STALE)
             if action == "rebase":
                 return self._rebase(row, target, digest)
-            if digest != row["digest"]:
+            if digest != row["digest"] or self._old_clock_parse(row, target):
                 raise InputProblem(STALE)
             turns = {s["id"]: s for s in json.loads(row["segments_json"])}
             if action == "propose":

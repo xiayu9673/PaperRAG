@@ -2026,7 +2026,9 @@ function renderFileTable() {
       const btn = e.currentTarget;
       if (btn.disabled) return;
       const trashName = getPlatformUi().trash_name;
-      if (!await confirmAction("移除资料", `「${rel}」和关联的识别稿或快照将一起移入${trashName}。`, `移入${trashName}`)) return;
+      const restoreHint=kb==="primary" && isTextMaterial(rel)
+        ? " 本机将保留标注、各版校对记录、校时、旧摘要和单稿词条。还原相同文件到原项目原位置后同步即可恢复。删除整个项目会清除这些记录。" : "";
+      if (!await confirmAction("移除资料", `「${rel}」和关联的识别稿或快照将一起移入${trashName}。${restoreHint}`, `移入${trashName}`)) return;
       btn.disabled = true;
       try {
         const resp = await api("/api/file/trash", {
@@ -4097,7 +4099,7 @@ function openDeleteProjectModal(targetProject = state.selectedProject) {
     : `删除一手资料项目（${displayName}）`;
   const noteHtml = isExternal
     ? `将移除本机的检索记录、项目设置、标注、待补缺口、项目报告、词表及清洗记录。重新挂载无法恢复这些记录。外部原文件夹 <code>${esc(proj.directory)}</code> 中的 ${proj.file_count} 份原件<strong>保持不变</strong>。`
-    : `将会把内部项目目录 <code>${esc(proj.directory)}</code>（含 ${proj.file_count} 份文件）<strong>安全移入系统${esc(getPlatformUi().trash_name)}</strong>，同时清除该项目的检索记录、设置、标注、待补缺口、项目报告、词表及清洗记录。恢复文件不会恢复这些记录。`;
+    : `将会把内部项目目录 <code>${esc(proj.directory)}</code>（含 ${proj.file_count} 份文件）<strong>安全移入系统${esc(getPlatformUi().trash_name)}</strong>，同时清除该项目的检索记录、设置、标注、待补缺口、项目报告、项目和单稿词条、清洗记录及已移除访谈的本机归档。需要保留归档时，请先还原对应原件并同步后导出。恢复文件不会恢复这些记录。`;
   const confirmLabel = isExternal ? "确认移除挂载" : `移入${getPlatformUi().trash_name}并删除`;
 
   openModal(
@@ -4972,7 +4974,7 @@ function coverageLabel(c) {
 
 function confirmDiagnosis(scope, p, retry) {
   const total = p.theory + p.primary;
-  const fields = ["选题", "题录", "标签", "已有缺口标题"];
+  const fields = ["选题", "题录", "标签"];
   if (p.summary_count) fields.push(`已有摘要 ${p.summary_count} 份`);
   if (p.note_count) fields.push(`手写备注 ${p.note_count} 份`);
   if (p.merges) fields.push("分批分析结果");
@@ -4980,13 +4982,14 @@ function confirmDiagnosis(scope, p, retry) {
     ["诊断范围", scope],
     ["研究选题", p.topic],
     ["一手项目", (p.projects || []).map(formatProjectName).join("、")],
+    ["已有缺口", p.gap_count ? `仅含本次入选范围内的 ${p.gap_count} 条标题及所属子库` : "不发送缺口"],
     ["资料数量", `理论文献 ${p.theory} 份，一手资料 ${p.primary} 份`],
     ["本次分析", p.mode === "full" ? `全面诊断，覆盖全部 ${total} 份题录` :
       `快速诊断，抽取 ${p.selected}/${total} 份题录，其中一手资料 ${p.selected_primary} 份`],
     ["上次进度", retry ? `沿用已完成的 ${p.completed} 份，仅重试剩余步骤` : ""],
     ["接收方", `${p.model}\n${p.base_url}`],
     ["发送内容", (p.remaining_batches ? fields.join("、") :
-      "本次仅汇总，发送选题、已有缺口标题和分批分析结果") +
+      "本次仅汇总，发送选题和分批分析结果") +
       (p.clipped && p.remaining_batches ? "。个别超长字段使用节选" : "")],
     ["请求次数", `预计调用 AI 模型 ${p.requests} 次（分析 ${p.remaining_batches} 次，汇总 ${p.merges} 次），可能计费。`],
   ];

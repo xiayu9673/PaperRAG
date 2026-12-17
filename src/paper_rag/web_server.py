@@ -58,6 +58,7 @@ from paper_rag.config import (
 from paper_rag.feedback import InputProblem, document_issue, explain, sync_issues, validate_query
 from paper_rag.gap_diagnosis import GapJobs, plan_diagnosis
 from paper_rag.indexer import (
+    compute_file_sha256,
     source_stamp,
     DualKnowledgeEngine,
     filter_scanned_warnings,
@@ -1496,13 +1497,34 @@ def create_app(
                 return _err("找不到这份文件。请确认文件是否已移动，再刷新列表。", 404)
             canonical_rel = _canonical_rel_path(target, root)
             eff_project = project if kb == "primary" else ""
-            trashed_to = move_to_macos_trash(target, trash_dir_override=trash_dir_override)
-            active_engine.get_store(kb).delete_document_by_source(str(target))
-            active_engine.studio_store.delete_annotation(
-                kb=kb, relative_path=canonical_rel, project=eff_project
-            )
-            if kb == "primary":
-                review_index.prune()
+            preserve = kb == "primary" and materials.supported(target.name)
+
+            def remove_file():
+                if not target.is_file() or check_unlinked(target, root) != target:
+                    raise InputProblem("文件位置已变化，请刷新后重试。")
+                digest = compute_file_sha256(target) if preserve else ""
+                moved = move_to_macos_trash(target, trash_dir_override=trash_dir_override)
+                active_engine.get_store(kb).delete_document_by_source(str(target))
+                active_engine.studio_store.delete_annotation(
+                    kb=kb, relative_path=canonical_rel, project=eff_project, archive_digest=digest)
+                if kb == "primary":
+                    review_index.prune()
+                return moved
+
+            def remove_transcript():
+                with active_engine._primary_sync_lock, review_index.lock, active_engine.studio_store._lock:
+                    if _resolve_scope_root(active_engine, kb, project, require_writable=True)[0] != root:
+                        raise InputProblem("项目位置已变化，请刷新后重试。")
+                    return remove_file()
+
+            if preserve:
+                async with review_jobs.lock:
+                    running = review_jobs.running
+                    if running and running.plan.project == project and canonical_rel in running.plan.source:
+                        return _err("这份访谈正在清洗，请先停止或等待任务结束。", 409)
+                    trashed_to = await anyio.to_thread.run_sync(remove_transcript)
+            else:
+                trashed_to = remove_file()
             trashed_companions: list[str] = []
             for comp in companions:
                 comp_rel = _canonical_rel_path(comp, root)
@@ -1519,7 +1541,8 @@ def create_app(
                     "trashed": canonical_rel,
                     "trashed_companions": trashed_companions,
                     "trash_location": str(trashed_to),
-                    "message": f"已安全移入{trash_label}并清理旧索引（可随时在{trash_label}还原）。",
+                    "message": (f"已移入{trash_label}。将相同原件恢复到原位置后同步，可恢复原有校对记录。"
+                                if preserve else f"已移入{trash_label}并清理旧索引。"),
                 }
             )
         except PermissionError as exc:

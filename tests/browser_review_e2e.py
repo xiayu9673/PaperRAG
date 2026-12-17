@@ -531,6 +531,33 @@ def exercise_edits(page, engine, base, requests):
     expect(loc(".rv-terms")).to_contain_text("清河村")
     assert raw==[f.read_bytes() for f in (first,second)] and not requests
     print("PASS: direct listening correction, manual selection, project preview, selective approval, group undo and glossary reuse",flush=True)
+    page.keyboard.press("Escape")
+    loc('#primary-tree [data-sub=""]').click()
+    row=loc('tr[data-rel="校对演示.txt"]')
+    original_state=read(first)
+    row.locator(".act-trash").click()
+    dialog=loc("dialog.action-dialog")
+    expect(dialog).to_contain_text("单稿词条")
+    expect(dialog).to_contain_text("原项目原位置")
+    dialog.locator("[value=cancel]").click()
+    assert first.exists() and read(first)==original_state
+    recovered=engine.config.config_path.parent/"temporary-trash.txt"
+    def simulate_trash(path, **kwargs):
+        return path.replace(recovered)
+    with patch("paper_rag.web_server.move_to_macos_trash",simulate_trash):
+        row.locator(".act-trash").click()
+        with page.expect_response("**/api/file/trash") as response:
+            dialog.locator("[value=ok]").click()
+        assert response.value.ok
+    expect(row).to_have_count(0)
+    assert not first.exists() and recovered.read_bytes()==raw[0]
+    recovered.replace(first)
+    loc("#btn-sync-all").click()
+    expect(row).to_be_visible(timeout=15000)
+    assert read(first)==original_state
+    assert any(t["scope"]=="file" and t["canonical"]=="清河村"
+               for t in core.handle("terms",dict(project="default",rel_path=first.name))["terms"])
+    print("PASS: transcript trash disclosure, cancel, restore original, sync and recover review history",flush=True)
 
 
 if __name__ == "__main__":
