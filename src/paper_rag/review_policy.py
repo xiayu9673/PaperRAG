@@ -37,6 +37,19 @@ class PolicyLibrary:
         }
         self.keys = {(project, rel) for rel in self.documents}
         self.checked = {}
+        self.pdfs = {rel[:-4]: rel for rel in self.documents if rel.lower().endswith(".pdf")}
+
+    def _checked_stamp(self, rel):
+        row = self.documents[rel]
+        path = check_unlinked(self.root / rel, self.root)
+        if str(path.resolve()) != row["source_path"]:
+            return None
+        stamp = source_stamp(path.stat())
+        if self.checked.get(rel) != stamp:
+            if compute_file_sha256(path) != row["file_hash"]:
+                return None
+            self.checked[rel] = stamp
+        return stamp
 
     def search(self, text, *, limit=6, automatic=False):
         if not self.keys or not text.strip():
@@ -64,6 +77,13 @@ class PolicyLibrary:
             row = self.documents.get(rel)
             if not row or row["doc_id"] != hit.doc_id or hit.project != self.project or rel in seen:
                 continue
+            # A scan and its recognition text are one source. Do not treat an
+            # orphaned or superseded recognition file as a verified policy.
+            scan = None
+            if rel.lower().endswith((".ocr.md", ".oxr.md")):
+                scan = self.pdfs.get(rel.rsplit(".", 2)[0])
+                if not scan or scan in seen:
+                    continue
             content = hit.content
             if automatic:
                 matches = [t for t in terms if t in content.lower()]
@@ -73,19 +93,17 @@ class PolicyLibrary:
                 start = max(0, at - 90)
                 content = content[start:start+240]
             try:
-                path = check_unlinked(self.root / rel, self.root)
-                if str(path.resolve()) != row["source_path"]:
+                stamp = self._checked_stamp(rel)
+                scan_stamp = self._checked_stamp(scan) if scan else None
+                if not stamp or (scan and not scan_stamp):
                     continue
-                stamp = source_stamp(path.stat())
-                if self.checked.get(rel) != stamp:
-                    if compute_file_sha256(path) != row["file_hash"]:
-                        continue
-                    self.checked[rel] = stamp
             except (ValueError, OSError):
                 continue
-            seen.add(rel)
-            result.append(dict(id=f"P{hit.doc_id}-{hit.chunk_id}", title=hit.title, location=hit.location,
+            seen.add(scan or rel)
+            title = self.documents[scan]["title"] if scan else hit.title
+            result.append(dict(id=f"P{hit.doc_id}-{hit.chunk_id}", title=title or hit.title, location=hit.location,
                                excerpt=content, rel_path=rel, stamp=stamp, doc_id=hit.doc_id,
+                               scan_pdf=scan, scan_stamp=scan_stamp,
                                chunk_id=hit.chunk_id, chunk_index=hit.chunk_index))
             if len(result) >= limit:
                 break
@@ -96,7 +114,9 @@ def check_sources(root, refs):
     for ref in refs:
         try:
             path = check_unlinked(root / ref["rel_path"], root)
-            if is_policy_path(ref["rel_path"]) and source_stamp(path.stat()) == ref["stamp"]:
+            scan = ref.get("scan_pdf")
+            scan_ok = not scan or source_stamp(check_unlinked(root / scan, root).stat()) == ref["scan_stamp"]
+            if scan_ok and is_policy_path(ref["rel_path"]) and source_stamp(path.stat()) == ref["stamp"]:
                 continue
         except (OSError, ValueError):
             pass

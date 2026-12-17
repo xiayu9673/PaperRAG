@@ -213,3 +213,30 @@ def test_synthetic_review_quality_30_files(tmp_path):
         assert correct/total >= .95 and correct/predicted >= .9
     finally:
         engine.close()
+
+
+def test_policy_scan_original_page_and_stale_parent(sample):
+    import pymupdf
+    engine, client, src, _ = sample
+    folder = src.parent / "03_政策与档案"
+    folder.mkdir()
+    pdf = folder / "村志.pdf"
+    with pymupdf.open() as doc:
+        for _ in range(3):
+            doc.new_page()
+        doc.save(pdf)
+    pdf.with_suffix(".oxr.md").write_text(
+        "# 村志\n\n## [原书页码 p.32 | PDF p.2]\n\n渡口管护规程公布施行。", encoding="utf8")
+    assert not engine.sync_primary().errors
+    project = {"project":"Alpha"}
+    assert post(client,"list",project)["policy_count"] == 1
+    req = dict(**project, rel_path=src.name)
+    state = post(client,"open",req)
+    req.update(version=state["version"], segment_id=state["segments"][0]["id"], query="渡口管护规程")
+    hit = post(client,"evidence",req)["hits"][0]
+    assert hit["authoritative"] and hit["scan_pdf"]=="03_政策与档案/村志.pdf"
+    preview = client.get("/api/file/preview", params={
+        k:hit[k] for k in ("kb","project","rel_path","doc_id","chunk_id","chunk_index")})
+    assert preview.json()["focus"]["page"] == 2
+    pdf.write_bytes(b"changed scan")
+    assert not any(h.get("authoritative") for h in post(client,"evidence",req)["hits"])

@@ -57,7 +57,7 @@ def evidence(engine, core, body):
     # Retrieve inside the archive first so general hits cannot crowd it out.
     library = PolicyLibrary(engine, project)
     hits = [dict(title=item["title"], location=item["location"], content=item["excerpt"],
-                 rel_path=item["rel_path"], project=project, kb="primary", authoritative=True,
+                 rel_path=item["rel_path"], scan_pdf=item["scan_pdf"], project=project, kb="primary", authoritative=True,
                  doc_id=item["doc_id"], chunk_id=item["chunk_id"], chunk_index=item["chunk_index"])
             for item in library.search(query)]
     for kb, items in [
