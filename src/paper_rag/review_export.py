@@ -11,6 +11,8 @@ from docx import Document
 from paper_rag.feedback import InputProblem
 from paper_rag.review_text import time_label
 
+# XML 1.0 Char production. Use a visible replacement only in the Word copy.
+_INVALID_XML = re.compile(r"[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 _NAMES = {"corrected": "忠实校对稿", "readable": "易读整理稿", "history": "修改记录"}
 _STATUS = {"pending": "待核对", "approved": "已接受", "rejected": "保留原文"}
 _TYPES = {"entity": "专名", "speaker": "发言人", "number": "数字与时间", "format": "格式",
@@ -36,6 +38,15 @@ def _history(items):
                       + "\n理由　" + (proposal["reason"] or "未提供")
                       + "\n依据　" + (proposal["evidence"] or "未提供"))
             for event in proposal["history"]:
+                if event.get("action") == "edit":
+                    yield 0, f"人工修正 · 同批共 {event['count']} 处 · 批次 {event['edit']}"
+                    if event.get("prior"):
+                        yield 0, "修正前类型　" + _TYPES[event["prior"]["type"]]
+                elif event.get("action") == "undo_edit":
+                    if proposal.get("withdrawn_edit"):
+                        yield 0, f"{event['at']}　已撤销新增修正，仅保留修改历史"
+                        continue
+                    yield 0, "已撤销本次人工修正"
                 yield 0, f"{event['at']}　{_STATUS[event['status']]}　{event['suggestion']}"
                 if event.get("evidence") and event["evidence"] != proposal["evidence"]:
                     yield 0, "当时依据　" + event["evidence"]
@@ -95,6 +106,7 @@ def download(path, fmt, target, doc, history):
         return name, (rendered + "\n").encode()
     document = Document()
     for level, text in parts:
+        text = _INVALID_XML.sub("�", text)
         if level:
             document.add_heading(text, level=level)
         else:

@@ -5,11 +5,12 @@ import base64
 import csv
 import io
 import re
-import zipfile
+import unicodedata
 from collections import defaultdict
 from pathlib import Path
 
 from paper_rag.feedback import InputProblem
+from paper_rag.office_input import validate_package
 
 SPEAKER_KINDS = {"speaker", "说话人", "发言人", "角色"}
 # Only whitespace and punctuation changes qualify for *paragraph* approval.
@@ -52,19 +53,34 @@ def terms_from_upload(body: dict) -> list[dict]:
                 text = blob.decode("gb18030")
             return _term_rows(csv.reader(io.StringIO(text)))
         from openpyxl import load_workbook
-        with zipfile.ZipFile(io.BytesIO(blob)) as archive:
-            if sum(entry.file_size for entry in archive.infolist()) > 32 * 1024**2:
-                raise InputProblem("表格展开后过大，请将词条另存为 CSV 再导入。")
-        workbook = load_workbook(io.BytesIO(blob), read_only=True, data_only=False, keep_links=False)
+        stream = io.BytesIO(blob)
+        validate_package(stream, spreadsheet=True)
+        workbook = load_workbook(stream, read_only=True, data_only=False, keep_links=False)
         try:
             sheet = workbook.active
-            return _term_rows(sheet.iter_rows(values_only=True, max_col=8))
+            def cells():
+                for row in sheet.iter_rows(max_col=8):
+                    if any(cell.data_type == "f" for cell in row):
+                        raise InputProblem("词表中含有公式，请将公式粘贴为纯文本再导入。")
+                    yield [cell.value for cell in row]
+            return _term_rows(cells())
         finally:
             workbook.close()
     except InputProblem:
         raise
     except Exception as exc:
         raise InputProblem("未能读取词表，请检查文件和表头后重新选择。") from exc
+
+
+def _formula(value):
+    # Keep signed values, handles and literal research terms intact.
+    text = unicodedata.normalize("NFKC", value).lstrip(" \t\r\n\ufeff\u200b")
+    if text.startswith("="):
+        return True
+    if not text.startswith(("+", "-", "@")):
+        return False
+    return bool(re.search(r"[()|]|^[-+@]\s*(?:cmd\b|powershell\b|[=+@])|"
+                          r"^[-+@]\s*(?:\$?[A-Z]{1,3}\$?\d+|\d+(?:\.\d+)?)\s*[-+*/^&:]", text, re.I))
 
 
 def _term_rows(rows):
@@ -78,12 +94,30 @@ def _term_rows(rows):
         values = {name: str(v if v is not None else "").strip() for name, v in zip(headings, row)}
         if not any(values.values()):
             continue
-        if not values.get("标准写法") or any(v.startswith("=") for v in values.values()):
+        aliases = re.split(r"[,，、;；\n]+", values.get("已知错写", ""))
+        if not values.get("标准写法") or any(_formula(v) for v in [*values.values(), *aliases]):
             raise InputProblem(f"第 {line} 行缺少标准写法或包含公式，请改成文字。")
         result.append({"canonical": values["标准写法"], "alias": values.get("已知错写", ""),
                        "kind": values.get("类型", "") or "专名", "reason": values.get("核验依据", "")})
     if not result:
         raise InputProblem("表格中没有可导入的词条。")
+    return result
+
+
+_SCOPE_RANK = {"file": 0, "project": 1, "global": 2}
+
+
+def effective_terms(terms, path):
+    """Select one layer for each spelling. Keep independent speaker labels separate."""
+    result, seen = [], set()
+    for term in sorted(terms, key=lambda t: _SCOPE_RANK[t["scope"]]):
+        if term["rel_path"] and term["rel_path"] != path:
+            continue
+        key = (term["kind"] == "speaker", term["alias"] or term["canonical"])
+        if key in seen:
+            continue
+        result.append(term)
+        seen.add(key)
     return result
 
 
@@ -94,21 +128,50 @@ def local_proposals(segments: list[dict], terms: list[dict], rel_path: str):
     speakers = defaultdict(list)
     known = defaultdict(list)
     phonetic = defaultdict(list)
-    keep = set()
+    keep = {}
     for term in terms:
+        if term.get("rel_path") and term["rel_path"] != rel_path:
+            continue
         alias, canonical = term["alias"], term["canonical"]
         if term["kind"] == "speaker":
             if term["rel_path"] == rel_path:
                 speakers[alias].append(term)
             continue
-        keep.add(canonical)
+        rank = _SCOPE_RANK[term["scope"]]
+        keep[canonical] = min(rank, keep.get(canonical, len(_SCOPE_RANK)))
         if alias and alias != canonical:
             known[alias].append(term)
         if re.fullmatch(r"[\u3400-\u9fff]{2,16}", canonical):
             phonetic[tuple(lazy_pinyin(canonical))].append(term)
+
+    def suggestions(value, sounds):
+        # Compare *eligible* matches for this span. A global spelling cannot
+        # reserve a word against a file-specific homophone. Within one layer,
+        # keep a standard spelling, then prefer explicit aliases over inference.
+        candidates = []
+        for term in known.get(value, ()):
+            candidates.append((_SCOPE_RANK[term["scope"]], 0, term))
+        for term in phonetic.get(sounds, ()):
+            if sum(a != b for a, b in zip(value, term["canonical"])) == 1:
+                candidates.append((_SCOPE_RANK[term["scope"]], 1, term))
+        if not candidates:
+            return
+        best = min((rank, inferred) for rank, inferred, _ in candidates)
+        if keep.get(value, len(_SCOPE_RANK)) <= best[0]:
+            return
+        seen = set()
+        for rank, inferred, term in candidates:
+            if (rank, inferred) == best and term["canonical"] not in seen:
+                seen.add(term["canonical"])
+                yield dict(original=value, suggestion=term["canonical"], evidence=term["reason"],
+                           reason="与词表中的专名读音相近，请回听核实。" if inferred else
+                                  "与词表中记录的错写一致，请核对语境。")
+
     lengths = sorted({len(k) for k in phonetic}, reverse=True)
     # Prefer the longest occurrence at a position, including already-correct names.
-    pattern = re.compile("|".join(re.escape(word) for word in sorted(keep | known.keys(), key=len, reverse=True))) if keep else None
+    words = sorted(keep.keys() | known.keys(), key=len, reverse=True)
+    pattern = re.compile("|".join(map(re.escape, words))) if words else None
+    exact_matches = {}
     for seg in segments:
         s = seg["original"]
         base = {"segment_id": seg["id"], "target": "corrected"}
@@ -119,11 +182,11 @@ def local_proposals(segments: list[dict], terms: list[dict], rel_path: str):
         if pattern:
             for m in pattern.finditer(s):
                 taken.update(range(m.start(), m.end()))
-                if m[0] in keep:
-                    continue
-                for term in known.get(m[0], []):
-                    yield dict(base, type="entity", start=m.start(), original=m[0], suggestion=term["canonical"],
-                               reason="与项目词表中记录的错写一致，请核对语境。", evidence=term["reason"])
+                if m[0] not in exact_matches:
+                    sounds = tuple(lazy_pinyin(m[0])) if len(m[0]) in lengths else ()
+                    exact_matches[m[0]] = list(suggestions(m[0], sounds))
+                for suggestion in exact_matches[m[0]]:
+                    yield dict(base, type="entity", start=m.start(), **suggestion)
         if lengths:
             for run in re.finditer(r"[\u3400-\u9fff]+", s):
                 sounds = lazy_pinyin(run[0], errors=lambda chars: list(chars))
@@ -134,15 +197,13 @@ def local_proposals(segments: list[dict], terms: list[dict], rel_path: str):
                     if start in taken:
                         continue
                     for n in lengths:
-                        matches = phonetic.get(tuple(sounds[i:i+n])) if i+n <= len(sounds) else None
-                        if not matches or any(pos in taken for pos in range(start, start+n)):
+                        if i+n > len(sounds):
                             continue
-                        value = s[start:start+n]
-                        for term in matches:
-                            difference = sum(a != b for a, b in zip(value, term["canonical"]))
-                            if difference == 1:
-                                yield dict(base, type="entity", start=start, original=value, suggestion=term["canonical"],
-                                           reason="与项目专名读音相近，请回听核实。", evidence=term["reason"])
+                        key = tuple(sounds[i:i+n])
+                        if key not in phonetic or any(pos in taken for pos in range(start, start+n)):
+                            continue
+                        for suggestion in suggestions(s[start:start+n], key):
+                            yield dict(base, type="entity", start=start, **suggestion)
                         break
         for match in re.finditer(r"(?<=[\u3400-\u9fff])[,;:](?=[\u3400-\u9fff])|[ \t]{2,}", s):
             yield dict(base, type="format", target="readable", start=match.start(), original=match[0],

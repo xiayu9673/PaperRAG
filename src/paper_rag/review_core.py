@@ -12,10 +12,11 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from paper_rag.feedback import InputProblem
+from paper_rag.review_policy import PolicyLibrary, citation
 from paper_rag.platform_utils import check_unlinked
-from paper_rag.review_rules import SPEAKER_KINDS, local_proposals, simple_format, terms_from_upload
+from paper_rag.review_rules import SPEAKER_KINDS, effective_terms, local_proposals, simple_format, terms_from_upload
 from paper_rag.review_text import TRANSCRIPT_FORMATS, mark_times, parse_turns
-from paper_rag.studio_db import _utc_now, normalize_relative_path
+from paper_rag.studio_db import WITHDRAWN_EDIT, _utc_now, is_policy_path, normalize_relative_path
 
 STALE = "原件已变化，旧记录已保留。请重新打开文稿，核对原件后再继续。"
 _TYPES = {"entity", "speaker", "number", "format", "fold", "fact", "listen", "text"}
@@ -44,7 +45,7 @@ def _identifier(body):
 
 
 def _supported(rel):
-    return (Path(rel).suffix.casefold() in TRANSCRIPT_FORMATS and not
+    return (not is_policy_path(rel) and Path(rel).suffix.casefold() in TRANSCRIPT_FORMATS and not
             rel.casefold().endswith((".ocr.md", ".oxr.md", ".snapshot.md")))
 
 
@@ -162,6 +163,8 @@ class ReviewCore:
         self.engine = engine
         self.store = engine.studio_store
         self.db = self.store._conn
+        self.edit_tickets = {}
+        self._clock_checks = {}
 
     def _project(self, project):
         if not isinstance(project, str) or not project.strip():
@@ -172,11 +175,15 @@ class ReviewCore:
             raise InputProblem("项目已变更，请刷新后重新选择。")
         return projects[project]
 
-    def _resolve(self, root, rel):
+    def _resolve(self, project, root, rel):
         path = normalize_relative_path(rel) if isinstance(rel, str) else ""
+        if is_policy_path(path):
+            raise InputProblem("「政策与档案」是本项目已核验的参考资料，请在访谈稿中点「查找依据」查阅。")
         if (not path or rel.startswith(("/", "\\")) or ":" in rel
                 or any(part.startswith(".") for part in path.split("/")) or not _supported(path)):
-            raise InputProblem("请选择当前项目中的 TXT、Markdown 或 Word 访谈稿。")
+            raise InputProblem("请选择当前项目中的 TXT、Markdown、Word、SRT、VTT 或转写 JSON 访谈稿。")
+        if self.store.get_annotation("primary", path, project).get("material_kind") not in ("", "interview"):
+            raise InputProblem("这份资料已归为非访谈材料。需要校对时，请先在资料列表中更改类型。")
         target = check_unlinked(root / path, root)
         if not target.is_file():
             raise InputProblem("未找到原件。请核对文件位置或外部磁盘连接，再重新打开文稿。")
@@ -193,9 +200,9 @@ class ReviewCore:
         if _digest(target) != digest:
             raise InputProblem(STALE)
         self.db.execute(
-            """INSERT INTO review_documents(project,relative_path,version,digest,segments_json,created_at)
-               VALUES(?,?,?,?,?,?)""",
-            (project, path, uuid.uuid4().hex, digest, _encode(turns), _utc_now()),
+            """INSERT INTO review_documents(project,relative_path,version,digest,segments_json,created_at,progress_json)
+               VALUES(?,?,?,?,?,?,?)""",
+            (project, path, uuid.uuid4().hex, digest, _encode(turns), _utc_now(), _encode({"clock_parser": 2})),
         )
         return self._record(project, path)
 
@@ -206,10 +213,17 @@ class ReviewCore:
             self.db.execute("BEGIN IMMEDIATE")
             yield
 
-    def _proposals(self, version):
-        return [_proposal(r) for r in self.db.execute(
-            "SELECT * FROM cleaning_proposals WHERE version=? ORDER BY id", (version,)
-        )]
+    def _proposals(self, version, *, history=False):
+        result = []
+        for row in self.db.execute(
+                f"SELECT p.*, ({WITHDRAWN_EDIT}) AS withdrawn FROM cleaning_proposals p WHERE version=? ORDER BY id",
+                (version,)):
+            if row["withdrawn"]:
+                if history:
+                    result.append(dict(_proposal(row), withdrawn_edit=True))
+            else:
+                result.append(_proposal(row))
+        return result
 
     def _assert_source(self, row, target):
         root = self._project(row["project"])
@@ -226,18 +240,29 @@ class ReviewCore:
             )]
 
     def published_keys(self):
+        return {key: revision for key, (revision, _) in self.published_sources().items()}
+
+    def published_sources(self):
         with self.store._lock:
-            return {(r[0], r[1]): r[2] for r in self.db.execute(
-                "SELECT project,relative_path,published_id FROM review_documents WHERE active=1 AND published_id!=''"
-            )}
+            return {(r[0], r[1]): (r[2], r[3]) for r in self.db.execute(
+                """SELECT d.project,d.relative_path,d.published_id,d.digest FROM review_documents d
+                   LEFT JOIN doc_annotations a ON a.kb='primary' AND a.project=d.project
+                       AND a.relative_path=d.relative_path
+                   WHERE d.active=1 AND d.published_id!='' AND coalesce(a.material_kind,'') IN ('','interview')"""
+            ) if not is_policy_path(r[1])}
 
     def published(self, project, rel_path):
+        if (is_policy_path(rel_path) or
+                self.store.get_annotation("primary", rel_path, project).get("material_kind") not in ("", "interview")):
+            return None
         with self.store._lock:
             row = self._record(project, normalize_relative_path(rel_path))
             if not row or not row["published_id"]:
                 return None
-            _, path = self._resolve(self._project(project), rel_path)
+            _, path = self._resolve(project, self._project(project), rel_path)
             self._assert_source(row, path)
+            if self._old_clock_parse(row, path):
+                raise InputProblem("旧版可能把口述时间当成录音位置，请在清洗工作台重新核对。")
             return {"version": row["published_id"], "source_version": row["version"],
                     "segments": json.loads(row["published_json"])}
 
@@ -254,15 +279,16 @@ class ReviewCore:
                 ]
             }
             records = {r["relative_path"]: r for r in self.db.execute(
-                """SELECT relative_path,digest,version,published_id,json_array_length(segments_json) AS total,
+                f"""SELECT relative_path,digest,version,published_id,json_array_length(segments_json) AS total,
                        coalesce(json_array_length(progress_json,'$.checked'),0) AS checked,
-                       (SELECT count(*) FROM cleaning_proposals p WHERE p.version=d.version AND p.status='pending') AS pending
+                       (SELECT count(*) FROM cleaning_proposals p WHERE p.version=d.version AND p.status='pending'
+                           AND NOT ({WITHDRAWN_EDIT})) AS pending
                    FROM review_documents d WHERE project=? AND active=1""", (project,)
             )}
         files = []
         for f in live:
             path = f["relative_path"]
-            if not _supported(path):
+            if not _supported(path) or f.get("material_kind", "") not in ("", "interview"):
                 continue
             row = records.get(path)
             stale = False
@@ -271,53 +297,90 @@ class ReviewCore:
                     stale = _digest(check_unlinked(root / path, root)) != row["digest"]
                 except (OSError, PermissionError):
                     stale = True
-            files.append({"rel_path": path, "title": f["title"], "stale": stale,
+            files.append({"rel_path": path, "title": f["title"], "stale": stale, "material_kind": f.get("material_kind", ""),
                           "confirmed": bool(row and row["published_id"] and not stale),
                           **{key: row[key] if row else 0 for key in ("total", "checked", "pending")}})
-        return {"files": files, "counts": counts}
+        return {"files": files, "counts": counts,
+                "policy_count": sum(is_policy_path(f["relative_path"]) for f in live)}
 
-    def _terms(self, project):
+    def _terms(self, project, include_global=False):
+        rows = self.store.list_cleaning_rules(project)
+        if include_global:
+            with self.store._lock:
+                rows += [dict(r) for r in self.db.execute(
+                    "SELECT * FROM cleaning_rules WHERE project='' AND rule_type='global_glossary' ORDER BY id DESC")]
         return [{"id": r["id"], "canonical": r["canonical_value"], "alias": r["source_pattern"],
-                 "kind": r["kind"] or "专名", "reason": r["rationale"], "rel_path": r["relative_path"]}
-                for r in self.store.list_cleaning_rules(project)
-                if r["enabled"] and r["rule_type"] == "entity_glossary"]
+                 "kind": r["kind"] or "专名", "reason": r["rationale"], "rel_path": r["relative_path"],
+                 "scope": "global" if not r["project"] else "file" if r["relative_path"] else "project"}
+                for r in rows if r["enabled"] and r["rule_type"] in ("entity_glossary", "global_glossary")]
 
-    def _add_terms(self, project, root, terms, rel):
-        existing = {(t["canonical"], t["alias"], t["kind"], t["rel_path"]) for t in self._terms(project)}
+    def _add_terms(self, project, root, terms, rel, scope=None, *, literal=False):
+        if scope not in (None, "file", "project", "global"):
+            raise InputProblem("请选择当前访谈、项目或全局通用词表。")
+        def key(layer, path, kind, value):
+            return (layer, path, kind == "speaker", value)
+        existing = {}
+        for t in self._terms(project, include_global=scope == "global"):
+            existing.setdefault(key(t["scope"], t["rel_path"], t["kind"], t["alias"]), set()).add(t["canonical"])
         now = _utc_now()
         added = 0
+        checked_path = None
         for term in terms:
             canonical = _field(term, "canonical", 100).strip()
             alias = _field(term, "alias", 1024).strip()
             kind = _field(term, "kind", 40).strip() or "专名"
             reason = _field(term, "reason", 1024).strip()
-            path = ""
+            layer = scope or ("file" if kind in SPEAKER_KINDS else "project")
             if not canonical:
                 raise InputProblem("请填写词条的标准写法。")
             if kind in SPEAKER_KINDS:
                 kind = "speaker"
-                path, target = self._resolve(root, rel)
-                record = self._record(project, path)
-                if record:
-                    self._assert_source(record, target)
-                else:
-                    self._new_record(project, path, target, _digest(target))
-                if not alias or alias == canonical:
-                    raise InputProblem("说话人代号仅限当前访谈，请填写原标签。")
-            for value in re.split(r"[,，、;；\n]+", alias) if alias else [""]:
+                if layer != "file" or not alias or alias == canonical:
+                    raise InputProblem("发言人代号只能加入当前访谈词表，请填写不同的原标签和新写法。")
+            path = ""
+            if layer == "file":
+                if checked_path is None:
+                    checked_path, target = self._resolve(project, root, rel)
+                    record = self._record(project, checked_path)
+                    if record:
+                        self._assert_source(record, target)
+                    else:
+                        self._new_record(project, checked_path, target, _digest(target))
+                path = checked_path
+            values = [alias] if literal or not alias else re.split(r"[,，、;；\n]+", alias)
+            for value in values:
                 value = value.strip()
-                key = canonical, value, kind, path
-                if key in existing or (not value and alias):
+                known = existing.setdefault(key(layer, path, kind, value), set())
+                if canonical in known or (not value and alias):
                     continue
+                if value and known:
+                    raise InputProblem("这一层词表已有该错写的其他标准写法。请先核对旧词条，或改用更具体的词表。")
+                if value == canonical:
+                    raise InputProblem("标准写法与错写相同，请核对后再加入。")
+                global_term = layer == "global"
                 self.db.execute(
                     """INSERT INTO cleaning_rules(project,rule_type,source_pattern,canonical_value,rationale,
                        kind,relative_path,enabled,confirmed_by_human,created_at,updated_at)
-                       VALUES(?,'entity_glossary',?,?,?,?,?,1,1,?,?)""",
-                    (project, value, canonical, reason, kind, path, now, now),
+                       VALUES(?,?,?,?,?,?,?,1,1,?,?)""",
+                    ("" if global_term else project, "global_glossary" if global_term else "entity_glossary",
+                     value, canonical, reason, kind, path, now, now),
                 )
-                existing.add(key)
+                known.add(canonical)
                 added += 1
         return {"added": added}
+
+    def _remember(self, project, root, path, original, suggestion, kind, layers):
+        if not isinstance(layers, list) or any(k not in ("file", "project", "global") for k in layers):
+            raise InputProblem("请重新选择保存词条的范围。")
+        if not layers:
+            return 0
+        if (kind not in ("speaker", "entity", "text") or not original.strip() or not suggestion.strip()
+                or max(len(original), len(suggestion)) > 100 or "\n" in original + suggestion):
+            raise InputProblem("只有简短的文字、专名或发言人修正可加入词表，请取消勾选或缩短词条。")
+        term = dict(canonical=suggestion, alias=original, kind="speaker" if kind == "speaker" else "专名",
+                    reason="人工核对")
+        return sum(self._add_terms(project, root, [term], path, scope, literal=True)["added"]
+                   for scope in dict.fromkeys(layers))
 
     def _document(self, row, stale):
         proposals = self._proposals(row["version"])
@@ -335,12 +398,18 @@ class ReviewCore:
         """All sources, including agents, can only create pending, source-verified proposals."""
         turns = {s["id"]: s for s in json.loads(row["segments_json"])}
         seen = set()
+        accepted = set()
         for item in self._proposals(row["version"]):
             key = (item["segment_id"], item["target"], item["type"], item["start"], item["original"])
+            if item["status"] == "approved" and item["type"] not in _ANNOTATIONS:
+                accepted.add((item["segment_id"],item["start"],item["original"],item["suggestion"]))
             seen.add((*key, item["suggestion"]))
             for event in item["history"]:
                 seen.add((*key, event["suggestion"]))
         added = 0
+        # Match obvious name corrections on this machine, even when no references
+        # were shared with the agent. Matching a name does not approve a correction.
+        policy, evidence = None, {}
         for proposal in proposals:
             if not isinstance(proposal, dict):
                 raise InputProblem("修改建议格式不完整，请检查原句、建议和位置。")
@@ -350,9 +419,17 @@ class ReviewCore:
             kind = proposal["type"]
             original, suggestion = proposal.get("original", ""), proposal.get("suggestion", "")
             key = (turn["id"], meta["target"], kind, meta["start"], original, suggestion)
-            if key in seen:
+            if key in seen or (source == "local" and kind == "entity" and
+                               (turn["id"],meta["start"],original,suggestion) in accepted):
                 continue
             seen.add(key)
+            if kind == "entity" and source in ("local", "api", "agent") and 2 <= len(suggestion) <= 80:
+                policy = policy or PolicyLibrary(self.engine, row["project"])
+                if suggestion not in evidence:
+                    refs = policy.search(suggestion, limit=3, automatic=True)
+                    evidence[suggestion] = next((citation(r) for r in refs if suggestion in r["excerpt"]), "")
+                if evidence[suggestion] and evidence[suggestion] not in meta["evidence"]:
+                    meta["evidence"] = (evidence[suggestion] + "\n" + meta["evidence"]).strip()[:4096]
             now = _utc_now()
             meta["history"].append(dict(status="pending", suggestion=suggestion, at=now))
             self.db.execute(
@@ -371,7 +448,7 @@ class ReviewCore:
         if not isinstance(proposals, list):
             raise InputProblem("请提交待核对的修改建议列表。")
         root = self._project(project)
-        path, target = self._resolve(root, rel_path)
+        path, target = self._resolve(project, root, rel_path)
         with self._transaction():
             row = self._record(project, path)
             if not row or row["version"] != version:
@@ -445,14 +522,22 @@ class ReviewCore:
             event.update(segment_id=turn["id"], checked=value)
         elif action == "time":
             turn = _segment(turns, body)
-            start, end = body.get("start"), body.get("end")
-            for t in (start, end):
-                if t is not None and (type(t) not in (int, float) or not 0 <= t <= 3_600_000 or not math.isfinite(t)):
-                    raise InputProblem("请填写有效的时间码，不能为负数。")
-            if end is not None and (start is None or end <= start):
-                raise InputProblem("片段结束时间应晚于开始时间。")
-            progress.setdefault("times", {})[turn["id"]] = dict(start=start, end=end)
-            event.update(segment_id=turn["id"], start=start, end=end, original=turn["clock"])
+            if body.get("clear") is True:
+                progress.setdefault("times", {}).pop(turn["id"], None)
+                event.update(segment_id=turn["id"], cleared=True, original=turn["clock"])
+            else:
+                start, end = body.get("start"), body.get("end")
+                for t in (start, end):
+                    if t is not None and (type(t) not in (int, float) or not 0 <= t <= 3_600_000 or not math.isfinite(t)):
+                        raise InputProblem("请填写有效的时间码，不能为负数。")
+                if end is not None and (start is None or end <= start):
+                    raise InputProblem("片段结束时间应晚于开始时间。")
+                if start is None and end is None and not turn.get("clock"):
+                    progress.setdefault("times", {}).pop(turn["id"], None)
+                    event.update(segment_id=turn["id"], cleared=True, original=turn["clock"])
+                else:
+                    progress.setdefault("times", {})[turn["id"]] = dict(start=start, end=end)
+                    event.update(segment_id=turn["id"], start=start, end=end, original=turn["clock"])
         elif action == "confirm":
             approved = [p for p in self._proposals(row["version"]) if p["status"] == "approved"]
             segments = _render(row, approved)
@@ -476,9 +561,21 @@ class ReviewCore:
         )
         return {"ok": True, "published_id": published}
 
+    def _old_clock_parse(self, row, target):
+        # A version's original segments are immutable. Do not silently rewrite
+        # approved transcripts or move annotations when upgrading the parser.
+        if json.loads(row["progress_json"]).get("clock_parser") == 2:
+            return False
+        version = row["version"]
+        if version not in self._clock_checks:
+            old = json.loads(row["segments_json"])
+            self._clock_checks[version] = any(s.get("clock") for s in old) and old != parse_turns(target)
+        return self._clock_checks[version]
+
     def _rebase(self, row, target, digest):
         """Offer only unambiguous earlier changes, always with fresh human approval."""
-        if digest == row["digest"]:
+        matching_source = digest == row["digest"]
+        if matching_source and not self._old_clock_parse(row, target):
             raise InputProblem("当前原稿没有变化，无需重新定位。")
         progress = json.loads(row["progress_json"])
         event = {"action": "rebase", "at": _utc_now()}
@@ -488,12 +585,22 @@ class ReviewCore:
             "UPDATE review_documents SET active=0,progress_json=? WHERE id=?", (_encode(progress), row["id"])
         )
         # A replacement file can refer to a different recording, even under the same name.
-        self.db.execute(
-            "DELETE FROM cleaning_rules WHERE project=? AND relative_path=? AND kind='speaker'",
-            (row["project"], row["relative_path"]),
-        )
+        if not matching_source:
+            self.db.execute(
+                "DELETE FROM cleaning_rules WHERE project=? AND relative_path=? AND kind='speaker'",
+                (row["project"], row["relative_path"]),
+            )
         fresh = self._new_record(row["project"], row["relative_path"], target, digest)
         segments = json.loads(fresh["segments_json"])
+        if matching_source:
+            # Transfers are safe only for unchanged turns at the very same source location.
+            by_line = {(s["location"], s["speaker"], s["original"]): s["id"] for s in segments}
+            ids = {s["id"]: new for s in json.loads(row["segments_json"])
+                   if (new := by_line.get((s["location"], s["speaker"], s["original"])))}
+            retained = {"clock_parser": 2,
+                        "checked": [ids[k] for k in progress.get("checked", []) if k in ids],
+                        "times": {ids[k]: v for k, v in progress.get("times", {}).items() if k in ids}}
+            self.db.execute("UPDATE review_documents SET progress_json=? WHERE id=?", (_encode(retained), fresh["id"]))
         exact = defaultdict(list)
         for segment in segments:
             exact[(segment["speaker"], segment["original"])].append(segment)
@@ -538,44 +645,66 @@ class ReviewCore:
         root = self._project(project)
         if action == "list":
             return self._list(project, root)
+        if action in ("edit_preview", "edit_apply", "edit_undo"):
+            from paper_rag import review_edits
+            edit = {"edit_preview": review_edits.preview, "edit_apply": review_edits.apply,
+                    "edit_undo": review_edits.undo}[action]
+            return edit(self, project, root, body)
         if action == "terms":
-            return {"terms": self._terms(project)}
+            rows = self._terms(project, include_global=body.get("include_global") is True)
+            if rel:
+                rows = [t for t in rows if not t["rel_path"] or t["rel_path"] == rel]
+            return {"terms": rows}
         if action in {"term_add", "term_import"}:
             terms = [body] if action == "term_add" else terms_from_upload(body)
             with self._transaction():
-                return self._add_terms(project, root, terms, rel)
+                return self._add_terms(project, root, terms, rel, body.get("term_scope"))
         if action == "term_delete":
             with self._transaction():
-                changed = self.db.execute("DELETE FROM cleaning_rules WHERE project=? AND id=?",
-                                          (project, _identifier(body))).rowcount
+                if body.get("term_scope") == "global":
+                    changed = self.db.execute("DELETE FROM cleaning_rules WHERE project='' AND rule_type='global_glossary' AND id=?",
+                                              (_identifier(body),)).rowcount
+                else:
+                    changed = self.db.execute("DELETE FROM cleaning_rules WHERE project=? AND id=? "
+                                              "AND (relative_path='' OR relative_path=?)",
+                                              (project, _identifier(body), rel or "")).rowcount
                 if not changed:
                     raise InputProblem("未找到该词条，请刷新词表。")
                 return {"deleted": changed}
-        path, target = self._resolve(root, rel)
+        if action not in {"open", "rebase", "propose", "decide", "approve_format",
+                          "time", "check", "confirm", "unconfirm", "scan"}:
+            raise InputProblem("未知校对操作，请刷新工作台。")
+        path, target = self._resolve(project, root, rel)
         with self._transaction():
             row = self._record(project, path)
             digest = _digest(target)
             if action == "open":
+                if not row and self.store._restore_review(project, path, digest):
+                    row = self._record(project, path)
                 row = row or self._new_record(project, path, target, digest)
-                return self._document(row, row["digest"] != digest)
+                repair = row["digest"] == digest and self._old_clock_parse(row, target)
+                return {**self._document(row, row["digest"] != digest or repair), "clock_repair": repair}
             if not row or row["version"] != body.get("version"):
                 raise InputProblem(STALE)
             if action == "rebase":
                 return self._rebase(row, target, digest)
-            if digest != row["digest"]:
+            if digest != row["digest"] or self._old_clock_parse(row, target):
                 raise InputProblem(STALE)
             turns = {s["id"]: s for s in json.loads(row["segments_json"])}
             if action == "propose":
                 result = {"added": self._insert(row, [body], "manual")}
             elif action in {"decide", "approve_format"}:
                 result = self._decide(row, body, turns, batch=action == "approve_format")
+                if action == "decide" and body.get("status") == "approved" and body.get("save_to"):
+                    chosen = next(p for p in self._proposals(row["version"]) if p["id"] == _identifier(body))
+                    result["terms_added"] = self._remember(project, root, path, chosen["original"],
+                                                          chosen["suggestion"], chosen["type"], body["save_to"])
             elif action in {"time", "check", "confirm", "unconfirm"}:
                 result = self._progress(row, action, body, turns)
             elif action == "scan":
-                rules = local_proposals(list(turns.values()), self._terms(project), path)
+                terms = effective_terms(self._terms(project, include_global=True), path)
+                rules = local_proposals(list(turns.values()), terms, path)
                 result = {"added": self._insert(row, rules, "local")}
-            else:
-                raise InputProblem("未知校对操作，请刷新工作台。")
             self._assert_source(row, target)
             return result
 
@@ -594,9 +723,9 @@ class ReviewCore:
                     "SELECT * FROM review_documents WHERE project=? AND relative_path=? ORDER BY id",
                     (project, path),
                 ):
-                    history.append((version, self._proposals(version["version"])))
+                    history.append((version, self._proposals(version["version"], history=True)))
             else:
-                _, target = self._resolve(root, body.get("rel_path"))
+                _, target = self._resolve(project, root, body.get("rel_path"))
                 self._assert_source(row, target)
             doc = self._document(row, False)
         return download(path, body.get("format"), body.get("target"), doc, history)

@@ -1011,6 +1011,36 @@ def test_opt03_clipper_bounded_executor_and_lifespan_shutdown(tmp_path: Path) ->
         engine.close()
 
 
+def test_shutdown_drains_running_import_before_closing_stores(tmp_path, monkeypatch):
+    app = create_app(config=load_config(_write_test_config(tmp_path)))
+    executor = app.app.state.clipper_sync_executor
+    started, draining = threading.Event(), threading.Event()
+    shutdown = executor.shutdown
+    close = DualKnowledgeEngine.close
+    events = []
+
+    def track_shutdown(*args, **kwargs):
+        draining.set()
+        return shutdown(*args, **kwargs)
+
+    def running_import():
+        started.set()
+        assert draining.wait(5)
+        events.append("import finished")
+
+    def track_close(engine):
+        events.append("engine closed")
+        close(engine)
+
+    monkeypatch.setattr(executor, "shutdown", track_shutdown)
+    monkeypatch.setattr(DualKnowledgeEngine, "close", track_close)
+    with TestClient(app):
+        job = executor.submit(running_import)
+        assert started.wait(5)
+    job.result(timeout=5)
+    assert events == ["import finished", "engine closed"]
+
+
 def test_opt03_sse_tasks_stream_aclosing_cleanup(tmp_path: Path) -> None:
     cfg_path = _write_test_config(tmp_path)
     engine = DualKnowledgeEngine(

@@ -27,6 +27,7 @@ from tests.test_rag_pipeline import (
     DeterministicTestEmbedder, DeterministicTestReranker, _write_test_config,
 )
 from tests.clipper_academic_cases import ACADEMIC_HOSTS, exercise_academic
+from tests.clipper_batch_cases import CNKI, exercise_batches
 
 NEWS = "https://news.example.test/notice"
 ARTICLE = """<!doctype html><html><head><meta charset="utf-8"><title>试点村灌溉公告</title>
@@ -50,7 +51,7 @@ def prepare_extension(root, base):
     shutil.copytree(Path(__file__).resolve().parents[1] / "browser_extension", ext)
     manifest = ext / "manifest.json"
     cfg = json.loads(manifest.read_text(encoding="utf-8"))
-    cfg["host_permissions"] = [base + "/*", "https://news.example.test/*",
+    cfg["host_permissions"] = [base + "/*", "https://news.example.test/*", f"https://{CNKI}/*",
                                *(f"https://{host}/*" for host in ACADEMIC_HOSTS)]
     manifest.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
     for rel in ("background/service_worker.js", "popup/popup.html"):
@@ -91,6 +92,7 @@ def exercise(root, base, engine, ext):
             expect(guide.locator("section").first).to_be_visible()
             expect(guide.locator("section")).to_have_count(4)
             expect(guide).to_contain_text("万方、维普与 Google Scholar")
+            expect(guide).to_contain_text("每批最多 20 篇")
             expect(guide).to_contain_text("下载离线网页")
             expect(guide).to_contain_text("只有 CAJ")
             expect(guide).to_contain_text("扩展商店")
@@ -236,6 +238,7 @@ def exercise(root, base, engine, ext):
             panel.close()
             print("PASS: feedback cases 16-19, manual download and snapshot recovery instructions", flush=True)
             exercise_academic(context, news, popup, engine)
+            exercise_batches(context, news, popup, engine, worker, root)
         finally:
             context.close()
 
@@ -254,7 +257,8 @@ def main():
         port = sock.getsockname()[1]
         base = f"http://127.0.0.1:{port}"
         ext = prepare_extension(root, base)
-        app = create_app(engine=engine, extension_dir_override=ext)
+        app = create_app(engine=engine, extension_dir_override=ext, downloads_dir_override=root / "downloads",
+                         trash_dir_override=root / "trash")
         server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
         thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
         thread.start()

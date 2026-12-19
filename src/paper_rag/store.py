@@ -112,6 +112,7 @@ class SearchHit:
     rerank_score: float | None = None
     review_version: str = ""
     segment_id: str = ""
+    review_stale: bool = False
 
 
 @dataclass
@@ -336,6 +337,26 @@ class KnowledgeBaseStore:
                     (float(file_mtime), stamp, source_path),
                 )
                 return cur.rowcount > 0
+
+    @contextlib.contextmanager
+    def relocate_primary(self, project, old_src, new_src, new_rel, before_stamp, after_stamp):
+        """A folder change does not change text chunks, document IDs or embeddings."""
+        with self._lock, self._write_tx():
+            row = self._conn.execute(
+                "SELECT source_stamp FROM documents WHERE source_path=? AND project=?",
+                (old_src, project)).fetchone()
+            if row:
+                if self._conn.execute("SELECT 1 FROM documents WHERE source_path=?", (new_src,)).fetchone():
+                    raise ValueError("目标位置仍有旧索引，请先同步再移动。")
+                # Do not mark previously edited (unsynced) contents as current.
+                stamp = after_stamp if row[0] == before_stamp else row[0]
+                self._conn.execute(
+                    "UPDATE documents SET relative_path=?,source_path=?,sub_kb=?,source_stamp=? "
+                    "WHERE source_path=? AND project=?",
+                    (new_rel, new_src, new_rel.rpartition("/")[0], stamp, old_src, project))
+                self._local_epoch += 1
+                self._cache = None
+            yield bool(row and row[0] == before_stamp)
 
     def delete_document_by_source(self, source_path: str) -> bool:
         with self._lock:
@@ -780,6 +801,7 @@ class KnowledgeBaseStore:
         allowed_doc_keys: set[tuple[str, str]] | None = None,
         mode: str = "hybrid",
         query_vec: np.ndarray | None = None,
+        fusion_tokens: dict[int, str] | None = None,
     ) -> list[SearchHit]:
         """Run hybrid (Vector + BM25 RRF), semantic-only, or keyword-only search."""
         if mode not in {"hybrid", "semantic", "keyword"}:
@@ -992,7 +1014,14 @@ class KnowledgeBaseStore:
                 scored.append((score, cid))
 
             scored.sort(key=lambda pair: (-pair[0], pair[1]))
-            top_pairs = scored[:top_k]
+            # Studio merges the two candidate pools before applying top_k.
+            # Keep per-store IDs separate and preserve full vector precision.
+            if fusion_tokens is not None and bm25_ranks:
+                ids = list(bm25_ranks)
+                fusion_tokens.update((int(r[0]), str(r[1])) for r in self._conn.execute(
+                    "SELECT rowid, tokenized_content FROM chunks_fts WHERE rowid IN "
+                    "(SELECT value FROM json_each(?))", (json.dumps(ids),)))
+            top_pairs = scored if fusion_tokens is not None else scored[:top_k]
             top_ids = [cid for _, cid in top_pairs]
 
             placeholders = ",".join("?" for _ in top_ids)
@@ -1031,7 +1060,7 @@ class KnowledgeBaseStore:
                         location=str(row["location"]),
                         content=str(row["content"]),
                         score=round(rrf_score, 6),
-                        vector_score=round(v_info[1], 4) if v_info else None,
+                        vector_score=(v_info[1] if fusion_tokens is not None else round(v_info[1], 4)) if v_info else None,
                         vector_rank=v_info[0] if v_info else None,
                         bm25_rank=bm25_ranks.get(cid),
                     )

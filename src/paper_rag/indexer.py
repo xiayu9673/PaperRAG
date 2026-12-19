@@ -37,6 +37,7 @@ from paper_rag.reranker import LocalReranker, RerankerProtocol
 from paper_rag.store import KnowledgeBaseStore, SearchHit, normalize_nfc
 from paper_rag.studio_db import (
     PRIMARY_STARTER_SUBKBS,
+    is_policy_path,
     THEORY_STARTER_SUBKBS,
     StudioStore,
 )
@@ -1359,6 +1360,7 @@ class DualKnowledgeEngine:
                 )
                 continue
 
+            archived = self.studio_store.archived_review_paths(proj_name)
             for file_path in iter_indexable_files(proj_dir):
                 source_str = str(file_path.resolve())
                 seen_sources.add(source_str)
@@ -1374,6 +1376,8 @@ class DualKnowledgeEngine:
                     report.errors.append({"file": display_name, "error": explain(exc, "index")})
                     continue
 
+                if rel_path in archived and self.studio_store.restore_review(proj_name, rel_path, file_hash):
+                    annotations[(proj_name, rel_path)] = self.studio_store.get_annotation("primary", rel_path, proj_name)
                 prev = existing.get(source_str)
                 imported_title = annotations.get((proj_name, rel_path), {}).get("title")
                 if (
@@ -1778,6 +1782,10 @@ class DualKnowledgeEngine:
                     clean_status=clean_status,
                 )
             )
+        if clean_status == "verified" and not tag:
+            allowed_keys.update((d["project"], d["relative_path"])
+                                for d in self.primary_store.get_indexed_documents(project).values()
+                                if is_policy_path(d["relative_path"]))
         use_rerank = (
             self.config.reranker.enabled if rerank is None else bool(rerank)
         ) and bool(query.strip())
@@ -1966,7 +1974,8 @@ class DualKnowledgeEngine:
                         "year_or_date": ann["year_or_date"],
                         "author_or_role": ann["author_or_role"],
                         "tags": ann["tags"],
-                        "clean_status": ann["clean_status"],
+                        "clean_status": "verified" if kb == "primary" and is_policy_path(rel) else ann["clean_status"],
+                        "material_kind": ann.get("material_kind", ""),
                         "has_ai_summary": bool((ann.get("ai_summary") or "").strip()),
                         "note": ann["note"],
                     }

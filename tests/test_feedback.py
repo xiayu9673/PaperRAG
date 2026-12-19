@@ -172,25 +172,44 @@ def test_mac_launch_failure_stops_before_browser(tmp_path, monkeypatch):
         assert b"WebKit.framework" in subprocess.check_output(["otool", "-L", str(desktop)])
         subprocess.run(["codesign", "--verify", "--strict", str(bundle)], check=True)
     script = (bundle / "Contents/MacOS/PaperRAGStudio").read_text()
-    # Run just the health gate. Never launch a service, UI, or browser during this test.
-    probe = script[script.index("studio_ready()"):script.index("# Start local lightweight")]
-    gate = script[script.index("while ! studio_ready; do"):script.index("# Open in standalone")]
-    probe = probe.replace("/usr/bin/curl", "fake_probe")
-    gate = gate.replace("/usr/bin/osascript", "fake_dialog")
+    # Exercise the generated startup control flow without starting a real service or browser.
+    config = tmp_path / "config.toml"
+    config.touch()
+    alias = tmp_path / "链接.toml"
+    alias.symlink_to(config)
+    other = tmp_path / "old.toml"
+    other.touch()
+    bindir = tmp_path / ".venv/bin"
+    bindir.mkdir(parents=True)
+    (bindir / "python").symlink_to(sys.executable)
+    source = script[:script.index("# Open in standalone")]
+    source = source.replace("/usr/bin/curl", "fake_probe").replace("/usr/bin/osascript", "fake_dialog")
+    source = source.replace("/bin/launchctl", "fake_start").replace("nohup ", "fake_start ")
     source = """
-set -eu
-HEALTH_URL=unused
-fake_probe() { echo "$1" >/dev/null; echo "$RESPONSE"; }
+fake_probe() { printf '%s' "$RESPONSE"; }
 fake_dialog() { echo 关闭; }
-""" + probe + gate + "\necho ready\n"
-    for body, expected in [('{"app":"other"}', 1), ('{"app":"Paper RAG Studio","ok":true}', 0)]:
-        run = subprocess.run(["bash", "-c", source], env={"RESPONSE": body}, capture_output=True, timeout=5)
-        assert run.returncode == expected
+fake_start() { touch "$MARKER"; }
+""" + source + "\necho ready\n"
+    marker = tmp_path / "started"
+    good = {"app": "Paper RAG Studio", "ok": True, "config_path": str(config)}
+    for body, expected in [(good, 0), (dict(good, config_path=str(alias)), 0),
+                           (dict(good, config_path=str(other)), 2), (dict(good, config_path=None), 2),
+                           (dict(good, ok=False), 2), (dict(good, app="other"), 2),
+                           ({"app":"Paper RAG Studio","ok":True}, 2), ([], 2), ("bad JSON", 2)]:
+        env = {"RESPONSE": body if isinstance(body, str) else json.dumps(body), "MARKER": str(marker)}
+        run = subprocess.run(["bash", "-c", source], env=env, capture_output=True, timeout=5)
+        assert run.returncode == expected, (body, run.stderr)
         assert (b"ready" in run.stdout) == (expected == 0)
-    run = subprocess.run(["bash", "-c", source, "studio", "--ensure-backend"],
-                         env={"RESPONSE": '{"app":"Paper RAG Studio","ok":true}'},
-                         capture_output=True, timeout=5)
-    assert run.returncode == 0 and not run.stdout, "Native startup must exit before the browser path"
+        assert not marker.exists()
+        native = source.replace("echo 关闭", 'touch "$MARKER"')
+        run = subprocess.run(["bash", "-c", native, "studio", "--ensure-backend"],
+                             env=env, capture_output=True, timeout=5)
+        assert run.returncode == expected and not run.stdout and not marker.exists()
+    offline = source.replace("fake_probe() {", "fake_probe() { return 1; ").replace("sleep 0.2", ":")
+    offline = offline.replace("echo 关闭", "echo dialog >&2; echo 关闭")
+    run = subprocess.run(["bash", "-c", offline, "studio", "--ensure-backend"],
+                         env=env, capture_output=True, timeout=5)
+    assert run.returncode == 1 and not run.stderr, "Native recovery must not open a second dialog"
 
 
 def test_mac_failed_build_keeps_installed_launcher(tmp_path, monkeypatch):
@@ -223,3 +242,34 @@ def test_mac_native_desktop_and_applications_share_one_app(tmp_path, monkeypatch
     for _ in range(2):
         app, link = build_macos_app.install_app_bundles(apps, tmp_path / "Fallback", desktop)
         assert link.is_symlink() and link.samefile(app)
+
+
+@pytest.mark.parametrize("identity", ["same", "other", "unknown"] + ([] if sys.platform=="win32" else ["symlink"]))
+def test_mac_upgrade_archives_only_verified_fallback(tmp_path, monkeypatch, identity):
+    from scripts import build_macos_app as mac
+    import shlex
+    apps, user, desktop = [tmp_path / name for name in ("System", "User", "Desktop")]
+    apps.mkdir()
+    for folder in (tmp_path / "with space", tmp_path / "other"):
+        folder.mkdir()
+        (folder / "config.toml").touch()
+    root = tmp_path/"with space"
+    monkeypatch.setattr(mac, "PROJECT_ROOT", root)
+    old = user/mac.APP_NAME
+    folder = tmp_path/"linked" if identity == "symlink" else old
+    (folder/"Contents/MacOS").mkdir(parents=True)
+    if identity == "symlink":
+        user.mkdir()
+        old.symlink_to(folder, target_is_directory=True)
+    (folder/"Contents/Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleIdentifier": mac.LAUNCH_AGENT_LABEL if identity != "unknown" else "other.app",
+        "CFBundleExecutable": "PaperRAGDesktop"}))
+    cfg = (tmp_path/"other" if identity=="other" else root)/"config.toml"
+    (folder/"Contents/MacOS/PaperRAGStudio").write_text("CONFIG_PATH="+shlex.quote(str(cfg))+"\n")
+    monkeypatch.setattr(mac, "build_bundle", lambda target: target.mkdir(parents=True))
+    mac.install_app_bundles(apps,user,desktop)
+    backups = list(user.glob(".PaperRAG-previous-*/launcher.backup"))
+    if identity == "same":
+        assert not old.exists() and len(backups) == 1 and (backups[0]/"Contents/Info.plist").exists()
+    else:
+        assert old.is_dir() and not backups

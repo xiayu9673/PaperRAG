@@ -27,6 +27,10 @@ const state = {
   offlineDismissed: false,
   dashGapFilter: "all",
   searchKb: "theory",
+  searchReqSeq: 0,
+  searchAbort: null,
+  lastSearchInputKey: "",
+  searchResultsStale: false,
   drawerDoc: null,
   drawerReqSeq: 0,
   navHistory: [],
@@ -52,14 +56,14 @@ const state = {
     pollAttempt: 0,
     pollActive: false,
     visibilityBound: false,
-    collapsed: false,
+    reviewJobs: new Map(),
+    finished: new Set(),
+    receivedSnapshot: false,
     dismissed: new Set(),
     listeners: new Map(),
     clientUploads: new Map(),
     lastUploadTaskId: "",
     uploadHideTimer: null,
-    autoDismissTimers: new Map(),
-    seenDoneAt: new Map(),
   },
 };
 
@@ -74,24 +78,63 @@ function esc(str) {
     .replaceAll("'", "&#39;");
 }
 
-function toast(msg, kind = "info", durationMs = 3600) {
+let notificationTimer;
+
+function notificationRestingLabel(button) {
+  const needsReview = button.dataset.indicator === "attention";
+  button.title = needsReview ? "通知中心有需要处理的消息，请查看后单独关闭" : "通知中心";
+  $("notification-label").textContent = needsReview ? "需处理" : "通知中心";
+}
+
+function showNotificationCenter(open) {
+  const panel = $("notification-center");
+  const button = $("btn-notifications");
+  panel.classList.toggle("hidden", !open);
+  button.setAttribute("aria-expanded", String(open));
+  if (open) {
+    renderTaskDock();
+    window.ReviewUI?.refreshNotifications?.();
+    $("btn-close-notifications").focus();
+  }
+}
+
+// Only the brief feedback inside the button expires. The feed remains available.
+function flashNotification(label, kind, message, duration = 3000) {
+  const button = $("btn-notifications");
+  if (!button) return;
+  clearTimeout(notificationTimer);
+  button.dataset.flash = kind;
+  button.title = String(message || label);
+  $("notification-label").textContent = label;
+  notificationTimer = setTimeout(() => {
+    delete button.dataset.flash;
+    notificationRestingLabel(button);
+  }, duration);
+}
+
+function toast(msg, kind = "info", durationMs = 3000) {
   const container = $("toast-container");
   const el = document.createElement("div");
   el.className = `toast ${kind}`;
   el.textContent = msg;
   if (kind === "error") {
-    // Only use this fallback for actions without their own form or task card.
-    container.querySelector(".toast.error")?.remove();
     el.setAttribute("role", "alert");
     const close = document.createElement("button");
     close.type = "button";
     close.textContent = "关闭";
-    close.addEventListener("click", () => el.remove());
+    close.addEventListener("click", () => { el.remove(); renderTaskDock(); });
     el.appendChild(close);
-  } else {
-    setTimeout(() => el.remove(), durationMs);
   }
   container.appendChild(el);
+  if (container.childElementCount > 30) {
+    (container.querySelector(".toast:not(.error)") || container.firstElementChild)?.remove();
+  }
+  const label = kind === "error" ? "需处理"
+    : String(msg).includes("已复制") ? "已复制"
+    : String(msg).length <= 5 ? msg
+    : String(msg).includes("已保存") ? "已保存" : "新通知";
+  flashNotification(label, kind, msg, durationMs);
+  renderTaskDock();
 }
 
 class StudioProblem extends Error {}
@@ -398,95 +441,35 @@ function renderUploadInlineProgress() {
   }
 }
 
-function _clearTaskAutoDismiss(taskId) {
-  const timer = state.tasks.autoDismissTimers.get(taskId);
-  if (timer) {
-    clearTimeout(timer);
-    state.tasks.autoDismissTimers.delete(taskId);
-  }
-  state.tasks.seenDoneAt.delete(taskId);
+function taskFinished(task) {
+  const {finished} = state.tasks;
+  if (finished.has(task.task_id) || task.show_in_dock === false) return;
+  finished.add(task.task_id);
+  if (finished.size > 80) finished.delete(finished.values().next().value);
+  if (task.status === "stopped") return flashNotification("已停止", "info", task.detail);
+  const ok = task.status === "done";
+  const label = task.kind === "review" ? "清洗完成" : "任务完成";
+  flashNotification(ok ? label : "需处理", ok ? "success" : "error", task.summary || task.error || task.detail);
 }
 
-function scheduleDoneAutoDismiss(task) {
-  if (!task || task.status !== "done") return false;
-  if (state.tasks.dismissed.has(task.task_id)) return true;
-
-  const tsRaw = task.finished_at || task.updated_at;
-  const parsedTs = tsRaw ? Date.parse(tsRaw) : NaN;
-  let remaining = 3000;
-  if (Number.isFinite(parsedTs)) {
-    const ageMs = Date.now() - parsedTs;
-    if (ageMs >= 3000) {
-      _clearTaskAutoDismiss(task.task_id);
-      state.tasks.dismissed.add(task.task_id);
-      return true;
-    }
-    remaining = Math.max(250, 3000 - Math.max(0, ageMs));
-  } else {
-    let firstSeen = state.tasks.seenDoneAt.get(task.task_id);
-    if (!firstSeen) {
-      firstSeen = Date.now();
-      state.tasks.seenDoneAt.set(task.task_id, firstSeen);
-    }
-    const elapsed = Date.now() - firstSeen;
-    if (elapsed >= 3000) {
-      _clearTaskAutoDismiss(task.task_id);
-      state.tasks.dismissed.add(task.task_id);
-      return true;
-    }
-    remaining = Math.max(250, 3000 - elapsed);
-  }
-
-  if (!state.tasks.autoDismissTimers.has(task.task_id)) {
-    const tid = setTimeout(() => {
-      state.tasks.autoDismissTimers.delete(task.task_id);
-      state.tasks.seenDoneAt.delete(task.task_id);
-      state.tasks.dismissed.add(task.task_id);
-      renderTaskDock();
-    }, remaining);
-    state.tasks.autoDismissTimers.set(task.task_id, tid);
-  }
-  return false;
-}
-
-function extractTaskDocStats(task) {
-  let syncCurrent = 0;
-  let syncTotal = 0;
-  let uploadedTotal = 0;
-
-  const label = String(task?.stage_label || "");
-  const mSync = label.match(/(?:向量化|解析|导入文献|处理)\s*(\d+)\s*\/\s*(\d+)/);
-  if (mSync) {
-    syncCurrent = Number(mSync[1]);
-    syncTotal = Number(mSync[2]);
-  }
-
-  const steps = Array.isArray(task?.steps) ? task.steps : [];
-  for (const s of steps) {
-    if (s && (s.id === "import" || s.id === "save")) {
-      const mStep = String(s.detail || "").match(/(\d+)\s*\/\s*(\d+)/);
-      if (mStep) {
-        uploadedTotal = Number(mStep[2]);
-        break;
-      }
+function recordReviewJob(job) {
+  if (!job?.task_id || state.tasks.dismissed.has(job.task_id)) return;
+  const jobs = state.tasks.reviewJobs;
+  const previous = jobs.get(job.task_id);
+  if (previous && previous.status !== "running" && job.status === "running") return;
+  // Resuming a review creates a new progress task for the same job.
+  for (const [id, row] of jobs) {
+    if (row.id === job.id && id !== job.task_id) {
+      state.tasks.dismissed.add(id);
+      jobs.delete(id);
     }
   }
-
-  if (!uploadedTotal) {
-    const mTitle = String(task?.title || "").match(/(\d+)\s*[份篇条]/);
-    if (mTitle) uploadedTotal = Number(mTitle[1]);
+  jobs.set(job.task_id, job);
+  if (jobs.size > 12) jobs.delete(jobs.keys().next().value);
+  if (previous?.status === "running" && job.status !== "running") {
+    taskFinished({...job, kind:"review"});
   }
-  if (!uploadedTotal) {
-    const mSum = String(task?.summary || "").match(/(\d+)\s*[份篇]/);
-    if (mSum) uploadedTotal = Number(mSum[1]);
-  }
-
-  return {
-    syncCurrent,
-    syncTotal,
-    uploadedTotal,
-    effectiveTotal: uploadedTotal || syncTotal || 1,
-  };
+  renderTaskDock();
 }
 
 function renderTaskDock() {
@@ -496,118 +479,91 @@ function renderTaskDock() {
   const map = new Map();
   for (const t of state.tasks.clientUploads.values()) {
     if (t.show_in_dock === false || state.tasks.dismissed.has(t.task_id)) continue;
-    if (t.status === "done" && scheduleDoneAutoDismiss(t)) continue;
     map.set(t.task_id, t);
   }
   for (const t of state.tasks.recent || []) {
     if (t.show_in_dock === false || state.tasks.dismissed.has(t.task_id)) continue;
-    if (t.status === "done" && scheduleDoneAutoDismiss(t)) continue;
     map.set(t.task_id, t);
   }
   for (const t of state.tasks.active || []) {
     if (t.show_in_dock !== false) {
-      if (t.status === "running") _clearTaskAutoDismiss(t.task_id);
       state.tasks.dismissed.delete(t.task_id);
       map.set(t.task_id, t);
     }
   }
 
+  for (const [id, job] of state.tasks.reviewJobs) {
+    if (state.tasks.dismissed.has(id)) continue;
+    const task = map.get(id);
+    if (task && task.status !== "running" && job.status === "running") continue;
+    map.set(id, {...task, kind: "review", task_id: id, status: job.status, job,
+      meta: {...task?.meta, project: job.project, job_id: job.id}});
+  }
   const modalTask = $("modal-body")?.querySelector("#modal-task-progress")?.dataset?.taskId;
   if (modalTask) map.delete(modalTask);
+  const problem = t => t.status === "error" || t.status === "attention";
   const items = Array.from(map.values()).sort((a, b) => {
+    if (problem(a) !== problem(b)) return problem(a) ? -1 : 1;
     if (a.status === "running" && b.status !== "running") return -1;
     if (b.status === "running" && a.status !== "running") return 1;
     return String(b.updated_at || "").localeCompare(String(a.updated_at || ""));
   });
 
-  if (!items.length) {
-    dock.classList.add("hidden");
+  const messages = $("toast-container");
+  const count = messages?.childElementCount || 0;
+  const running = items.filter(t => t.status === "running").length;
+  const errors = items.filter(t => t.status === "error" || t.status === "attention").length;
+  const attention = errors || messages?.querySelector(".toast.error");
+  const button = $("btn-notifications");
+  if (button) {
+    if (attention || running) button.dataset.indicator = attention ? "attention" : "running";
+    else delete button.dataset.indicator;
+    button.setAttribute?.("aria-label", attention ? "通知中心，有消息需处理" : "通知中心");
+    if (!button.dataset.flash) notificationRestingLabel(button);
+  }
+  const clearable = items.some(t => t.status !== "running" && !problem(t))
+    || messages?.querySelector(".toast:not(.error)");
+  const empty = !items.length && !count;
+  $("notification-empty")?.classList.toggle("hidden", !empty);
+  dock.classList.toggle("hidden", empty);
+  if (empty) {
     dock.innerHTML = "";
     return;
   }
 
-  const runningItems = items.filter((t) => t.status === "running");
-  const hasActiveWorking = runningItems.some(
-    (t) => t.stage !== "queued" && ((t.percent || 0) > 0 || (t.current || 0) > 0)
-  );
-  const isTaskQueued = (t) =>
-    t &&
-    t.status === "running" &&
-    (t.stage === "queued" ||
-      (hasActiveWorking && (t.percent || 0) === 0 && (t.stage === "scan" || t.stage === "sync")));
-  const activeWorking = runningItems.filter((t) => !isTaskQueued(t));
-  const queuedItems = runningItems.filter((t) => isTaskQueued(t));
-
-  let headerLabel = "";
-  let headerTitle = "";
-  const formatSingleDocSummary = (t, extraSuffix = "") => {
-    if (t.kind === "gap_analysis") return t.stage_label;
-    const st = extractTaskDocStats(t);
-    if (st.syncTotal > 0 && st.uploadedTotal > st.syncTotal) {
-      const dedupCount = st.uploadedTotal - st.syncTotal;
-      headerTitle = `共导入 ${st.uploadedTotal} 篇，自动跳过 ${dedupCount} 篇重复文件，正在为 ${st.syncTotal} 篇新文献建索引`;
-      return `后台处理文献中（${st.syncCurrent}/${st.syncTotal} 篇 · 去重 ${dedupCount} 篇${extraSuffix}）`;
-    }
-    if (st.syncTotal > 0) {
-      return `后台处理文献中（${st.syncCurrent}/${st.syncTotal} 篇${extraSuffix}）`;
-    }
-    if (st.uploadedTotal > 0) {
-      return `后台处理文献中（${st.uploadedTotal} 篇${extraSuffix}）`;
-    }
-    return extraSuffix ? `后台处理中（${extraSuffix.replace(/^\s*·\s*/, "")}）` : "后台处理中（1 项）";
-  };
-
-  if (activeWorking.length === 1) {
-    const qNote = queuedItems.length ? ` · ${queuedItems.length} 项排队` : "";
-    headerLabel = formatSingleDocSummary(activeWorking[0], qNote);
-  } else if (runningItems.length === 1) {
-    headerLabel = formatSingleDocSummary(runningItems[0]);
-  } else if (runningItems.length > 1) {
-    const sumDocs = activeWorking.reduce(
-      (acc, t) => acc + extractTaskDocStats(t).effectiveTotal,
-      0
-    );
-    const qNote = queuedItems.length ? ` · ${queuedItems.length} 项排队` : "";
-    headerLabel = `后台处理文献中（共 ${sumDocs} 篇${qNote}）`;
-  } else {
-    const errorItems = items.filter((t) => t.status === "error");
-    const doneItems = items.filter((t) => t.status === "done");
-    const attention = items.filter(t => t.status === "attention");
-    if (attention.length) {
-      headerLabel = `有 ${attention.length + errorItems.length} 项任务需要检查`;
-    } else if (errorItems.length && !doneItems.length) {
-      headerLabel = `处理失败（${errorItems.length} 项）`;
-    } else if (errorItems.length && doneItems.length) {
-      const doneDocs = doneItems.reduce((acc, t) => acc + extractTaskDocStats(t).effectiveTotal, 0);
-      headerLabel = `已完成 ${doneDocs} 篇 · ${errorItems.length} 项失败`;
-    } else {
-      const sumDocs = items.reduce((acc, t) => acc + extractTaskDocStats(t).effectiveTotal, 0);
-      headerLabel = `已完成（${sumDocs} 篇文献）`;
-    }
-  }
-
-  dock.classList.remove("hidden");
-  dock.classList.toggle("collapsed", state.tasks.collapsed);
+  const done = items.filter(t => t.status === "done").length;
+  const failed = items.filter(t => t.status === "error").length;
+  const stopped = items.filter(t => t.status === "stopped").length;
+  const headerLabel = [
+    running && `${running} 项进行中`,
+    done && `已完成 ${done} 项`,
+    failed && (done ? `${failed} 项失败` : `处理失败（${failed} 项）`),
+    (errors-failed) && `${errors-failed} 项需检查`,
+    stopped && `已停止 ${stopped} 项`,
+    !items.length && "最近消息",
+  ].filter(Boolean).join(" · ");
+  const priorScroll = dock.parentElement?.scrollTop;
+  const working = items.some(t => t.status === "running" && t.stage !== "queued" && (t.percent > 0 || t.current > 0));
+  const isTaskQueued = t => t.status === "running" && (t.stage === "queued" ||
+    (working && !t.percent && (t.stage === "scan" || t.stage === "sync")));
 
   const expanded = new Set();
   dock.querySelectorAll?.(".task-card details[open]").forEach(el => expanded.add(el.closest(".task-card").dataset.taskId));
   dock.innerHTML = `
     <div class="task-dock-header">
-      <span${headerTitle ? ` title="${esc(headerTitle)}"` : ""}>${esc(headerLabel)}</span>
-      <div class="task-dock-actions">
-        ${items.some((t) => t.status !== "running") ? `<button type="button" class="btn btn-xs btn-ghost" id="btn-task-clear">清除已结束任务</button>` : ""}
-        <button type="button" class="btn btn-xs btn-ghost" id="btn-task-toggle">${state.tasks.collapsed ? "展开" : "收起"}</button>
-      </div>
+      <span>${esc(headerLabel)}</span>
+      ${clearable ? `<button type="button" class="btn btn-xs btn-ghost" id="btn-task-clear" title="保留进行中和需要处理的消息">清除已结束</button>` : ""}
     </div>
     <div class="task-dock-body">
       ${items
         .map((t) => {
+          const dismiss = problem(t) ? '<button type="button" class="btn btn-xs btn-ghost" data-dismiss-problem>知道了，关闭</button>' : "";
+          if (t.kind === "review" && window.ReviewUI) return window.ReviewUI.taskCard(t, dismiss);
           const queued = isTaskQueued(t);
           return `<div class="task-card ${esc(t.status || "running")}" data-task-id="${esc(t.task_id)}">
             ${t.title && t.stage_label ? `<div class="tiny-meta" style="margin-bottom:3px;color:var(--ink-muted)">${esc(t.title)}</div>` : ""}
             ${renderTaskProgressHtml(t, { compact: true, showSteps: t.status === "running", isQueued: queued })}
             ${t.kind === "summary_batch" ? batchTaskActions(t) : ""}
-            ${t.kind === "review" && t.meta?.project ? '<button type="button" class="btn btn-xs btn-ghost review-show">查看清洗任务</button>' : ""}
             ${t.kind === "gap_analysis" ? `
               <button type="button" class="btn btn-xs btn-ghost gap-open">查看诊断</button>
               ${t.status === "running" && !t.meta?.stopping ? '<button type="button" class="btn btn-xs btn-secondary gap-stop">停止后续请求</button>' : ""}` : ""}
@@ -615,6 +571,7 @@ function renderTaskDock() {
               <summary>查看详情和处理办法（${t.meta.issues.length}）</summary>
               ${t.meta.issues.map(item => `<div><strong>${esc(item.file)}</strong> · ${esc(item.reason)}</div>`).join("")}
             </details>` : ""}
+            ${dismiss}
           </div>`;
         })
         .join("")}
@@ -635,31 +592,35 @@ function renderTaskDock() {
       btn.disabled = false;
     }
   }));
-  dock.querySelectorAll?.(".review-show").forEach(btn => btn.onclick = () => {
-    const job = items.find(t => t.task_id === btn.closest(".task-card").dataset.taskId);
-    if (job) window.openReview(job.meta.project);
+  if (priorScroll) dock.parentElement.scrollTop = priorScroll;
+  dock.querySelectorAll?.(".review-job button").forEach(btn => btn.onclick = () => {
+    const task = map.get(btn.closest(".task-card").dataset.taskId);
+    if (task) window.ReviewUI.taskAction(btn, task);
   });
   dock.querySelectorAll?.(".gap-open, .gap-stop").forEach(btn => btn.onclick = async () => {
     const job = items.find(t => t.task_id === btn.closest(".task-card").dataset.taskId);
     if (!job) return;
-    if (btn.classList.contains("gap-open")) return openAiGapAnalysisModal(job.meta.scope);
+    if (btn.classList.contains("gap-open")) {
+      showNotificationCenter(false);
+      return openAiGapAnalysisModal(job.meta.scope);
+    }
     try { await stopDiagnosis(job.task_id); } catch (err) { toast(issueMessage(err), "error"); }
   });
-  dock.querySelector("#btn-task-toggle")?.addEventListener("click", () => {
-    state.tasks.collapsed = !state.tasks.collapsed;
-    renderTaskDock();
+  const dismissTask = t => {
+    if (!t || t.status === "running") return;
+    state.tasks.reviewJobs.delete(t.task_id);
+    state.tasks.dismissed.add(t.task_id);
+    state.tasks.clientUploads.delete(t.task_id);
+  };
+  dock.querySelectorAll?.("[data-dismiss-problem]").forEach(btn => {
+    btn.onclick = () => {
+      dismissTask(map.get(btn.closest(".task-card").dataset.taskId));
+      renderTaskDock();
+    };
   });
   dock.querySelector("#btn-task-clear")?.addEventListener("click", () => {
-    items
-      .filter((t) => t.status !== "running")
-      .forEach((t) => {
-        _clearTaskAutoDismiss(t.task_id);
-        state.tasks.dismissed.add(t.task_id);
-        const clientTask = state.tasks.clientUploads.get(t.task_id);
-        if (clientTask && clientTask.status !== "running") {
-          state.tasks.clientUploads.delete(t.task_id);
-        }
-      });
+    messages?.querySelectorAll?.(".toast:not(.error)").forEach(el => el.remove());
+    items.filter(t => !problem(t)).forEach(dismissTask);
     renderTaskDock();
   });
 }
@@ -670,6 +631,33 @@ function applyTaskSnapshot(snap) {
   $("offline-notice")?.classList.add("hidden");
   const active = Array.isArray(snap.active) ? snap.active : [];
   const recent = Array.isArray(snap.recent) ? snap.recent : [];
+  // Active first, then newest results. A retry supersedes the old attempt, even on reload.
+  const seenReviews = new Set();
+  for (const t of [...active, ...recent]) {
+    if (t.kind !== "review" || !t.meta?.job_id) continue;
+    if (seenReviews.has(t.meta.job_id)) {
+      state.tasks.dismissed.add(t.task_id);
+      state.tasks.reviewJobs.delete(t.task_id);
+      continue;
+    }
+    seenReviews.add(t.meta.job_id);
+    // Polling in the reader pauses when the user switches pages. Keep the card live.
+    const job = state.tasks.reviewJobs.get(t.task_id);
+    if (job?.status === "running") {
+      state.tasks.reviewJobs.set(t.task_id, {
+        ...job, status: t.status, detail: t.error || t.summary || t.detail || job.detail,
+        done: t.current ?? job.done, added: t.meta.added ?? job.added,
+        chars_sent: t.meta.chars_sent ?? job.chars_sent, usage: t.meta.usage ?? job.usage,
+      });
+    }
+  }
+  const previous = new Set(state.tasks.recent.map(t => t.task_id));
+  if (state.tasks.receivedSnapshot) {
+    for (const t of [...recent].reverse()) {
+      if (!previous.has(t.task_id) && !state.tasks.dismissed.has(t.task_id)) taskFinished(t);
+    }
+  }
+  state.tasks.receivedSnapshot = true;
   const latestBatch = recent.find(t => t.kind === "summary_batch");
   if (latestBatch && latestBatch.task_id !== state.lastSummaryBatch) {
     state.lastSummaryBatch = latestBatch.task_id;
@@ -887,7 +875,6 @@ function xhrPostFormData(url, formData, taskId, onUploadProgress) {
 
 function showTaskIssues(response) {
   if (!response.feedback?.issues?.length) return false;
-  state.tasks.collapsed = false;
   const id = response.task_id;
   if (!state.tasks.recent.some(t => t.task_id === id)) {
     setClientTaskState(id, {status: "attention", stage_label: response.feedback.message,
@@ -954,6 +941,7 @@ function attachModalTaskProgress(root, taskId, initialTitle, cancelBtn, initialD
 
 function invalidateFrontendSearchCache() {
   state.allFilesCache = null;
+  state.searchResultsStale = true;
   state.gsearch.fulltextHits = null;
   state.gsearch.fulltextQuery = "";
   state.gsearch.fulltextReqSeq = (state.gsearch.fulltextReqSeq || 0) + 1;
@@ -1048,6 +1036,9 @@ function selectPrimaryProject(projectName, opts = {}) {
   } else if (state.activeView === "cleaning") {
     refreshCleaningView();
     if (changed && opts.recordHistory !== false) pushNavHistory();
+  } else if (state.activeView === "search" && state.searchKb === "primary" && changed) {
+    syncSearchSelectors({ forceProject: state.selectedProject });
+    handleSearchScopeChange();
   }
 }
 
@@ -1607,6 +1598,10 @@ function switchView(viewName, opts = {}) {
     renderDashboard();
   } else if (viewName === "search") {
     syncSearchSelectors();
+    if (state.searchResultsStale && state.lastSearchInputKey) {
+      state.searchResultsStale = false;
+      handleSearchScopeChange();
+    }
     $("search-query-input").focus();
   } else if (viewName === "cleaning") {
     refreshCleaningView();
@@ -1759,6 +1754,12 @@ async function refreshBrowserView({ propagate = true } = {}) {
   $("btn-delete-subkb").classList.toggle("hidden", !isSpecificSub || isReadOnly);
 
   // Upload dropzone vs read-only shield
+  const chooseUpload=kb==="primary" && !isSpecificSub && !isReadOnly;
+  $("primary-upload-target")?.classList.toggle("hidden",!chooseUpload);
+  if(chooseUpload && $("primary-upload-folder")){
+    $("primary-upload-folder").innerHTML='<option value="">未归类资料</option>'+subList.map(s=>
+      `<option value="${esc(s.sub_kb)}">${esc(formatSubKbName(s.sub_kb))}</option>`).join("");
+  }
   $("upload-dropzone").classList.toggle("hidden", isReadOnly);
   $("readonly-banner").classList.toggle("hidden", !isReadOnly);
 
@@ -1934,7 +1935,8 @@ function renderFileTable() {
     if (statusF === "pending" && f.sync_status === "synced") return false;
     if (statusF === "warning" && !f.has_warning) return false;
     if (statusF === "summary" && !f.has_ai_summary) return false;
-    if (kb === "primary" && cleanF !== "all" && f.clean_status !== cleanF) return false;
+    if (kb === "primary" && cleanF !== "all" && (f.clean_status !== cleanF ||
+        f.material_kind && f.material_kind!=="interview" && !policyFolder(f.sub_kb))) return false;
     return true;
   });
 
@@ -1959,7 +1961,8 @@ function renderFileTable() {
 
   tbody.innerHTML = filtered
     .map((f) => {
-      const [cLabel, cCls] = CLEAN_STATUS_LABELS[f.clean_status] || CLEAN_STATUS_LABELS.raw;
+      const [cLabel, cCls] = f.material_kind && f.material_kind!=="interview" && !policyFolder(f.sub_kb)
+        ? ["无需清洗","badge-neutral"] : CLEAN_STATUS_LABELS[f.clean_status] || CLEAN_STATUS_LABELS.raw;
       const pendingBadge =
         f.sync_status === "pending_new"
           ? `<span class="badge badge-warn">待同步</span>`
@@ -1993,13 +1996,16 @@ function renderFileTable() {
                       }</span>`
                     : ""
                 }
+                ${kb==="primary" && materialLabels[f.material_kind]?`<span class="badge badge-neutral">${esc(materialLabels[f.material_kind])}</span>`:""}
                 ${pendingBadge}
                 ${f.has_warning ? `<span class="badge badge-danger" title="${esc(f.warnings.join("；"))}">⚠ ${esc(f.warning_kind || "需检查")}</span>` : ""}
               </div>
               ${showFilename ? `<span class="doc-filename">${esc(f.filename)}</span>` : ""}
             </div>
           </td>
-          ${isSpecificSub ? "" : `<td><span class="badge badge-neutral">${esc(formatSubKbName(f.sub_kb) || "未归类")}</span></td>`}
+          ${isSpecificSub ? "" : `<td>${kb==="primary" && !isReadOnly && !f.sub_kb
+            ? '<button type="button" class="btn btn-xs btn-secondary act-classify">选择子库</button>'
+            : `<span class="badge badge-neutral">${esc(formatSubKbName(f.sub_kb) || "未归类")}</span>`}</td>`}
           <td class="mono">${esc(f.year_or_date || "—")}</td>
           <td>${esc(f.author || "—")}</td>
           <td><div class="tag-list">${tagsHtml || '<span style="color:var(--ink-muted)">—</span>'}</div></td>
@@ -2009,7 +2015,7 @@ function renderFileTable() {
               <button class="icon-btn act-reveal" title="在 ${esc(getPlatformUi().file_manager)} 显示">📂</button>
               ${
                 !isReadOnly
-                  ? `<button class="icon-btn act-move" title="移动到其他子库">⇄</button>
+                  ? `<button class="icon-btn act-move" title="${kb==='primary'?'更改类型或子库':'移动到其他子库'}">⇄</button>
                      <button class="icon-btn act-trash" title="移入${esc(getPlatformUi().trash_name)}">🗑</button>`
                   : ""
               }
@@ -2042,6 +2048,7 @@ function renderFileTable() {
         if (btn.isConnected) btn.disabled = false;
       }
     });
+    tr.querySelector(".act-classify")?.addEventListener("click", () => openMoveFileModal(kb, project, rel));
     tr.querySelector(".act-move")?.addEventListener("click", () => {
       openMoveFileModal(kb, project, rel);
     });
@@ -2049,7 +2056,9 @@ function renderFileTable() {
       const btn = e.currentTarget;
       if (btn.disabled) return;
       const trashName = getPlatformUi().trash_name;
-      if (!await confirmAction("移除资料", `「${rel}」和关联的识别稿或快照将一起移入${trashName}。`, `移入${trashName}`)) return;
+      const restoreHint=kb==="primary" && isTextMaterial(rel)
+        ? " 本机将保留标注、各版校对记录、校时、旧摘要和单稿词条。还原相同文件到原项目原位置后同步即可恢复。删除整个项目会清除这些记录。" : "";
+      if (!await confirmAction("移除资料", `「${rel}」和关联的识别稿或快照将一起移入${trashName}。${restoreHint}`, `移入${trashName}`)) return;
       btn.disabled = true;
       try {
         const resp = await api("/api/file/trash", {
@@ -2072,6 +2081,8 @@ function renderFileTable() {
 /* =========================================================================
    Slide-Over Document Detail Drawer
    ========================================================================= */
+const updatedTranscriptNotice = "原件已更新，校对稿待重新核对";
+
 function focusedUrl(hit, offset) {
   const qs = new URLSearchParams({kb: hit.kb, project: hit.project || "", rel_path: hit.relative_path,
     doc_id: hit.doc_id, chunk_id: hit.chunk_id, chunk_index: hit.chunk_index});
@@ -2103,10 +2114,11 @@ function renderFocus(pane, doc, hit) {
   const section = document.createElement("section");
   section.className = "reading-window";
   section.innerHTML = `
+    ${hit.review_stale ? `<p class="badge badge-warn">${updatedTranscriptNotice}</p>` : ""}
     <div class="reading-actions">
       <strong>${f.review_version ? "忠实校对稿" : pdf ? "文字摘录" : f.excerpt ? "检索摘录" : "命中位置"} · ${esc(label)}</strong>
       <div>
-      ${hit.scan_pdf && f.page ? `<button class="btn btn-xs btn-secondary check-scan">${f.page !== f.end_page ? "核对起始页" : "核对影印页"}</button>` : ""}
+      ${hit.scan_pdf && f.page ? `<button class="btn btn-xs btn-secondary check-scan" title="${f.page !== f.end_page ? "在本机快速识别当前批次影印页并跳转到真实出处，未匹配时打开起始页" : "直接打开对应原扫描 PDF 影印页"}">${f.page !== f.end_page ? "定位影印页" : "核对影印页"}</button>` : ""}
       ${f.review_version ? `
         <button type="button" class="btn btn-xs btn-ghost check-recording">校对与回听</button>
         <button type="button" class="btn btn-xs btn-secondary copy-original">复制原始转录及出处</button>` : ""}
@@ -2158,7 +2170,56 @@ function renderFocus(pane, doc, hit) {
     await copyPlainText(f.text + "\n\n出处　" + [...new Set(source)].join(" · "), "已复制原文及出处");
   });
   const scan = section.querySelector(".check-scan");
-  if (scan) scan.onclick = () => read(0, () => openDocDrawer(doc.kb, doc.project, hit.scan_pdf, "preview", f.page));
+  if (scan) {
+    const returnHit = { ...hit, phrase };
+    scan.onclick = async () => {
+      if (f.page === f.end_page) {
+        return read(0, () => openDocDrawer(doc.kb, doc.project, hit.scan_pdf, "preview", f.page, null, { returnHit }));
+      }
+      if (scan.disabled) return;
+      const origLabel = scan.textContent;
+      scan.disabled = true;
+      scan.textContent = "定位中…";
+      notice.textContent = `正在本机离线定位第 ${f.page}–${f.end_page} 页影印出处…`;
+      try {
+        await read(0, async () => {
+          const res = await api("/api/file/locate-page", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              kb: doc.kb,
+              project: doc.project,
+              rel_path: hit.scan_pdf,
+              page_start: f.page,
+              page_end: f.end_page,
+              phrase: phrase || "",
+              snippet: f.text || "",
+            }),
+          });
+          if (doc !== state.drawerDoc || !section.isConnected) return;
+          const targetPage = res.page || f.page;
+          openDocDrawer(doc.kb, doc.project, hit.scan_pdf, "preview", targetPage, null, { returnHit });
+          if (res.matched) {
+            const others = (res.candidate_pages || []).filter((p) => p !== targetPage);
+            const extra = others.length ? `（同批次另见第 ${others.join("、")} 页）` : "";
+            toast(`已通过本机识别定位到 PDF 第 ${targetPage} 页${extra}`, "success");
+          } else {
+            toast(`未能在本批次自动匹配到单页，已按「核对起始页」打开第 ${f.page} 页，请向后翻页核对。`, "info");
+          }
+        });
+      } catch (err) {
+        if (doc === state.drawerDoc && section.isConnected) {
+          notice.textContent = `本机单页定位未完成，已按「核对起始页」打开第 ${f.page} 页。`;
+          openDocDrawer(doc.kb, doc.project, hit.scan_pdf, "preview", f.page, null, { returnHit });
+        }
+      } finally {
+        if (scan.isConnected) {
+          scan.disabled = false;
+          scan.textContent = origLabel;
+        }
+      }
+    };
+  }
   const area = section.querySelector(".reading-context");
   for (const direction of ["earlier", "later"]) {
     const prior = direction === "earlier";
@@ -2185,10 +2246,22 @@ function renderFocus(pane, doc, hit) {
   });
 }
 
-async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfPage = 0, hit = null) {
+async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfPage = 0, hit = null, options = null) {
   const reqSeq = ++state.drawerReqSeq;
   // Immediately open drawer with filename & lightweight loading state to avoid blank delay or stale content
   $("btn-drawer-clean")?.classList.add("hidden");
+  state.drawerReturnHit = options?.returnHit || null;
+  const returnHitBtn = $("btn-drawer-return-hit");
+  if (returnHitBtn) {
+    returnHitBtn.classList.toggle("hidden", !state.drawerReturnHit);
+    returnHitBtn.onclick = state.drawerReturnHit ? () => {
+      const saved = state.drawerReturnHit;
+      state.drawerReturnHit = null;
+      if (saved) openHit(saved);
+    } : null;
+  }
+  const initAiSlot = $("drawer-ai-trigger-slot");
+  if (initAiSlot) initAiSlot.innerHTML = "";
   const fallbackName = String(rel_path || "").split("/").pop() || "文档详情";
   state.drawerDoc = null;
   $("drawer-title").textContent = fallbackName;
@@ -2206,7 +2279,10 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
     initOxrBar.innerHTML = "";
   }
   const initAiSummary = $("drawer-ai-summary");
-  if (initAiSummary) initAiSummary.innerHTML = "";
+  if (initAiSummary) {
+    initAiSummary.innerHTML = "";
+    initAiSummary.classList.add("hidden");
+  }
   $("drawer-tab-btn-ocr")?.classList.add("hidden");
   const initOcrPane = $("drawer-tab-ocr");
   if (initOcrPane) initOcrPane.innerHTML = "";
@@ -2223,20 +2299,30 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
     if (reqSeq !== state.drawerReqSeq) return;
     state.drawerDoc = doc;
     const reviewBtn = $("btn-drawer-clean");
-    if (reviewBtn && doc.kb === "primary" && window.ReviewUI?.supports(doc.relative_path)) {
+    const materialKind=doc.annotation?.material_kind;
+    const nonInterview=materialKind && materialKind!=="interview";
+    if (reviewBtn && doc.kb === "primary" && !nonInterview && window.ReviewUI?.supports(doc.relative_path)) {
       reviewBtn.classList.remove("hidden");
       reviewBtn.onclick = () => window.openReview(doc.project, doc.relative_path);
     }
 
     $("drawer-title").textContent = doc.title;
     $("drawer-title").title = doc.title;
-    $("drawer-path").textContent = formatSubKbName(doc.relative_path || rel_path);
-    $("drawer-path").title = doc.source_path;
+    const rawRel = doc.relative_path || rel_path || "";
+    const isDerivedOcr = /\.(?:oxr|ocr)\.md$/i.test(rawRel);
+    const displayRel = isDerivedOcr ? rawRel.replace(/\.(?:oxr|ocr)\.md$/i, ".pdf") : rawRel;
+    $("drawer-path").textContent = formatSubKbName(displayRel);
+    $("drawer-path").title = isDerivedOcr
+      ? `识别派生文本：${rawRel}（${doc.source_path}）`
+      : doc.source_path;
     $("drawer-chunk-count").textContent = String(doc.chunk_count || doc.chunks.length);
 
+    const extBadge = isDerivedOcr
+      ? `<span class="badge badge-neutral" title="扫描件文字识别稿（${esc(rawRel.split("/").pop())}）">识别全文</span>`
+      : `<span class="badge badge-neutral">${esc(doc.extension.toUpperCase())}</span>`;
     $("drawer-badges").innerHTML = `
       <span class="badge ${kb === "theory" ? "badge-theory" : "badge-primary"}">${kb === "theory" ? "理论文献库" : `一手资料 · ${esc(formatProjectName(project))}`}</span>
-      <span class="badge badge-neutral">${esc(doc.extension.toUpperCase())}</span>
+      ${extBadge}
       ${doc.page_count ? `<span class="badge badge-neutral">${esc(doc.page_count)} 页</span>` : ""}
       ${doc.read_only ? `<span class="badge badge-warn">外部只读</span>` : ""}
     `;
@@ -2316,8 +2402,11 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
     $("ann-year").value = ann.year_or_date || "";
     $("ann-author").value = ann.author_or_role || "";
     $("ann-author-label").textContent = kb === "theory" ? "作者 / 期刊" : "受访者角色 / 来源";
-    $("ann-clean-status").value = ann.clean_status || "raw";
-    $("ann-clean-wrap").classList.toggle("hidden", kb !== "primary");
+    const policyDoc=doc.kb==="primary" && formatSubKbName(doc.relative_path).split("/").slice(0,-1).includes("政策与档案");
+    $("ann-clean-status").disabled=Boolean(policyDoc || nonInterview);
+    $("ann-clean-status").title=policyDoc?"已核验的权威参考资料，不参与访谈清洗":"";
+    $("ann-clean-status").value = policyDoc?"verified":ann.clean_status || "raw";
+    $("ann-clean-wrap").classList.toggle("hidden", kb !== "primary" || Boolean(nonInterview && !policyDoc));
     $("ann-tags").value = (ann.tags || []).join(", ");
     $("ann-note").value = ann.note || "";
     renderDrawerAiSummary(doc);
@@ -2419,6 +2508,10 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
 
 function closeDocDrawer() {
   state.drawerReqSeq += 1;
+  state.drawerReturnHit = null;
+  $("btn-drawer-return-hit")?.classList.add("hidden");
+  const slot = $("drawer-ai-trigger-slot");
+  if (slot) slot.innerHTML = "";
   $("drawer-backdrop").classList.add("hidden");
   $("doc-drawer").classList.add("hidden");
   state.drawerDoc = null;
@@ -2436,7 +2529,7 @@ function setDrawerTab(tab) {
 /* =========================================================================
    Hybrid Search Sandbox
    ========================================================================= */
-function syncSearchSelectors() {
+function syncSearchSelectors({ forceProject = null } = {}) {
   $("search-edition")?.classList.toggle("hidden", state.searchKb === "theory");
   const ov = state.overview;
   if (!ov) return;
@@ -2448,6 +2541,7 @@ function syncSearchSelectors() {
   const isPrimary = state.searchKb === "primary";
   const projSel = $("search-project");
   const subSel = $("search-subkb");
+  const prevSub = subSel.value;
 
   projSel.classList.toggle("hidden", !isPrimary);
   subSel.disabled = isAll;
@@ -2455,9 +2549,11 @@ function syncSearchSelectors() {
     subSel.innerHTML = `<option value="">全部理论与一手子库</option>`;
   } else if (isPrimary) {
     const projects = ov.primary.projects || [];
-    const curVal = projSel.value || state.selectedProject;
+    const hasOptions = projSel.options.length > 0;
+    const rawCur = forceProject !== null ? forceProject : hasOptions ? projSel.value : state.selectedProject;
+    const curVal = rawCur && projects.some((p) => p.project === rawCur) ? rawCur : "";
     projSel.innerHTML =
-      `<option value="">全部项目</option>` +
+      `<option value="" ${curVal === "" ? "selected" : ""}>全部项目</option>` +
       projects
         .map(
           (p) =>
@@ -2466,14 +2562,17 @@ function syncSearchSelectors() {
         .join("");
     const activeProj = projects.find((p) => p.project === projSel.value);
     const subs = activeProj ? activeProj.sub_kbs : [];
+    const keepSub = subs.some((s) => s.sub_kb === prevSub) ? prevSub : "";
     subSel.innerHTML =
       `<option value="">全部一手子库</option>` +
-      subs.map((s) => `<option value="${esc(s.sub_kb)}">${esc(formatSubKbName(s.sub_kb))}</option>`).join("");
+      subs.map((s) => `<option value="${esc(s.sub_kb)}" ${s.sub_kb === keepSub ? "selected" : ""}>${esc(formatSubKbName(s.sub_kb))}</option>`).join("");
   } else {
+    const subs = ov.theory.sub_kbs || [];
+    const keepSub = subs.some((s) => s.sub_kb === prevSub) ? prevSub : "";
     subSel.innerHTML =
       `<option value="">全部理论子库</option>` +
-      ov.theory.sub_kbs
-        .map((s) => `<option value="${esc(s.sub_kb)}">${esc(formatSubKbName(s.sub_kb))}</option>`)
+      subs
+        .map((s) => `<option value="${esc(s.sub_kb)}" ${s.sub_kb === keepSub ? "selected" : ""}>${esc(formatSubKbName(s.sub_kb))}</option>`)
         .join("");
   }
 }
@@ -2484,7 +2583,38 @@ function searchFailure(err) {
   return "本次检索未完成。" + (msg === uncertainMessage ? offlineMessage : msg);
 }
 
-async function runSearch(e) {
+function handleSearchScopeChange() {
+  const query = $("search-query-input")?.value.trim() || "";
+  const exact = $("search-exact")?.value.trim() || "";
+  const key = `${query}\0${exact}`;
+  if (state.lastSearchInputKey && key === state.lastSearchInputKey && (query || exact)) {
+    runSearch(null, { force: true });
+    return;
+  }
+  if (state.lastSearchInputKey) {
+    state.searchReqSeq += 1;
+    state.searchAbort?.abort();
+    state.searchAbort = null;
+    state.lastSearchInputKey = "";
+    const bar = $("search-progress-bar");
+    if (bar) {
+      bar.classList.add("hidden");
+      bar.classList.remove("is-done");
+      bar.textContent = "";
+    }
+    const box = $("search-results");
+    if (box) {
+      box.innerHTML = `<div class="empty-state">已切换检索范围，点「检索」查看当前库的结果。</div>`;
+    }
+    const btn = $("btn-run-search");
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "检索";
+    }
+  }
+}
+
+async function runSearch(e, { force = false } = {}) {
   if (e) e.preventDefault();
   const query = $("search-query-input").value.trim();
   const exact_phrase = $("search-exact").value.trim();
@@ -2494,7 +2624,13 @@ async function runSearch(e) {
   }
 
   const btn = $("btn-run-search");
-  if (btn.disabled) return;
+  if (btn.disabled && !force) return;
+  const reqSeq = ++state.searchReqSeq;
+  state.searchAbort?.abort();
+  const controller = new AbortController();
+  state.searchAbort = controller;
+  state.lastSearchInputKey = `${query}\0${exact_phrase}`;
+  state.searchResultsStale = false;
   const bar = $("search-progress-bar");
   const taskId = genTaskId("search");
   $("search-results").innerHTML = "";
@@ -2504,14 +2640,14 @@ async function runSearch(e) {
     bar.classList.remove("hidden", "is-done");
     bar.innerHTML = `
       <div class="search-progress-row">
-        <span class="search-progress-stage">● 正在初始化检索管道…</span>
+        <span class="search-progress-stage">● 正在准备检索…</span>
         <span class="search-progress-timing">已发送至后台检索引擎</span>
       </div>
       <div class="task-progress-track compact" style="margin-top:6px"><div class="task-progress-fill indeterminate"></div></div>
     `;
   }
   const unsub = subscribeTask(taskId, (task) => {
-    if (!bar) return;
+    if (!bar || reqSeq !== state.searchReqSeq) return;
     const isDone = task.status === "done";
     const isErr = task.status === "error";
     const hasPct = typeof task.percent === "number" && Number.isFinite(task.percent);
@@ -2551,7 +2687,9 @@ async function runSearch(e) {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Task-Id": taskId },
       body: JSON.stringify(payload),
+      signal: controller.signal,
     });
+    if (reqSeq !== state.searchReqSeq) return;
 
     if (bar && resp.timing_ms) {
       const tm = resp.timing_ms;
@@ -2590,14 +2728,12 @@ async function runSearch(e) {
               <div class="hit-title">[${idx + 1}] ${esc(h.title)}</div>
               <div class="hit-meta">
                 <span class="badge ${h.kb === "theory" ? "badge-theory" : "badge-primary"}">${h.kb === "theory" ? `理论 · ${esc(formatSubKbName(h.topic) || "根目录")}` : `一手 · ${esc(formatProjectName(h.project))}${h.sub_kb ? ` / ${esc(formatSubKbName(h.sub_kb))}` : ""}`}</span>
+                ${h.review_stale ? `<span class="badge badge-warn">${updatedTranscriptNotice}</span>` : ""}
                 ${h.section ? `<span class="badge badge-neutral">${esc(h.section)}</span>` : ""}
                 ${h.location ? `<span class="badge badge-neutral">${esc(h.location)}</span>` : ""}
                 ${hasRerank && resp.reranked ? `<span class="badge badge-success" title="${esc(scoreTitle)}">${esc(scoreLabel)}</span>` : ""}
               </div>
             </div>
-            ${h.scan_pdf ? `<button class="btn btn-xs btn-secondary hit-open-btn"
-              data-kb="${esc(h.kb)}" data-project="${esc(h.project)}" data-rel="${esc(h.scan_pdf)}"
-              data-page="${Number(h.location.match(/PDF p\.(\d+)/)?.[1])}">${h.location.includes("批次范围") ? "核对起始页" : "核对影印页"}</button>` : ""}
             <button class="btn btn-xs btn-ghost hit-open-btn" data-index="${idx}" data-kb="${esc(h.kb)}" data-project="${esc(h.project)}" data-rel="${esc(h.relative_path)}">${h.review_version ? "查看校对稿" : "查看原文"}</button>
           </div>
           <pre class="hit-content">${esc(h.content)}</pre>
@@ -2608,14 +2744,11 @@ async function runSearch(e) {
 
     box.querySelectorAll(".hit-open-btn").forEach((b) => {
       b.addEventListener("click", () => {
-        if (b.dataset.index !== undefined) {
-          openHit({...resp.hits[Number(b.dataset.index)], phrase: exact_phrase || query});
-        } else {
-          openDocDrawer(b.dataset.kb, b.dataset.project, b.dataset.rel, "preview", Number(b.dataset.page || 0));
-        }
+        openHit({...resp.hits[Number(b.dataset.index)], phrase: exact_phrase || query});
       });
     });
   } catch (err) {
+    if (reqSeq !== state.searchReqSeq || err?.name === "AbortError") return;
     if (bar) {
       bar.classList.remove("hidden", "is-done");
       bar.setAttribute("role", "alert");
@@ -2623,8 +2756,11 @@ async function runSearch(e) {
     }
   } finally {
     unsub();
-    btn.disabled = false;
-    btn.textContent = "检索";
+    if (reqSeq === state.searchReqSeq) {
+      if (state.searchAbort === controller) state.searchAbort = null;
+      btn.disabled = false;
+      btn.textContent = "检索";
+    }
   }
 }
 
@@ -2641,6 +2777,7 @@ async function refreshCleaningView() {
 let onModalClose = null;
 
 function openModal(title, html, onReady, opts = {}) {
+  if ($("notification-center")?.classList.contains("hidden") === false) showNotificationCenter(false);
   onModalClose = opts.onClose || null;
   $("modal-title").textContent = title;
   $("modal-body").innerHTML = html;
@@ -4114,7 +4251,7 @@ function openDeleteProjectModal(targetProject = state.selectedProject) {
     : `删除一手资料项目（${displayName}）`;
   const noteHtml = isExternal
     ? `将移除本机的检索记录、项目设置、标注、待补缺口、项目报告、词表及清洗记录。重新挂载无法恢复这些记录。外部原文件夹 <code>${esc(proj.directory)}</code> 中的 ${proj.file_count} 份原件<strong>保持不变</strong>。`
-    : `将会把内部项目目录 <code>${esc(proj.directory)}</code>（含 ${proj.file_count} 份文件）<strong>安全移入系统${esc(getPlatformUi().trash_name)}</strong>，同时清除该项目的检索记录、设置、标注、待补缺口、项目报告、词表及清洗记录。恢复文件不会恢复这些记录。`;
+    : `将会把内部项目目录 <code>${esc(proj.directory)}</code>（含 ${proj.file_count} 份文件）<strong>安全移入系统${esc(getPlatformUi().trash_name)}</strong>，同时清除该项目的检索记录、设置、标注、待补缺口、项目报告、项目和单稿词条、清洗记录及已移除访谈的本机归档。需要保留归档时，请先还原对应原件并同步后导出。恢复文件不会恢复这些记录。`;
   const confirmLabel = isExternal ? "确认移除挂载" : `移入${getPlatformUi().trash_name}并删除`;
 
   openModal(
@@ -4253,19 +4390,24 @@ function showModelIssue(box, err, fallbackTitle, openSettings) {
 
 function renderDrawerAiSummary(doc, expanded = false) {
   const box = $("drawer-ai-summary");
+  const slot = $("drawer-ai-trigger-slot");
   if (!box || !doc) return;
   const ann = doc.annotation || {};
   const summary = String(ann.ai_summary || "").trim();
   const model = String(ann.ai_summary_model || "").trim();
 
   if (!summary) {
-    box.innerHTML = `
-      <div class="ai-summary-empty">
-        <span>尚未生成摘要。生成时会将题录和正文节选发送给所选模型。</span>
-        <button type="button" class="btn btn-xs btn-secondary" id="btn-doc-ai-summary">✦ 生成 AI 摘要</button>
-      </div>
-    `;
+    box.innerHTML = "";
+    box.classList.add("hidden");
+    if (slot) {
+      slot.innerHTML = `<button type="button" class="btn btn-xs btn-secondary" id="btn-doc-ai-summary" title="生成时会将题录和正文节选发送给所选模型">✦ 生成 AI 摘要</button>`;
+    } else {
+      box.classList.remove("hidden");
+      box.innerHTML = `<button type="button" class="btn btn-xs btn-secondary" id="btn-doc-ai-summary" title="生成时会将题录和正文节选发送给所选模型">✦ 生成 AI 摘要</button>`;
+    }
   } else {
+    if (slot) slot.innerHTML = "";
+    box.classList.remove("hidden");
     box.innerHTML = `
       <div class="ai-summary-card">
         <div class="ai-summary-head">
@@ -4315,6 +4457,7 @@ function renderDrawerAiSummary(doc, expanded = false) {
     }
     const origText = btn.textContent;
     issue.classList.add("hidden");
+    if (!summary) box.classList.add("hidden");
     btn.disabled = true;
     btn.textContent = "生成中…";
     try {
@@ -4346,6 +4489,7 @@ function renderDrawerAiSummary(doc, expanded = false) {
       toast("AI 摘要已生成并保存", "success");
     } catch (err) {
       if (state.drawerDoc === doc && btn.isConnected) {
+        box.classList.remove("hidden");
         showModelIssue(issue, err, "这次没能生成摘要", openLlmSettingsModal);
         btn.disabled = false;
         btn.textContent = origText;
@@ -4371,9 +4515,8 @@ function openBatchSummary() {
     return openLlmSettingsModal();
   }
   if (state.tasks.active.some(t => t.kind === "summary_batch")) {
-    state.tasks.collapsed = false;
-    renderTaskDock();
-    return toast("已有批量摘要任务，进度见右下角。");
+    showNotificationCenter(true);
+    return;
   }
   const { kb, project, sub_kb } = state.browserScope;
   const files = state.browserFiles.slice();
@@ -4459,8 +4602,7 @@ function openBatchSummary() {
           }),
         });
         if (form.isConnected) closeModal();
-        state.tasks.collapsed = false;
-        toast(`已提交 ${res.total} 份，进度见右下角。`, "success");
+        toast(`已提交 ${res.total} 份，进度见通知中心。`, "success");
         await refreshTasksOnce();
       } catch (err) {
         delete form.dataset.busy;
@@ -4585,9 +4727,10 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
           </ul>
         </section>
         <section>
-          <h4>万方、维普与 Google Scholar</h4>
+          <h4>批量采集 · 知网、万方、维普与 Google Scholar</h4>
           <ul class="settings-steps">
-            <li><strong>选篇</strong>　在检索列表、维普期刊目录或 Scholar 作者主页中，先从插件顶部选择一篇。打开单篇详情可核对更多字段。</li>
+            <li><strong>选篇</strong>　在检索列表、维普期刊目录或 Scholar 作者主页中，打开插件勾选本页文献，每批最多 20 篇。选择统一子库后点「仅存题录」或「下载并入库」。找不到 PDF 时默认保存题录卡，可取消。</li>
+            <li><strong>继续采集</strong>　请保留原检索标签页。关闭弹窗后仍会逐篇处理，重新打开可查看进度或暂停。原站要求验证时先完成验证，再继续。重试只处理失败项。跨站 PDF 请使用系统下载目录。</li>
             <li><strong>核对</strong>　展开「核对卷期、页码、DOI 与摘要」。列表中的检索片段会注明来源，缺失或截断的字段可手动补全。</li>
             <li><strong>保存</strong>　有可用链接时可尝试保存 PDF。若原站要求登录或验证，请在原站操作。也可单独保存题录卡，稍后补全文献。</li>
           </ul>
@@ -4606,7 +4749,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
     <!-- Tab 2: LLM API Settings -->
     <div class="settings-pane ${validTab === "llm" ? "" : "hidden"}" data-settings-pane="llm">
       <form class="modal-form" id="modal-llm-form">
-        <p style="margin:0;font-size:12.5px;line-height:1.55;color:var(--ink-secondary)">
+        <p class="settings-intro-note">
           测试连接只发送问候语。摘要发送题录和正文节选。缺口诊断默认附上已有摘要，手写备注另行勾选。整篇清洗会发送所选访谈全文和获准词条，录音留在本机。在线服务可能计费。密钥保存在本机配置文件。
         </p>
         <label>
@@ -4991,7 +5134,7 @@ function coverageLabel(c) {
 
 function confirmDiagnosis(scope, p, retry) {
   const total = p.theory + p.primary;
-  const fields = ["选题", "题录", "标签", "已有缺口标题"];
+  const fields = ["选题", "题录", "标签"];
   if (p.summary_count) fields.push(`已有摘要 ${p.summary_count} 份`);
   if (p.note_count) fields.push(`手写备注 ${p.note_count} 份`);
   if (p.merges) fields.push("分批分析结果");
@@ -4999,13 +5142,14 @@ function confirmDiagnosis(scope, p, retry) {
     ["诊断范围", scope],
     ["研究选题", p.topic],
     ["一手项目", (p.projects || []).map(formatProjectName).join("、")],
+    ["已有缺口", p.gap_count ? `仅含本次入选范围内的 ${p.gap_count} 条标题及所属子库` : "不发送缺口"],
     ["资料数量", `理论文献 ${p.theory} 份，一手资料 ${p.primary} 份`],
     ["本次分析", p.mode === "full" ? `全面诊断，覆盖全部 ${total} 份题录` :
       `快速诊断，抽取 ${p.selected}/${total} 份题录，其中一手资料 ${p.selected_primary} 份`],
     ["上次进度", retry ? `沿用已完成的 ${p.completed} 份，仅重试剩余步骤` : ""],
     ["接收方", `${p.model}\n${p.base_url}`],
     ["发送内容", (p.remaining_batches ? fields.join("、") :
-      "本次仅汇总，发送选题、已有缺口标题和分批分析结果") +
+      "本次仅汇总，发送选题和分批分析结果") +
       (p.clipped && p.remaining_batches ? "。个别超长字段使用节选" : "")],
     ["请求次数", `预计调用 AI 模型 ${p.requests} 次（分析 ${p.remaining_batches} 次，汇总 ${p.merges} 次），可能计费。`],
   ];
@@ -5330,7 +5474,7 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
   );
 }
 
-function openMoveFileModal(kb, project, rel_path) {
+function openMoveFileModal(kb, project, rel_path, onMoved=null) {
   const scopedProject =
     kb === "primary"
       ? project ||
@@ -5338,11 +5482,15 @@ function openMoveFileModal(kb, project, rel_path) {
         state.selectedProject
       : "";
   const projObj = kb === "primary" ? getPrimaryProjectObj(scopedProject) : null;
-  const targetProject = kb === "primary" ? projObj?.project || scopedProject : "";
-  const subList =
-    kb === "theory"
-      ? state.overview?.theory?.sub_kbs || []
-      : projObj?.sub_kbs || [];
+  if(kb==="primary" && (!projObj || projObj.project!==scopedProject || projObj.read_only))
+    return toast("这个项目当前无法移动原件，请核对项目或只读挂载设置。","error");
+  const targetProject = kb === "primary" ? scopedProject : "";
+  const subList = kb==="theory" ? state.overview?.theory?.sub_kbs || [] : [...(projObj?.sub_kbs || [])];
+  if(kb==="primary" && !subList.some(s=>formatSubKbName(s.sub_kb)==="访谈转录"))
+    subList.unshift({sub_kb:"01_访谈转录",create:true});
+  const current=rel_path.split("/").slice(0,-1).join("/");
+  const typeable=kb==="primary" && isTextMaterial(rel_path);
+  const known=typeable ? (onMoved ? "interview" : state.browserFiles?.find(f=>f.relative_path===rel_path)?.material_kind || "") : "";
   openModal(
     kb === "primary"
       ? `移动归类到「${formatProjectName(targetProject)}」其他子库`
@@ -5353,11 +5501,15 @@ function openMoveFileModal(kb, project, rel_path) {
         文件：<code>${esc(rel_path)}</code>
         ${kb === "primary" ? `<div style="margin-top:4px">所属项目：<strong>${esc(formatProjectName(targetProject))}</strong></div>` : ""}
       </div>
+      ${typeable?`<label>材料类型<select name="material_kind">${materialOptions(known,"保留原设置")}</select></label>
+        <small>可以只改类型。标为非访谈后不再出现在清洗列表，原有校对历史保留。</small>
+        ${!policyFolder(current)?'<div class="rv-line"><button type="button" class="btn btn-sm btn-secondary" data-reclassify>本机识别</button><span role="status" class="review-caption" data-recognition></span></div>':""}`:""}
       <label>
         <span>选择目标子库</span>
         <select name="target_sub_kb">
-          <option value="">（根目录 / 未归类）</option>
-          ${subList.map((s) => `<option value="${esc(s.sub_kb)}">${esc(formatSubKbName(s.sub_kb))}</option>`).join("")}
+          <option value="" ${current||typeable?"":"disabled"}>（根目录 / 未归类）</option>
+          ${subList.map((s) => `<option value="${esc(s.sub_kb)}" ${s.sub_kb===current?(typeable?"selected":"disabled"):""}
+            ${!current && kb==="primary" && (!known || known==="interview") && formatSubKbName(s.sub_kb)==="访谈转录"?"selected":""}>${esc(formatSubKbName(s.sub_kb))}${s.create?"（新建）":""}</option>`).join("")}
         </select>
       </label>
       <div class="modal-footer">
@@ -5367,24 +5519,58 @@ function openMoveFileModal(kb, project, rel_path) {
     </form>
     `,
     (root) => {
-      root.querySelector("#modal-move-form").addEventListener("submit", async (e) => {
+      const moveForm=root.querySelector("#modal-move-form");
+      let ticket=null;
+      if(typeable && moveForm.elements?.material_kind){
+        moveForm.elements.material_kind.onchange=()=>{
+          const kind=moveForm.elements.material_kind.value;
+          const paths=(projObj.sub_kbs||[]).map(s=>s.sub_kb);
+          const selected=kind==="interview" && policyFolder(current) ? recommendedFolder(kind,paths):current;
+          moveForm.elements.target_sub_kb.innerHTML=filingOptions(kind,paths,selected);
+        };
+        const detect=moveForm.querySelector("[data-reclassify]");
+        if(detect)detect.onclick=async()=>{
+          const submit=moveForm.querySelector("[type=submit]");
+          const status=moveForm.querySelector("[data-recognition]");
+          const type=moveForm.elements.material_kind,folder=moveForm.elements.target_sub_kb;
+          detect.disabled=submit.disabled=type.disabled=folder.disabled=true;
+          status.textContent="正在本机识别…";
+          try{
+            const fd=new FormData();
+            fd.append("project",targetProject);fd.append("rel_path",rel_path);
+            const result=await api("/api/file/classify",{method:"POST",body:fd});
+            if(!moveForm.isConnected)return;
+            const row=result.items[0];
+            ticket=row.ticket;
+            const paths=(projObj.sub_kbs||[]).map(s=>s.sub_kb);
+            type.value=row.kind==="unknown"?"":row.kind;
+            type.required=true;
+            folder.innerHTML=filingOptions(type.value,paths,type.value?recommendedFolder(type.value,paths):current);
+            status.textContent=(type.value?"建议选用"+materialLabels[type.value]+"。":"需要你判断。")+row.reasons.join("，");
+          }catch(err){status.textContent=issueMessage(err);}
+          finally{detect.disabled=submit.disabled=type.disabled=folder.disabled=false;}
+        };
+      }
+      moveForm.addEventListener("submit", async (e) => {
         e.preventDefault();
         const submitBtn = root.querySelector("#btn-move-file-submit");
         if (submitBtn?.disabled) return;
         const target_sub_kb = String(new FormData(e.target).get("target_sub_kb") || "");
+        const material_kind=typeable?e.target.elements.material_kind.value:"";
         if (submitBtn) {
           submitBtn.disabled = true;
           submitBtn.textContent = "移动中…";
         }
         try {
-          await api("/api/file/move", {
+          const moved=await api("/api/file/move", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ kb, project: targetProject, rel_path, target_sub_kb }),
+            body: JSON.stringify({ kb, project: targetProject, rel_path, target_sub_kb, material_kind, ticket }),
           });
           invalidateFrontendSearchCache();
           closeModal();
-          toast("已移动归类（点击同步即可更新检索索引）", "success");
+          onMoved?.(moved.new_rel_path,material_kind);
+          toast(moved.type_only?"已更新材料类型，文件位置未变。":moved.index_preserved?"已归类，检索索引和校对记录已保留。":"已归类，点击同步即可更新检索索引。", "success");
           await refreshAfterChange();
         } catch (err) {
           fieldIssue(e.target, err);
@@ -5559,19 +5745,177 @@ async function runSync(kb = "all", project = null, { triggerBtn = null } = {}) {
   }
 }
 
-async function uploadFiles(fileList) {
+const materialLabels={interview:"访谈转录",fieldnote:"田野笔记",minutes:"会议纪要",report:"工作总结",policy:"政策文件",other:"其他材料"};
+const materialFolders={interview:"01_访谈转录",fieldnote:"02_田野笔记",minutes:"会议纪要",report:"工作总结",policy:"03_政策与档案"};
+function isTextMaterial(name){
+  return /\.(?:txt|md|markdown|docx|srt|vtt|json)$/i.test(name) && !/\.(?:ocr|oxr|snapshot)\.md$/i.test(name);
+}
+function policyFolder(folder){
+  return formatSubKbName(folder).split("/").some(part=>part.trim()==="政策与档案");
+}
+function materialOptions(kind, placeholder="请选择类型"){
+  return '<option value="">'+esc(placeholder)+'</option>'+Object.entries(materialLabels).map(([id,label])=>
+    `<option value="${id}" ${id===kind?"selected":""}>${label}</option>`).join("");
+}
+function recommendedFolder(kind, paths){
+  const target=materialFolders[kind];
+  if(!target)return "";
+  return paths.find(path=>formatSubKbName(path)===formatSubKbName(target)) || target;
+}
+function filingOptions(kind, paths, chosen){
+  const preferred=recommendedFolder(kind,paths);
+  const options=[...new Set(["",preferred,...paths])];
+  return options.filter(p=>kind!=="interview" || !policyFolder(p)).map(p=>{
+    const label=p?formatSubKbName(p)+(paths.includes(p)?"":"（新建）"):"未归类资料";
+    return `<option value="${esc(p)}" ${p===chosen?"selected":""}>${esc(label)}</option>`;
+  }).join("");
+}
+
+// Both import entry points use the same preview. No upload task starts until the
+// user approves the per-file decisions. Selecting again invalidates earlier replies.
+function openMaterialImport(destination, initialFiles=null) {
+  const {project, sub_kb="", autoSync=true}=destination;
+  const current=()=>state.overview?.primary?.projects?.find(p=>p.project===project);
+  if(!current() || current().read_only)return toast("请先选择可写的一手资料项目。","error");
+  const paths=(current().sub_kbs||[]).map(s=>s.sub_kb).filter(Boolean);
+  const fixed=sub_kb==="__root__"?"":sub_kb;
+  openModal("识别与确认归类 · "+formatProjectName(project),`
+    <form class="modal-form rv-form material-import" id="material-import">
+      ${initialFiles?"":'<label>选择一份或多份材料<input type="file" multiple id="review-upload" accept=".docx,.txt,.md,.markdown,.srt,.vtt,.json"></label>'}
+      <p class="review-caption">本机识别 Word、TXT、Markdown、SRT、VTT 和转写 JSON，不调用 AI。请核对每份材料的类型和子库。只有标为「访谈转录」的文字材料进入清洗列表。</p>
+      <div role="status" data-material-status>选择文件后显示建议和判断依据。</div>
+      <div data-material-rows></div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" onclick="closeModal()">取消</button>
+        <button class="btn btn-primary" type="submit" id="confirm-material-import" disabled>确认导入</button>
+      </div>
+    </form>`,root=>{
+    const form=root.querySelector("#material-import"), status=form.querySelector("[data-material-status]");
+    const box=form.querySelector("[data-material-rows]"), confirm=form.querySelector("[type=submit]");
+    let files=[], results=[], serial=0, busy=false;
+    const update=()=>{
+      let pending=0, count=0;
+      for(const row of box.querySelectorAll("[data-material-row]")){
+        const skip=!row.querySelector("[data-keep]").checked;
+        const kind=row.querySelector("[data-material-kind]"), folder=row.querySelector("[data-material-folder]");
+        const label=row.querySelector("[data-manual-choice]");
+        label.textContent=kind.value && kind.value!==results[Number(row.dataset.materialRow)].kind?"已手动选择"+materialLabels[kind.value]:"";
+        if(!skip){count++;if(!kind.value)pending++;}
+        kind.disabled=folder.disabled=skip;
+        row.querySelector("[data-policy-note]").hidden=skip || !policyFolder(folder.value);
+      }
+      const extra=files.length-results.length;
+      const more=extra?`，另有 ${extra} 个其他格式文件按原导入流程处理`:"";
+      status.textContent=(pending?`还有 ${pending} 份材料需要你选择类型`:`已选择 ${count} 份文字材料`)+more;
+      confirm.textContent=autoSync?"确认导入并同步":"确认导入";
+      confirm.disabled=busy || !!pending || !(count+extra);
+    };
+    async function preview(selected){
+      const seq=++serial;
+      busy=true; confirm.disabled=true; box.innerHTML="";
+      form.querySelector(".field-issue")?.remove();
+      files=Array.from(selected);
+      results=[];
+      const texts=files.filter(f=>isTextMaterial(f.name));
+      if(!texts.length || (!initialFiles && texts.length!==files.length)){
+        status.textContent="请选择 Word、TXT、Markdown、SRT、VTT 或转写 JSON 文件。";return;
+      }
+      status.textContent=`正在本机识别 ${texts.length} 份材料…`;
+      const fd=new FormData();
+      fd.append("project",project);
+      texts.forEach(f=>fd.append("files",f));
+      try{
+        const response=await api("/api/file/classify?kb=primary&project="+encodeURIComponent(project),{method:"POST",body:fd});
+        if(!form.isConnected || seq!==serial)return;
+        if(response.items?.length!==texts.length)throw new StudioProblem("清单已变化，请重新选择文件。");
+        results=response.items;
+        box.innerHTML=results.map((r,i)=>{
+          const kind=r.kind==="unknown"?"":r.kind;
+          const suggested=recommendedFolder(kind,paths);
+          const chosen=fixed && !(kind==="interview" && policyFolder(fixed)) ? fixed : suggested;
+          return `<article data-material-row="${i}">
+            <label class="inline-check"><input type="checkbox" data-keep checked>
+              <strong>${esc(texts[i].name)}</strong></label>
+            <div class="material-recommendation">${kind?"推荐归入"+esc(formatSubKbName(suggested)):"类型待判断"}${kind && fixed && chosen!==suggested?" · 已保留你选择的导入位置":""}</div>
+            <small>${esc(r.reasons.join("，"))}</small>
+            <small data-manual-choice></small>
+            <div class="rv-pair">
+              <label>材料类型<select data-material-kind>${materialOptions(kind)}</select></label>
+              <label>归入子库<select data-material-folder ${i===0?'id="review-upload-folder"':""}>${filingOptions(kind,paths,chosen)}</select></label>
+            </div>
+            <small data-policy-note hidden>归入「政策与档案」后会被视为已核验的参考资料，请确认已有依据。</small>
+          </article>`;
+        }).join("");
+        busy=false;update();
+      }catch(err){
+        if(form.isConnected && seq===serial){
+          status.textContent="识别未完成，尚未导入。";
+          fieldIssue(form,err);
+          const retry=document.createElement("button");
+          retry.type="button";retry.textContent="重试识别";retry.className="btn btn-secondary";
+          retry.onclick=()=>preview(files);box.append(retry);
+        }
+      }
+    }
+    box.onchange=e=>{
+      if(e.target.hasAttribute("data-material-kind")){
+        const kind=e.target.value, folder=e.target.closest("article").querySelector("[data-material-folder]");
+        folder.innerHTML=filingOptions(kind,paths,recommendedFolder(kind,paths));
+      }
+      update();
+    };
+    form.onsubmit=e=>{
+      e.preventDefault();
+      if(busy || confirm.disabled)return;
+      if(!current() || current().read_only || state.selectedProject!==project)
+        return fieldIssue(form,new StudioProblem("当前项目已变化，请重新选择文件。"));
+      const kept=[],decisions=[];
+      let i=0;
+      for(const file of files){
+        if(!isTextMaterial(file.name)){
+          kept.push(file);
+          if(!/\.ris$/i.test(file.name))decisions.push(null);
+          continue;
+        }
+        const row=box.querySelector(`[data-material-row="${i}"]`), info=results[i++];
+        if(!row.querySelector("[data-keep]").checked)continue;
+        const kind=row.querySelector("[data-material-kind]").value;
+        if(!kind)return;
+        kept.push(file);
+        decisions.push({kind,sub_kb:row.querySelector("[data-material-folder]").value,ticket:info.ticket});
+      }
+      if(!kept.length)return;
+      busy=true;confirm.disabled=true;closeModal();
+      uploadFiles(kept,{...destination,decisions});
+    };
+    if(initialFiles)preview(initialFiles);
+    else form.querySelector("#review-upload").onchange=e=>preview(e.target.files);
+  },{wide:true});
+}
+
+async function uploadFiles(fileList, destination=null) {
   if (!fileList || !fileList.length) return;
   const allFiles = Array.from(fileList);
   const risFiles = allFiles.filter((f) => /\.ris$/i.test(f.name));
   const docFiles = allFiles.filter((f) => !/\.ris$/i.test(f.name));
 
   if (docFiles.length) {
-    const { kb, project, sub_kb } = state.browserScope;
-    const autoSync = $("chk-auto-sync").checked;
+    const { kb, project, sub_kb } = destination || state.browserScope;
+    const autoSync = destination ? destination.autoSync : $("chk-auto-sync").checked;
     const fd = new FormData();
     fd.append("kb", kb);
     fd.append("project", project);
-    fd.append("sub_kb", sub_kb === "__root__" ? "" : sub_kb);
+    const folder = !destination && kb==="primary" && (!sub_kb || sub_kb==="__root__")
+      ? $("primary-upload-folder")?.value || "" : sub_kb;
+    if (!destination && kb==="primary" && docFiles.some(f=>isTextMaterial(f.name))) {
+      openMaterialImport({kb,project,sub_kb:folder,autoSync},allFiles);
+      return;
+    }
+    if(destination?.decisions){
+      fd.append("classifications",JSON.stringify(destination.decisions));
+      fd.append("confirmed","true");
+    }
+    fd.append("sub_kb", folder === "__root__" ? "" : folder);
     fd.append("auto_sync", autoSync ? "true" : "false");
     let totalBytes = 0;
     for (const f of docFiles) {
@@ -5632,6 +5976,7 @@ async function uploadFiles(fileList) {
         (resp.rejected.length ? `，跳过 ${resp.rejected.length} 个不支持格式` : "") +
         batchNote;
       if (!showTaskIssues(resp)) toast(msg, resp.saved.length ? "success" : "error");
+      if(destination?.onSaved && resp.interviews?.length)destination.onSaved(resp.interviews[0]);
       await refreshAfterChange();
     } catch (err) {
       setClientTaskState(taskId, {
@@ -5736,7 +6081,7 @@ function _buildGlobalSearchItems(rawQuery) {
       return {
         kind: "hit",
         title: h.title || h.relative_path,
-        meta: `${scope}${h.review_version ? " · 忠实校对稿" : ""}${h.location ? ` · ${h.location}` : ""}`,
+        meta: `${h.review_stale ? updatedTranscriptNotice+" · " : ""}${scope}${h.review_version ? " · 忠实校对稿" : ""}${h.location ? ` · ${h.location}` : ""}`,
         excerpt: globalSearchExcerpt(h.content, q),
         badge: pct ? `相关 ${pct}` : "全文命中",
         badgeClass: "badge-success",
@@ -6078,6 +6423,18 @@ function wireEvents() {
     runSync("all", null, { triggerBtn: $("btn-sync-all") })
   );
   $("btn-open-settings")?.addEventListener("click", () => openSettingsModal("clipper"));
+  const notifications = $("notification-center");
+  const notifyButton = $("btn-notifications");
+  notifyButton.addEventListener("click", () => showNotificationCenter(notifications.classList.contains("hidden")));
+  $("btn-close-notifications").addEventListener("click", () => {
+    showNotificationCenter(false);
+    notifyButton.focus();
+  });
+  document.addEventListener("pointerdown", e => {
+    if (!notifications.classList.contains("hidden") && !notifications.contains(e.target) && !notifyButton.contains(e.target)) {
+      showNotificationCenter(false);
+    }
+  });
   $("btn-banner-sync").addEventListener("click", async () => {
     const btn = $("btn-banner-sync");
     const s = state.overview?.summary || {};
@@ -6345,12 +6702,21 @@ function wireEvents() {
   // Search view
   $("search-kb-toggle").querySelectorAll(".toggle-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      state.searchKb = btn.dataset.kb;
+      const nextKb = btn.dataset.kb;
+      if (nextKb === state.searchKb) return;
+      state.searchKb = nextKb;
       $("search-kb-toggle").querySelectorAll(".toggle-btn").forEach((x) => x.classList.toggle("active", x === btn));
       syncSearchSelectors();
+      handleSearchScopeChange();
     });
   });
-  $("search-project").addEventListener("change", syncSearchSelectors);
+  $("search-project").addEventListener("change", () => {
+    syncSearchSelectors();
+    handleSearchScopeChange();
+  });
+  $("search-subkb")?.addEventListener("change", handleSearchScopeChange);
+  $("search-edition")?.addEventListener("change", handleSearchScopeChange);
+  $("search-mode")?.addEventListener("change", handleSearchScopeChange);
   $("form-search").addEventListener("submit", runSearch);
 
   // Drawer events
@@ -6430,7 +6796,7 @@ function wireEvents() {
           year_or_date: $("ann-year").value,
           author_or_role: $("ann-author").value,
           tags,
-          clean_status: $("ann-clean-status").value,
+          clean_status: $("ann-clean-status").disabled ? undefined : $("ann-clean-status").value,
           note: $("ann-note").value,
         }),
       });
@@ -6540,6 +6906,11 @@ function wireEvents() {
       e.preventDefault();
       navigateHistory(1);
     } else if (e.key === "Escape") {
+      if (!notifications.classList.contains("hidden")) {
+        showNotificationCenter(false);
+        notifyButton.focus();
+        return;
+      }
       closeProjectMenu();
       if (state.gsearch.open) {
         closeGlobalSearchPalette();
@@ -6564,12 +6935,39 @@ function wireEvents() {
 
 window.closeModal = closeModal;
 
+// Keep only navigation coordinates across a native reload. No text or audio is serialized.
+window.prepareStudioReload = () => {
+  if (isModalOpen() || isDocDrawerOpen() || document.querySelector("dialog[open],.rv-form")) {
+    toast("请先保存或关闭编辑窗口，再重新载入。","error");
+    return false;
+  }
+  const snap = captureNavSnapshot();
+  if (snap.view === "cleaning") snap.review = window.ReviewUI?.position();
+  history.replaceState({studioReturn:snap}, "");
+  return true;
+};
+
+async function restoreStudioPosition() {
+  const snap = window.history?.state?.studioReturn;
+  if (!snap) return;
+  history.replaceState(null, "");
+  if (snap.view === "search") switchView("search");
+  const exists = project => state.overview?.primary?.projects?.some(p=>p.project===project);
+  if (snap.view === "cleaning" && exists(snap.selectedProject)) {
+    window.openReview(snap.selectedProject, snap.review?.path, snap.review?.segmentId);
+  } else if (snap.view === "browser" && snap.browserScope) {
+    const {kb,project,sub_kb} = snap.browserScope;
+    if (kb==="theory" || (kb==="primary" && exists(project))) await openBrowserScope(kb,project,sub_kb);
+  }
+}
+
 document.addEventListener("DOMContentLoaded", async () => {
   wireEvents();
   initTaskStream();
   try {
     await refreshOverview();
     pushNavHistory();
+    await restoreStudioPosition();
     if (window.location?.hash === "#clipper") await openSettingsModal("clipper");
     if (window.location?.hash === "#mcp") await openSettingsModal("mcp");
   } catch (err) {

@@ -295,6 +295,7 @@ def _make_app_dom_setup_js() -> str:
         }
       }
       // Pre-create overlay nodes with hidden class matching index.html
+      ensureNode('notification-center').classList.add('hidden');
       ensureNode('modal-backdrop').classList.add('hidden');
       ensureNode('doc-drawer').classList.add('hidden');
       ensureNode('drawer-backdrop').classList.add('hidden');

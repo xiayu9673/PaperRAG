@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hmac
+import secrets
 import json
 import logging
 import os
@@ -38,6 +40,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
+from paper_rag import materials
 from paper_rag.clipper import import_clipped_item, unpacked_clipper_origin, validate_downloads_pdf_path
 from paper_rag.config import (
     MountConflict,
@@ -55,6 +58,7 @@ from paper_rag.config import (
 from paper_rag.feedback import InputProblem, document_issue, explain, sync_issues, validate_query
 from paper_rag.gap_diagnosis import GapJobs, plan_diagnosis
 from paper_rag.indexer import (
+    compute_file_sha256,
     source_stamp,
     DualKnowledgeEngine,
     filter_scanned_warnings,
@@ -70,10 +74,12 @@ from paper_rag.llm_client import (
 from paper_rag.local_ocr import (
     get_local_ocr_engine_name,
     is_local_ocr_available,
+    locate_batch_page,
     parse_pdf_with_local_ocr,
 )
 from paper_rag.oxr_client import parse_pdf_with_oxr
-from paper_rag.parsers import SUPPORTED_EXTENSIONS, parse_document
+from paper_rag.parsers import SUPPORTED_EXTENSIONS, is_indexable_file, parse_document
+from paper_rag.review_text import is_transcript_json_path
 from paper_rag.pdf_tools import inspect_pdf_toc, printed_start_hint, slice_pdf_pages
 from paper_rag.platform_utils import (
     check_unlinked,
@@ -99,6 +105,7 @@ from paper_rag.ris_importer import (
 from paper_rag.studio_db import (
     VALID_CLEAN_STATUSES,
     VALID_READ_STATUSES,
+    is_policy_path,
     normalize_relative_path,
 )
 from paper_rag.summary_batch import SummaryBatch, SummaryTargetChanged
@@ -1083,7 +1090,9 @@ def create_app(
                 return _err("不允许访问隐藏文件或隐藏目录", 403)
             if not target.exists() or not target.is_file():
                 return _err("找不到这份文件。请确认文件是否已移动，再刷新列表。", 404)
-            if target.suffix.lower() not in SUPPORTED_EXTENSIONS:
+            if target.suffix.lower() not in SUPPORTED_EXTENSIONS or (
+                target.suffix.lower() == ".json" and not is_transcript_json_path(target)
+            ):
                 return _err(
                     f"不允许直接读取不支持的文件类型：{target.suffix or '(无后缀)'}",
                     403,
@@ -1094,6 +1103,47 @@ def create_app(
                 "X-Content-Type-Options": "nosniff",
             }
             return FileResponse(str(target), media_type=media, headers=headers)
+        except PermissionError as exc:
+            return _err(exc, 403, action="file")
+        except Exception as exc:
+            return _err(exc, 400, action="file")
+
+    async def api_file_locate_page(request: Request) -> JSONResponse:
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        rel_path_raw = str(body.get("rel_path") or "").strip()
+        if not rel_path_raw:
+            return _err("请先选择要定位的扫描 PDF。", 400)
+        try:
+            kb = _validate_kb(body.get("kb"), default="theory")
+            project = str(body.get("project") or "")
+            rel_in = _prepare_rel_path_for_fs(rel_path_raw)
+            root, _ = _resolve_scope_root(active_engine, kb, project)
+            target = check_unlinked(_assert_within_root(root / rel_in, root), root)
+            rel_to_root = target.relative_to(root)
+            if any(part.startswith(".") for part in rel_to_root.parts):
+                return _err("不允许访问隐藏文件或隐藏目录", 403)
+            if not target.is_file() or target.suffix.lower() != ".pdf":
+                return _err("仅支持定位扫描 PDF 的影印页。", 400)
+            p_start = int(body.get("page_start") or 0)
+            p_end = int(body.get("page_end") or p_start)
+            if p_start < 1 or p_end < p_start or (p_end - p_start + 1) > 50:
+                return _err("页码范围无效（单次最多定位 50 页批次）。", 400)
+            phrase = str(body.get("phrase") or "")[:500]
+            snippet = str(body.get("snippet") or "")[:4000]
+            result = await anyio.to_thread.run_sync(
+                lambda: locate_batch_page(
+                    target,
+                    page_start=p_start,
+                    page_end=p_end,
+                    phrase=phrase,
+                    snippet=snippet,
+                    cache_dir=active_engine.config.model_cache_dir,
+                    ocr_images_fn=local_ocr_override,
+                )
+            )
+            return JSONResponse({"ok": True, **result})
         except PermissionError as exc:
             return _err(exc, 403, action="file")
         except Exception as exc:
@@ -1124,7 +1174,9 @@ def create_app(
             if mode not in {"open", "reveal"}:
                 return _err("请选择在文件夹中定位或打开原件。")
             if mode == "open" and not target.is_dir() and (
-                not target.is_file() or target.suffix.lower() not in SUPPORTED_EXTENSIONS
+                not target.is_file()
+                or target.suffix.lower() not in SUPPORTED_EXTENSIONS
+                or (target.suffix.lower() == ".json" and not is_transcript_json_path(target))
             ):
                 return _err("这类文件不能直接打开。请先在文件夹中核对。", 403)
             reveal_in_file_manager(target, mode=mode)
@@ -1133,6 +1185,71 @@ def create_app(
             return _err(exc, 403, action="open")
         except Exception as exc:
             return _err(exc, 400, action="open")
+
+    classification_key = secrets.token_bytes(32)
+
+    async def api_material_preview(request: Request) -> JSONResponse:
+        """Read the chosen uploads on loopback. Do not write to the project or start a sync."""
+        try:
+            _check_early_query_writable(request)
+            async with request.form() as form:
+                project = str(form.get("project", ""))
+                root, _ = _resolve_scope_root(active_engine, "primary", project, require_writable=True)
+                existing = form.get("rel_path")
+                if existing:
+                    rel = _prepare_rel_path_for_fs(existing)
+                    if any(part.startswith(".") for part in rel.split("/")):
+                        raise PermissionError("不能识别隐藏文件或隐藏文件夹中的材料，请选择其他文件。")
+                    src = check_unlinked(root / rel, root)
+                    if not src.is_file() or not materials.supported(src.name) or is_policy_path(_canonical_rel_path(src, root)):
+                        raise InputProblem("请选择当前项目内可识别的文字材料。")
+                    with src.open("rb") as stream:
+                        info = await anyio.to_thread.run_sync(
+                            materials.inspect_upload, classification_key, project, src.name, stream)
+                    return JSONResponse({"items":[info]}, headers={"Cache-Control":"no-store"})
+                uploads = form.getlist("files")
+                if not uploads:
+                    raise InputProblem("请选择要识别的文件。")
+                rows = []
+                for item in uploads:
+                    name = _safe_filename(getattr(item, "filename", "") or "")
+                    if not materials.supported(name):
+                        raise InputProblem("本机识别支持 Word、TXT、Markdown、SRT、VTT 和转写 JSON。")
+                    rows.append(await anyio.to_thread.run_sync(
+                        materials.inspect_upload, classification_key, project, name, item.file))
+                return JSONResponse({"items": rows}, headers={"Cache-Control": "no-store"})
+        except PermissionError as exc:
+            return _err(exc, 403, action="upload")
+        except Exception as exc:
+            return _err(exc, 400, action="upload")
+
+    async def _import_decisions(form, uploads, kb, project, root):
+        if "classifications" not in form:
+            return {}
+        if kb != "primary" or form.get("confirmed") != "true":
+            raise InputProblem("请先核对材料类型和目标子库，再确认导入。")
+        choices = json.loads(str(form["classifications"]))
+        if not isinstance(choices, list) or len(choices) != len(uploads):
+            raise InputProblem("文件清单已变化，请重新选择。")
+        result = {}
+        for index, (item, choice) in enumerate(zip(uploads, choices), 1):
+            filename = getattr(item, "filename", "") or ""
+            if not materials.supported(filename):
+                if choice is not None:
+                    raise InputProblem("只有访谈或文字材料可使用类型识别。")
+                continue
+            name = _safe_filename(filename)
+            if not isinstance(choice, dict) or not isinstance(choice.get("sub_kb"), str):
+                raise InputProblem("请逐份核对材料类型和子库。")
+            sub = _sanitize_sub_kb(choice["sub_kb"])
+            folder = check_unlinked(root / sub, root)
+            kind = materials.validate_kind(choice.get("kind"), sub + "/" + name)
+            actual = await anyio.to_thread.run_sync(materials.ticket, classification_key, project, name, item.file)
+            expected = choice.get("ticket")
+            if not isinstance(expected, str) or not expected.isascii() or not hmac.compare_digest(actual, expected):
+                raise InputProblem("文件、项目或后台已变化，请重新识别并确认。")
+            result[index] = (folder, kind)
+        return result
 
     async def api_file_upload(request: Request) -> JSONResponse:
         req_tid = _get_client_task_id(request)
@@ -1152,12 +1269,11 @@ def create_app(
                     active_engine, kb, project, require_writable=True
                 )
                 sub_kb = _sanitize_sub_kb(sub_kb_raw)
-                dest_dir = _assert_within_root(root / sub_kb if sub_kb else root, root)
-                dest_dir.mkdir(parents=True, exist_ok=True)
-
+                default_dir = check_unlinked(root / sub_kb if sub_kb else root, root)
                 uploads = form.getlist("files")
                 if not uploads:
                     return _err("未收到上传文件。")
+                decisions = await _import_decisions(form, uploads, kb, project, root)
 
                 steps = [("save", "保存文件")]
                 if auto_sync:
@@ -1173,6 +1289,7 @@ def create_app(
                 task_started = True
 
                 saved: list[str] = []
+                interviews: list[str] = []
                 rejected: list[dict[str, str]] = []
                 total_up = len(uploads)
                 save_ceiling = 20.0 if auto_sync else 100.0
@@ -1191,14 +1308,27 @@ def create_app(
                     try:
                         fname = _safe_filename(filename_raw)
                     except ValueError:
-                        rejected.append({"file": display_name, "reason": "请检查文件名和格式，支持 PDF、Word、Markdown 和文本文件。"})
+                        rejected.append({"file": display_name, "reason": "请检查文件名和格式，支持 PDF、Word、Markdown、TXT、SRT、VTT 及转写 JSON。"})
                         continue
                     try:
+                        dest_dir, kind = decisions.get(idx_up, (default_dir, ""))
+                        dest_dir = check_unlinked(dest_dir, root)
+                        dest_dir.mkdir(parents=True, exist_ok=True)
                         dest_path, out_f = _open_unique_file_exclusive(dest_dir, fname)
                         try:
                             with out_f:
                                 while chunk := await item.read(UPLOAD_CHUNK_BYTES):
                                     out_f.write(chunk)
+                            if dest_path.suffix.lower() == ".json" and not is_transcript_json_path(dest_path):
+                                dest_path.unlink(missing_ok=True)
+                                rejected.append({
+                                    "file": display_name,
+                                    "reason": "这份 JSON 不是常见转写格式（支持 Whisper、通义听悟、飞书妙记、讯飞听见及标准分段 JSON）。",
+                                })
+                                continue
+                            if kind:
+                                active_engine.studio_store.set_material_kind(
+                                    project, _canonical_rel_path(dest_path, root), kind)
                         except BaseException:
                             dest_path.unlink(missing_ok=True)
                             raise
@@ -1206,6 +1336,8 @@ def create_app(
                         rejected.append({"file": display_name, "reason": explain(exc, "upload")})
                         continue
                     saved.append(_canonical_rel_path(dest_path, root))
+                    if kind == "interview":
+                        interviews.append(saved[-1])
 
                 sync_report = None
                 if auto_sync and saved:
@@ -1244,6 +1376,7 @@ def create_app(
                         "ok": True,
                         "task_id": tid,
                         "saved": saved,
+                        "interviews": interviews,
                         "rejected": rejected,
                         "feedback": feedback,
                         "sync_report": sync_report,
@@ -1263,6 +1396,50 @@ def create_app(
             if task_started and not task_settled:
                 task_tracker.fail_task(tid, "任务已取消或异常中断")
 
+    def _classify_primary(project, old_rel, target_sub, kind, ticket):
+        # Keep annotation and document paths together. Do not re-parse a private transcript.
+        studio = active_engine.studio_store
+        with active_engine._primary_sync_lock, review_index.lock, studio._lock:
+            root, _ = _resolve_scope_root(active_engine, "primary", project, require_writable=True)
+            src = check_unlinked(root / old_rel, root)
+            dest = check_unlinked(root / target_sub / src.name, root)
+            new_rel = _canonical_rel_path(dest, root)
+            if ticket is not None:
+                with src.open("rb") as stream:
+                    actual = materials.ticket(classification_key, project, src.name, stream)
+                if not isinstance(ticket, str) or not ticket.isascii() or not hmac.compare_digest(actual, ticket):
+                    raise InputProblem("重新识别后文件已变化，请再次识别并核对。")
+            if old_rel == new_rel:
+                studio.set_material_kind(project, old_rel, kind)
+                review_index.prune()
+                return {"ok": True, "new_rel_path": old_rel, "type_only": True}
+            if dest.exists() or dest.is_symlink():
+                raise InputProblem("目标子库已有同名文件，请先核对。原件没有移动。")
+            if studio._conn.execute(
+                    "SELECT 1 FROM review_documents WHERE project=? AND relative_path=? AND active=1",
+                    (project, new_rel)).fetchone():
+                raise InputProblem("目标位置有另一份文稿的校对记录，请先核对，原件没有移动。")
+            before_stamp = source_stamp(src.stat())
+            old_src = str(src.resolve())
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            safe_move(src, dest)
+            migrated = False
+            try:
+                with active_engine.primary_store.relocate_primary(
+                        project, old_src, str(dest.resolve()), new_rel, before_stamp, source_stamp(dest.stat())) as synced:
+                    studio.move_annotation("primary", project, old_rel, new_rel, material_kind=kind)
+                    migrated = True
+            except Exception:
+                if not src.exists():
+                    safe_move(dest, src)
+                if migrated:
+                    studio.move_annotation("primary", project, new_rel, old_rel)
+                raise
+            # The corrected index is refreshed lazily by the next search.
+            review_index.prune()
+            return {"ok": True, "old_rel_path": old_rel, "new_rel_path": new_rel,
+                    "moved_companions": [], "index_preserved": synced}
+
     async def api_file_move(request: Request) -> JSONResponse:
         try:
             _check_early_query_writable(request)
@@ -1271,11 +1448,19 @@ def create_app(
         body, err = await _read_json_dict(request)
         if err is not None:
             return err
+        try:
+            kb = _validate_kb(body.get("kb"), default="theory")
+        except ValueError as exc:
+            return _err(exc, 400, action="save")
+        # Serialize the full mutation, including companions, with preview/start.
+        async with review_jobs.lock if kb == "primary" else contextlib.nullcontext():
+            return await _move_file_group(kb, body)
+
+    async def _move_file_group(kb, body) -> JSONResponse:
         project = str(body.get("project", ""))
         rel_path_raw = body.get("rel_path", "")
         target_sub_kb_raw = str(body.get("target_sub_kb", ""))
         try:
-            kb = _validate_kb(body.get("kb"), default="theory")
             root, _ = _resolve_scope_root(active_engine, kb, project, require_writable=True)
             if not isinstance(rel_path_raw, str) or not rel_path_raw.strip():
                 return _err("请先选择要处理的资料。")
@@ -1288,15 +1473,27 @@ def create_app(
 
             target_sub = _sanitize_sub_kb(target_sub_kb_raw)
             dest_dir = check_unlinked(root / target_sub if target_sub else root, root)
-            dest_dir.mkdir(parents=True, exist_ok=True)
             dest = check_unlinked(dest_dir / src.name, root)
-            if dest.resolve() == src.resolve():
+            kind = body.get("material_kind", "")
+            if kind:
+                if kb != "primary" or companions or not materials.supported(src.name):
+                    raise InputProblem("只能调整本项目文字材料的类型。")
+                materials.validate_kind(kind, _canonical_rel_path(dest, root))
+            if dest.resolve() == src.resolve() and not kind:
                 return JSONResponse({"ok": True, "new_rel_path": old_rel})
-            if dest.exists():
+            if dest.exists() and dest.resolve() != src.resolve():
                 return _err("目标子库已存在同名文件。请先核对文件，或选择其他子库。", 409)
 
             if any((dest_dir / comp.name).exists() or (dest_dir / comp.name).is_symlink() for comp in companions):
                 return _err("目标子库已存在同名关联文件，请先检查。", 409)
+            if kb == "primary":
+                paths = [old_rel, *(_canonical_rel_path(c, root) for c in companions)]
+                if review_jobs.uses_material(project, paths):
+                    return _err("清洗正在使用这份资料或关联文件，请等任务完成或停止后再归类。", 409)
+                if not companions:
+                    return JSONResponse(await anyio.to_thread.run_sync(
+                        _classify_primary, project, old_rel, target_sub, kind, body.get("ticket")))
+            dest_dir.mkdir(parents=True, exist_ok=True)
             safe_move(src, dest)
             new_rel = _canonical_rel_path(dest, root)
             active_engine.studio_store.move_annotation(
@@ -1348,10 +1545,18 @@ def create_app(
         body, err = await _read_json_dict(request)
         if err is not None:
             return err
+        try:
+            kb = _validate_kb(body.get("kb"), default="theory")
+        except ValueError as exc:
+            return _err(exc, 400, action="save")
+        # Serialize the full mutation, including companions, with preview/start.
+        async with review_jobs.lock if kb == "primary" else contextlib.nullcontext():
+            return await _trash_file_group(kb, body)
+
+    async def _trash_file_group(kb, body) -> JSONResponse:
         project = str(body.get("project", ""))
         rel_path_raw = body.get("rel_path", "")
         try:
-            kb = _validate_kb(body.get("kb"), default="theory")
             root, _ = _resolve_scope_root(active_engine, kb, project, require_writable=True)
             if not isinstance(rel_path_raw, str) or not rel_path_raw.strip():
                 return _err("请先选择要处理的资料。")
@@ -1362,13 +1567,34 @@ def create_app(
                 return _err("找不到这份文件。请确认文件是否已移动，再刷新列表。", 404)
             canonical_rel = _canonical_rel_path(target, root)
             eff_project = project if kb == "primary" else ""
-            trashed_to = move_to_macos_trash(target, trash_dir_override=trash_dir_override)
-            active_engine.get_store(kb).delete_document_by_source(str(target))
-            active_engine.studio_store.delete_annotation(
-                kb=kb, relative_path=canonical_rel, project=eff_project
-            )
+            preserve = kb == "primary" and materials.supported(target.name)
+
+            def remove_file():
+                if not target.is_file() or check_unlinked(target, root) != target:
+                    raise InputProblem("文件位置已变化，请刷新后重试。")
+                digest = compute_file_sha256(target) if preserve else ""
+                moved = move_to_macos_trash(target, trash_dir_override=trash_dir_override)
+                active_engine.get_store(kb).delete_document_by_source(str(target))
+                active_engine.studio_store.delete_annotation(
+                    kb=kb, relative_path=canonical_rel, project=eff_project, archive_digest=digest)
+                if kb == "primary":
+                    review_index.prune()
+                return moved
+
+            def remove_transcript():
+                with active_engine._primary_sync_lock, review_index.lock, active_engine.studio_store._lock:
+                    if _resolve_scope_root(active_engine, kb, project, require_writable=True)[0] != root:
+                        raise InputProblem("项目位置已变化，请刷新后重试。")
+                    return remove_file()
+
             if kb == "primary":
-                review_index.prune()
+                paths = [canonical_rel, *(_canonical_rel_path(c, root) for c in companions)]
+                if review_jobs.uses_material(project, paths):
+                    return _err("清洗正在使用这份资料或关联文件，请等任务完成或停止后再移除。", 409)
+            if preserve:
+                trashed_to = await anyio.to_thread.run_sync(remove_transcript)
+            else:
+                trashed_to = remove_file()
             trashed_companions: list[str] = []
             for comp in companions:
                 comp_rel = _canonical_rel_path(comp, root)
@@ -1385,7 +1611,8 @@ def create_app(
                     "trashed": canonical_rel,
                     "trashed_companions": trashed_companions,
                     "trash_location": str(trashed_to),
-                    "message": f"已安全移入{trash_label}并清理旧索引（可随时在{trash_label}还原）。",
+                    "message": (f"已移入{trash_label}。将相同原件恢复到原位置后同步，可恢复原有校对记录。"
+                                if preserve else f"已移入{trash_label}并清理旧索引。"),
                 }
             )
         except PermissionError as exc:
@@ -1635,7 +1862,10 @@ def create_app(
                 )
 
         try:
-            return await anyio.to_thread.run_sync(_do_subkb_rename)
+            async with review_jobs.lock if kb == "primary" else contextlib.nullcontext():
+                if kb == "primary" and review_jobs.uses_material(project, [old_sub], folder=True):
+                    return _err("清洗正在使用这个子库中的资料，请等任务完成或停止后再重命名。", 409)
+                return await anyio.to_thread.run_sync(_do_subkb_rename)
         except PermissionError as exc:
             return _err(exc, 403, action="save")
         except Exception as exc:
@@ -2154,6 +2384,7 @@ def create_app(
                 + (f"，{len(issues) - failures} 条提醒" if len(issues) > failures else ""),
                 summary=f"已同步，新增 {added} 份、更新 {updated} 份、清理 {deleted} 份",
                 detail=f"新增 {added}，更新 {updated}，清理 {deleted}",
+                meta_update={"no_changes": not (added or updated or deleted or issues)},
             )
             task_settled = True
             return JSONResponse({"ok": True, "task_id": tid, "report": report, "feedback": feedback})
@@ -2390,6 +2621,7 @@ def create_app(
                             "kb": h.kb,
                             "chunk_id": h.chunk_id,
                             "review_version": h.review_version,
+                            "review_stale": h.review_stale,
                             "segment_id": h.segment_id,
                             "doc_id": h.doc_id,
                             "chunk_index": h.chunk_index,
@@ -2581,7 +2813,9 @@ def create_app(
         target = _assert_within_root(root / rel_in, root)
         if not target.exists() or not target.is_file():
             raise FileNotFoundError("文件不存在")
-        if target.suffix.lower() not in SUPPORTED_EXTENSIONS:
+        if target.suffix.lower() not in SUPPORTED_EXTENSIONS or (
+            target.suffix.lower() == ".json" and not is_transcript_json_path(target)
+        ):
             raise InputProblem("此格式无法生成摘要。请先转换为文档或文本。")
         rel_path = _canonical_rel_path(target, root)
 
@@ -3928,9 +4162,11 @@ def create_app(
         Route("/api/overview", api_overview, methods=["GET"]),
         Route("/api/files", api_files, methods=["GET"]),
         Route("/api/file/preview", api_file_preview, methods=["GET"]),
+        Route("/api/file/locate-page", api_file_locate_page, methods=["POST"]),
         Route("/api/file/raw", api_file_raw, methods=["GET"]),
         Route("/api/file/snapshot", api_file_snapshot, methods=["GET"]),
         Route("/api/file/reveal", api_file_reveal, methods=["POST"]),
+        Route("/api/file/classify", api_material_preview, methods=["POST"]),
         Route("/api/file/upload", api_file_upload, methods=["POST"]),
         Route("/api/file/move", api_file_move, methods=["POST"]),
         Route("/api/file/trash", api_file_trash, methods=["POST"]),
@@ -3994,7 +4230,11 @@ def create_app(
             review_index.close()
             await diagnoses.close()
             await batches.close()
-            clipper_sync_executor.shutdown(wait=False, cancel_futures=True)
+            # A running import can still be using SQLite and the embedding model.
+            # Drain it off the event loop before releasing those native resources.
+            await anyio.to_thread.run_sync(
+                lambda: clipper_sync_executor.shutdown(wait=True, cancel_futures=True)
+            )
             if owns_engine:
                 active_engine.close()
 

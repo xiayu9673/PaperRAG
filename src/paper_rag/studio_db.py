@@ -8,6 +8,7 @@ document annotations, or future primary-source cleaning audit records.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import unicodedata
@@ -35,6 +36,12 @@ PRIMARY_STARTER_SUBKBS = [
 ]
 
 
+def is_policy_path(relative_path: str) -> bool:
+    """A policy folder (including its descendants) is curated evidence in this project."""
+    parts = normalize_relative_path(relative_path).split("/")[:-1]
+    return any(re.sub(r"^\d+_", "", part).strip() == "政策与档案" for part in parts)
+
+
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -49,15 +56,27 @@ def normalize_relative_path(raw: str) -> str:
     return "/".join(parts)
 
 
+# Older workspaces stored undo of a new manual edit as "pending". Recognize
+# only this exact history pattern, without rewriting decisions or old databases.
+WITHDRAWN_EDIT = """CASE WHEN p.created_by='manual' AND p.status IN ('pending','rejected')
+    AND json_valid(p.metadata_json) THEN coalesce(
+        json_extract(p.metadata_json,'$.history[#-1].action')='undo_edit'
+        AND json_extract(p.metadata_json,'$.history[#-2].action')='edit'
+        AND json_type(p.metadata_json,'$.history[#-2].prior')='null', 0)
+    ELSE 0 END"""
+
+
 class StudioStore:
     """SQLite WAL store for visual workbench state and v2 cleaning extension hooks."""
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
         self._lock = threading.RLock()
+        self._project_epochs: dict[str, int] = {}
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(self.db_path), timeout=15.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._conn.create_function("policy_path", 1, is_policy_path, deterministic=True)
         self._conn.execute("PRAGMA journal_mode=WAL;")
         self._conn.execute("PRAGMA synchronous=NORMAL;")
         self._conn.execute("PRAGMA busy_timeout=10000;")
@@ -111,6 +130,7 @@ class StudioStore:
                     ai_summary_model TEXT NOT NULL DEFAULT '',
                     ai_summary_updated_at TEXT NOT NULL DEFAULT '',
                     metadata_probed INTEGER NOT NULL DEFAULT 0,
+                    material_kind TEXT NOT NULL DEFAULT '',
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (kb, project, relative_path)
                 );
@@ -135,6 +155,11 @@ class StudioStore:
                 -- Non-destructive architecture: raw files remain permanently read-only;
                 -- AI/human proposals and entity glossaries live cleanly here.
                 -- ============================================================
+                CREATE TABLE IF NOT EXISTS review_trash (
+                    project TEXT NOT NULL, relative_path TEXT NOT NULL, digest TEXT NOT NULL,
+                    payload TEXT NOT NULL, trashed_at TEXT NOT NULL,
+                    PRIMARY KEY(project,relative_path,digest)
+                );
                 CREATE TABLE IF NOT EXISTS review_documents (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     project TEXT NOT NULL,
@@ -196,6 +221,8 @@ class StudioStore:
                         self._conn.execute(
                             f"ALTER TABLE doc_annotations ADD COLUMN {col_name} TEXT NOT NULL DEFAULT ''"
                         )
+                if "material_kind" not in cols:
+                    self._conn.execute("ALTER TABLE doc_annotations ADD COLUMN material_kind TEXT NOT NULL DEFAULT ''")
                 if "metadata_probed" not in cols:
                     self._conn.execute(
                         "ALTER TABLE doc_annotations ADD COLUMN metadata_probed INTEGER NOT NULL DEFAULT 0"
@@ -421,11 +448,12 @@ class StudioStore:
 
                 # 5. Update cleaning_proposals for primary KB
                 if kb == "primary" and project:
+                    self._move_review_jobs(project, old_sub_kb, new_sub_kb, folder=True)
                     self._conn.execute(
                         "UPDATE review_documents SET active=0 WHERE project=? AND substr(relative_path,1,?)=?",
                         (project, len(new_sub_kb) + 1, new_sub_kb + "/"),
                     )
-                    for table in ("review_documents", "cleaning_rules"):
+                    for table in ("review_documents", "cleaning_rules", "review_trash"):
                         self._conn.execute(
                             f"UPDATE {table} SET relative_path=? || substr(relative_path,?) "
                             "WHERE project=? AND substr(relative_path,1,?)=?",
@@ -531,6 +559,11 @@ class StudioStore:
                 self._conn.rollback()
                 raise
 
+    def project_epoch(self, project: str) -> int:
+        """Distinguish an in-flight task's grant from a same-path re-mount."""
+        with self._lock:
+            return self._project_epochs.get(project, 0)
+
     def rename_project_references(self, old_project: str, new_project: str) -> None:
         """Migrate sub-KB settings, gaps, annotations, and cleaning records to a renamed project."""
         with self._lock:
@@ -560,6 +593,8 @@ class StudioStore:
             )
             if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_jobs'").fetchone():
                 self._conn.execute("DELETE FROM review_jobs WHERE project=?", (old_project,))
+            self._project_epochs[old_project] = self.project_epoch(old_project) + 1
+            self._conn.execute("UPDATE review_trash SET project=? WHERE project=?", (new_project, old_project))
             self._conn.execute("UPDATE review_documents SET active=0 WHERE project=?", (new_project,))
             self._conn.execute(
                 "UPDATE review_documents SET project=? WHERE project=?", (new_project, old_project)
@@ -604,6 +639,8 @@ class StudioStore:
             )
             if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_jobs'").fetchone():
                 self._conn.execute("DELETE FROM review_jobs WHERE project=?", (project,))
+            self._project_epochs[project] = self.project_epoch(project) + 1
+            self._conn.execute("DELETE FROM review_trash WHERE project=?", (project,))
             self._conn.execute("DELETE FROM review_documents WHERE project=?", (project,))
             self._conn.execute(
                 "DELETE FROM cleaning_rules WHERE project = ?",
@@ -756,12 +793,14 @@ class StudioStore:
             "kb": str(row["kb"]),
             "project": str(row["project"]),
             "relative_path": str(row["relative_path"]),
+            "material_kind": str(row["material_kind"]),
             "title": str(row["title"]),
             "year_or_date": str(row["year_or_date"]),
             "author_or_role": str(row["author_or_role"]),
             "tags": json.loads(str(row["tags_json"])) if row["tags_json"] else [],
             "read_status": str(row["read_status"]),
-            "clean_status": str(row["clean_status"]),
+            "clean_status": ("verified" if row["kb"] == "primary" and is_policy_path(row["relative_path"])
+                             else str(row["clean_status"])),
             "note": str(row["note"]),
             "ai_summary": str(row["ai_summary"]) if "ai_summary" in keys else "",
             "ai_summary_model": str(row["ai_summary_model"]) if "ai_summary_model" in keys else "",
@@ -788,12 +827,13 @@ class StudioStore:
                     "kb": kb,
                     "project": eff_project,
                     "relative_path": norm_rel,
+                    "material_kind": "",
                     "title": "",
                     "year_or_date": "",
                     "author_or_role": "",
                     "tags": [],
                     "read_status": "unread",
-                    "clean_status": "raw",
+                    "clean_status": "verified" if kb == "primary" and is_policy_path(norm_rel) else "raw",
                     "note": "",
                     "ai_summary": "",
                     "ai_summary_model": "",
@@ -888,6 +928,12 @@ class StudioStore:
                 if (clean_status in VALID_CLEAN_STATUSES)
                 else cur_val["clean_status"]
             )
+            if kb == "primary" and is_policy_path(norm_rel):
+                # Folder-derived verification must not replace a pre-existing manual status.
+                stored = self._conn.execute("SELECT clean_status FROM doc_annotations "
+                                            "WHERE kb='primary' AND project=? AND relative_path=?",
+                                            (eff_project, norm_rel)).fetchone()
+                new_clean = stored[0] if stored else "raw"
             new_note = note if note is not None else cur_val["note"]
             new_ai_summary = ai_summary if ai_summary is not None else cur_val["ai_summary"]
             new_ai_model = (
@@ -980,13 +1026,24 @@ class StudioStore:
                 )
             self._conn.commit()
 
+    def _write_kind(self, project: str, rel: str, kind: str) -> None:
+        self._conn.execute(
+            "INSERT INTO doc_annotations (kb, project, relative_path, material_kind, updated_at) "
+            "VALUES ('primary',?,?,?,'') ON CONFLICT(kb,project,relative_path) "
+            "DO UPDATE SET material_kind=excluded.material_kind",
+            (project, normalize_relative_path(rel), kind))
+
+    def set_material_kind(self, project: str, rel: str, kind: str) -> None:
+        with self._lock, self._conn:
+            self._write_kind(project, rel, kind)
+
     def move_annotation(
-        self, kb: str, project: str, old_rel: str, new_rel: str
+        self, kb: str, project: str, old_rel: str, new_rel: str, *, material_kind: str = ""
     ) -> None:
         eff_project = "" if kb == "theory" else str(project or "").strip()
         norm_old = normalize_relative_path(old_rel)
         norm_new = normalize_relative_path(new_rel)
-        with self._lock:
+        with self._lock, self._conn:
             now = _utc_now()
             self._conn.execute(
                 """
@@ -997,6 +1054,8 @@ class StudioStore:
                 (norm_new, now, kb, eff_project, norm_old),
             )
             if kb == "primary" and eff_project:
+                if material_kind:
+                    self._write_kind(eff_project, norm_new, material_kind)
                 if norm_old != norm_new:
                     self._conn.execute(
                         "UPDATE review_documents SET active=0 WHERE project=? AND relative_path=?",
@@ -1015,16 +1074,111 @@ class StudioStore:
                     """,
                     (norm_new, eff_project, norm_old),
                 )
-            self._conn.commit()
+                if norm_old != norm_new:
+                    self._move_review_jobs(eff_project, norm_old, norm_new)
+
+    def _move_review_jobs(self, project, old, new, *, folder=False):
+        """Migrate job references in the same transaction as the document paths."""
+        if not self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_jobs'").fetchone():
+            return
+
+        def relocate(path):
+            matches = path.startswith(old + "/") if folder else path == old
+            return new + path[len(old):] if matches else path
+
+        for row in self._conn.execute("SELECT id,summary FROM review_jobs WHERE project=?", (project,)).fetchall():
+            job = json.loads(row["summary"])
+            paths = job.get("paths", [])
+            moved = [relocate(p) for p in paths]
+            if moved == paths:
+                continue
+            # Retain the paths originally used for the authorization fingerprint, even after multiple moves.
+            job.setdefault("initial_paths", paths)
+            job["paths"] = moved
+            for item in job.get("candidates", []):
+                for ref in item.get("refs", []):
+                    ref["path"] = relocate(ref["path"])
+            self._conn.execute("UPDATE review_jobs SET summary=? WHERE id=?",
+                               (json.dumps(job, ensure_ascii=False), row["id"]))
+
+    _review_tables = ("review_documents", "cleaning_rules", "cleaning_proposals", "doc_annotations")
+
+    def _archive_review(self, project, rel, digest):
+        # Store and remove in the same SQLite transaction. IDs and version hashes
+        # must survive: approvals, change groups and history refer to them.
+        payload = {}
+        for table in self._review_tables:
+            kb = " AND kb='primary'" if table == "doc_annotations" else ""
+            payload[table] = [dict(r) for r in self._conn.execute(
+                f"SELECT * FROM {table} WHERE project=? AND relative_path=?{kb}", (project, rel))]
+        if not any(payload.values()):
+            return
+        self._conn.execute(
+            "INSERT OR IGNORE INTO review_trash(project,relative_path,digest,payload,trashed_at) VALUES(?,?,?,?,?)",
+            (project, rel, digest, json.dumps(payload, ensure_ascii=False), _utc_now()))
+
+    def archived_review_paths(self, project):
+        with self._lock:
+            return {r[0] for r in self._conn.execute(
+                "SELECT relative_path FROM review_trash WHERE project=?", (project,))}
+
+    def _restore_review(self, project, rel, digest):
+        """Caller holds the Studio transaction. Only revive a byte-identical source."""
+        key = (project, rel, digest)
+        archived = self._conn.execute(
+            "SELECT payload FROM review_trash WHERE project=? AND relative_path=? AND digest=?", key).fetchone()
+        if not archived:
+            return False
+        if self._conn.execute("SELECT 1 FROM review_documents WHERE project=? AND relative_path=? AND active=1",
+                              (project, rel)).fetchone():
+            return False  # another edited document occupies the original path
+        payload = json.loads(archived["payload"])
+        for table in self._review_tables:
+            columns = [r["name"] for r in self._conn.execute(f"PRAGMA table_info({table})")]
+            for item in payload[table]:
+                item.update(project=project, relative_path=rel)
+                if table == "doc_annotations":
+                    current = self._conn.execute(
+                        "SELECT * FROM doc_annotations WHERE kb='primary' AND project=? AND relative_path=?",
+                        (project, rel)).fetchone()
+                    if current:
+                        # The importer may have populated an empty metadata row
+                        # or the researcher may already have edited some fields.
+                        for k in columns:
+                            if current[k] not in (None, "", "[]", "unread", "raw", 0):
+                                item[k] = current[k]
+                        self._conn.execute(
+                            "DELETE FROM doc_annotations WHERE kb='primary' AND project=? AND relative_path=?",
+                            (project, rel))
+                fields = [k for k in columns if k in item]
+                self._conn.execute(
+                    f"INSERT INTO {table}({','.join(fields)}) VALUES({','.join('?' for _ in fields)})",
+                    [item[k] for k in fields])
+        self._conn.execute("DELETE FROM review_trash WHERE project=? AND relative_path=? AND digest=?", key)
+        return True
+
+    def restore_review(self, project, rel, digest):
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            return self._restore_review(project, rel, digest)
 
     def delete_annotation(
-        self, kb: str, relative_path: str, project: str = ""
+        self, kb: str, relative_path: str, project: str = "", *, archive_digest: str | None = None
     ) -> bool:
         """Delete document annotation (and primary cleaning proposals) for a trashed/removed file."""
         eff_project = "" if kb == "theory" else str(project or "").strip()
         norm_rel = normalize_relative_path(relative_path)
         with self._lock:
             try:
+                if kb == "primary" and eff_project:
+                    self._conn.execute("BEGIN IMMEDIATE")
+                    if archive_digest is None:
+                        original = self._conn.execute(
+                            "SELECT digest FROM review_documents WHERE project=? AND relative_path=? AND active=1",
+                            (eff_project, norm_rel)).fetchone()
+                        archive_digest = original["digest"] if original else ""
+                    if archive_digest:
+                        self._archive_review(eff_project, norm_rel, archive_digest)
                 cur = self._conn.execute(
                     """
                     DELETE FROM doc_annotations
@@ -1131,43 +1285,24 @@ class StudioStore:
 
     def cleaning_summary(self, project: str | None = None) -> dict[str, Any]:
         with self._lock:
-            if project:
-                rule_cnt = int(
-                    self._conn.execute(
-                        "SELECT COUNT(*) FROM cleaning_rules WHERE project = ?", (project,)
-                    ).fetchone()[0]
-                )
-                pending_cnt = int(
-                    self._conn.execute(
-                        "SELECT COUNT(*) FROM cleaning_proposals WHERE version IN (SELECT version FROM review_documents WHERE active=1) AND project = ? AND status = 'pending'",
-                        (project,),
-                    ).fetchone()[0]
-                )
-                approved_cnt = int(
-                    self._conn.execute(
-                        "SELECT COUNT(*) FROM cleaning_proposals WHERE version IN (SELECT version FROM review_documents WHERE active=1) AND project = ? AND status = 'approved'",
-                        (project,),
-                    ).fetchone()[0]
-                )
-                ann_rows = self._conn.execute(
-                    "SELECT clean_status, COUNT(*) AS cnt FROM doc_annotations WHERE kb = 'primary' AND project = ? GROUP BY clean_status",
-                    (project,),
-                ).fetchall()
-            else:
-                rule_cnt = int(self._conn.execute("SELECT COUNT(*) FROM cleaning_rules").fetchone()[0])
-                pending_cnt = int(
-                    self._conn.execute(
-                        "SELECT COUNT(*) FROM cleaning_proposals WHERE version IN (SELECT version FROM review_documents WHERE active=1) AND status = 'pending'"
-                    ).fetchone()[0]
-                )
-                approved_cnt = int(
-                    self._conn.execute(
-                        "SELECT COUNT(*) FROM cleaning_proposals WHERE version IN (SELECT version FROM review_documents WHERE active=1) AND status = 'approved'"
-                    ).fetchone()[0]
-                )
-                ann_rows = self._conn.execute(
-                    "SELECT clean_status, COUNT(*) AS cnt FROM doc_annotations WHERE kb = 'primary' GROUP BY clean_status"
-                ).fetchall()
+            rule_cnt = self._conn.execute(
+                "SELECT COUNT(*) FROM cleaning_rules WHERE (? IS NULL OR project=?)",
+                (project or None, project)).fetchone()[0]
+            totals = dict(self._conn.execute(
+                f"""SELECT p.status, COUNT(*) FROM cleaning_proposals p
+                   JOIN review_documents d ON d.version=p.version AND d.active=1
+                   LEFT JOIN doc_annotations a ON a.kb='primary' AND a.project=d.project
+                       AND a.relative_path=d.relative_path
+                   WHERE NOT policy_path(d.relative_path) AND coalesce(a.material_kind,'') IN ('','interview')
+                       AND NOT ({WITHDRAWN_EDIT}) AND (? IS NULL OR p.project=?) GROUP BY p.status""",
+                (project or None, project)))
+            pending_cnt = totals.get("pending", 0)
+            approved_cnt = totals.get("approved", 0)
+            ann_rows = self._conn.execute(
+                """SELECT CASE WHEN policy_path(relative_path) THEN 'verified' ELSE clean_status END AS clean_status,
+                          COUNT(*) AS cnt FROM doc_annotations WHERE kb='primary'
+                       AND (material_kind IN ('','interview') OR policy_path(relative_path))
+                       AND (? IS NULL OR project=?) GROUP BY 1""", (project or None, project)).fetchall()
 
             status_breakdown = {s: 0 for s in VALID_CLEAN_STATUSES}
             for r in ann_rows:

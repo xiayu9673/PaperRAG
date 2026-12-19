@@ -5,14 +5,16 @@ a published revision and stable segment, never a byte position in the raw file.
 """
 from __future__ import annotations
 
+import sqlite3
 import threading
+from contextlib import closing
 
 from paper_rag.chunker import TextChunk
 from paper_rag.feedback import InputProblem
-from paper_rag.indexer import source_stamp
+from paper_rag.indexer import compute_file_sha256, source_stamp
 from paper_rag.platform_utils import check_unlinked
 from paper_rag.reading import STALE
-from paper_rag.store import KnowledgeBaseStore, normalize_nfc
+from paper_rag.store import KnowledgeBaseStore, build_fts5_query, normalize_nfc
 
 
 def passage(seg, original=False):
@@ -30,6 +32,45 @@ def location(seg):
     return f"{seg['location']} · {h:02}:{m:02}:{s:02}"
 
 
+def _merge_candidates(hits, tokens, query, mode, config, top_k):
+    """Rank candidates in one space. Separate FTS databases have different IDF statistics."""
+    dense = sorted((i for i, h in enumerate(hits) if h.vector_score is not None),
+                   key=lambda i: -hits[i].vector_score)
+    lexical = [i for i, h in enumerate(hits) if h.bm25_rank is not None]
+    if lexical and query.strip() and (fts := build_fts5_query(query)):
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute("CREATE VIRTUAL TABLE pool USING fts5(terms, tokenize='unicode61')")
+            db.executemany("INSERT INTO pool(rowid,terms) VALUES(?,?)", ((i+1, tokens[i]) for i in lexical))
+            ranked = [row[0]-1 for row in db.execute(
+                "SELECT rowid FROM pool WHERE pool MATCH ? ORDER BY bm25(pool), rowid", (fts,))]
+        # Substring fallback must still work for punctuation-only or untokenized hits.
+        present = set(ranked)
+        lexical = ranked + [i for i in lexical if i not in present]
+    for rank, i in enumerate(dense, 1):
+        hits[i].vector_rank = rank
+    for rank, i in enumerate(lexical, 1):
+        hits[i].bm25_rank = rank
+    for h in hits:
+        vector = config.vector_weight / (config.rrf_k + h.vector_rank) if h.vector_rank else 0
+        keyword = config.bm25_weight / (config.rrf_k + h.bm25_rank) if h.bm25_rank and mode != "semantic" else 0
+        h.score = vector + keyword
+    hits.sort(key=lambda h: (-h.score, h.vector_rank or float("inf"), h.bm25_rank or float("inf")))
+    result, seen = [], set()
+    for hit in hits:
+        key = hit.review_version, hit.segment_id
+        if hit.review_version:
+            if key in seen:
+                continue
+            seen.add(key)
+        hit.score = round(hit.score, 6)
+        if hit.vector_score is not None:
+            hit.vector_score = round(hit.vector_score, 4)
+        result.append(hit)
+        if len(result) == top_k:
+            break
+    return result
+
+
 class ReviewIndex:
     def __init__(self, engine, core):
         self.engine = engine
@@ -41,24 +82,34 @@ class ReviewIndex:
     def close(self):
         self.store.close()
 
+    def _stamp(self, path):
+        cfg = self.engine.config.primary_chunking
+        # Older corrected indexes lack overlap. Refresh only the affected derived
+        # records on first use, including after a chunk setting change.
+        return f"turns-v2:{cfg.chunk_size}:{cfg.chunk_overlap}:{source_stamp(path.stat())}"
+
     def _put(self, project, rel, path, stamp, published):
         engine = self.engine
         ann = engine.studio_store.get_annotation("primary", rel, project)
         chunks = []
-        size = engine.config.primary_chunking.chunk_size
+        cfg = engine.config.primary_chunking
+        size = cfg.chunk_size
+        stride = max(1, size - cfg.chunk_overlap)
         for seg in published["segments"]:
             text = passage(seg)
             # A long monologue can span several embeddings, all with a single
             # segment identity. Never assign these slices separate approvals.
-            for i in range(0, len(text), size):
+            for i in range(0, len(text), stride):
                 part = text[i:i+size]
                 if part.strip():
                     chunks.append(TextChunk(len(chunks), part, seg["id"], location(seg)))
+                if i + size >= len(text):
+                    break
         if not chunks:
             raise InputProblem("校对稿没有可检索的文字。请检查修改记录。")
         embeddings = engine.embedder.embed_documents([c.content for c in chunks])
         self.store.ensure_embedding_model(engine.embedder.model_name, embeddings.shape[1], force_reset=True)
-        if source_stamp(path.stat()) != stamp or self.core.published_keys().get((project, rel)) != published["version"]:
+        if self._stamp(path) != stamp or self.core.published_keys().get((project, rel)) != published["version"]:
             raise InputProblem(STALE)
         self.store.upsert_document(
             source_path=str(path), relative_path=rel, file_hash=published["version"],
@@ -90,7 +141,7 @@ class ReviewIndex:
                     continue
                 try:
                     path = check_unlinked(roots[proj] / rel, roots[proj]).resolve()
-                    stamp = source_stamp(path.stat())
+                    stamp = self._stamp(path)
                     record = current.get(str(path))
                     if (not record or record["file_hash"] != ver or record["source_stamp"] != stamp
                             or self.store.get_meta("embedding_model") != engine.embedder.model_name):
@@ -106,9 +157,23 @@ class ReviewIndex:
                     continue
             return valid
 
+    @staticmethod
+    def _synced_replacement(root, record, confirmed_digest):
+        """Fall back only if a different, fully indexed original is still on disk."""
+        if not root or not record["source_stamp"] or record["file_hash"] == confirmed_digest:
+            return False
+        try:
+            path = check_unlinked(root / record["relative_path"], root)
+            return (str(path.resolve()) == record["source_path"]
+                    and path.is_file() and source_stamp(path.stat()) == record["source_stamp"]
+                    and compute_file_sha256(path) == record["file_hash"]
+                    and source_stamp(path.stat()) == record["source_stamp"])
+        except OSError:
+            return False
+
     def search(self, **options):
         with self.lock:
-            published = self.core.published_keys()
+            published = self.core.published_sources()
             raw = self.engine.primary_store
             if not published:
                 return raw.search(**options)
@@ -116,23 +181,36 @@ class ReviewIndex:
             valid = self.refresh(project)
             allowed = options.pop("allowed_doc_keys", None)
             # Exclude superseded records *before* top-k and before reranking.
-            keys = {(r["project"], r["relative_path"]) for r in raw.get_indexed_documents(project).values()}
-            keys.difference_update(published)
-            if allowed is not None:
-                keys.intersection_update(allowed)
-            hits = raw.search(**options, allowed_doc_keys=keys) if keys else []
+            roots = self.engine.config.resolve_primary_projects()
+            keys, replacements = set(), set()
+            for record in raw.get_indexed_documents(project).values():
+                key = record["project"], record["relative_path"]
+                if key in valid or allowed is not None and key not in allowed:
+                    continue
+                if key in published:
+                    if not self._synced_replacement(roots.get(key[0]), record, published[key][1]):
+                        continue
+                    replacements.add(key)
+                keys.add(key)
             reviewed = set(valid)
             if allowed is not None:
                 reviewed.intersection_update(allowed)
-            if reviewed:
-                corrected = self.store.search(**options, allowed_doc_keys=reviewed)
-                for hit in corrected:
-                    hit.review_version = valid[hit.project, hit.relative_path]
-                    hit.segment_id = hit.section
-                    hit.section = "忠实校对稿"
-                hits.extend(corrected)
-            hits.sort(key=lambda h: (-h.score, not h.review_version))
-            return hits[:options["top_k"]]
+            original_tokens, corrected_tokens = {}, {}
+            hits = raw.search(**options, allowed_doc_keys=keys,
+                              fusion_tokens=original_tokens if reviewed else None) if keys else []
+            for hit in hits:
+                hit.review_stale = (hit.project, hit.relative_path) in replacements
+            if not reviewed:
+                return hits
+            corrected = self.store.search(**options, allowed_doc_keys=reviewed, fusion_tokens=corrected_tokens)
+            tokens = [original_tokens.get(h.chunk_id, "") for h in hits]
+            for hit in corrected:
+                hit.review_version = valid[hit.project, hit.relative_path]
+                hit.segment_id = hit.section
+                hit.section = "忠实校对稿"
+                tokens.append(corrected_tokens.get(hit.chunk_id, ""))
+            return _merge_candidates(hits + corrected, tokens, options["query"], options.get("mode","hybrid"),
+                                     self.engine.config.retrieval, options["top_k"])
 
     def focus(self, project, rel, params):
         with self.lock:

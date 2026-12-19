@@ -152,6 +152,7 @@ def _write_bundle(target_app_dir: Path) -> None:
         "CFBundlePackageType": "APPL",
         "LSUIElement": not native,
         "PaperRAGPort": PORT,
+        "PaperRAGConfigPath": str(PROJECT_ROOT / "config.toml"),
         "NSHighResolutionCapable": True,
     }
     (target_app_dir / "Contents" / "Info.plist").write_bytes(plistlib.dumps(info_plist_data))
@@ -178,9 +179,31 @@ UID_NUM="$(/usr/bin/id -u)"
 
 mkdir -p "$(dirname "$LOG_FILE")"
 
+START_MODE="${{1:-}}"
 studio_ready() {{
-  /usr/bin/curl --noproxy '*' -fsS --max-time 1 "$HEALTH_URL" 2>/dev/null |
-    /usr/bin/grep -Eq '"app"[[:space:]]*:[[:space:]]*"Paper RAG Studio"'
+  local health
+  health="$(/usr/bin/curl --noproxy '*' -fsS --max-time 1 "$HEALTH_URL" 2>/dev/null)" || return 1
+  if printf '%s' "$health" | "${{STUDIO_BIN%/*}}/python" -I -S -c '
+import json, os, sys
+try:
+    data = json.load(sys.stdin)
+    actual = data.get("config_path")
+    expected = sys.argv[1]
+    valid = (data.get("ok") is True and data.get("app") == "Paper RAG Studio"
+             and isinstance(actual, str) and os.path.isabs(actual)
+             and os.path.isfile(expected)
+             and os.path.realpath(actual) == os.path.realpath(expected))
+except (ValueError, AttributeError, OSError):
+    valid = False
+sys.exit(0 if valid else 1)
+' "$CONFIG_PATH" 2>/dev/null; then
+    return 0
+  fi
+  # A responding service of unknown identity must never be opened or replaced.
+  if [ "$START_MODE" != "--ensure-backend" ]; then
+    /usr/bin/osascript -e 'display dialog "无法确认当前后台连接的是这份知识库。请关闭其他安装目录的后台，再从当前目录重新启动。" with title "未打开知识库" buttons {{"关闭"}}' >/dev/null 2>&1 || true
+  fi
+  exit 2
 }}
 
 # Start local lightweight Paper RAG Studio backend if not already running (100% offline)
@@ -210,6 +233,8 @@ fi
 
 # Do not show a browser connection error when startup did not complete.
 while ! studio_ready; do
+  # Native Studio owns its recovery sheet. Only the browser fallback needs a dialog here.
+  if [ "${{1:-}}" = "--ensure-backend" ]; then exit 1; fi
   choice="$(/usr/bin/osascript -e 'button returned of (display dialog "工作台还没有启动。请稍等片刻再检查。若仍未启动，请关闭其他版本的工作台并重新运行安装程序。" with title "个人rag知识库" buttons {{"关闭", "查看详情", "重新检查"}} default button "重新检查")' 2>/dev/null)" || exit 1
   case "$choice" in
     "重新检查") sleep 1 ;;
@@ -340,6 +365,33 @@ def resolve_applications_target(
     return fallback_dir / APP_NAME
 
 
+def _retire_old_fallback(old: Path, installed: Path) -> None:
+    """Archive only our own obsolete launcher for this exact installation."""
+    if old.is_symlink() or not old.is_dir() or old.samefile(installed):
+        return
+    try:
+        info = plistlib.loads((old / "Contents/Info.plist").read_bytes())
+        if (not isinstance(info, dict) or info.get("CFBundleIdentifier") != LAUNCH_AGENT_LABEL or
+                info.get("CFBundleExecutable") not in {"PaperRAGStudio", "PaperRAGDesktop"}):
+            return
+        launcher = old / "Contents/MacOS/PaperRAGStudio"
+        if launcher.is_symlink() or not launcher.is_file():
+            return
+        # Older bundles have no config entry in Info.plist. Parse the literal assignment without executing it.
+        line = next((v for v in launcher.read_text().splitlines() if v.startswith("CONFIG_PATH=")), "")
+        value = shlex.split(line.removeprefix("CONFIG_PATH="))
+        if len(value) != 1 or not Path(value[0]).is_absolute():
+            return
+        config = (PROJECT_ROOT / "config.toml").resolve()
+        if Path(value[0]).resolve() != config or not config.is_file():
+            return
+        backup = Path(tempfile.mkdtemp(prefix=".PaperRAG-previous-", dir=old.parent))
+        old.rename(backup / "launcher.backup")
+        print(f"同一安装目录的旧启动器已备份至 {backup}")
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        print("无法核实或移动用户应用程序目录中的旧启动器，已保留原副本。")
+
+
 def install_app_bundles(
     system_apps_dir: Path = Path("/Applications"),
     user_apps_dir: Path | None = None,
@@ -376,6 +428,8 @@ def install_app_bundles(
     else:
         build_bundle(desktop_target)
     installed.append(desktop_target)
+    if app.parent == system_apps_dir:
+        _retire_old_fallback(fallback_dir / APP_NAME, app)
     return installed
 
 

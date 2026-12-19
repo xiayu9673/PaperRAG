@@ -29,6 +29,7 @@ import httpx
 import pymupdf
 
 from paper_rag.platform_utils import check_unlinked, write_recognition
+from paper_rag.pdf_worker import pdf_session
 
 from paper_rag.config import OxrConfig, mask_api_key
 from paper_rag.feedback import OperationProblem
@@ -452,15 +453,9 @@ def parse_pdf_with_oxr(
     recognized_batches = 0
     total_chars = 0
 
-    with pymupdf.open(str(resolved_pdf)) as doc:
-        if doc.needs_pass and not doc.authenticate(""):
-            raise ValueError("PDF 文件已加密（需要密码），无法执行 OXR 解析。")
-        total_pages = len(doc)
-        if total_pages == 0:
-            raise ValueError("PDF 文件页数为 0，无法解析。")
-
+    with pdf_session(resolved_pdf, " OXR 解析") as (total_pages, pdf):
         pending = deque(
-            _plan_size_safe_batches(doc, per_batch=per_batch, max_batch_bytes=byte_limit)
+            pdf(_plan_size_safe_batches, per_batch=per_batch, max_batch_bytes=byte_limit)
         )
         completed_batches = 0
 
@@ -499,8 +494,8 @@ def parse_pdf_with_oxr(
                 if _is_payload_too_large_error(exc):
                     if end_idx > start_idx:
                         mid = (start_idx + end_idx) // 2
-                        right = (mid + 1, end_idx, _slice_pdf_bytes(doc, mid + 1, end_idx))
-                        left = (start_idx, mid, _slice_pdf_bytes(doc, start_idx, mid))
+                        right = (mid + 1, end_idx, pdf(_slice_pdf_bytes, mid + 1, end_idx))
+                        left = (start_idx, mid, pdf(_slice_pdf_bytes, start_idx, mid))
                         pending.appendleft(right)
                         pending.appendleft(left)
                         continue

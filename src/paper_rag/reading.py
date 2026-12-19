@@ -9,6 +9,7 @@ import pymupdf
 from paper_rag.feedback import InputProblem
 from paper_rag.indexer import compute_file_sha256, source_stamp
 from paper_rag.parsers import _pdf_reading_order, _read_text_with_fallback, parse_document
+from paper_rag.pdf_worker import pdf_task
 
 STALE = "原件或检索记录已变化。请先增量同步，再重新检索并核对原文。"
 WINDOW = 2400
@@ -32,7 +33,7 @@ def _align(source, text):
 
 
 def _text_window(path, hit, offset):
-    if path.suffix.lower() == ".docx":
+    if path.suffix.lower() in {".docx", ".srt", ".vtt", ".json"}:
         blocks = parse_document(path).blocks
         lines = [b.text for b in blocks]
         para = PARAGRAPH.match(hit["location"])
@@ -86,6 +87,12 @@ def _indexed_window(store, context, hit, offset):
     }
 
 
+@pdf_task
+def _page_bodies(path: Path, first: int, last: int) -> list[str]:
+    with pymupdf.open(path) as pdf:
+        return [_pdf_reading_order(pdf[i - 1]) for i in range(first, last + 1)]
+
+
 def focused_reading(store, path: Path, record, params):
     try:
         doc_id, chunk_id, index = (int(params[k]) for k in ("doc_id", "chunk_id", "chunk_index"))
@@ -113,23 +120,23 @@ def focused_reading(store, path: Path, record, params):
     focus.update(location=hit["location"], page=hit["page_start"], end_page=hit["page_end"])
     if is_pdf and not offset and hit["page_start"] and hit["page_start"] < hit["page_end"]:
         # Only send spans belonging to the target chunk, never whole pages for a long range.
-        with pymupdf.open(path) as pdf:
-            spans = []
-            text = "".join(hit["content"].split())
-            pos = 0
-            for page in range(hit["page_start"], min(hit["page_end"], hit["page_start"] + 8) + 1):
-                body = "".join(_pdf_reading_order(pdf[page-1]).split())
-                if not body:
-                    continue
-                k = min(len(body), len(text) - pos)
-                while k and not body.endswith(text[pos:pos+k]):
-                    k -= 1
-                if k:
-                    spans.append({"page": page, "text": text[pos:pos+k]})
-                    pos += k
-                if text[pos:] and text[pos:] in body and page == hit["page_end"]:
-                    spans.append({"page": page, "text": text[pos:]})
-            focus["page_spans"] = spans
+        spans = []
+        text = "".join(hit["content"].split())
+        pos = 0
+        first = hit["page_start"]
+        for page, content in enumerate(_page_bodies(path, first, min(hit["page_end"], first + 8)), first):
+            body = "".join(content.split())
+            if not body:
+                continue
+            k = min(len(body), len(text) - pos)
+            while k and not body.endswith(text[pos:pos+k]):
+                k -= 1
+            if k:
+                spans.append({"page": page, "text": text[pos:pos+k]})
+                pos += k
+            if text[pos:] and text[pos:] in body and page == hit["page_end"]:
+                spans.append({"page": page, "text": text[pos:]})
+        focus["page_spans"] = spans
     if source_stamp(path.stat()) != stamp:
         raise InputProblem(STALE)
     return focus

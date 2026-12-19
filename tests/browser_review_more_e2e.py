@@ -131,15 +131,45 @@ def exercise(page, engine, base, requests):
 
     with patch("paper_rag.review_jobs._ask", check_batch):
         loc("#review-send").click()
-        expect(loc("#review-jobs")).to_contain_text("模拟本批失败")
+        loc("#btn-notifications").click()
+        card = loc("#notification-center .review-job")
+        expect(card).to_contain_text("模拟本批失败")
         assert len(sent) == 2
         page.reload(wait_until="domcontentloaded")
         loc("#nav-cleaning").click()
-        loc("#review-jobs [data-resume]").click()
+        loc("#btn-notifications").click()
+        card.locator("[data-resume]").click()
         expect(loc(".rv-preview")).to_contain_text("已完成 1 批")
         assert len(sent) == 2
+        # Measure the actual button transition, including jobs that finish before click() returns.
+        loc("#notification-label").evaluate("""label=>{
+            const times=window.reviewNoticeTimes={};
+            const observer=new MutationObserver(()=>{
+                if(label.textContent==="清洗完成") times.start ??= performance.now();
+                if(label.textContent==="通知中心" && times.start!==undefined){
+                    times.elapsed=performance.now()-times.start;
+                    observer.disconnect();
+                }
+            });
+            observer.observe(label,{childList:true,characterData:true,subtree:true});
+        }""")
         loc("#review-send").click()
-        expect(loc("#review-jobs")).to_contain_text("校对完成")
+        expect(loc("#notification-center")).to_be_hidden()
+        expect(loc("#notification-label")).to_have_text("清洗完成")
+        expect(loc("#notification-label")).to_have_text("通知中心", timeout=5000)
+        elapsed=page.evaluate("window.reviewNoticeTimes.elapsed")
+        assert 2700 <= elapsed <= 5000, elapsed
+        print(f"PASS: notification completion label reverted after {elapsed:.0f} ms", flush=True)
+        loc("#btn-notifications").click()
+        expect(card).to_have_count(1)
+        expect(card).to_contain_text("校对完成")
+        page.reload(wait_until="domcontentloaded")
+        loc("#btn-notifications").click()
+        expect(card).to_have_count(1)
+        expect(card).to_contain_text("校对完成")
+        expect(card.locator("[data-resume]")).to_have_count(0)
+        expect(loc("#notification-label")).to_have_text("通知中心")
+        loc("#btn-close-notifications").click()
         assert sent[1] == sent[2] and sent.count(sent[0]) == 1
     assert requests == []
     assert transcript.read_bytes() == original.encode()
@@ -166,7 +196,27 @@ def exercise(page, engine, base, requests):
     loc("[data-view-mode=original]").click()
     expect(loc(".rv-turn").first).to_contain_text("当地群众,参与沟渠整修;共同制定章程。")
     assert draft.read_bytes() == content.encode()
+    loc("#review-confirm").click()
+    loc("dialog.action-dialog").get_by_text("确认使用校对稿").click()
+    expect(loc("#review-confirm")).to_have_text("退回原稿")
     draft.write_bytes((content + "\n采访者：谢谢。").encode())
+    assert not engine.sync_primary().errors
+    notice = "原件已更新，校对稿待重新核对"
+    loc("#nav-search").click()
+    loc('#search-kb-toggle [data-kb=primary]').click()
+    loc("#search-exact").fill("谢谢")
+    loc("#btn-run-search").click()
+    loc(".hit-card").filter(has_text=notice).get_by_text("查看原文").first.click()
+    expect(loc(".reading-window")).to_contain_text(notice)
+    expect(loc(".matched-passage mark").first).to_have_text("谢谢")
+    page.keyboard.press("Escape")
+    loc("#btn-global-search").click()
+    loc("#global-search-input").fill("谢谢")
+    loc("#btn-gsearch-fulltext").click()
+    loc(".gsearch-item").filter(has_text=notice).first.click()
+    expect(loc(".reading-window")).to_contain_text(notice)
+    page.keyboard.press("Escape")
+    print("PASS: resynced replacement visible with review warning in both searches and original preview")
     page.evaluate("openReview('default','整理测试.txt')")
     expect(loc("#review-start")).to_be_disabled()
     loc("#review-rebase").click()

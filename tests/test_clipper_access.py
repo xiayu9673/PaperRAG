@@ -16,7 +16,7 @@ TARGETS = "/api/clipper/targets"
 
 
 @pytest.mark.parametrize(("platform", "label"), [
-    ("wanfang", "万方"), ("vip", "维普"), ("scholar", "Google Scholar"),
+    ("cnki", "知网"), ("wanfang", "万方"), ("vip", "维普"), ("scholar", "Google Scholar"),
 ])
 def test_academic_card_persists_selected_bibliography(tmp_path, platform, label):
     cfg = load_config(_write_test_config(tmp_path))

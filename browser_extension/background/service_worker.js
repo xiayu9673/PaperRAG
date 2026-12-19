@@ -1,4 +1,4 @@
-if (typeof importScripts === "function") importScripts("../content/snapshot.js");
+if (typeof importScripts === "function") importScripts("../content/snapshot.js", "batch.js");
 const API_BASE = "http://127.0.0.1:8765";
 const HANDOVER_KEY = "paperRagPendingHandover";
 const HANDOVER_RESULT_KEY = "paperRagLastHandoverResult";
@@ -305,19 +305,20 @@ async function fetchJson(path, options = {}) {
   return data;
 }
 
-async function fetchPdfInTabContext(tabId, pdfUrl, timeoutMs = PDF_FETCH_TIMEOUT_MS) {
+async function fetchPdfInTabContext(tabId, pdfUrl, timeoutMs = PDF_FETCH_TIMEOUT_MS, expectedOrigin = "") {
   if (!tabId || !chrome.scripting?.executeScript) {
     return { ok: false, reason: "unavailable" };
   }
   try {
     const results = await chrome.scripting.executeScript({
       target: { tabId },
-      func: async (url, maxBytes, fetchTimeoutMs) => {
+      func: async (url, maxBytes, fetchTimeoutMs, origin) => {
+        if (origin && location.origin !== origin) return { ok: false, reason: "changed" };
         let timedOut = false;
         let timeoutSignal = null;
         let onTimeoutAbort = null;
         try {
-          const fetchOpts = { credentials: "include" };
+          const fetchOpts = { credentials: origin ? "same-origin" : "include" };
           if (typeof AbortController === "function" && fetchTimeoutMs > 0) {
             const controller = new AbortController();
             fetchOpts.signal = controller.signal;
@@ -338,11 +339,35 @@ async function fetchPdfInTabContext(tabId, pdfUrl, timeoutMs = PDF_FETCH_TIMEOUT
           if (!resp.ok) {
             return { ok: false, reason: "http_error", status: resp.status };
           }
-          const buf = await resp.arrayBuffer();
-          if (!buf || buf.byteLength < 5) {
+          if (Number(resp.headers.get("content-length")) > maxBytes) {
+            await resp.body?.cancel();
+            return { ok:false, reason:"too_large" };
+          }
+          const reader = resp.body?.getReader();
+          let bytes;
+          if (reader) {
+            let size = 0;
+            const chunks = [];
+            for (;;) {
+              const part = await reader.read();
+              if (part.done) break;
+              size += part.value.length;
+              if (size > maxBytes) {
+                await reader.cancel();
+                return { ok:false, reason:"too_large" };
+              }
+              chunks.push(part.value);
+            }
+            bytes = new Uint8Array(size);
+            let cursor = 0;
+            for (const chunk of chunks) {
+              bytes.set(chunk, cursor);
+              cursor += chunk.length;
+            }
+          } else bytes = new Uint8Array(await resp.arrayBuffer());
+          if (bytes.byteLength < 5) {
             return { ok: false, reason: "not_pdf" };
           }
-          const bytes = new Uint8Array(buf);
           const headStr = new TextDecoder().decode(bytes.subarray(0, 16)).trimStart();
           if (!headStr.startsWith("%PDF-")) {
             return { ok: false, reason: "not_pdf" };
@@ -379,7 +404,7 @@ async function fetchPdfInTabContext(tabId, pdfUrl, timeoutMs = PDF_FETCH_TIMEOUT
           }
         }
       },
-      args: [pdfUrl, MAX_INLINE_PDF_BYTES, timeoutMs],
+      args: [pdfUrl, MAX_INLINE_PDF_BYTES, timeoutMs, expectedOrigin],
     });
     return (results && results[0] && results[0].result) || { ok: false, reason: "empty_result" };
   } catch (err) {
@@ -480,6 +505,10 @@ async function directFetchPdfAndImport({ target, metadata, tabId, pageUrl }) {
     }
   }
 
+  return importPdfBlob(target, metadata, blob);
+}
+
+async function importPdfBlob(target, metadata, blob, quiet = false) {
   const fd = new FormData();
   fd.append("kb", target?.kb || "theory");
   fd.append("project", target?.project || "");
@@ -494,12 +523,14 @@ async function directFetchPdfAndImport({ target, metadata, tabId, pageUrl }) {
     method: "POST",
     body: fd,
   });
-  await setBadge("✓", "#047857");
-  await scheduleBadgeClear(3500);
+  if (!quiet) {
+    await setBadge("✓", "#047857");
+    await scheduleBadgeClear(3500);
+  }
   return imported;
 }
 
-async function saveMetadataCardOnly({ target, metadata }) {
+async function saveMetadataCardOnly({ target, metadata }, quiet = false) {
   const imported = await fetchJson("/api/clipper/import", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -512,8 +543,10 @@ async function saveMetadataCardOnly({ target, metadata }) {
       metadata: metadata || {},
     }),
   });
-  await setBadge("✓", "#047857");
-  await scheduleBadgeClear(3500);
+  if (!quiet) {
+    await setBadge("✓", "#047857");
+    await scheduleBadgeClear(3500);
+  }
   return imported;
 }
 
@@ -716,6 +749,7 @@ async function handleAlarm(alarm) {
     return;
   }
   if (alarm.name === ALARM_BADGE_CLEAR) {
+    if (typeof ClipperBatch !== "undefined" && ClipperBatch.active()) return;
     const stored = await chrome.storage.session.get([HANDOVER_KEY]);
     const pending = stored[HANDOVER_KEY];
     if (pending && Date.now() < Number(pending.expiresAt || 0)) {
@@ -748,6 +782,8 @@ if (typeof chrome !== "undefined") {
         sender.url !== chrome.runtime.getURL("popup/popup.html")) return false;
     (async () => {
       switch (msg?.type) {
+        case "CLIPPER_BATCH":
+          return await ClipperBatch.command(msg.payload);
         case "CLIPPER_CHECK_HEALTH": {
           const data = await fetchJson("/api/health");
           return { ok: true, data };
@@ -763,6 +799,9 @@ if (typeof chrome !== "undefined") {
           return await saveSnapshot(msg.payload || {});
         case "CLIPPER_ARM_HANDOVER":
           await fetchJson("/api/clipper/targets", { method: "POST" });
+          if (typeof ClipperBatch !== "undefined" && ClipperBatch.active()) {
+            throw new CaptureProblem("请先暂停批量采集，再等待单篇下载。");
+          }
           return await armHandover(msg.payload || {});
         case "CLIPPER_CANCEL_HANDOVER":
           return await cancelHandover();

@@ -21,7 +21,10 @@ from docx.oxml.text.paragraph import CT_P
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 
-SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".md", ".markdown", ".txt"}
+from paper_rag.office_input import read_word
+from paper_rag.pdf_worker import pdf_task, run_pdf
+
+SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".md", ".markdown", ".txt", ".srt", ".vtt", ".json"}
 SKIP_FILENAMES = {"_README.md", "README.md", ".DS_Store"}
 
 # Heading detection heuristics for Chinese & English academic papers
@@ -436,22 +439,29 @@ def extract_front_page_metadata(text: str, *, filename: str = "") -> dict[str, s
     return {"year": year, "author": author}
 
 
+@pdf_task
+def _pdf_front(path: Path) -> tuple[str, list[str]] | None:
+    author, parts = "", []
+    try:
+        with pymupdf.open(str(path)) as doc:
+            if doc.needs_pass and not doc.authenticate(""):
+                return None
+            author = clean_author_metadata((doc.metadata or {}).get("author") or "")
+            for idx in range(min(2, len(doc))):
+                parts.append(doc[idx].get_text("text") or "")
+    except Exception:
+        pass  # Preserve any usable metadata from a partially readable document.
+    return author, parts
+
+
 def extract_file_front_metadata(path: Path) -> dict[str, str]:
     """Lightweight probe to extract front-page year & author from a file without full parse."""
     ext = path.suffix.lower()
     if ext == ".pdf":
-        pdf_author = ""
-        front_parts: list[str] = []
-        try:
-            with pymupdf.open(str(path)) as doc:
-                if doc.needs_pass and not doc.authenticate(""):
-                    return {"year": _extract_year_from_filename(path.name), "author": ""}
-                meta = doc.metadata or {}
-                pdf_author = clean_author_metadata(meta.get("author") or "")
-                for idx in range(min(2, len(doc))):
-                    front_parts.append(doc[idx].get_text("text") or "")
-        except Exception:
-            pass
+        front = _pdf_front(path)
+        if front is None:
+            return {"year": _extract_year_from_filename(path.name), "author": ""}
+        pdf_author, front_parts = front
         front_text = "\n".join(front_parts).strip()
         if len(re.sub(r"\s+", "", front_text)) < 50:
             # Scanned PDF: also inspect sibling .oxr.md / .ocr.md if present
@@ -477,9 +487,12 @@ def extract_file_front_metadata(path: Path) -> dict[str, str]:
         except Exception:
             return {"year": _extract_year_from_filename(path.name), "author": ""}
 
+    if ext in {".srt", ".vtt", ".json"}:
+        return {"year": _extract_year_from_filename(path.name), "author": ""}
+
     if ext == ".docx":
         try:
-            doc = DocxDocument(str(path))
+            doc = read_word(path)
             doc_author = clean_author_metadata(doc.core_properties.author or "")
             paras: list[str] = []
             for p in doc.paragraphs[:25]:
@@ -532,7 +545,11 @@ def is_indexable_file(path: Path) -> bool:
         return False
     if name in SKIP_FILENAMES:
         return False
-    return path.suffix.lower() in SUPPORTED_EXTENSIONS
+    ext = path.suffix.lower()
+    if ext == ".json":
+        from paper_rag.review_text import is_transcript_json_path
+        return is_transcript_json_path(path)
+    return ext in SUPPORTED_EXTENSIONS
 
 
 def iter_indexable_files(root_dir: Path) -> Iterator[Path]:
@@ -641,6 +658,7 @@ def _detect_heading(line: str) -> str | None:
     return None
 
 
+@pdf_task
 def get_pdf_page_count(path: Path) -> int:
     """Return total page count of a PDF without holding it open (0 if locked/encrypted)."""
     with pymupdf.open(str(path)) as doc:
@@ -652,6 +670,17 @@ def get_pdf_page_count(path: Path) -> int:
 def iter_pdf_page_batches(
     path: Path, batch_pages: int = 30
 ) -> Iterator[PdfBatchResult]:
+    # Advancing (not constructing) a generator executes the native calls. Let
+    # other requests run while the caller indexes each batch or stops early.
+    batches = _pdf_batches(path, batch_pages)
+    try:
+        while (batch := run_pdf(next, batches, None)) is not None:
+            yield batch
+    finally:
+        run_pdf(batches.close)
+
+
+def _pdf_batches(path: Path, batch_pages: int) -> Iterator[PdfBatchResult]:
     """Parse a PDF in isolated page-range batches, releasing PyMuPDF C cache between batches."""
     batch_pages = max(1, int(batch_pages))
     with pymupdf.open(str(path)) as probe:
@@ -916,7 +945,7 @@ def _extract_docx_notes_and_comments(doc: DocxDocument) -> list[tuple[str, str]]
 
 
 def _parse_docx(path: Path) -> ParsedDocument:
-    doc = DocxDocument(str(path))
+    doc = read_word(path)
     props = doc.core_properties
     title = (props.title or "").strip() or path.stem
     author = clean_author_metadata(props.author or "")
@@ -990,8 +1019,11 @@ def _parse_docx(path: Path) -> ParsedDocument:
 
 
 def _read_text_with_fallback(path: Path) -> tuple[str, list[str]]:
+    return decode_text_bytes(path.read_bytes())
+
+
+def decode_text_bytes(raw_bytes: bytes) -> tuple[str, list[str]]:
     warnings: list[str] = []
-    raw_bytes = path.read_bytes()
     encodings: list[str] = []
     if raw_bytes.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
         encodings.append("utf-32")
@@ -1177,6 +1209,39 @@ def _parse_text(path: Path) -> ParsedDocument:
     )
 
 
+def _parse_transcript_document(path: Path) -> ParsedDocument:
+    """Parse structured transcript formats (.srt, .vtt, vendor .json) into searchable blocks."""
+    from paper_rag.review_text import parse_turns
+
+    turns = parse_turns(path)
+    blocks: list[ParsedBlock] = []
+    for idx, turn in enumerate(turns, start=1):
+        prefix_parts: list[str] = []
+        if turn.get("clock"):
+            prefix_parts.append(f"[{turn['clock']}]")
+        if turn.get("speaker"):
+            prefix_parts.append(f"{turn['speaker']}：")
+        prefix = " ".join(prefix_parts)
+        text = f"{prefix} {turn['original']}".strip() if prefix and not prefix.endswith("：") else f"{prefix}{turn['original']}".strip()
+        blocks.append(
+            ParsedBlock(
+                text=text,
+                section="",
+                para_start=idx,
+                para_end=idx,
+            )
+        )
+    return ParsedDocument(
+        source_path=path,
+        title=path.stem,
+        author="",
+        page_count=0,
+        blocks=blocks,
+        warnings=[],
+        year=_extract_year_from_filename(path.name),
+    )
+
+
 def parse_document(
     path: Path, batch_pages: int = 30, long_pdf_threshold: int = 50
 ) -> ParsedDocument:
@@ -1190,4 +1255,6 @@ def parse_document(
         return _parse_docx(path)
     if ext in {".md", ".markdown", ".txt"}:
         return _parse_text(path)
+    if ext in {".srt", ".vtt", ".json"}:
+        return _parse_transcript_document(path)
     raise ValueError(f"Unsupported file format: {path}")
