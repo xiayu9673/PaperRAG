@@ -113,6 +113,7 @@ class SearchHit:
     review_version: str = ""
     segment_id: str = ""
     review_stale: bool = False
+    source_revision: str = ""
 
 
 @dataclass
@@ -315,6 +316,11 @@ class KnowledgeBaseStore:
                 self._conn.execute("DELETE FROM documents")
             self._local_epoch += 1
             self._cache = None
+
+    def indexed_source(self, source_path: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM documents WHERE source_path=?", (source_path,)).fetchone()
+            return dict(row) if row else None
 
     def get_indexed_documents(self, project: str | None = None) -> dict[str, dict[str, Any]]:
         """Return mapping source_path -> document record dict."""
@@ -1028,7 +1034,7 @@ class KnowledgeBaseStore:
             detail_rows = self._conn.execute(
                 f"""
                 SELECT c.chunk_id, c.doc_id, c.chunk_index, c.content, c.section, c.location,
-                       d.title, d.author, d.source_path, d.relative_path, d.topic, d.project, d.sub_kb
+                       d.title, d.author, d.source_path, d.relative_path, d.topic, d.project, d.sub_kb, d.file_hash
                 FROM chunks c
                 JOIN documents d ON d.doc_id = c.doc_id
                 WHERE c.chunk_id IN ({placeholders})
@@ -1046,6 +1052,7 @@ class KnowledgeBaseStore:
                 hits.append(
                     SearchHit(
                         kb=self.kb_type,
+                        source_revision=str(row["file_hash"]),
                         chunk_id=cid,
                         doc_id=int(row["doc_id"]),
                         chunk_index=int(row["chunk_index"]),

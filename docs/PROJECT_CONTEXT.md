@@ -16,7 +16,7 @@
   - `reranker.py`：`BAAI/bge-reranker-v2-m3-int8`（INT8 ONNX，8K 上下文，可开关，懒加载 + 15 分钟闲置释放）
   - `parsers.py`、`chunker.py` 按页码标记切分 OCR 和 OXR 派生稿，保留原书页、PDF 页与行号。多页合并结果保留范围。默认长 PDF 从 50 页起分批，每批 30 页。
   - `pdf_tools.py` / `ris_importer.py`：整本地方志/专著目录读取与无损页码切分导入；Zotero/RIS 整夹批量导入与元数据自动写入
-  - `oxr_client.py` / `local_ocr.py`：SoMark OXR 按需深度解析（<=8MB 自动切批、HTTP 413 拆批重试）、跨平台纯离线 OCR（macOS Apple Vision；Windows RapidOCR ONNX + WinRT OCR 兜底），以及扫描件批次范围的本机离线单页定位（`locate_batch_page` + `POST /api/file/locate-page`，按 5 页小批 150 DPI 识别 + 检索词与片段双字重合消歧 + 600 页内存 LRU 缓存，兼容只读挂载，无法命中时如实回退批次起始页）
+  - `oxr_client.py` / `local_ocr.py`：SoMark OXR 按需深度解析（<=8MB 自动切批、HTTP 413 拆批重试）、跨平台纯离线 OCR（macOS Apple Vision；Windows RapidOCR ONNX + WinRT OCR 兜底），以及扫描件批次范围的本机离线单页定位（`locate_batch_page` + `POST /api/file/locate-page`，按 5 页小批 150 DPI 识别 + 检索词与片段双字重合消歧 + 工作台按 PDF 指纹、页码和识别参数持久化最多 5000 页匹配文字，兼容只读挂载，无法命中时如实回退批次起始页）
   - `platform_utils.py`：跨平台 OS 抽象层（资源管理器/Finder、回收站/废纸篓、原生文件夹选择器、Windows 文件锁重试、下载目录识别与 UTF-8 控制台）
   - `clipper.py`、`web_snapshot.py` 与 `browser_extension/` 支持知网、万方、维普、Google Scholar、PDF、学术元标签和可离线回看的静态网页。四个平台可逐篇编辑或批量采集，每批最多 20 篇。按安装目录核对插件来源，无需配对码。补齐公开图片需用户主动选择。
   - `llm_client.py` 支持 Gemini 和 Anthropic 原生接口、DeepSeek 与 OpenAI 兼容接口。`summary_batch.py` 处理选择范围、跳过策略、并发上限、取消与汇总。单篇及批量结果写入 `studio.db`，不改写原件。
@@ -84,9 +84,10 @@
 
 ## 四、当前归档基线与后续规划
 
+- **[v2.1.2 测试分支](CHANGELOG_2026-12-19_v2.1.2.md)**　ranking.py 管理初筛后的候选和上下文长度，复用短期问题向量和精排分数。scan_pages.py 管理影印页缓存和按原句保存的独立核验记录。核验记录需匹配两份源文件内容和原片段。
 - **v2.1.1**　Windows 优先使用 WebView2 原生窗口，支持自动回退和 -CompatBrowser 手动选择。安装向导、桌面和开始菜单读取相同的模式选择。
 - **v2.1.0**　发布界面精修、字幕与转写 JSON、无时间码回听与打点校准、MCP 确认稿读取、助手接入与批次影印页定位。两平台测试覆盖工作台和浏览器采集，真实机构权限与付费账号另行验收。
 - **真实科研压测与跨平台复验**：在获准脱敏田野样本上实测 Claude Code / Codex / DeepSeek Harness 清洗效果与 Token 消耗；在论文写作流中联调通用 MCP `edition="confirmed"` 与原文对照；补充 Windows 10 / 11 真机安装、开机自启、RapidOCR 批次单页定位、校园 WebVPN、万方真实题录与验证码下载复验。
-- **下一阶段轻量性能与体验优化**：纯 CPU 环境下本地精排候选数与截断长度提速；扫描件批次单页定位 `(PDF 指纹, 页码)` 持久化轻量缓存（原件保持只读）；按实机反馈微调全局检索面板（`⌘K`）、通知中心与批量导入弹窗排版。
+- **下一阶段轻量性能与体验优化**　扩大跨语种和长文精排质量评测，按实机反馈微调全局检索面板（`⌘K`）、通知中心与批量导入弹窗排版。
 - **历史里程碑参考**：`v1.0.0` 至 `v1.0.3`（含 `v1.0.2` 质量加固）完成 Windows 11 验收、64 项深度审计修复与 Full/Lite 自动发布；`v1.1.0` 完成三站直连采集、原生模型接口与 MCP 接入；`v2.0.0` 完成一手资料清洗工作台。
 - **产品自检与更新日志**　每次更新后按[产品设计原则](DESIGN_PRINCIPLES.md)的 11 问自检，特别检查失败提示和重试流程。将变更记入当期日志，逐项核对软件内文案与 GitHub 说明，记录已修正、无需改动或待同步的内容。按[第三节规范](DESIGN_PRINCIPLES.md#三更新日志编写与维护规则)保留「待后续更新内容（Roadmap）」并滚动核对上一期未完成事项。

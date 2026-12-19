@@ -20,6 +20,7 @@ from mcp.types import ToolAnnotations
 from paper_rag import __version__
 from paper_rag.config import load_config, validate_project_name
 from paper_rag.feedback import InputProblem, explain
+from paper_rag import scan_pages
 from paper_rag.indexer import DualKnowledgeEngine
 from paper_rag.review_core import ReviewCore
 from paper_rag.review_index import ReviewIndex, passage
@@ -94,7 +95,16 @@ def _json_error(message: str) -> str:
     return json.dumps({"ok": False, "error": message}, ensure_ascii=False, indent=2)
 
 
-def _format_hits(hits: list[SearchHit], kb: str, *, edition: str = "original") -> str:
+def _citation_lines(items):
+    lines = []
+    for item in items:
+        fence = _markdown_fence(item["quote"])
+        lines.extend([f"- 以下引文的出处已人工核实（仅限所列原句） · {item['label']}",
+                      f"{fence}text", item["quote"], fence])
+    return lines
+
+
+def _format_hits(hits: list[SearchHit], kb: str, *, edition: str = "original", engine=None) -> str:
     if not hits:
         return (
             f"在 `{kb}` 知识库中未检索到匹配片段。"
@@ -153,6 +163,8 @@ def _format_hits(hits: list[SearchHit], kb: str, *, edition: str = "original") -
         lines.append(f"{fence}text")
         lines.append(h.content)
         lines.append(fence)
+        if engine is not None:
+            lines.extend(_citation_lines(scan_pages.hit_citations(engine, h)))
         lines.append("")
 
     if has_confirmed:
@@ -223,7 +235,7 @@ def create_server() -> MCPServer:
                 exact_phrase=exact_phrase,
                 rerank=rerank,
             )
-            return _format_hits(hits, kb="theory")
+            return _format_hits(hits, kb="theory", engine=get_engine())
         except Exception as exc:
             return explain(exc, "search")
 
@@ -274,7 +286,7 @@ def create_server() -> MCPServer:
                 rerank=rerank,
                 review_index=rindex,
             )
-            return _format_hits(hits, kb="primary", edition=edition)
+            return _format_hits(hits, kb="primary", edition=edition, engine=get_engine())
         except Exception as exc:
             return explain(exc, "search")
 
@@ -391,6 +403,8 @@ def create_server() -> MCPServer:
             lines.append(f"{fence}text")
             lines.append(ch["content"])
             lines.append(fence)
+            lines.extend(_citation_lines(scan_pages.verified(
+                get_engine(), kb, ctx["project"], ctx["relative_path"], doc_id, ch)))
             lines.append("")
         return "\n".join(lines)
 
@@ -499,6 +513,8 @@ def create_server() -> MCPServer:
             lines.append(f"{fence}text")
             lines.append(ch["content"])
             lines.append(fence)
+            lines.extend(_citation_lines(scan_pages.verified(
+                get_engine(), kb, data["project"], data["relative_path"], doc_id, ch)))
             lines.append("")
 
         if data["next_start_chunk"] is not None:

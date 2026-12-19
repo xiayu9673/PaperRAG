@@ -2,6 +2,7 @@
 import json
 import re
 import wave
+from threading import Event
 from pathlib import Path
 import os
 
@@ -119,15 +120,99 @@ def exercise(page, engine, base, requests):
     loc(".hit-card").filter(has_text="批次范围").first.get_by_text("查看原文",exact=True).click()
     loc(".check-scan").click()
     expect(loc(".pdf-frame")).to_have_attribute("src",re.compile("#page=2$"))
+    expect(loc(".scan-controls")).to_contain_text("本机推荐")
+    expect(loc(".scan-controls input[name=printed]")).to_have_value("")
+    loc(".scan-controls textarea").fill("Westbank dam")
+    loc(".scan-controls input[name=printed]").fill("31")
+    loc(".scan-confirm").click()
+    expect(loc(".scan-proof img")).to_be_visible()
+    loc(".scan-proof [value=cancel]").click()
+    expect(loc(".scan-controls textarea")).to_have_value("Westbank dam")
+    loc(".scan-confirm").click()
+    loc(".scan-proof [value=ok]").click()
+    expect(loc(".checked-quote")).to_contain_text("原书第 31 页 · PDF 第 2 页 · 人工已核实")
+    loc(".copy-quote").click()
+    page.wait_for_function("async () => (await navigator.clipboard.readText()).includes('人工已核实')")
+    copied = page.evaluate("navigator.clipboard.readText()")
+    assert copied.splitlines()[0] == "Westbank dam" and "archive in" not in copied and "水库档案.pdf" in copied
+    loc(".edit-quote").click()
+    loc(".scan-controls input[name=printed]").fill("32")
+    loc(".scan-confirm").click()
+    loc(".scan-proof [value=ok]").click()
+    expect(loc(".checked-quote")).to_contain_text("原书第 32 页")
+    page.evaluate("openSettingsModal('reranker')")
+    expect(loc("#scan-cache-info")).to_contain_text("已缓存 3 页")
+    loc("#clear-scan-cache").click()
+    loc(".action-dialog [value=ok]").click()
+    expect(loc("#scan-cache-info")).to_contain_text("已缓存 0 页")
+    page.evaluate("closeModal()")
+    loc(".edit-quote").click()
     loc("#btn-drawer-return-hit").click()
     expect(loc(".matched-passage mark").first).to_contain_text("Westbank")
+    expect(loc(".checked-quote")).to_contain_text("原书第 32 页")
+    loc(".revoke-quote").click()
+    loc(".action-dialog [value=ok]").click()
+    expect(loc(".checked-quote")).to_have_count(0)
+    print("PASS: exact quote, rendered page check, copy, edit, clear cache, verification retained and revocable")
     page.route("**/api/file/locate-page",lambda route: route.abort("failed"))
     loc(".check-scan").click()
     expect(loc(".pdf-frame")).to_have_attribute("src",re.compile("#page=1$"))
     loc("#btn-drawer-return-hit").click()
     expect(loc(".matched-passage mark").first).to_contain_text("Westbank")
+    page.evaluate("closeDocDrawer()")
+    exercise_live_search(page, engine)
     assert not requests
     print("PASS: project and library switching, matching a single PDF page and returning to the original hit")
+
+
+def exercise_live_search(page, engine):
+    for num in range(18):
+        (engine.config.theory_dir / f"试验{num}.txt").write_text(
+            f"检索流式预览。水渠修建在第{num}年。", encoding="utf8")
+    assert not engine.sync_theory().errors
+    release = Event()
+    batches = []
+    real = engine.reranker.score
+
+    def delay(query, texts):
+        batches.append(query)
+        if query == "检索流式预览":
+            assert release.wait(15)
+        elif query == "水渠修建":
+            raise RuntimeError("simulated model failure")
+        return real(query, texts)
+
+    engine.reranker.score = delay
+    page.evaluate("state.overview.reranker.enabled = true")
+    loc = page.locator
+    field = loc("#search-query-input")
+    try:
+        loc("#search-exact").fill("")
+        field.fill("检索流式预览")
+        loc("#btn-run-search").click()
+        expect(loc(".hit-card").first).to_be_visible()
+        expect(loc("#btn-run-search")).to_be_disabled()
+        field.fill("水渠修建")
+        expect(loc(".hit-card")).to_have_count(0)
+        expect(loc("#btn-run-search")).to_be_enabled()
+        loc("#btn-run-search").click()
+        expect(loc("#search-progress-bar")).to_contain_text("已保留初筛结果")
+        expect(loc(".hit-card").first).to_be_visible()
+    finally:
+        release.set()
+        engine.reranker.score = real
+    field.fill("水渠修建")
+    loc("#btn-run-search").click()
+    expect(loc("#search-progress-bar")).to_contain_text("检索完成")
+    expect(loc(".hit-card").first).to_contain_text("相关度")
+    assert batches.count("检索流式预览") == 1, batches
+    page.evaluate("openGlobalSearchPalette()")
+    loc("#global-search-input").fill("Westbank")
+    loc("#btn-gsearch-fulltext").click()
+    expect(loc("#gsearch-progress-bar")).to_contain_text("已找到")
+    expect(loc("#global-search-results")).to_contain_text("Westbank")
+    page.keyboard.press("Escape")
+    print("PASS: live preview before scoring, superseded search, failure, retry and global fulltext")
 
 
 if __name__ == "__main__":

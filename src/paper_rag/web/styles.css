@@ -3536,3 +3536,25 @@ details.settings-card[open] > summary.settings-card-title {
 .original-comparison summary { cursor: pointer; color: var(--theory); }
 .reading-actions > div { display: flex; flex-wrap: wrap; gap: 5px; }
 .search-row-filters { flex-wrap: wrap; }
+
+/* Local verification stays inside the reading pane. */
+.scan-controls, .checked-quotes { font-size: 13px; overflow-wrap: anywhere; }
+.scan-controls { display: grid; gap: 7px; margin-bottom: 10px; }
+.scan-controls textarea, .scan-controls input {
+  color: var(--ink); background: var(--bg-surface); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); padding: 5px 7px; font: inherit;
+}
+.scan-controls input { width: 78px; }
+.scan-controls textarea { width: 100%; min-width: 0; resize: vertical; line-height: 1.55; }
+.checked-quotes { max-height: 36%; overflow: auto; }
+.checked-quotes:empty { display: none; }
+.checked-quote { padding: 6px 0; border-bottom: 1px solid var(--border); line-height: 1.6; }
+.checked-quote strong { color: var(--primary); }
+.checked-quote > div { white-space: pre-wrap; }
+.action-dialog.scan-proof { width: min(900px, 94vw); }
+.scan-proof-text { max-height: 16vh; overflow: auto; white-space: pre-wrap; }
+.scan-image { max-height: 54vh; overflow: auto; }
+.scan-image button { width: 100%; padding: 0; border: 0; cursor: zoom-in; }
+.scan-image .zoomed { width: 190%; cursor: zoom-out; }
+.scan-image img { width: 100%; display: block; }
+.scan-controls + .pdf-frame { height: calc(100% - 145px); min-height: 300px; }
