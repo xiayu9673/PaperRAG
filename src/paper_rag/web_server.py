@@ -78,7 +78,7 @@ from paper_rag.local_ocr import (
     parse_pdf_with_local_ocr,
 )
 from paper_rag.oxr_client import parse_pdf_with_oxr
-from paper_rag.parsers import SUPPORTED_EXTENSIONS, is_indexable_file, parse_document
+from paper_rag.parsers import SUPPORTED_EXTENSIONS, parse_document
 from paper_rag.review_text import is_transcript_json_path
 from paper_rag.pdf_tools import inspect_pdf_toc, printed_start_hint, slice_pdf_pages
 from paper_rag.platform_utils import (
@@ -1120,7 +1120,7 @@ def create_app(
             project = str(body.get("project") or "")
             rel_in = _prepare_rel_path_for_fs(rel_path_raw)
             root, _ = _resolve_scope_root(active_engine, kb, project)
-            target = check_unlinked(_assert_within_root(root / rel_in, root), root)
+            target = _assert_within_root(check_unlinked(root / rel_in, root), root)
             rel_to_root = target.relative_to(root)
             if any(part.startswith(".") for part in rel_to_root.parts):
                 return _err("不允许访问隐藏文件或隐藏目录", 403)

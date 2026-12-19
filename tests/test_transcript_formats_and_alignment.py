@@ -194,6 +194,9 @@ def test_parse_vendor_json_schemas(payload, expected_first):
         [],
         {"name": "demo-app", "version": "1.0.0", "dependencies": {"react": "^18.0.0"}},
         {"compilerOptions": {"strict": True}},
+        [{"role": "user", "content": "个人对话"}, {"role": "assistant", "content": "回复"}],
+        {"chunks": [{"text": "仅有一段普通文字"}]},
+        {"segments": [{"start":"not a time","text":"一般元数据"}]},
         [{"type": "article-journal", "DOI": "10.1000/xyz", "title": "A Paper"}],
         [{"foo": "bar", "count": 3}],
         "not json at all",
@@ -378,6 +381,13 @@ def test_review_core_calibrate_and_clear_anchor(tmp_path):
         cleared = core.handle("open", {"project": "Alpha", "rel_path": transcript.name})
         assert cleared["segments"][1]["start"] is None
         assert cleared["segments"][1]["calibrated"] is False
+        for fmt in ("md", "docx"):
+            _, raw = core.export(dict(scope, target="history", format=fmt))
+            if fmt == "md":
+                assert "清除校准" in raw.decode()
+            else:
+                from docx import Document
+                assert any("清除校准" in p.text for p in Document(io.BytesIO(raw)).paragraphs)
         assert transcript.read_bytes() == raw_bytes
     finally:
         engine.close()
@@ -404,7 +414,7 @@ def test_js_compute_estimated_times_matches_python():
         {"id": "S000004", "original": "十个字的第四段发言啊", "start": None, "end": None, "inferred_end": False, "time_warning": ""},
     ]
     expected = estimate_missing_times(segs, 400.0)
-    printer = "console.log" if Path(js_runtime).name == "node" else "print"
+    printer = "console.log" if Path(js_runtime).stem.casefold() == "node" else "print"
     script = (
         f"{fn_src}\n"
         f"const res = Object.fromEntries(computeEstimatedTimes({json.dumps(segs, ensure_ascii=False)}, 400));\n"
@@ -413,3 +423,16 @@ def test_js_compute_estimated_times_matches_python():
     proc = subprocess.run([js_runtime, "-e", script], capture_output=True, text=True, timeout=10, check=True)
     actual = json.loads(proc.stdout.strip())
     assert actual == expected
+
+@pytest.mark.parametrize("payload,start", [
+    ({"segments":[{"start":1200,"end":1204,"text":"长访谈"}]},1200.0),
+    ({"chunks":[{"timestamp":[3680,3685],"text":"字幕"}]},3680.0),
+    ({"audio_duration":120,"utterances":[{"start":1500,"end":2000,"text":"句子"}]},1.5),
+    ({"time_unit":"ms","segments":[{"start":1200,"end":1450,"text":"句子"}]},1.2),
+    ({"segments":[{"start_ms":1234,"text":"前段"},{"start":1210.0,"text":"后段"}]},1.234),
+])
+def test_long_and_explicit_json_time_units(payload, start):
+    turns = parse_transcript_json(json.dumps(payload))
+    assert turns[0]["start"] == start
+    if len(turns) > 1:
+        assert turns[1]["start"] == 1210.0

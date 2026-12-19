@@ -238,6 +238,8 @@ def _parse_subtitle_turns(text: str, *, is_vtt: bool) -> list[dict]:
 def _format_speaker(raw: Any) -> str:
     if raw is None or isinstance(raw, bool):
         return ""
+    if isinstance(raw, (list, tuple)):
+        return ""
     if isinstance(raw, dict):
         for key in ("name", "speaker_name", "speakerName", "label", "title", "id", "speaker_id", "speakerId"):
             if key in raw and raw[key] not in (None, ""):
@@ -426,70 +428,46 @@ def _raw_time_value(item: dict, keys: tuple[str, ...]) -> tuple[Any, str]:
     return None, ""
 
 
-def _parse_numeric(value: Any) -> tuple[float | None, bool]:
-    """Return (number, is_float_like). Reject booleans and non-finite values."""
-    if isinstance(value, bool) or value is None:
-        return None, False
-    if isinstance(value, int):
-        return float(value), False
-    if isinstance(value, float):
-        return (value, True) if math.isfinite(value) else (None, False)
+def _json_seconds(value: Any, key: str, default_unit: str) -> float | None:
+    """Respect explicit field units. Absolute position is not evidence of milliseconds."""
     if isinstance(value, str):
-        s = value.strip()
-        if re.fullmatch(r"\d+", s):
-            return float(int(s)), False
-        if re.fullmatch(r"\d+\.\d+", s):
-            num = float(s)
-            return (num, True) if math.isfinite(num) else (None, False)
-    return None, False
-
-
-def _convert_json_times(raw_records: list[dict]) -> list[tuple[float | None, float | None]]:
-    """Convert raw vendor start/end timestamps to seconds with ms/sec auto-detection."""
-    numeric_samples: list[tuple[float, str, bool]] = []
-    durations: list[float] = []
-    parsed_raw: list[tuple[float | None, str, bool, float | None, str, bool, float | None, float | None]] = []
-
-    for rec in raw_records:
-        s_val, s_key = rec["start_val"], rec["start_key"]
-        e_val, e_key = rec["end_val"], rec["end_key"]
-        s_clock = seconds(s_val.strip()) if isinstance(s_val, str) and (":" in s_val or "：" in s_val) else None
-        e_clock = seconds(e_val.strip()) if isinstance(e_val, str) and (":" in e_val or "：" in e_val) else None
-        s_num, s_flt = (None, False) if s_clock is not None else _parse_numeric(s_val)
-        e_num, e_flt = (None, False) if e_clock is not None else _parse_numeric(e_val)
-        if s_num is not None:
-            numeric_samples.append((s_num, s_key, s_flt))
-        if e_num is not None:
-            numeric_samples.append((e_num, e_key, e_flt))
-        if s_num is not None and e_num is not None and e_num > s_num:
-            durations.append(e_num - s_num)
-        parsed_raw.append((s_num, s_key, s_flt, e_num, e_key, e_flt, s_clock, e_clock))
-
-    any_float = any(is_flt for _, _, is_flt in numeric_samples)
-    any_ms_only = any(k.lower() in _MS_ONLY_KEYS for _, k, _ in numeric_samples)
-    any_ms_pref = any(k.lower() in _MS_PREFERRED_KEYS or k in ("Start", "End") for _, k, _ in numeric_samples)
-    max_val = max((v for v, _, _ in numeric_samples), default=0.0)
-    if any_ms_only:
-        is_ms = True
-    elif any_float:
-        is_ms = False
-    elif any_ms_pref:
-        is_ms = True
-    else:
-        is_ms = bool(numeric_samples) and (max_val >= 1000 or any(d >= 200 for d in durations))
-
-    def finish_num(num: float | None, clock_sec: float | None) -> float | None:
-        if clock_sec is not None:
-            return clock_sec
-        if num is None or num < 0:
+        value = value.strip()
+        if ":" in value or "：" in value:
+            return seconds(value)
+        if not re.fullmatch(r"\d+(?:\.\d+)?", value):
             return None
-        val = round(num / 1000.0, 3) if is_ms else round(num, 3)
-        return val if 0 <= val <= 3_600_000 else None
+    elif type(value) not in (int, float):
+        return None
+    try:
+        number = float(value)
+    except (ValueError, OverflowError):
+        return None
+    if key.lower() in _MS_ONLY_KEYS:
+        unit = "ms"
+    elif default_unit:
+        unit = default_unit
+    elif key.lower() in _MS_PREFERRED_KEYS or key in ("Start", "End"):
+        unit = "ms"
+    else:
+        # Whisper segments, Deepgram utterances and HF timestamp pairs use seconds.
+        unit = "s"
+    value = number / 1000 if unit == "ms" else number
+    return round(value, 3) if 0 <= value <= 3_600_000 else None
 
-    return [
-        (finish_num(s_num, s_clock), finish_num(e_num, e_clock))
-        for s_num, _, _, e_num, _, _, s_clock, e_clock in parsed_raw
-    ]
+
+def _json_unit(data: Any) -> str:
+    if not isinstance(data, dict):
+        return ""
+    unit = str(data.get("time_unit") or data.get("timeUnit") or "").lower()
+    if unit in {"ms", "millisecond", "milliseconds"}:
+        return "ms"
+    if unit in {"s", "sec", "second", "seconds"}:
+        return "s"
+    # AssemblyAI uses integer milliseconds for utterance start/end.
+    if isinstance(data.get("utterances"), list) and (
+            "audio_duration" in data or "audio_url" in data or "assemblyai" in str(data.get("provider", "")).lower()):
+        return "ms"
+    return ""
 
 
 def parse_transcript_json(text: str) -> list[dict]:
@@ -498,7 +476,7 @@ def parse_transcript_json(text: str) -> list[dict]:
         raise InputProblem("这份 JSON 文件体积过大（超过 16 MB），请拆分后再导入。")
     try:
         data = json.loads(text.lstrip("\ufeff"))
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise InputProblem("无法解析这份 JSON 文件，请检查文件内容是否完整。") from exc
 
     entries = _extract_json_entries(data)
@@ -507,6 +485,12 @@ def parse_transcript_json(text: str) -> list[dict]:
             "这份 JSON 不是常见转写格式（支持 Whisper、通义听悟、飞书妙记、讯飞听见及标准分段 JSON）。"
         )
 
+    # A chat export with role/content pairs or an arbitrary list of text chunks
+    # must not enter the knowledge base through recursive folder discovery.
+    role_only = {"assistant", "system", "developer", "tool", "user", "function"}
+    if any(str(item.get("role", "")).strip().lower() in role_only for item in entries):
+        raise InputProblem("这份 JSON 更像会话记录，请选择带发言人或时间码的转写文件。")
+    unit = _json_unit(data)
     raw_records: list[dict] = []
     for item in entries:
         body = ""
@@ -550,20 +534,19 @@ def parse_transcript_json(text: str) -> list[dict]:
         raw_records.append({
             "speaker": speaker,
             "original": body,
-            "start_val": s_val,
-            "start_key": s_key,
-            "end_val": e_val,
-            "end_key": e_key,
+            "start": _json_seconds(s_val, s_key, unit),
+            "end": _json_seconds(e_val, e_key, unit),
+            "speaker_field": any(_format_speaker(item.get(k)) for k in _SPEAKER_KEYS),
         })
 
-    if not raw_records:
+    if not any(r["speaker_field"] or r["start"] is not None for r in raw_records):
         raise InputProblem(
             "这份 JSON 里没有读到有效的转录文字（支持 Whisper、通义听悟、飞书妙记、讯飞听见及标准分段 JSON）。"
         )
 
-    times = _convert_json_times(raw_records)
     turns: list[dict] = []
-    for idx, (rec, (start_sec, end_sec)) in enumerate(zip(raw_records, times), 1):
+    for idx, rec in enumerate(raw_records, 1):
+        start_sec, end_sec = rec["start"], rec["end"]
         turns.append({
             "id": f"S{idx:06d}",
             "speaker": rec["speaker"],
@@ -584,7 +567,7 @@ def is_transcript_json_text(text: str) -> bool:
         return False
     try:
         return bool(parse_transcript_json(text))
-    except InputProblem:
+    except (InputProblem, RecursionError, ValueError):
         return False
 
 

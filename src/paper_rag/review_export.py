@@ -53,6 +53,8 @@ def _history(items):
         for event in json.loads(version["progress_json"]).get("history", []):
             if event["action"] == "check":
                 what = event["segment_id"] + (" 已检查" if event["checked"] else " 取消已检查")
+            elif event["action"] == "time" and event.get("cleared"):
+                what = f"{event['segment_id']} 清除校准，恢复原始时间码 {event['original'] or '无'}"
             elif event["action"] == "time":
                 what = (f"{event['segment_id']} 调整时间码 {event['original']} → "
                         f"{time_label(event['start']) or '无'} {time_label(event['end'])}")

@@ -155,8 +155,11 @@
   }
   function renderFiles() {
     const box=$("review-files");
+    const counts=new Map();
+    for (const file of files) counts.set(file.title,(counts.get(file.title)||0)+1);
+    const fileTitle=f=>counts.get(f.title)>1 ? f.rel_path.split("/").pop() : f.title || displayPath(f.rel_path);
     const list=files.map(f=>`<button type="button" data-file="${esc(f.rel_path)}" ${[f.title,f.rel_path].join(" ").toLowerCase().includes(search.toLowerCase())?"":"hidden"} aria-pressed="${rel===f.rel_path}" title="${esc(displayPath(f.rel_path))}">
-      <strong>${esc(f.title || displayPath(f.rel_path))}</strong><small>${esc(formatSubKbName(f.rel_path.split("/").slice(0,-1).join("/")) || "未归类")}</small>
+      <strong>${esc(fileTitle(f))}</strong><small>${esc(formatSubKbName(f.rel_path.split("/").slice(0,-1).join("/")) || "未归类")}</small>
       <small class="rv-indicator">${f.stale ? "原件已变更" : f.pending ? `${f.pending} 条待核对` : f.confirmed ? "已确认" : f.total ? `已检查 ${f.checked}/${f.total} 段` : "未开始"}</small></button>`).join("");
     box.innerHTML = `<div class="rv-line"><strong>访谈稿 · ${files.length}</strong><button type="button" class="icon-btn" aria-label="收起访谈稿" data-hide-files>✕</button></div>
       ${files.length>5?`<input type="search" placeholder="查找文件" aria-label="查找访谈稿" value="${esc(search)}" />`:""}

@@ -1,16 +1,23 @@
-# 个人rag知识库 · PaperRAG 2.0
+# 个人rag知识库 · PaperRAG 2.1
 
 把论文、访谈稿、田野笔记和网页资料放在自己的电脑上管理。理论文献可以跨课题复用，一手资料按项目整理。检索命中后可以查看原文，遇到扫描版地方志，还能对照影印页核实引文。
 
-**[下载 v2.0.0](https://github.com/xiayu9673/PaperRAG/releases/tag/v2.0.0)** · [安装与升级](./安装与体验指南.md) · [使用指南](./USAGE.md) · [Chrome / Edge 采集](./browser_extension/README.md) · [本版更新记录](./docs/CHANGELOG_2026-12-16_v2.0.0.md)
+**[下载 v2.1.0](https://github.com/xiayu9673/PaperRAG/releases/tag/v2.1.0)** · [安装与升级](./安装与体验指南.md) · [使用指南](./USAGE.md) · [Chrome / Edge 采集](./browser_extension/README.md) · [本版更新记录](./docs/CHANGELOG_2026-12-19_v2.1.0.md)
 
-## v2.0.0 正式版
+## v2.1.0 新增功能
+
+- **字幕与转写稿**　导入 SRT、VTT 和常见转写 JSON，按发言段检索和回听。没有时间码时，关联录音后可点「约」跳到估算位置，再用「打点校准」记下准确起点。估算值不进入引文。
+- **核对影印页**　遇到只注明批次范围的扫描件，可在「查看原文」中点「定位影印页」，用本机文字识别查找对应页面，核对后点「返回命中原文」。匹配不确定时请逐页核实。
+- **助手接入**　新增 Claude Code、DeepSeek Harness 等清洗接入选项。通用和只读 MCP 默认读取原件，指定 `edition="confirmed"` 可优先检索人工确认的忠实校对稿。
+- **工作台**　改进窄窗口显示、键盘焦点、阅读抽屉和设置弹窗。切换库、项目或筛选条件时更新检索结果。
+
+## 常用功能
 
 [一手资料清洗工作台](USAGE.md#四一手资料清洗) · [批量采集文献](browser_extension/README.md#批量采集文献) · [选择安装包](#选择安装包)
 
 - **批量采集文献**　知网、万方、维普和 Google Scholar 的检索列表支持多选，每批最多 20 篇。可只保存题录或逐篇下载可访问的 PDF，遇到验证时暂停，失败项可单独重试。
 - **macOS 原生窗口**　桌面快捷方式与「应用程序」复用同一原生应用。关窗后可再次打开原页面。资料列表支持「仅看已有 AI 学术摘要」，侧栏子库保留数量。
-- **核对访谈**　打开 DOCX、TXT 或 Markdown，关联本机录音，按时间码回听。用项目词表核对专名、逐条审阅更正、添加有出处的事实旁注，单独导出 Word 和 Markdown。
+- **核对访谈**　打开 DOCX、TXT、Markdown、SRT、VTT 或转写 JSON，关联本机录音，按时间码回听。用项目词表核对专名、逐条审阅更正、添加有出处的事实旁注，单独导出 Word 和 Markdown。
 - **访谈内容与恢复**　单篇访谈移入回收站或废纸篓后，本机保留标注和校对历史。请把内容相同的原件还原到原项目原位置，再同步。删除整个项目会清除本机归档。
 - **直接编辑和词表复用**　选中访谈原话可直接编辑，回听后也能修正。可以预览本稿或同项目访谈中的相同表述，只应用已选位置。成组撤销时，已有建议恢复原状态，新增的直接修改只留历史。保存时可选择当前访谈、本项目或全局通用词表。发言人对照仅限本稿，全局词条默认不发送。
 - **访谈归类和档案参考**　导入一手文字材料时，本机根据正文推荐类型和子库。逐份核对或修改，确认后才保存。只有确认为访谈转录的新材料进入清洗列表。本项目「政策与档案」及其下级目录只作已核验参考，不参与清洗。只有单独勾选并确认后才向助手或外部 API 提供相关档案摘录。
@@ -30,8 +37,8 @@
 
 | 系统 | 首次安装推荐 Full | 已有模型推荐 Lite | 解压后打开 |
 | --- | --- | --- | --- |
-| macOS | [下载 Full](https://github.com/xiayu9673/PaperRAG/releases/download/v2.0.0/PaperRAG_v2.0.0_macOS_Full.zip) | [下载 Lite](https://github.com/xiayu9673/PaperRAG/releases/download/v2.0.0/PaperRAG_v2.0.0_macOS_Lite.zip) | `双击安装.command` |
-| Windows 10 / 11 | [下载 Full](https://github.com/xiayu9673/PaperRAG/releases/download/v2.0.0/PaperRAG_v2.0.0_Windows_Full.zip) | [下载 Lite](https://github.com/xiayu9673/PaperRAG/releases/download/v2.0.0/PaperRAG_v2.0.0_Windows_Lite.zip) | `双击安装_Windows.bat` |
+| macOS | [下载 Full](https://github.com/xiayu9673/PaperRAG/releases/download/v2.1.0/PaperRAG_v2.1.0_macOS_Full.zip) | [下载 Lite](https://github.com/xiayu9673/PaperRAG/releases/download/v2.1.0/PaperRAG_v2.1.0_macOS_Lite.zip) | `双击安装.command` |
+| Windows 10 / 11 | [下载 Full](https://github.com/xiayu9673/PaperRAG/releases/download/v2.1.0/PaperRAG_v2.1.0_Windows_Full.zip) | [下载 Lite](https://github.com/xiayu9673/PaperRAG/releases/download/v2.1.0/PaperRAG_v2.1.0_Windows_Lite.zip) | `双击安装_Windows.bat` |
 
 两个版本功能相同。Full 内置约 1.1 GB 的本地检索模型，Lite 复用已有模型，缺少时会下载。两者首次安装都可能需要联网准备运行环境。模型准备完成后，资料管理、检索和本地文字识别可以离线使用。
 

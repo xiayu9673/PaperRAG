@@ -211,7 +211,7 @@ def _check(exe, agent, cwd):
             parsed = json.loads(status_out)
         except ValueError:
             parsed = None
-        if isinstance(parsed, dict) and parsed.get("loggedIn") is False:
+        if not isinstance(parsed, dict) or parsed.get("loggedIn") is not True:
             raise InputProblem("Claude Code 尚未登录，请先在终端登录，或改用复制任务指令。")
         return
     flags = ["--ignore-user-config", "--ephemeral", "--sandbox"] if agent == "codex" else [

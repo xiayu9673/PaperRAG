@@ -2118,7 +2118,7 @@ function renderFocus(pane, doc, hit) {
     <div class="reading-actions">
       <strong>${f.review_version ? "忠实校对稿" : pdf ? "文字摘录" : f.excerpt ? "检索摘录" : "命中位置"} · ${esc(label)}</strong>
       <div>
-      ${hit.scan_pdf && f.page ? `<button class="btn btn-xs btn-secondary check-scan" title="${f.page !== f.end_page ? "在本机快速识别当前批次影印页并跳转到真实出处，未匹配时打开起始页" : "直接打开对应原扫描 PDF 影印页"}">${f.page !== f.end_page ? "定位影印页" : "核对影印页"}</button>` : ""}
+      ${hit.scan_pdf && f.page ? `<button class="btn btn-xs btn-secondary check-scan" title="${f.page !== f.end_page ? "在本机核对当前批次的文字，打开匹配页。未匹配时打开起始页" : "直接打开对应原扫描 PDF 影印页"}">${f.page !== f.end_page ? "定位影印页" : "核对影印页"}</button>` : ""}
       ${f.review_version ? `
         <button type="button" class="btn btn-xs btn-ghost check-recording">校对与回听</button>
         <button type="button" class="btn btn-xs btn-secondary copy-original">复制原始转录及出处</button>` : ""}
@@ -2183,35 +2183,37 @@ function renderFocus(pane, doc, hit) {
       notice.textContent = `正在本机离线定位第 ${f.page}–${f.end_page} 页影印出处…`;
       try {
         await read(0, async () => {
-          const res = await api("/api/file/locate-page", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              kb: doc.kb,
-              project: doc.project,
-              rel_path: hit.scan_pdf,
-              page_start: f.page,
-              page_end: f.end_page,
-              phrase: phrase || "",
-              snippet: f.text || "",
-            }),
-          });
+          let res;
+          try {
+            res = await api("/api/file/locate-page", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                kb: doc.kb,
+                project: doc.project,
+                rel_path: hit.scan_pdf,
+                page_start: f.page,
+                page_end: f.end_page,
+                phrase: phrase || "",
+                snippet: f.text || "",
+              }),
+            });
+          } catch (err) {
+            if (doc !== state.drawerDoc || !section.isConnected) return;
+            toast("本机未完成定位，先打开批次起始页。请核对影印件和识别稿是否一致。","info");
+            return openDocDrawer(doc.kb, doc.project, hit.scan_pdf, "preview", f.page, null, { returnHit });
+          }
           if (doc !== state.drawerDoc || !section.isConnected) return;
           const targetPage = res.page || f.page;
           openDocDrawer(doc.kb, doc.project, hit.scan_pdf, "preview", targetPage, null, { returnHit });
           if (res.matched) {
             const others = (res.candidate_pages || []).filter((p) => p !== targetPage);
             const extra = others.length ? `（同批次另见第 ${others.join("、")} 页）` : "";
-            toast(`已通过本机识别定位到 PDF 第 ${targetPage} 页${extra}`, "success");
+            toast(`请核对 PDF 第 ${targetPage} 页${extra}。${res.partial?"部分页面缺少可读文字，请同时核对其他页。":""}`, "info");
           } else {
             toast(`未能在本批次自动匹配到单页，已按「核对起始页」打开第 ${f.page} 页，请向后翻页核对。`, "info");
           }
         });
-      } catch (err) {
-        if (doc === state.drawerDoc && section.isConnected) {
-          notice.textContent = `本机单页定位未完成，已按「核对起始页」打开第 ${f.page} 页。`;
-          openDocDrawer(doc.kb, doc.project, hit.scan_pdf, "preview", f.page, null, { returnHit });
-        }
       } finally {
         if (scan.isConnected) {
           scan.disabled = false;
@@ -4819,7 +4821,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
         <p class="settings-note" id="mcp-help"></p>
         <textarea id="mcp-preview" readonly aria-label="本机 MCP 配置" spellcheck="false" rows="11" wrap="soft"></textarea>
         <div class="settings-status-row">
-          <span class="settings-note">只读模式仍可返回原文。复制的配置含本机路径，不含模型密钥。</span>
+          <span class="settings-note">只读模式仍可返回原文。默认读取原件，指定 edition="confirmed" 可优先检索已确认的忠实校对稿。复制的配置含本机路径，不含模型密钥。</span>
           <button type="button" id="btn-copy-mcp" class="btn btn-primary" disabled>复制本机配置</button>
         </div>
       </details>

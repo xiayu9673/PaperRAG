@@ -205,3 +205,22 @@ def test_locate_batch_page_disambiguates_caches_and_guards_api(tmp_path):
             ).status_code == 403
     finally:
         engine.close()
+
+
+def test_batch_page_locator_checks_later_pages_even_after_a_cached_match(tmp_path):
+    from paper_rag.local_ocr import locate_batch_page
+    path = tmp_path / "scan.pdf"
+    with pymupdf.open() as pdf:
+        for _ in range(7):
+            pdf.new_page()
+        pdf.save(path)
+    pages = {"page_0001.png": "河道工程补贴的试点开始实施",
+             "page_0007.png": "河道工程补贴的试点开始实施，统一组织清理，水利站负责验收。"}
+    def ocr(images):
+        return [pages.get(p.name, "") for p in images]
+    first = locate_batch_page(path, page_start=1, page_end=2, phrase="河道工程", ocr_images_fn=ocr)
+    assert first["page"] == 1
+    found = locate_batch_page(path, page_start=1, page_end=7, phrase="河道工程",
+                              snippet=pages["page_0007.png"], ocr_images_fn=ocr)
+    assert found["page"] == 7 and found["candidate_pages"] == [1, 7]
+    assert not found["cached"]
