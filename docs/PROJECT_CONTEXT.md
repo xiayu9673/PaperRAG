@@ -6,7 +6,7 @@
 
 ## 一、项目根目录与关键结构
 
-当前正式版为 [v2.1.0](https://github.com/xiayu9673/PaperRAG/releases/tag/v2.1.0)。[本版记录](CHANGELOG_2026-12-19_v2.1.0.md) · [安装与升级](../安装与体验指南.md) · [使用指南](../USAGE.md)
+当前正式版为 [v2.1.1](https://github.com/xiayu9673/PaperRAG/releases/tag/v2.1.1)。[本版记录](CHANGELOG_2026-12-19_v2.1.1.md) · [安装与升级](../安装与体验指南.md) · [使用指南](../USAGE.md)
 
 - **项目根目录**：`<项目目录>`
 - **历史来源目录**：早期开发目录与迁移前目录均已迁出清理
@@ -37,10 +37,11 @@
   - `mcp_server.py` 提供 12 个工具。「MCP 接入」上方的自然语言指令默认请求完整模式，附加本机路径需主动勾选。下方手动配置默认折叠，模板默认通过 `PAPER_RAG_MCP_READ_ONLY=1` 关闭增量同步和写入缺口，保留 10 个查询工具。只读模式仍会返回原文。`search_primary`、`get_chunk_context`、`read_document_excerpt` 默认读取原始资料（`edition="original"`），支持显式传入 `edition="confirmed"`（及 `review_version`）读取人工已确认且未过期的忠实校对稿，`list_primary_sources` 同步返回确认校对稿元信息与过期状态。
   - `web_server.py` 和 `web/` 提供本地工作台。扩展与设置含浏览器文献采集、AI 模型接口、检索精排和 MCP 接入。2026-12-19 完成检索页单行筛选、卡片单入口「查看原文」、抽屉顶栏 `✦ 生成 AI 摘要` / 同行双栏元数据瘦身、标签栏右侧 `← 返回命中原文`、派生后缀收敛为「识别全文」，以及切换检索库/项目/子库/版本/模式时的自动刷新与 `AbortController` / `searchReqSeq` 防过期覆写。
 - **自动化测试**：`tests/test_rag_pipeline.py`、`tests/test_studio_and_v2.py`、`tests/test_model_cache.py`、`tests/test_p1_*.py`、`tests/test_p2_*.py`、`tests/test_opt_*.py`、`tests/test_audit_repairs.py`、`tests/test_transcript_formats_and_alignment.py`、`tests/test_mcp_confirmed_edition.py`、`tests/test_citation_pages.py`、`tests/test_review_*.py`、`tests/browser_*_e2e.py`、`tests/test_release_copy.py`
-- **打包与发布脚本**：`scripts/build_macos_app.py`（生成桌面与 `/Applications` 或 `~/Applications` 下的 `个人rag知识库.app` 及含 Homebrew 路径的 LaunchAgent）、`scripts/build_windows_app.py`（生成 `.ico` 图标、静默后台/Edge 单窗启动器及桌面/自启快捷方式，兼容 OneDrive 桌面）、`scripts/pack_macos_lite.py`（一键打纯净 macOS Lite / Full 完整离线安装包）、`scripts/pack_windows_lite.py`（一键打纯净 Windows Lite / Full 完整离线安装包）、`scripts/build_extension_icons.py`、`install.sh`、`install.ps1`、`双击安装.command`、`双击安装_Windows.bat`、`.github/workflows/ci.yml`（含双平台打包完整性、权限/编码与零隐私泄露护栏）、`.github/workflows/release.yml`（推送 `v*` 标签自动校验版本一致性、跑全量测试并同步 GitHub Releases 双平台 Full + Lite 安装包）
+- **打包与发布脚本**：`scripts/build_macos_app.py`（生成桌面与 `/Applications` 或 `~/Applications` 下的 `个人rag知识库.app` 及含 Homebrew 路径的 LaunchAgent）、`scripts/build_windows_app.py`（构建 WebView2 原生窗口、Edge/Chrome 兼容启动器、桌面及开始菜单快捷方式和独立的后台自启项，兼容 OneDrive 桌面）、`scripts/pack_macos_lite.py`（一键打纯净 macOS Lite / Full 完整离线安装包）、`scripts/pack_windows_lite.py`（一键打纯净 Windows Lite / Full 完整离线安装包）、`scripts/build_extension_icons.py`、`install.sh`、`install.ps1`、`双击安装.command`、`双击安装_Windows.bat`、`.github/workflows/ci.yml`（含双平台打包完整性、权限/编码与零隐私泄露护栏）、`.github/workflows/release.yml`（推送 `v*` 标签自动校验版本一致性、跑全量测试并同步 GitHub Releases 双平台 Full + Lite 安装包）
 - **知识库与离线缓存**：`knowledge_base/`（含 `theory/`、`primary/`、`.index/`、`.cache/`）
 - **归档文档**：
   - [产品极简设计原则与更新日志规则（迭代必读）](DESIGN_PRINCIPLES.md)
+  - [v2.1.1 Windows 原生窗口](CHANGELOG_2026-12-19_v2.1.1.md) · [WebView2 设计和验收](WIN_WEBVIEW2_V2.1.1.md) · [真实桌面测试](../tests/windows_desktop_smoke.py)
   - [v2.1.0 更新与验收](CHANGELOG_2026-12-19_v2.1.0.md) · [转录与回听测试](../tests/test_transcript_formats_and_alignment.py) · [工作台联合验收](../tests/browser_v21_e2e.py)
   - [v2.0.0 发布记录](CHANGELOG_2026-12-16_v2.0.0.md) · [批量采集验证](../tests/clipper_batch_cases.py) · [静默窗口验证](../tests/macos_window_lifecycle.m)
   - [v1.1.0 发布记录](CHANGELOG_2026-12-16_v1.1.0.md) · [三站采集验收](CLIPPER_PLATFORMS_2026-12-16.md)
@@ -80,6 +81,7 @@
 
 ## 四、当前归档基线与后续规划
 
+- **v2.1.1**　Windows 优先使用 WebView2 原生窗口，支持自动回退和 -CompatBrowser 手动选择。安装向导、桌面和开始菜单读取相同的模式选择。
 - **v2.1.0**　发布界面精修、字幕与转写 JSON、无时间码回听与打点校准、MCP 确认稿读取、助手接入与批次影印页定位。两平台测试覆盖工作台和浏览器采集，真实机构权限与付费账号另行验收。
 - **真实科研压测与跨平台复验**：在获准脱敏田野样本上实测 Claude Code / Codex / DeepSeek Harness 清洗效果与 Token 消耗；在论文写作流中联调通用 MCP `edition="confirmed"` 与原文对照；补充 Windows 10 / 11 真机安装、开机自启、RapidOCR 批次单页定位、校园 WebVPN、万方真实题录与验证码下载复验。
 - **下一阶段轻量性能与体验优化**：纯 CPU 环境下本地精排候选数与截断长度提速；扫描件批次单页定位 `(PDF 指纹, 页码)` 持久化轻量缓存（原件保持只读）；按实机反馈微调全局检索面板（`⌘K`）、通知中心与批量导入弹窗排版。

@@ -128,3 +128,13 @@ def test_v21_workbench_and_distribution_guidance():
                  README_WIN_FULL_TXT, README_WIN_TEST_TXT):
         for term in ("打点校准", "SRT", "VTT", "JSON", "定位影印页", "Claude Code", "DeepSeek Harness", "confirmed"):
             assert term in text, term
+
+
+def test_windows_window_choice_and_recovery_copy():
+    for page in (read("README.md"), read("USAGE.md"), read("安装与体验指南.md"),
+                 read(release_log()), read(".github/workflows/release.yml"),
+                 README_WIN_FULL_TXT, README_WIN_TEST_TXT):
+        for term in ("WebView2","-CompatBrowser","Edge","Chrome"):
+            assert term in page, term
+    for guide in (README_MAC_FULL_TXT,README_MAC_TEST_TXT):
+        assert "-CompatBrowser" not in guide

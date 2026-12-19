@@ -262,17 +262,17 @@ if ($disk -and $disk.FreeSpace) {
 Write-Host ""
 
 # ---- Step 1: WebView2 Runtime, Browser & VC++ Runtime check ----
-Write-Log "1/6 检测原生桌面运行库 (WebView2)、浏览器与 Microsoft Visual C++ 运行库..."
+Write-Log "1/6 检查 Windows 桌面窗口、浏览器与 Microsoft Visual C++ 运行库..."
 $wv2Ver = Get-WebView2RuntimeVersion
 $cscExe = Find-DotNetCsc
-if ($CompatBrowser) {
-    Write-Warn "已指定 -CompatBrowser，本次将使用独立浏览器兼容模式（Edge/Chrome）"
+if ($CompatBrowser -or $env:PAPERRAG_WIN_COMPAT_BROWSER -eq "1") {
+    Write-Log "已选择浏览器兼容模式，将使用 Edge 或 Chrome 打开工作台"
 } elseif ($wv2Ver -and $cscExe) {
-    Write-Ok "原生桌面窗口运行库已就绪 (WebView2 Runtime $wv2Ver)"
+    Write-Ok "Windows 桌面组件已就绪 (WebView2 $wv2Ver)"
 } elseif ($wv2Ver) {
-    Write-Warn "检测到 WebView2 Runtime ($wv2Ver)，但缺少系统 .NET 编译组件，将自动降级为独立浏览器窗口模式"
+    Write-Warn "检测到 WebView2 Runtime ($wv2Ver)，但缺少系统 .NET 编译组件，将自动改用浏览器窗口"
 } else {
-    Write-Warn "未检测到 WebView2 Runtime，将自动降级为独立浏览器窗口模式（Edge/Chrome）"
+    Write-Warn "未检测到 WebView2 Runtime，将自动改用浏览器窗口（Edge/Chrome）"
 }
 
 $browserExe = Find-Browser
@@ -384,7 +384,7 @@ if ($CheckOnly) {
     if ($wv2Ver) { Write-Ok "WebView2 Runtime 已安装 ($wv2Ver)" } else { Write-Warn "未检测到 WebView2 Runtime（将使用 Edge/Chrome 兼容模式）" }
     if ($cscExe) { Write-Ok "系统 .NET 4.x 编译组件已就绪" } else { Write-Warn "未检测到系统 .NET 4.x 编译组件（将使用 Edge/Chrome 兼容模式）" }
     if (Test-Path -LiteralPath $nativeExeCheck -PathType Leaf) {
-        $detectedMode = "native"
+        $detectedMode = "compat"
         if (Test-Path -LiteralPath $modeJsonCheck -PathType Leaf) {
             try {
                 $modeObj = (Get-Content -LiteralPath $modeJsonCheck -Raw -Encoding UTF8) | ConvertFrom-Json
@@ -392,9 +392,13 @@ if ($CheckOnly) {
             } catch {
             }
         }
-        Write-Ok "已存在原生桌面外壳 PaperRAGDesktop.exe（当前快捷方式模式: $detectedMode）"
+        if ($detectedMode -eq "native") {
+            Write-Ok "当前快捷方式使用 Windows 原生窗口"
+        } else {
+            Write-Ok "当前快捷方式使用浏览器兼容模式"
+        }
     } else {
-        Write-Warn "尚未生成原生桌面外壳 PaperRAGDesktop.exe（运行安装程序时会自动构建或降级）"
+        Write-Log "未发现原生启动程序。运行安装程序时会自动检测，必要时使用浏览器兼容模式。"
     }
     Write-Host ""
     Write-Log "模型缓存检查:"
@@ -481,6 +485,9 @@ Write-Log "5/6 初始化知识库模板、生成桌面快捷方式与开机自�
 if ($LASTEXITCODE -ne 0) {
     Stop-PaperRagSetup "未能初始化知识库。请确认安装文件夹可以写入后重试。"
 }
+if ($wv2Ver -and $cscExe -and -not $CompatBrowser -and $env:PAPERRAG_WIN_COMPAT_BROWSER -ne "1") {
+    Write-Log "正在准备 Windows 桌面窗口，首次可能从微软 NuGet 下载并核对组件..."
+}
 $buildWinArgs = @((Join-Path $ProjectDir "scripts\build_windows_app.py"))
 if ($CompatBrowser) {
     $buildWinArgs += "--compat-browser"
@@ -503,9 +510,12 @@ if (-not $CompatBrowser -and (Test-Path -LiteralPath $nativeDesktopExe -PathType
     }
 }
 if ($desktopShellMode -eq "native") {
-    Write-Ok "原生桌面外壳 (PaperRAGDesktop.exe)、开始菜单及开机静默后台启动项创建完成"
+    Write-Ok "已创建 Windows 原生窗口、桌面和开始菜单快捷方式及后台启动项"
 } else {
-    Write-Ok "桌面快捷方式（独立浏览器兼容模式）、开始菜单及开机静默后台启动项创建完成"
+    Write-Ok "已创建浏览器兼容模式的快捷方式和后台启动项，知识库位置不变"
+    if (-not $CompatBrowser -and $env:PAPERRAG_WIN_COMPAT_BROWSER -ne "1") {
+        Write-Warn "暂时未能启用原生窗口。请先用浏览器模式，之后关闭旧窗口、检查网络和 WebView2 运行库，再双击安装程序。"
+    }
 }
 
 # ---- Step 6: Start hidden backend & health check ----

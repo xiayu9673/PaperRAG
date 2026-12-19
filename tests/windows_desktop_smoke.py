@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from scripts import build_windows_app as builder
 
@@ -166,6 +167,30 @@ def check_browser(root,server,config):
 
 
 
+def check_packaged_installer(parent):
+    """Preflight a real extracted Lite package in a disposable folder."""
+    from scripts.pack_windows_lite import build_windows_lite_zip
+
+    package = parent/"Windows_Lite.zip"
+    build_windows_lite_zip(package,project_root=builder.PROJECT_ROOT,include_models=False)
+    with ZipFile(package) as z:
+        z.extractall(parent)
+    extracted = parent/"PaperRAG_Windows_Lite"
+    cfg = extracted/"config.toml"
+    assert not cfg.exists()
+    cmd = ["powershell.exe","-NoProfile","-ExecutionPolicy","Bypass","-File",str(extracted/"install.ps1")]
+    for args in (["-CheckOnly"], ["-CheckOnly","-CompatBrowser"]):
+        res = subprocess.run(cmd+args,cwd=extracted,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=45)
+        assert res.returncode == 0 and b"WebView2" in res.stdout, res.stdout[-600:]
+        assert not cfg.exists()
+    subprocess.run(cmd+["-InitConfigOnly"],cwd=extracted,check=True,timeout=30)
+    original = cfg.read_bytes()+b"\n# synthetic upgrade marker\n"
+    cfg.write_bytes(original)
+    subprocess.run(cmd+["-InitConfigOnly","-CompatBrowser"],cwd=extracted,check=True,timeout=30)
+    assert cfg.read_bytes()==original
+    print("PASS: extracted Lite installer, both preflight modes and configuration preservation",flush=True)
+
+
 def exercise(root, server):
     config = root/"config.toml"
     root.mkdir()
@@ -298,6 +323,7 @@ if __name__=="__main__":
         th.start()
         try:
             exercise(Path(tmp)/"PaperRAG 中文",server)
+            check_packaged_installer(Path(tmp))
         finally:
             server.shutdown()
             th.join(5)

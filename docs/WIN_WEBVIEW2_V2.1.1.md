@@ -12,7 +12,7 @@
 2. **无法与 macOS 原生外壳完全对齐**：缺少桌面级的单实例窗口置前、原生下载取消静默处理、`ProcessFailed` 渲染崩溃恢复页，以及快照预览窗与主工作台的独立隔离边界。
 3. **重型编译链不可接受**：端用户绝不能被要求安装 Visual Studio、MSVC、.NET SDK、Rust 或 Node。
 
-本版提供独立的 `PaperRAGDesktop.exe` 原生 WebView2 外壳，同时 100% 保留原有 Edge/Chrome `--app=` 兼容降级路径。
+本版提供独立的 `PaperRAGDesktop.exe` 原生 WebView2 外壳，同时 保留原有 Edge/Chrome `--app=` 兼容降级路径。
 
 ---
 
@@ -22,7 +22,7 @@
 | --- | --- | --- |
 | 端用户编译依赖 | **零重型依赖**：复用 Windows 10/11 系统自带 `%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe` | 需在 `pyproject.toml` / `uv.lock` 引入 `pywebview`、`pythonnet`、`clr-loader` |
 | 任务栏图标与进程身份 | 独立 `PaperRAGDesktop.exe`（`/target:winexe /win32icon:AppIcon.ico`）+ `SetCurrentProcessExplicitAppUserModelID` + `.lnk` 同步写入 `System.AppUserModel.ID` | 宿主进程仍为 `pythonw.exe`，任务栏固定/任务管理器易回退到 Python 图标 |
-| 启动与单实例响应 | 原生 Win32 Named Mutex + `AllowSetForegroundWindow` + `RegisterWindowMessage`，毫秒级置前 | 需先拉起 Python + CLR bridge（~1–2 秒冷启动） |
+| 启动与单实例响应 | 原生 Win32 Named Mutex + `AllowSetForegroundWindow` + `RegisterWindowMessage`，恢复已有窗口 | 需先拉起 Python + CLR bridge（~1–2 秒冷启动） |
 | 快照隔离与下载可控性 | 直接调用 `CoreWebView2` 原生 API（`IsInPrivateModeEnabled=true`、`IsScriptEnabled=false`、`DownloadStarting` Deferral、`ProcessFailed`、`--no-proxy-server`） | 高层封装难以精细拦截 InPrivate 独立快照窗、MIME 校验与 `ProcessFailed` 崩溃重建 |
 | 供应链安全 | 官方微软签名 NuGet 包 `Microsoft.Web.WebView2 1.0.2903.40`，**固定 `.nupkg` 与 5 个目标 DLL 的 SHA-256 校验** | 间接依赖链较深 |
 
@@ -44,9 +44,9 @@
 
 ---
 
-## 四、降级策略（100% 保留旧兼容路径）
+## 四、降级策略（保留旧兼容路径）
 
-`scripts/build_windows_app.py` 默认尝试构建原生 WebView2 外壳。以下任一情形均**无损自动降级**到现有 `scripts/launch_studio_windows.vbs`（Edge/Chrome `--app=`），不中断安装：
+`scripts/build_windows_app.py` 默认尝试构建原生 WebView2 外壳。以下任一情形均**自动回退**到现有 `scripts/launch_studio_windows.vbs`（Edge/Chrome `--app=`），不中断安装：
 
 1. 显式传入 `--compat-browser`（或在 `install.ps1` 传入 `-CompatBrowser`，或设置 `PAPERRAG_WIN_COMPAT_BROWSER=1`）；
 2. 本机未安装 Evergreen WebView2 Runtime（注册表 `{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}` 缺失）；
@@ -57,6 +57,8 @@
 构建完成后会在 `knowledge_base/.cache/win_app/desktop_mode.json` 记录本次生效模式（`native` 或 `compat`），桌面与开始菜单快捷方式及 `install.ps1` 自动启动均严格对齐该模式。
 
 ---
+
+运行库检测参照[微软 WebView2 分发说明](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)。系统未安装运行库时保留浏览器模式，安装器不会强制安装 WebView2。已建成的原生窗口如遇组件初始化失败，可使用恢复面板的「用浏览器打开」。
 
 ## 五、改动文件清单
 
@@ -80,7 +82,9 @@
    - `PaperRAGDesktop.exe --self-test` 返回退出码 `0` 且输出 `SELF_TEST_OK`；
    - `tests/test_windows_desktop.py::test_windows_native_desktop_compile_and_selftest` 通过真实本地 HTTP `/api/health` 正常/错库/302 重定向与 Named Mutex 验证。
 
-### Windows 10/11 实机手工验收（v2.1.1）
+4. 在隔离 Windows 桌面运行 `tests/windows_desktop_smoke.py`。用临时安装路径和合成网页驱动实际程序，验证快捷方式、独立图标、窗口恢复、快照隔离、保存框、兼容模式与配置校验。脚本不随安装包分发。
+
+### Windows 10/11 个人桌面复验
 
 1. **任务栏与图标**：双击桌面「个人rag知识库」快捷方式，确认任务栏与 Alt+Tab 显示 PaperRAG 卷轴图标而非 Edge/Chrome 图标；右键固定到任务栏后关闭再点击，仍正常唤起 `PaperRAGDesktop.exe`。
 2. **单实例置前**：窗口已打开或最小化时再次双击桌面图标，直接将原窗口恢复并置前，不重复开启第二窗口。
