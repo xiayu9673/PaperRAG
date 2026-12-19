@@ -40,7 +40,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from paper_rag import materials
+from paper_rag import materials, scan_pages
 from paper_rag.clipper import import_clipped_item, unpacked_clipper_origin, validate_downloads_pdf_path
 from paper_rag.config import (
     MountConflict,
@@ -782,7 +782,7 @@ def create_app(
         if not index_html.exists():
             return Response("工作台的界面文件不完整。请重新解压完整安装包，保留原有配置和知识库。", status_code=500, media_type="text/plain")
         html = index_html.read_text(encoding="utf-8")
-        for asset in ("review.css", "review.js"):
+        for asset in ("review.css", "review.js", "citations.js"):
             file = WEB_ASSETS_DIR / asset
             if file.is_file():
                 html = html.replace(f"/assets/{asset}", f"/assets/{asset}?v={file.stat().st_mtime_ns}")
@@ -1099,6 +1099,7 @@ def create_app(
                 )
             media = "application/pdf" if target.suffix.lower() == ".pdf" else "application/octet-stream"
             headers = {
+                "Cache-Control": "no-store",
                 "Content-Disposition": f"inline; filename*=UTF-8''{quote(target.name)}",
                 "X-Content-Type-Options": "nosniff",
             }
@@ -1107,6 +1108,29 @@ def create_app(
             return _err(exc, 403, action="file")
         except Exception as exc:
             return _err(exc, 400, action="file")
+
+    async def api_scan_citation(request: Request) -> JSONResponse:
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        try:
+            result = await anyio.to_thread.run_sync(scan_pages.citation, active_engine, body)
+            return JSONResponse({"ok": True, **result}, headers={"Cache-Control": "no-store"})
+        except PermissionError as exc:
+            return _err(exc, 403, action="file")
+        except Exception as exc:
+            return _err(exc, 400, action="file")
+
+    async def api_scan_cache(request: Request) -> JSONResponse:
+        clear = request.method == "POST"
+        if clear:
+            body, err = await _read_json_dict(request)
+            if err is not None:
+                return err
+            if body.get("clear") is not True:
+                return _err("请先确认是否清理影印页缓存。")
+        result = await anyio.to_thread.run_sync(scan_pages.PageCache.status, active_engine.studio_store, clear)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     async def api_file_locate_page(request: Request) -> JSONResponse:
         body, err = await _read_json_dict(request)
@@ -1141,6 +1165,7 @@ def create_app(
                     snippet=snippet,
                     cache_dir=active_engine.config.model_cache_dir,
                     ocr_images_fn=local_ocr_override,
+                    page_cache=scan_pages.PageCache(active_engine.studio_store, kb, project, rel_to_root.as_posix()),
                 )
             )
             return JSONResponse({"ok": True, **result})
@@ -2399,7 +2424,7 @@ def create_app(
     async def api_sync_progress(request: Request) -> JSONResponse:
         return JSONResponse(task_tracker.legacy_sync_progress())
 
-    async def api_search(request: Request) -> JSONResponse:
+    async def api_search(request: Request) -> Response:
         body, err = await _read_json_dict(request)
         if err is not None:
             return err
@@ -2456,7 +2481,8 @@ def create_app(
             meta={"kb": kb},
         )
         tid = s_task.task_id
-        task_settled = False
+        cancelled = threading.Event()
+        preview = None
 
         def _search_cb(evt: dict[str, Any]) -> None:
             sub = str(evt.get("substage", ""))
@@ -2520,32 +2546,35 @@ def create_app(
         def _do_search():
             t_start = time.perf_counter()
             if kb == "all":
+                fetch_k = min(50, max(top_k * active_engine.config.reranker.candidate_multiplier, 18)) if use_rr_expected else top_k
                 t_th: dict[str, Any] = {}
                 t_pr: dict[str, Any] = {}
                 theory_hits = active_engine.search_theory(
                     query=query,
-                    top_k=top_k,
+                    top_k=fetch_k,
                     topic=None,
                     doc_filter=(body.get("doc_filter") or None),
                     tag=(body.get("tag") or None),
                     mode=mode,
                     exact_phrase=exact_phrase,
-                    rerank=rerank_opt,
+                    rerank=False,
                     progress_cb=_search_cb,
                     timing_out=t_th,
                 )
+                if cancelled.is_set():
+                    return []
                 primary_hits = active_engine.search_primary(
                     review_index=selected_index,
                     query=query,
                     project=(body.get("project") or None),
                     sub_kb=None,
-                    top_k=top_k,
+                    top_k=fetch_k,
                     doc_filter=(body.get("doc_filter") or None),
                     tag=(body.get("tag") or None),
                     clean_status=(body.get("clean_status") or None),
                     mode=mode,
                     exact_phrase=exact_phrase,
-                    rerank=rerank_opt,
+                    rerank=False,
                     progress_cb=_search_cb,
                     timing_out=t_pr,
                 )
@@ -2570,7 +2599,18 @@ def create_app(
                         "total_ms": round((time.perf_counter() - t_start) * 1000.0, 1),
                     }
                 )
-                return merged[:top_k]
+                if not use_rr_expected:
+                    return merged[:top_k]
+                rerank_start = time.perf_counter()
+                ranked = active_engine._apply_rerank(
+                    query, merged, top_k, _search_cb, exact_phrase=exact_phrase, mode=mode,
+                    preview=preview, cancelled=cancelled, stats=timing_info,
+                )
+                timing_info.update(
+                    rerank_ms=round((time.perf_counter() - rerank_start) * 1000, 1),
+                    total_ms=round((time.perf_counter() - t_start) * 1000, 1),
+                )
+                return ranked
             if kb == "theory":
                 return active_engine.search_theory(
                     query=query,
@@ -2582,7 +2622,7 @@ def create_app(
                     exact_phrase=exact_phrase,
                     rerank=rerank_opt,
                     progress_cb=_search_cb,
-                    timing_out=timing_info,
+                    timing_out=timing_info, preview=preview, cancelled=cancelled,
                 )
             return active_engine.search_primary(
                 review_index=selected_index,
@@ -2597,64 +2637,97 @@ def create_app(
                 exact_phrase=exact_phrase,
                 rerank=rerank_opt,
                 progress_cb=_search_cb,
-                timing_out=timing_info,
+                timing_out=timing_info, preview=preview, cancelled=cancelled,
             )
 
-        try:
-            hits = await anyio.to_thread.run_sync(_do_search)
-            task_tracker.finish_task(
-                tid,
-                summary=f"命中 {len(hits)} 条（{timing_info['total_ms']:.0f} ms）",
-                meta_update={"timing_ms": timing_info},
-            )
-            task_settled = True
-            return JSONResponse(
-                {
-                    "ok": True,
-                    "task_id": tid,
-                    "kb": kb,
-                    "reranked": any(h.rerank_score is not None for h in hits),
-                    "count": len(hits),
-                    "timing_ms": timing_info,
-                    "hits": [
-                        {
-                            "kb": h.kb,
-                            "chunk_id": h.chunk_id,
-                            "review_version": h.review_version,
-                            "review_stale": h.review_stale,
-                            "segment_id": h.segment_id,
-                            "doc_id": h.doc_id,
-                            "chunk_index": h.chunk_index,
-                            "title": h.title,
-                            "author": h.author,
-                            "relative_path": h.relative_path,
-                            "source_path": h.source_path,
-                            "topic": h.topic,
-                            "project": h.project,
-                            "sub_kb": h.sub_kb,
-                            "section": h.section,
-                            "location": h.location,
-                            "scan_pdf": h.relative_path.rsplit(".", 2)[0] + ".pdf"
-                            if h.relative_path.lower().endswith((".oxr.md", ".ocr.md"))
-                            and re.search(r"\bPDF p\.\d+", h.location)
-                            and Path(str(h.source_path).rsplit(".", 2)[0] + ".pdf").is_file() else None,
-                            "content": h.content,
-                            "score": h.score,
-                            "vector_score": h.vector_score,
-                            "bm25_rank": h.bm25_rank,
-                            "rerank_score": h.rerank_score,
-                        }
-                        for h in hits
-                    ],
-                }
-            )
-        except Exception as exc:
-            task_tracker.fail_task(tid, explain(exc, "search"))
-            task_settled = True
-            return _err(exc, 400, action="search")
-        finally:
-            if not task_settled:
-                task_tracker.fail_task(tid, "任务已取消或异常中断")
+        def _payload(hits, phase):
+            return {
+                "ok": True, "phase": phase,
+                "task_id": tid,
+                "kb": kb,
+                "reranked": any(h.rerank_score is not None for h in hits),
+                "count": len(hits),
+                "timing_ms": timing_info,
+                "hits": [
+                    {
+                        "kb": h.kb,
+                        "chunk_id": h.chunk_id,
+                        "review_version": h.review_version,
+                        "review_stale": h.review_stale,
+                        "segment_id": h.segment_id,
+                        "doc_id": h.doc_id,
+                        "chunk_index": h.chunk_index,
+                        "title": h.title,
+                        "author": h.author,
+                        "relative_path": h.relative_path,
+                        "source_path": h.source_path,
+                        "topic": h.topic,
+                        "project": h.project,
+                        "sub_kb": h.sub_kb,
+                        "section": h.section,
+                        "location": h.location,
+                        "citations": scan_pages.hit_citations(active_engine, h),
+                        "scan_pdf": h.relative_path.rsplit(".", 2)[0] + ".pdf"
+                        if h.relative_path.lower().endswith((".oxr.md", ".ocr.md"))
+                        and re.search(r"\bPDF p\.\d+", h.location)
+                        and Path(str(h.source_path).rsplit(".", 2)[0] + ".pdf").is_file() else None,
+                        "content": h.content,
+                        "score": h.score,
+                        "vector_score": h.vector_score,
+                        "bm25_rank": h.bm25_rank,
+                        "rerank_score": h.rerank_score,
+                    }
+                    for h in hits
+                ],
+            }
+
+        def _execute():
+            try:
+                hits = _do_search()
+                if cancelled.is_set():
+                    raise InterruptedError()
+                result = _payload(hits, "final")
+                task_tracker.finish_task(
+                    tid, summary=f"命中 {len(hits)} 条（{timing_info['total_ms']:.0f} ms）",
+                    meta_update={"timing_ms": timing_info},
+                )
+                return JSONResponse(result)
+            except Exception as exc:
+                if cancelled.is_set():
+                    task_tracker.fail_task(tid, "检索已停止")
+                    return _err("检索已停止")
+                task_tracker.fail_task(tid, explain(exc, "search"))
+                return _err(exc, 400, action="search")
+
+        if body.get("progressive") is not True or not use_rr_expected:
+            return await anyio.to_thread.run_sync(_execute)
+
+        async def frames():
+            nonlocal preview
+            send, receive = anyio.create_memory_object_stream(2)
+
+            def initial(hits):
+                # Freeze the preview before scores are assigned in the worker.
+                frame = JSONResponse(_payload(hits, "preview")).body
+                anyio.from_thread.run_sync(send.send_nowait, frame)
+
+            async def produce():
+                async with send:
+                    result = await anyio.to_thread.run_sync(_execute, abandon_on_cancel=True)
+                    await send.send(result.body)
+
+            preview = initial
+            async with anyio.create_task_group() as group:
+                group.start_soon(produce)
+                try:
+                    async with receive:
+                        async for frame in receive:
+                            yield frame + b"\n"
+                finally:
+                    cancelled.set()
+                    group.cancel_scope.cancel()
+
+        return StreamingResponse(frames(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
 
     async def api_settings_reranker_put(request: Request) -> JSONResponse:
         body, err = await _read_json_dict(request)
@@ -4162,6 +4235,8 @@ def create_app(
         Route("/api/overview", api_overview, methods=["GET"]),
         Route("/api/files", api_files, methods=["GET"]),
         Route("/api/file/preview", api_file_preview, methods=["GET"]),
+        Route("/api/file/scan-citation", api_scan_citation, methods=["POST"]),
+        Route("/api/settings/scan-cache", api_scan_cache, methods=["GET", "POST"]),
         Route("/api/file/locate-page", api_file_locate_page, methods=["POST"]),
         Route("/api/file/raw", api_file_raw, methods=["GET"]),
         Route("/api/file/snapshot", api_file_snapshot, methods=["GET"]),

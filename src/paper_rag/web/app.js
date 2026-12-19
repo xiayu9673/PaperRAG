@@ -154,15 +154,39 @@ function requestError(data, method) {
   return err;
 }
 
-async function api(url, opts = {}) {
+async function searchFrames(response, onPreview) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let pending = "";
+  try {
+    while (true) {
+      const {value, done} = await reader.read();
+      pending += decoder.decode(value, {stream: !done});
+      const lines = pending.split("\n");
+      pending = lines.pop();
+      for (const line of lines) {
+        if (!line) continue;
+        const frame = JSON.parse(line);
+        if (frame.phase === "preview") onPreview(frame);
+        else return frame;
+      }
+      if (done) throw new Error();
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function api(url, opts = {}, onPreview = null) {
   let res, data;
   try {
     res = await fetch(url, opts);
-    data = await res.json();
+    data = onPreview && res.headers?.get?.("content-type")?.includes("application/x-ndjson")
+      ? await searchFrames(res, onPreview) : await res.json();
   } catch {
     throw requestError(null, opts.method);
   }
-  if (!res.ok || data == null) throw requestError(data, opts.method);
+  if (!res.ok || data == null || (onPreview && data.user_message && !data.ok)) throw requestError(data, opts.method);
   return data;
 }
 
@@ -944,6 +968,7 @@ function invalidateFrontendSearchCache() {
   state.searchResultsStale = true;
   state.gsearch.fulltextHits = null;
   state.gsearch.fulltextQuery = "";
+  state.gsearch.abort?.abort();
   state.gsearch.fulltextReqSeq = (state.gsearch.fulltextReqSeq || 0) + 1;
   state.gsearch.loadingFulltext = false;
   const gbar = $("gsearch-progress-bar");
@@ -2172,10 +2197,18 @@ function renderFocus(pane, doc, hit) {
   const scan = section.querySelector(".check-scan");
   if (scan) {
     const returnHit = { ...hit, phrase };
+    if (f.page !== f.end_page) section.querySelector(".copy-passage").textContent = "复制原文及出处（批次范围）";
+    const record = scanRequest(hit, "get").catch(err => {
+      if (doc === state.drawerDoc) notice.textContent = issueMessage(err);
+      return null;
+    });
+    record.then(saved => {
+      if (!saved || doc !== state.drawerDoc) return;
+      showCheckedQuotes(section, returnHit, saved, item => read(0, () =>
+        openDocDrawer(doc.kb, doc.project, hit.scan_pdf, "preview", item.page, null,
+          {returnHit, record:saved, editing:item})));
+    });
     scan.onclick = async () => {
-      if (f.page === f.end_page) {
-        return read(0, () => openDocDrawer(doc.kb, doc.project, hit.scan_pdf, "preview", f.page, null, { returnHit }));
-      }
       if (scan.disabled) return;
       const origLabel = scan.textContent;
       scan.disabled = true;
@@ -2183,6 +2216,13 @@ function renderFocus(pane, doc, hit) {
       notice.textContent = `正在本机离线定位第 ${f.page}–${f.end_page} 页影印出处…`;
       try {
         await read(0, async () => {
+          const saved = await record;
+          if (doc !== state.drawerDoc || !section.isConnected) return;
+          const options = {returnHit, record:saved};
+          if (!saved || f.page === f.end_page) {
+            if (!saved) toast("请同步后重新检索。当前只供核对影印件，无法保存出处。", "info");
+            return openDocDrawer(doc.kb, doc.project, hit.scan_pdf, "preview", f.page, null, options);
+          }
           let res;
           try {
             res = await api("/api/file/locate-page", {
@@ -2201,11 +2241,11 @@ function renderFocus(pane, doc, hit) {
           } catch (err) {
             if (doc !== state.drawerDoc || !section.isConnected) return;
             toast("本机未完成定位，先打开批次起始页。请核对影印件和识别稿是否一致。","info");
-            return openDocDrawer(doc.kb, doc.project, hit.scan_pdf, "preview", f.page, null, { returnHit });
+            return openDocDrawer(doc.kb, doc.project, hit.scan_pdf, "preview", f.page, null, options);
           }
           if (doc !== state.drawerDoc || !section.isConnected) return;
           const targetPage = res.page || f.page;
-          openDocDrawer(doc.kb, doc.project, hit.scan_pdf, "preview", targetPage, null, { returnHit });
+          openDocDrawer(doc.kb, doc.project, hit.scan_pdf, "preview", targetPage, null, {...options, suggestion:res.matched ? targetPage : null});
           if (res.matched) {
             const others = (res.candidate_pages || []).filter((p) => p !== targetPage);
             const extra = others.length ? `（同批次另见第 ${others.join("、")} 页）` : "";
@@ -2431,6 +2471,7 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
     }
 
     if (doc.focus && hit) renderFocus(prevPane, doc, hit);
+    if (options?.record && doc.preview_kind === "pdf") scanControls(prevPane, doc, pdfPage, options);
 
     // OCR Full-Text Pane (when PDF has valid derived .oxr.md / .ocr.md)
     const ocrTabBtn = $("drawer-tab-btn-ocr");
@@ -2616,6 +2657,51 @@ function handleSearchScopeChange() {
   }
 }
 
+function renderSearchHits(resp, exact_phrase, query) {
+  const box = $("search-results");
+  if (!resp.hits.length) {
+    box.innerHTML = `<div class="empty-state">未命中相关片段。请确认对应资料已同步入库，或放宽子库/标签过滤条件。</div>`;
+    return;
+  }
+  box.innerHTML = resp.hits
+    .map((h, idx) => {
+      const hasRerank = h.rerank_score !== null && h.rerank_score !== undefined;
+      const scoreLabel = hasRerank && resp.reranked
+        ? `相关度 ${(h.rerank_score * 100).toFixed(1)}%`
+        : `第 ${idx + 1} 条`;
+      const scoreTitle = `Chunk #${h.chunk_index} · RRF ${h.score.toFixed(4)}${
+        h.vector_score !== null && h.vector_score !== undefined
+          ? ` · Vec ${h.vector_score.toFixed(3)}`
+          : ""
+      }${hasRerank ? ` · Rerank ${h.rerank_score.toFixed(4)}` : ""}`;
+      return `
+      <div class="hit-card">
+        <div class="hit-header">
+          <div>
+            <div class="hit-title">[${idx + 1}] ${esc(h.title)}</div>
+            <div class="hit-meta">
+              <span class="badge ${h.kb === "theory" ? "badge-theory" : "badge-primary"}">${h.kb === "theory" ? `理论 · ${esc(formatSubKbName(h.topic) || "根目录")}` : `一手 · ${esc(formatProjectName(h.project))}${h.sub_kb ? ` / ${esc(formatSubKbName(h.sub_kb))}` : ""}`}</span>
+              ${h.review_stale ? `<span class="badge badge-warn">${updatedTranscriptNotice}</span>` : ""}
+              ${h.section ? `<span class="badge badge-neutral">${esc(h.section)}</span>` : ""}
+              ${h.citations?.length ? '<span class="badge badge-success">含已核实引文</span>' : ""}
+              ${h.location ? `<span class="badge badge-neutral">${esc(h.location)}</span>` : ""}
+              ${hasRerank && resp.reranked ? `<span class="badge badge-success" title="${esc(scoreTitle)}">${esc(scoreLabel)}</span>` : ""}
+            </div>
+          </div>
+          <button class="btn btn-xs btn-ghost hit-open-btn" data-index="${idx}" data-kb="${esc(h.kb)}" data-project="${esc(h.project)}" data-rel="${esc(h.relative_path)}">${h.review_version ? "查看校对稿" : "查看原文"}</button>
+        </div>
+        <pre class="hit-content">${esc(h.content)}</pre>
+      </div>
+    `;
+    })
+    .join("");
+  box.querySelectorAll(".hit-open-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      openHit({...resp.hits[Number(b.dataset.index)], phrase: exact_phrase || query});
+    });
+  });
+}
+
 async function runSearch(e, { force = false } = {}) {
   if (e) e.preventDefault();
   const query = $("search-query-input").value.trim();
@@ -2629,7 +2715,7 @@ async function runSearch(e, { force = false } = {}) {
   if (btn.disabled && !force) return;
   const reqSeq = ++state.searchReqSeq;
   state.searchAbort?.abort();
-  const controller = new AbortController();
+  const controller = typeof AbortController === "function" ? new AbortController() : {abort() {}};
   state.searchAbort = controller;
   state.lastSearchInputKey = `${query}\0${exact_phrase}`;
   state.searchResultsStale = false;
@@ -2670,6 +2756,7 @@ async function runSearch(e, { force = false } = {}) {
   try {
     const payload = {
       kb: state.searchKb,
+      progressive: true,
       query,
       mode: $("search-mode").value,
       tag: $("search-tag").value.trim() || null,
@@ -2690,6 +2777,10 @@ async function runSearch(e, { force = false } = {}) {
       headers: { "Content-Type": "application/json", "X-Task-Id": taskId },
       body: JSON.stringify(payload),
       signal: controller.signal,
+    }, (initial) => {
+      if (reqSeq !== state.searchReqSeq) return;
+      renderSearchHits(initial, exact_phrase, query);
+      if (bar) bar.textContent = "已显示初筛结果，正在本机精排…";
     });
     if (reqSeq !== state.searchReqSeq) return;
 
@@ -2707,54 +2798,13 @@ async function runSearch(e, { force = false } = {}) {
       `;
     }
 
-    const box = $("search-results");
-    if (!resp.hits.length) {
-      box.innerHTML = `<div class="empty-state">未命中相关片段。请确认对应资料已同步入库，或放宽子库/标签过滤条件。</div>`;
-      return;
-    }
-    box.innerHTML = resp.hits
-      .map((h, idx) => {
-        const hasRerank = h.rerank_score !== null && h.rerank_score !== undefined;
-        const scoreLabel = hasRerank && resp.reranked
-          ? `相关度 ${(h.rerank_score * 100).toFixed(1)}%`
-          : `第 ${idx + 1} 条`;
-        const scoreTitle = `Chunk #${h.chunk_index} · RRF ${h.score.toFixed(4)}${
-          h.vector_score !== null && h.vector_score !== undefined
-            ? ` · Vec ${h.vector_score.toFixed(3)}`
-            : ""
-        }${hasRerank ? ` · Rerank ${h.rerank_score.toFixed(4)}` : ""}`;
-        return `
-        <div class="hit-card">
-          <div class="hit-header">
-            <div>
-              <div class="hit-title">[${idx + 1}] ${esc(h.title)}</div>
-              <div class="hit-meta">
-                <span class="badge ${h.kb === "theory" ? "badge-theory" : "badge-primary"}">${h.kb === "theory" ? `理论 · ${esc(formatSubKbName(h.topic) || "根目录")}` : `一手 · ${esc(formatProjectName(h.project))}${h.sub_kb ? ` / ${esc(formatSubKbName(h.sub_kb))}` : ""}`}</span>
-                ${h.review_stale ? `<span class="badge badge-warn">${updatedTranscriptNotice}</span>` : ""}
-                ${h.section ? `<span class="badge badge-neutral">${esc(h.section)}</span>` : ""}
-                ${h.location ? `<span class="badge badge-neutral">${esc(h.location)}</span>` : ""}
-                ${hasRerank && resp.reranked ? `<span class="badge badge-success" title="${esc(scoreTitle)}">${esc(scoreLabel)}</span>` : ""}
-              </div>
-            </div>
-            <button class="btn btn-xs btn-ghost hit-open-btn" data-index="${idx}" data-kb="${esc(h.kb)}" data-project="${esc(h.project)}" data-rel="${esc(h.relative_path)}">${h.review_version ? "查看校对稿" : "查看原文"}</button>
-          </div>
-          <pre class="hit-content">${esc(h.content)}</pre>
-        </div>
-      `;
-      })
-      .join("");
-
-    box.querySelectorAll(".hit-open-btn").forEach((b) => {
-      b.addEventListener("click", () => {
-        openHit({...resp.hits[Number(b.dataset.index)], phrase: exact_phrase || query});
-      });
-    });
+    renderSearchHits(resp, exact_phrase, query);
   } catch (err) {
     if (reqSeq !== state.searchReqSeq || err?.name === "AbortError") return;
     if (bar) {
       bar.classList.remove("hidden", "is-done");
       bar.setAttribute("role", "alert");
-      bar.textContent = searchFailure(err);
+      bar.textContent = ($("search-results").querySelector(".hit-card") ? "已保留初筛结果。" : "") + searchFailure(err);
     }
   } finally {
     unsub();
@@ -4252,8 +4302,8 @@ function openDeleteProjectModal(targetProject = state.selectedProject) {
     ? `移除外部挂载项目（${displayName}）`
     : `删除一手资料项目（${displayName}）`;
   const noteHtml = isExternal
-    ? `将移除本机的检索记录、项目设置、标注、待补缺口、项目报告、词表及清洗记录。重新挂载无法恢复这些记录。外部原文件夹 <code>${esc(proj.directory)}</code> 中的 ${proj.file_count} 份原件<strong>保持不变</strong>。`
-    : `将会把内部项目目录 <code>${esc(proj.directory)}</code>（含 ${proj.file_count} 份文件）<strong>安全移入系统${esc(getPlatformUi().trash_name)}</strong>，同时清除该项目的检索记录、设置、标注、待补缺口、项目报告、项目和单稿词条、清洗记录及已移除访谈的本机归档。需要保留归档时，请先还原对应原件并同步后导出。恢复文件不会恢复这些记录。`;
+    ? `将移除本机的检索记录、项目设置、标注、待补缺口、项目报告、词表、清洗记录、影印页缓存及引文核验记录。重新挂载无法恢复这些记录。外部原文件夹 <code>${esc(proj.directory)}</code> 中的 ${proj.file_count} 份原件<strong>保持不变</strong>。`
+    : `将会把内部项目目录 <code>${esc(proj.directory)}</code>（含 ${proj.file_count} 份文件）<strong>安全移入系统${esc(getPlatformUi().trash_name)}</strong>，同时清除该项目的检索记录、设置、标注、待补缺口、项目报告、项目和单稿词条、影印页缓存、引文核验记录、清洗记录及已移除访谈的本机归档。需要保留归档时，请先还原对应原件并同步后导出。恢复文件不会恢复这些记录。`;
   const confirmLabel = isExternal ? "确认移除挂载" : `移入${getPlatformUi().trash_name}并删除`;
 
   openModal(
@@ -4854,10 +4904,18 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
 
       <div class="settings-card">
         <div class="settings-card-title">开启与关闭的区别</div>
+        <div class="settings-tip-item">开启后先显示初筛结果，再更新排序。近期相同检索可复用本机评分。切换问题会停止后续批次。</div>
         <div class="settings-tips-list">
           <div class="settings-tip-item"><strong>开启精排（推荐）：</strong>在本机对检索到的段落重新排序，帮助你先看到更相关的内容。会额外占用内存，闲置 ${Math.round((rr.idle_unload_seconds || 600) / 60)} 分钟后自动释放。</div>
           <div class="settings-tip-item"><strong>关闭精排：</strong>按所选检索方式直接排列结果，跳过额外排序。结果显示顺序，不显示精排相关度。</div>
         </div>
+      </div>
+
+      <div class="settings-card">
+        <div class="settings-toggle-row"><div class="settings-card-title">影印页定位缓存</div>
+          <button type="button" class="btn btn-sm btn-ghost" id="clear-scan-cache" disabled>清理缓存</button></div>
+        <div id="scan-cache-info" class="settings-tip-item" role="status">正在统计…</div>
+        <div class="settings-tip-item">仅在本机保存用于定位的页面文字，重启后可复用。清理缓存会保留已核实的引文和出处。</div>
       </div>
 
       <div class="modal-footer">
@@ -5087,6 +5145,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
       });
 
       // Tab 3: Reranker toggle
+      if (typeof scanCacheSettings === "function") scanCacheSettings(root);
       const rrToggle = root.querySelector("#settings-reranker-toggle");
       const rrStateLabel = root.querySelector("#settings-rerank-state-label");
       const rrMemLabel = root.querySelector("#settings-rerank-mem-label");
@@ -6014,6 +6073,7 @@ async function ensureAllFilesLoaded() {
 
 function closeGlobalSearchPalette() {
   state.gsearch.open = false;
+  state.gsearch.abort?.abort();
   state.gsearch.fulltextReqSeq = (state.gsearch.fulltextReqSeq || 0) + 1;
   state.gsearch.loadingFulltext = false;
   const gbar = $("gsearch-progress-bar");
@@ -6083,7 +6143,7 @@ function _buildGlobalSearchItems(rawQuery) {
       return {
         kind: "hit",
         title: h.title || h.relative_path,
-        meta: `${h.review_stale ? updatedTranscriptNotice+" · " : ""}${scope}${h.review_version ? " · 忠实校对稿" : ""}${h.location ? ` · ${h.location}` : ""}`,
+        meta: `${h.review_stale ? updatedTranscriptNotice+" · " : ""}${scope}${h.citations?.length ? " · 含已核实引文" : ""}${h.review_version ? " · 忠实校对稿" : ""}${h.location ? ` · ${h.location}` : ""}`,
         excerpt: globalSearchExcerpt(h.content, q),
         badge: pct ? `相关 ${pct}` : "全文命中",
         badgeClass: "badge-success",
@@ -6286,6 +6346,9 @@ async function runGlobalFulltextSearch() {
     toast("请输入要检索的关键词或问题", "error");
     return;
   }
+  state.gsearch.abort?.abort();
+  const controller = typeof AbortController === "function" ? new AbortController() : {abort() {}};
+  state.gsearch.abort = controller;
   const reqSeq = ++state.gsearch.fulltextReqSeq;
   const gbar = $("gsearch-progress-bar");
   const taskId = genTaskId("gsearch");
@@ -6311,11 +6374,20 @@ async function runGlobalFulltextSearch() {
       headers: { "Content-Type": "application/json", "X-Task-Id": taskId },
       body: JSON.stringify({
         kb: "all",
+        progressive: true,
         query: q,
         mode: "hybrid",
         top_k: 8,
         rerank: Boolean(state.overview?.reranker?.enabled ?? true),
       }),
+      signal: controller.signal,
+    }, (initial) => {
+      if (reqSeq !== state.gsearch.fulltextReqSeq) return;
+      state.gsearch.fulltextQuery = q;
+      state.gsearch.fulltextHits = initial.hits;
+      state.gsearch.activeIdx = 0;
+      renderGlobalSearchResults();
+      if (gbar) gbar.textContent = "已显示初筛结果，正在本机精排…";
     });
     if (reqSeq !== state.gsearch.fulltextReqSeq) return;
     state.gsearch.fulltextQuery = q;
@@ -6336,7 +6408,7 @@ async function runGlobalFulltextSearch() {
     if (reqSeq !== state.gsearch.fulltextReqSeq) return;
     if (gbar) {
       gbar.classList.remove("hidden");
-      gbar.textContent = searchFailure(err);
+      gbar.textContent = (state.gsearch.fulltextQuery === q ? "已保留初筛结果。" : "") + searchFailure(err);
     }
   } finally {
     unsub();
@@ -6720,6 +6792,18 @@ function wireEvents() {
   $("search-edition")?.addEventListener("change", handleSearchScopeChange);
   $("search-mode")?.addEventListener("change", handleSearchScopeChange);
   $("form-search").addEventListener("submit", runSearch);
+  for (const id of ["search-query-input", "search-exact"]) {
+    $(id).addEventListener("input", () => {
+      if (!state.searchAbort) return;
+      state.searchReqSeq++;
+      state.searchAbort.abort();
+      state.searchAbort = null;
+      $("btn-run-search").disabled = false;
+      $("btn-run-search").textContent = "检索";
+      $("search-progress-bar").classList.add("hidden");
+      $("search-results").textContent = "";
+    });
+  }
 
   // Drawer events
   $("drawer-backdrop").addEventListener("click", closeDocDrawer);
@@ -6850,6 +6934,7 @@ function wireEvents() {
     state.gsearch.activeIdx = 0;
     const q = $("global-search-input").value.trim();
     if (q !== state.gsearch.fulltextQuery) {
+      state.gsearch.abort?.abort();
       state.gsearch.fulltextReqSeq = (state.gsearch.fulltextReqSeq || 0) + 1;
       state.gsearch.loadingFulltext = false;
       const gbar = $("gsearch-progress-bar");

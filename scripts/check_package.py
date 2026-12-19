@@ -4,7 +4,7 @@ from zipfile import ZipFile
 
 _MODULES = (
     "clipper", "materials", "office_input", "pdf_worker", "local_ocr", "mcp_server", "parsers",
-    "reading", "ris_importer", "web_server", "review_agent", "review_core",
+    "ranking", "scan_pages", "reading", "ris_importer", "web_server", "review_agent", "review_core",
     "review_edits", "review_export", "review_index", "review_jobs", "review_mcp",
     "review_policy", "review_routes", "review_rules", "review_text", "review_web",
 )
@@ -14,7 +14,7 @@ def check_review_files(archive: ZipFile, root: str, platform: str) -> None:
     src = Path("src/paper_rag")
     files = {src / (name + ".py") for name in _MODULES}
     files.update(src.glob("review_*.py"))
-    files.update(src / path for path in ("web/review.js", "web/review.css", "web/app.js", "web/index.html",
+    files.update(src / path for path in ("web/citations.js", "web/review.js", "web/review.css", "web/app.js", "web/index.html",
                                                  "web/styles.css", "skills/paper-rag-review/SKILL.md"))
     files.update(Path("browser_extension") / path for path in (
         "manifest.json", "background/service_worker.js", "background/batch.js", "content/extractor.js",

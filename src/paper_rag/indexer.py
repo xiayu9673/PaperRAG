@@ -33,6 +33,7 @@ from paper_rag.parsers import (
 )
 from paper_rag.feedback import document_issue, explain, validate_query
 from paper_rag.platform_utils import is_path_within
+from paper_rag.ranking import Memo, SearchStopped, choose, digest
 from paper_rag.reranker import LocalReranker, RerankerProtocol
 from paper_rag.store import KnowledgeBaseStore, SearchHit, normalize_nfc
 from paper_rag.studio_db import (
@@ -351,6 +352,8 @@ class DualKnowledgeEngine:
         )
         self.studio_store = StudioStore(db_path=config.studio_db_path)
         self.cleaning = CleaningWorkbenchService(self.studio_store)
+        self._vectors = Memo(64)
+        self._scores = Memo(2048)
         self._theory_sync_lock = threading.RLock()
         self._primary_sync_lock = threading.RLock()
 
@@ -378,6 +381,8 @@ class DualKnowledgeEngine:
             return
         if fingerprint != self._config_fingerprint:
             fresh = load_config(self.config.config_path)
+            self._vectors.clear()
+            self._scores.clear()
             self.config.mounted_primary_projects = fresh.mounted_primary_projects
             self.config.embedding = fresh.embedding
             self.config.theory_chunking = fresh.theory_chunking
@@ -1582,63 +1587,59 @@ class DualKnowledgeEngine:
     # ------------------------------------------------------------------
     # Search (Enhanced with sub_kb, tag, clean_status, rerank)
     # ------------------------------------------------------------------
-    def _apply_rerank(
-        self,
-        query: str,
-        hits: list[SearchHit],
-        top_k: int,
-        progress_cb: Callable[[dict[str, Any]], None] | None = None,
-    ) -> list[SearchHit]:
-        top_k = max(1, min(int(top_k), 50))
+    def _apply_rerank(self, query, hits, top_k, progress_cb=None, *, exact_phrase=None,
+                      mode="hybrid", preview=None, cancelled=None, stats=None):
+        def check():
+            if cancelled is not None and cancelled.is_set():
+                raise SearchStopped()
+
+        check()
         if not hits or not query.strip():
             return hits[:top_k]
-        total_docs = len(hits)
-        if progress_cb is not None:
-            progress_cb(
-                {
-                    "stage": "search",
-                    "substage": "reranking",
-                    "done": 0,
-                    "total": total_docs,
-                }
-            )
+        if preview:
+            preview(hits[:top_k])
+        pairs = choose(query, hits, top_k, exact_phrase, mode)
+        total = len(pairs)
+        model = self.reranker
+        query_key = (model.model_name, digest(query))
+        missing = []
+        for hit, passage in pairs:
+            key = (*query_key, hit.kb, digest(hit.project), hit.source_revision, hit.review_version,
+                   digest(hit.content), digest(passage))
+            score = self._scores.get(key)
+            if score is None:
+                missing.append((hit, passage, key))
+            else:
+                hit.rerank_score = score
+        cached = total - len(missing)
+        if stats is not None:
+            stats.update(rerank_candidates=total, cached_scores=cached)
 
-        def _on_rr(evt: dict[str, Any]) -> None:
-            if progress_cb is None:
-                return
-            ev_type = evt.get("event")
-            if ev_type == "reranker_loading":
-                progress_cb(
-                    {
-                        "stage": "search",
-                        "substage": "reranker_loading",
-                        "model": evt.get("model", ""),
-                        "done": 0,
-                        "total": total_docs,
-                    }
-                )
-            elif ev_type == "reranking":
-                progress_cb(
-                    {
-                        "stage": "search",
-                        "substage": "reranking",
-                        "done": int(evt.get("done", 0)),
-                        "total": int(evt.get("total", total_docs)),
-                    }
-                )
+        def progress(done):
+            if progress_cb:
+                progress_cb(dict(stage="search", substage="reranking", done=done, total=total))
 
-        scores = _call_rerank_score(
-            self.reranker,
-            query,
-            [h.content for h in hits],
-            progress_cb=_on_rr,
-        )
-        for hit, s in zip(hits, scores):
-            hit.rerank_score = round(float(s), 4)
-        hits.sort(
-            key=lambda h: (-(h.rerank_score or 0.0), -h.score, h.doc_id, h.chunk_index)
-        )
-        return hits[:top_k]
+        def loading(evt):
+            if progress_cb and evt.get("event") == "reranker_loading":
+                progress_cb(dict(stage="search", substage="reranker_loading", model=model.model_name))
+
+        progress(cached)
+        # Release the model lock between batches so a superseding query can take over.
+        # Preserve the native eight-document ONNX batch for unshortened
+        # semantic passages (quantization can otherwise change close scores).
+        step = 8 if mode == "semantic" or len({h.kb for h, _ in pairs}) > 1 else 4
+        for start in range(0, len(missing), step):
+            check()
+            batch = missing[start:start + step]
+            scores = _call_rerank_score(model, query, [p for _, p, _ in batch], progress_cb=loading)
+            for (hit, _, key), score in zip(batch, scores, strict=True):
+                hit.rerank_score = round(float(score), 4)
+                self._scores.put(key, hit.rerank_score)
+            progress(cached + start + len(batch))
+        check()
+        ranked = [hit for hit, _ in pairs]
+        ranked.sort(key=lambda h: (-h.rerank_score, -h.score, h.doc_id, h.chunk_index))
+        return ranked[:top_k]
 
     def _compute_query_vec_with_progress(
         self,
@@ -1668,7 +1669,12 @@ class DualKnowledgeEngine:
                     }
                 )
 
-        q_vec = _call_embed_query(self.embedder, query, progress_cb=_on_q_emb)
+        embedder = self.embedder
+        key = embedder.model_name, digest(query)
+        q_vec = self._vectors.get(key)
+        if q_vec is None:
+            q_vec = _call_embed_query(embedder, query, progress_cb=_on_q_emb)
+            self._vectors.put(key, q_vec.copy())
         return q_vec, (time.perf_counter() - t0) * 1000.0
 
     def search_theory(
@@ -1684,6 +1690,8 @@ class DualKnowledgeEngine:
         rerank: bool | None = None,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
         timing_out: dict[str, Any] | None = None,
+        preview=None,
+        cancelled=None,
     ) -> list[SearchHit]:
         validate_query(query, exact_phrase)
         t_all = time.perf_counter()
@@ -1730,7 +1738,9 @@ class DualKnowledgeEngine:
         candidates = len(hits)
         if use_rerank and hits:
             t_rr = time.perf_counter()
-            out_hits = self._apply_rerank(query, hits, top_k=top_k, progress_cb=progress_cb)
+            out_hits = self._apply_rerank(
+                query, hits, top_k, progress_cb, exact_phrase=exact_phrase, mode=mode,
+                preview=preview, cancelled=cancelled, stats=timing_out)
             rerank_ms = (time.perf_counter() - t_rr) * 1000.0
         else:
             out_hits = hits[:top_k]
@@ -1763,6 +1773,8 @@ class DualKnowledgeEngine:
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
         review_index=None,
         timing_out: dict[str, Any] | None = None,
+        preview=None,
+        cancelled=None,
     ) -> list[SearchHit]:
         validate_query(query, exact_phrase)
         t_all = time.perf_counter()
@@ -1817,7 +1829,9 @@ class DualKnowledgeEngine:
         candidates = len(hits)
         if use_rerank and hits:
             t_rr = time.perf_counter()
-            out_hits = self._apply_rerank(query, hits, top_k=top_k, progress_cb=progress_cb)
+            out_hits = self._apply_rerank(
+                query, hits, top_k, progress_cb, exact_phrase=exact_phrase, mode=mode,
+                preview=preview, cancelled=cancelled, stats=timing_out)
             rerank_ms = (time.perf_counter() - t_rr) * 1000.0
         else:
             out_hits = hits[:top_k]

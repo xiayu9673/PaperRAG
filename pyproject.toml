@@ -1,6 +1,6 @@
 [project]
 name = "paper-rag"
-version = "2.1.1"
+version = "2.1.2"
 description = "Dual-KB local academic RAG system (Theory Literature + Project-Scoped Primary Sources) with shared MCP server for all MCP-compatible AI agents."
 license = "MIT"
 license-files = ["LICENSE"]

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "个人rag知识库 Clipper",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "description": "从知网、万方、维普和 Google Scholar 勾选文献，逐篇保存题录或可访问的 PDF，每批最多 20 篇。新闻和公告可存为离线网页快照。",
   "permissions": [
     "activeTab",

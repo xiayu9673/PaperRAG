@@ -104,6 +104,17 @@ jobs:
       - name: Run full offline test suite
         run: uv run pytest -v
 
+      - name: Compare offline ranking and verify persistent OCR on scanned pages
+        if: startsWith(github.ref, 'refs/heads/codex/release-')
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            uv run --extra win-ocr python -u -m tests.benchmark_local_search
+          else
+            uv run python -u -m tests.benchmark_local_search
+          fi
+
       - name: Exercise installer readiness on Windows PowerShell
         if: runner.os == 'Windows'
         shell: powershell

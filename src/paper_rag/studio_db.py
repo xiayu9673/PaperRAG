@@ -72,6 +72,7 @@ class StudioStore:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
         self._lock = threading.RLock()
+        self.scan_epoch = 0
         self._project_epochs: dict[str, int] = {}
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(self.db_path), timeout=15.0, check_same_thread=False)
@@ -90,6 +91,20 @@ class StudioStore:
         with self._lock:
             self._conn.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS scan_page_cache (
+                    kb TEXT NOT NULL, project TEXT NOT NULL, relative_path TEXT NOT NULL,
+                    fingerprint TEXT NOT NULL, page INTEGER NOT NULL, body TEXT NOT NULL,
+                    touched INTEGER NOT NULL, PRIMARY KEY(kb,project,relative_path,page)
+                );
+                CREATE INDEX IF NOT EXISTS scan_lru ON scan_page_cache(touched);
+                CREATE TABLE IF NOT EXISTS scan_citations (
+                    kb TEXT NOT NULL, project TEXT NOT NULL, relative_path TEXT NOT NULL,
+                    chunk_index INTEGER NOT NULL, revision TEXT NOT NULL,
+                    start INTEGER NOT NULL, stop INTEGER NOT NULL, page INTEGER NOT NULL,
+                    printed TEXT NOT NULL, token TEXT NOT NULL,
+                    PRIMARY KEY(kb,project,relative_path,chunk_index,revision,start,stop)
+                );
+
                 CREATE TABLE IF NOT EXISTS sub_kb_settings (
                     kb TEXT NOT NULL,
                     project TEXT NOT NULL DEFAULT '',
@@ -346,6 +361,13 @@ class StudioStore:
             prefix = f"{old_sub_kb}/"
             prefix_len = len(prefix)
             try:
+                self.scan_epoch += 1
+                for table in ("scan_page_cache", "scan_citations"):
+                    self._conn.execute(
+                        f"UPDATE OR REPLACE {table} SET relative_path=? || substr(relative_path,?) "
+                        "WHERE kb=? AND project=? AND substr(relative_path,1,?)=?",
+                        (new_sub_kb + "/", prefix_len + 1, kb, project, prefix_len, prefix),
+                    )
                 # 1. sub_kb_settings: exact match AND nested child sub-KBs (`old_sub_kb/...`)
                 self._conn.execute(
                     """
@@ -567,6 +589,12 @@ class StudioStore:
     def rename_project_references(self, old_project: str, new_project: str) -> None:
         """Migrate sub-KB settings, gaps, annotations, and cleaning records to a renamed project."""
         with self._lock:
+            self.scan_epoch += 1
+            for table in ("scan_page_cache", "scan_citations"):
+                self._conn.execute(
+                    f"UPDATE OR REPLACE {table} SET project=? WHERE kb='primary' AND project=?",
+                    (new_project, old_project),
+                )
             now = _utc_now()
             self._conn.execute(
                 """
@@ -625,6 +653,11 @@ class StudioStore:
     def delete_project_references(self, project: str) -> None:
         """Delete sub-KB settings, gaps, annotations, and cleaning records for a deleted/unmounted project."""
         with self._lock:
+            self.scan_epoch += 1
+            for table in ("scan_page_cache", "scan_citations"):
+                self._conn.execute(
+                    f"DELETE FROM {table} WHERE kb='primary' AND project=?", (project,),
+                )
             self._conn.execute(
                 "DELETE FROM sub_kb_settings WHERE kb = 'primary' AND project = ?",
                 (project,),
@@ -1044,6 +1077,12 @@ class StudioStore:
         norm_old = normalize_relative_path(old_rel)
         norm_new = normalize_relative_path(new_rel)
         with self._lock, self._conn:
+            self.scan_epoch += 1
+            for table in ("scan_page_cache", "scan_citations"):
+                self._conn.execute(
+                    f"UPDATE OR REPLACE {table} SET relative_path=? WHERE kb=? AND project=? AND relative_path=?",
+                    (norm_new, kb, eff_project, norm_old),
+                )
             now = _utc_now()
             self._conn.execute(
                 """
@@ -1179,6 +1218,12 @@ class StudioStore:
                         archive_digest = original["digest"] if original else ""
                     if archive_digest:
                         self._archive_review(eff_project, norm_rel, archive_digest)
+                self.scan_epoch += 1
+                for table in ("scan_page_cache", "scan_citations"):
+                    self._conn.execute(
+                        f"DELETE FROM {table} WHERE kb=? AND project=? AND relative_path=?",
+                        (kb, eff_project, norm_rel),
+                    )
                 cur = self._conn.execute(
                     """
                     DELETE FROM doc_annotations
