@@ -5,6 +5,7 @@ windows owned by the executable we start. No extension, account or user library.
 """
 from __future__ import annotations
 
+import ctypes
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -128,11 +129,44 @@ def install(root, compat=False):
         return builder.install_windows_shortcuts(root,compat_browser=compat,allow_download=False)
 
 
+def check_browser(root,server,config):
+    with patch.object(builder,"PORT",server.server_port):
+        compat=install(root,compat=True)
+    assert compat["mode"]=="compat"
+    for place in ("desktop_lnk","start_menu_lnk"):
+        lnk=shell_link(compat[place])
+        assert Path(lnk.GetPath(0)[0]).name.lower()=="wscript.exe"
+        assert "launch_studio_windows.vbs" in lnk.GetArguments()
+    assert config.read_text(encoding="utf-8")=="# synthetic only\n"
+    print("PASS: switched existing installation back to browser mode, original config preserved",flush=True)
+    venv.EnvBuilder(with_pip=False).create(root/".venv")
+    shutil.copy2(builder.__file__,root/"scripts"/"build_windows_app.py")
+    launch = ["cscript.exe","//B","//Nologo",str(compat["launcher_vbs"])]
+    server.config = root/"other.toml"
+    server.config.touch()
+    denied=subprocess.run(launch,timeout=20)
+    assert denied.returncode==2 and not server.seen["/test/browser"],denied.returncode
+    server.config=config
+    subprocess.run(launch,timeout=20,check=True)
+    until=time.monotonic()+30
+    while not server.seen["/test/browser"] and time.monotonic()<until:
+        time.sleep(.1)
+    assert server.seen["/test/browser"],"Edge/Chrome did not load test page"
+    def close_test_browser(w,unused):
+        if gui.GetWindowText(w).startswith("PaperRAG Windows fixture") and gui.GetClassName(w)=="Chrome_WidgetWin_1":
+            gui.PostMessage(w,con.WM_CLOSE,0,0)
+        return True
+    gui.EnumWindows(close_test_browser,None)
+    print("PASS: real compatibility launcher refused other library and opened browser on correct one",flush=True)
+
+
+
 def exercise(root, server):
     config = root/"config.toml"
     root.mkdir()
     config.write_text("# synthetic only\n", encoding="utf-8")
     server.seen, server.commands, server.config = Counter(), Queue(), config
+    check_browser(root,server,config)
     result = install(root)
     assert result["mode"]=="native",result.get("fallback_reason")
     exe = result["desktop_exe"]
@@ -201,12 +235,26 @@ def exercise(root, server):
                 return True
             gui.EnumChildWindows(save,child,None)
             return choices
-        edit=wait(proc,edits,"save name field")[0]
+        send=ctypes.windll.user32.SendMessageW
+        send.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_size_t,ctypes.c_void_p]
+        send.restype=ctypes.c_ssize_t
+        def read_edit(w):
+            buf=ctypes.create_unicode_buffer(1024)
+            send(w,con.WM_GETTEXT,len(buf),buf)
+            return buf.value
+        edit=wait(proc,lambda:next((e for e in edits() if "check" in read_edit(e).lower()),0),
+                  "save name field containing suggested filename")
         dest=root/"verified.md"
-        gui.SendMessage(edit,con.WM_SETTEXT,0,str(dest))
-        time.sleep(.25)
-        gui.PostMessage(save,con.WM_COMMAND,con.IDOK,0)
-        wait(proc,lambda:dest.is_file() and seen["/test/released"]==2,"file written and download released")
+        time.sleep(.4)
+        assert send(edit,con.WM_SETTEXT,0,ctypes.create_unicode_buffer(str(dest)))
+        time.sleep(.4)
+        assert read_edit(edit)==str(dest),read_edit(edit)
+        gui.PostMessage(gui.GetDlgItem(save,con.IDOK),con.BM_CLICK,0,0)
+        try:
+            wait(proc,lambda:dest.is_file(),"file written to chosen path",timeout=12)
+            wait(proc,lambda:seen["/test/released"]==2,"download URL released",timeout=10)
+        finally:
+            print("Download status",dict(seen),"file exists",dest.exists(),flush=True)
         assert dest.read_bytes()==b"local export"
         print("PASS: native Save As cancellation and successful export, byte-for-byte",flush=True)
         gui.PostMessage(hwnd,con.WM_CLOSE,0,0)
@@ -215,29 +263,10 @@ def exercise(root, server):
         if proc.poll() is None:
             proc.terminate()
             proc.wait(timeout=10)
-    with patch.object(builder,"PORT",server.server_port):
-        compat=install(root,compat=True)
-    assert compat["mode"]=="compat"
-    for place in ("desktop_lnk","start_menu_lnk"):
-        lnk=shell_link(compat[place])
-        assert Path(lnk.GetPath(0)[0]).name.lower()=="wscript.exe"
-        assert "launch_studio_windows.vbs" in lnk.GetArguments()
+    restored=install(root,compat=True)
+    assert "launch_studio_windows.vbs" in shell_link(restored["desktop_lnk"]).GetArguments()
     assert config.read_text(encoding="utf-8")=="# synthetic only\n"
-    print("PASS: switched existing installation back to browser mode, original config preserved",flush=True)
-    venv.EnvBuilder(with_pip=False).create(root/".venv")
-    shutil.copy2(builder.__file__,root/"scripts"/"build_windows_app.py")
-    launch = ["cscript.exe","//B","//Nologo",str(compat["launcher_vbs"])]
-    server.config = root/"other.toml"
-    server.config.touch()
-    denied=subprocess.run(launch,timeout=20)
-    assert denied.returncode==2 and not server.seen["/test/browser"],denied.returncode
-    server.config=config
-    subprocess.run(launch,timeout=20,check=True)
-    until=time.monotonic()+30
-    while not server.seen["/test/browser"] and time.monotonic()<until:
-        time.sleep(.1)
-    assert server.seen["/test/browser"],"Edge/Chrome did not load test page"
-    print("PASS: real compatibility launcher refused other library and opened browser on correct one",flush=True)
+    print("PASS: native -> browser rollback preserved original configuration",flush=True)
 
 
 if __name__=="__main__":
