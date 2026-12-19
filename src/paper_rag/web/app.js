@@ -4904,7 +4904,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
 
       <div class="settings-card">
         <div class="settings-card-title">开启与关闭的区别</div>
-        <div class="settings-tip-item">开启后先显示初筛结果，再更新排序。近期相同检索可复用本机评分。切换问题会停止后续批次。</div>
+        <div class="settings-tip-item">开启后先显示初筛结果，再逐批核对完整候选片段。相关性较弱时会多查一些，首次检索可能稍慢。重复检索可复用近期评分。切换问题会停止后续批次。</div>
         <div class="settings-tips-list">
           <div class="settings-tip-item"><strong>开启精排（推荐）：</strong>在本机对检索到的段落重新排序，帮助你先看到更相关的内容。会额外占用内存，闲置 ${Math.round((rr.idle_unload_seconds || 600) / 60)} 分钟后自动释放。</div>
           <div class="settings-tip-item"><strong>关闭精排：</strong>按所选检索方式直接排列结果，跳过额外排序。结果显示顺序，不显示精排相关度。</div>

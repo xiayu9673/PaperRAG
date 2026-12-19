@@ -130,6 +130,17 @@ class _VectorCache:
     matrix: np.ndarray  # float32 (N, D)
 
 
+def reserve_candidates(ranked, top_k, lexical_rank):
+    """Keep the original prefix. Offer weak searches up to 20 more, still within 50 per KB."""
+    extra = max(0, min(20, 50 - top_k))
+    if not extra:
+        return []
+    # Give a second look to strong keyword hits displaced by the dense leg.
+    # Stable partition preserves the original order for semantic-only retrieval.
+    tail = ranked[top_k:]
+    return sorted(tail, key=lambda item: (lexical_rank(item) or float("inf")) > 20)[:extra]
+
+
 class KnowledgeBaseStore:
     """Isolated SQLite WAL hybrid store for a single knowledge base."""
 
@@ -808,6 +819,7 @@ class KnowledgeBaseStore:
         mode: str = "hybrid",
         query_vec: np.ndarray | None = None,
         fusion_tokens: dict[int, str] | None = None,
+        reserve: list[SearchHit] | None = None,
     ) -> list[SearchHit]:
         """Run hybrid (Vector + BM25 RRF), semantic-only, or keyword-only search."""
         if mode not in {"hybrid", "semantic", "keyword"}:
@@ -1028,6 +1040,8 @@ class KnowledgeBaseStore:
                     "SELECT rowid, tokenized_content FROM chunks_fts WHERE rowid IN "
                     "(SELECT value FROM json_each(?))", (json.dumps(ids),)))
             top_pairs = scored if fusion_tokens is not None else scored[:top_k]
+            if reserve is not None and fusion_tokens is None:
+                top_pairs += reserve_candidates(scored, top_k, lambda pair: bm25_ranks.get(pair[1]))
             top_ids = [cid for _, cid in top_pairs]
 
             placeholders = ",".join("?" for _ in top_ids)
@@ -1072,6 +1086,9 @@ class KnowledgeBaseStore:
                         bm25_rank=bm25_ranks.get(cid),
                     )
                 )
+            if reserve is not None and fusion_tokens is None:
+                reserve.extend(hits[top_k:])
+                return hits[:top_k]
             return hits
 
     def get_chunk_context(self, doc_id: int, chunk_index: int, window: int = 2) -> dict[str, Any] | None:

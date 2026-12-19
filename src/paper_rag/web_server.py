@@ -91,6 +91,7 @@ from paper_rag.platform_utils import (
     reveal_in_file_manager,
     safe_move,
 )
+from paper_rag.ranking import recall_size
 from paper_rag.reading import STALE, focused_reading
 from paper_rag.review_core import ReviewCore
 from paper_rag.review_index import ReviewIndex, passage
@@ -2527,7 +2528,7 @@ def create_app(
                     tid,
                     "rerank",
                     detail=f"精排打分 {done}/{total}",
-                    stage_label=f"精排打分 {done}/{total}",
+                    stage_label="正在核对更多相关片段" if evt.get("expanded") else "正在核对相关片段",
                     percent=pct,
                     current=done,
                     total=total,
@@ -2546,7 +2547,8 @@ def create_app(
         def _do_search():
             t_start = time.perf_counter()
             if kb == "all":
-                fetch_k = min(50, max(top_k * active_engine.config.reranker.candidate_multiplier, 18)) if use_rr_expected else top_k
+                fetch_k = recall_size(top_k, active_engine.config.reranker.candidate_multiplier) if use_rr_expected else top_k
+                reserve = [] if use_rr_expected else None
                 t_th: dict[str, Any] = {}
                 t_pr: dict[str, Any] = {}
                 theory_hits = active_engine.search_theory(
@@ -2559,7 +2561,7 @@ def create_app(
                     exact_phrase=exact_phrase,
                     rerank=False,
                     progress_cb=_search_cb,
-                    timing_out=t_th,
+                    timing_out=t_th, reserve=reserve,
                 )
                 if cancelled.is_set():
                     return []
@@ -2576,7 +2578,7 @@ def create_app(
                     exact_phrase=exact_phrase,
                     rerank=False,
                     progress_cb=_search_cb,
-                    timing_out=t_pr,
+                    timing_out=t_pr, reserve=reserve,
                 )
                 merged = [*theory_hits, *primary_hits]
                 merged.sort(
@@ -2603,7 +2605,7 @@ def create_app(
                     return merged[:top_k]
                 rerank_start = time.perf_counter()
                 ranked = active_engine._apply_rerank(
-                    query, merged, top_k, _search_cb, exact_phrase=exact_phrase, mode=mode,
+                    query, merged, top_k, _search_cb, reserve=reserve, mode=mode,
                     preview=preview, cancelled=cancelled, stats=timing_info,
                 )
                 timing_info.update(
