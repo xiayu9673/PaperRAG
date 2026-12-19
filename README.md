@@ -1,10 +1,16 @@
-# 个人rag知识库 · PaperRAG 2.1
+# 个人rag知识库 · PaperRAG 2.1.1
 
 把论文、访谈稿、田野笔记和网页资料放在自己的电脑上管理。理论文献可以跨课题复用，一手资料按项目整理。检索命中后可以查看原文，遇到扫描版地方志，还能对照影印页核实引文。
 
-**[下载 v2.1.0](https://github.com/xiayu9673/PaperRAG/releases/tag/v2.1.0)** · [安装与升级](./安装与体验指南.md) · [使用指南](./USAGE.md) · [Chrome / Edge 采集](./browser_extension/README.md) · [本版更新记录](./docs/CHANGELOG_2026-12-19_v2.1.0.md)
+**[下载 v2.1.1](https://github.com/xiayu9673/PaperRAG/releases/tag/v2.1.1)** · [安装与升级](./安装与体验指南.md) · [使用指南](./USAGE.md) · [Chrome / Edge 采集](./browser_extension/README.md) · [本版更新记录](./docs/CHANGELOG_2026-12-19_v2.1.1.md)
 
-## v2.1.0 新增功能
+## v2.1.1 · Windows 桌面窗口
+
+在 Windows 10 / 11 运行 `双击安装_Windows.bat`，安装程序优先创建独立的 WebView2 窗口。打开后使用 PaperRAG 自己的图标，再次双击同一安装目录的快捷方式会唤回原窗口。网页快照在单独的只读窗口中查看。浏览器采集插件仍需在 Chrome 或 Edge 中加载。
+
+如果系统组件不可用，安装程序会自动切换到浏览器兼容模式。想一直用 Edge 或 Chrome，可在安装目录运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -CompatBrowser`。两种模式使用同一份配置和知识库。[查看 Windows 安装说明](安装与体验指南.md#windows-10--11)
+
+## 2.1 系列功能
 
 - **字幕与转写稿**　导入 SRT、VTT 和常见转写 JSON，按发言段检索和回听。没有时间码时，关联录音后可点「约」跳到估算位置，再用「打点校准」记下准确起点。估算值不进入引文。
 - **核对影印页**　遇到只注明批次范围的扫描件，可在「查看原文」中点「定位影印页」，用本机文字识别查找对应页面，核对后点「返回命中原文」。匹配不确定时请逐页核实。
@@ -37,8 +43,8 @@
 
 | 系统 | 首次安装推荐 Full | 已有模型推荐 Lite | 解压后打开 |
 | --- | --- | --- | --- |
-| macOS | [下载 Full](https://github.com/xiayu9673/PaperRAG/releases/download/v2.1.0/PaperRAG_v2.1.0_macOS_Full.zip) | [下载 Lite](https://github.com/xiayu9673/PaperRAG/releases/download/v2.1.0/PaperRAG_v2.1.0_macOS_Lite.zip) | `双击安装.command` |
-| Windows 10 / 11 | [下载 Full](https://github.com/xiayu9673/PaperRAG/releases/download/v2.1.0/PaperRAG_v2.1.0_Windows_Full.zip) | [下载 Lite](https://github.com/xiayu9673/PaperRAG/releases/download/v2.1.0/PaperRAG_v2.1.0_Windows_Lite.zip) | `双击安装_Windows.bat` |
+| macOS | [下载 Full](https://github.com/xiayu9673/PaperRAG/releases/download/v2.1.1/PaperRAG_v2.1.1_macOS_Full.zip) | [下载 Lite](https://github.com/xiayu9673/PaperRAG/releases/download/v2.1.1/PaperRAG_v2.1.1_macOS_Lite.zip) | `双击安装.command` |
+| Windows 10 / 11 | [下载 Full](https://github.com/xiayu9673/PaperRAG/releases/download/v2.1.1/PaperRAG_v2.1.1_Windows_Full.zip) | [下载 Lite](https://github.com/xiayu9673/PaperRAG/releases/download/v2.1.1/PaperRAG_v2.1.1_Windows_Lite.zip) | `双击安装_Windows.bat` |
 
 两个版本功能相同。Full 内置约 1.1 GB 的本地检索模型，Lite 复用已有模型，缺少时会下载。两者首次安装都可能需要联网准备运行环境。模型准备完成后，资料管理、检索和本地文字识别可以离线使用。
 

@@ -1,6 +1,8 @@
-# 个人rag知识库 Clipper 2.1（Chrome / Edge 扩展）
+# 个人rag知识库 Clipper 2.1.1（Chrome / Edge 扩展）
 
 从工作台显示的目录加载插件即可直连本机，无需配对码。从 v1.0.4 升级时，先在原目录运行新版安装脚本，再分别重新加载 Chrome 和 Edge 中的插件。
+
+Windows 的 WebView2 工作台与浏览器兼容模式共用同一采集插件。请在 Chrome 或 Edge 的扩展管理页加载插件，切换窗口方式无需重新导入文献。
 
 ## 安装步骤
 

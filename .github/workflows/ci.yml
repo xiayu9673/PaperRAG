@@ -36,6 +36,34 @@ jobs:
           bash -n install.sh
           bash -n 双击安装.command
 
+      - name: Compile and verify native Windows WebView2 desktop shell (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          out_dir="${RUNNER_TEMP}/paperrag_win_desktop_ci"
+          uv run python -c "from scripts.build_windows_app import detect_webview2_runtime as version; print('Installed WebView2:',version())"
+          uv run python scripts/build_windows_app.py --compile-only "$out_dir"
+          uv run python - "$out_dir" <<'PY'
+          import subprocess, sys
+          from pathlib import Path
+          exe = Path(sys.argv[1]) / "PaperRAGDesktop.exe"
+          assert exe.is_file() and exe.stat().st_size > 0, f"Missing {exe}"
+          res = subprocess.run([str(exe), "--self-test"], capture_output=True, text=True, timeout=30)
+          assert res.returncode == 0, f"self-test failed ({res.returncode}): {res.stderr}\n{res.stdout}"
+          assert "SELF_TEST_OK" in res.stdout, f"Unexpected stdout: {res.stdout!r}"
+          print("Native Windows WebView2 desktop shell compiled and self-test passed")
+          import os
+          from scripts.build_windows_app import WEBVIEW2_NUGET_VERSION
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              print("PAPERRAG_WEBVIEW2_SDK_DIR=" + str(exe.parent / "webview2_sdk" / WEBVIEW2_NUGET_VERSION), file=env)
+          PY
+
+      - name: Exercise real Windows desktop, window restoration, preview and save dialog
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        shell: pwsh
+        run: uv run python -u -m tests.windows_desktop_smoke
+
       - name: Verify and restore offline models for release candidates
         if: startsWith(github.ref, 'refs/heads/codex/release-')
         shell: bash
@@ -122,7 +150,7 @@ jobs:
 
           # Detect any non-placeholder macOS/Windows personal user paths (Chinese placeholders like 你的用户名 are allowed)
           personal_path_rx = re.compile(r"/Users/([A-Za-z0-9._-]+)")
-          text_suffixes = {".toml", ".md", ".txt", ".sh", ".command", ".bat", ".ps1", ".py", ".m", ".js", ".html", ".css", ".json"}
+          text_suffixes = {".toml", ".md", ".txt", ".sh", ".command", ".bat", ".ps1", ".py", ".m", ".cs", ".js", ".html", ".css", ".json"}
 
           def assert_common_guardrails(zf: ZipFile, root: str, label: str) -> None:
               names = zf.namelist()

@@ -39,11 +39,14 @@ def package_guide(platform: str, *, full: bool) -> str:
         "跳过开发者工具时使用浏览器窗口。采集插件仍需 Chrome 或 Edge。"
         "若提示无法确认知识库，请先退出其他安装目录的后台，再从当前安装目录启动。"
         if mac else
-        "Windows 10 / 11 推荐使用已有的 Edge。安装向导会准备本地 OCR，若需补装微软运行库，请核对发布者。"
+        "Windows 10 / 11 优先使用 WebView2 原生窗口。首次安装可能从微软 NuGet 下载并校验窗口组件。"
+        "组件不可用或构建失败时自动采用 Edge 或 Chrome。若需补装微软运行库，请核对发布者。"
+        "要固定使用浏览器兼容模式，关闭工作台，在安装目录运行 powershell -NoProfile -ExecutionPolicy Bypass -File .\\install.ps1 -CompatBrowser。"
+        "恢复默认方式请再次双击安装程序。切换窗口方式不会移动知识库。"
     )
     recovery = (
         "在原生窗口点「重新连接」。通过浏览器打开时，在启动提示中点「重新检查」"
-        if mac else "在启动窗口点「重试」"
+        if mac else "在原生窗口点「重新连接」，在浏览器兼容模式点「重试」"
     )
     cleanup = (
         "如需卸载，请先备份资料和配置，停用对应的登录后台，再移除桌面和「应用程序」中的快捷应用。"
