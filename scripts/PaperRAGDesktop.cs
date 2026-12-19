@@ -383,6 +383,7 @@ namespace PaperRAGDesktop
             }
             return string.Equals(uri.Scheme, "http", StringComparison.OrdinalIgnoreCase)
                 && string.Equals(uri.Host, "127.0.0.1", StringComparison.OrdinalIgnoreCase)
+                && string.IsNullOrEmpty(uri.UserInfo)
                 && uri.Port == port;
         }
 
@@ -563,7 +564,7 @@ namespace PaperRAGDesktop
                         uri,
                         archiveUri,
                         UriComponents.SchemeAndServer | UriComponents.PathAndQuery,
-                        UriFormat.Unescaped,
+                        UriFormat.UriEscaped,
                         StringComparison.Ordinal) == 0;
                 if (exactMatch)
                 {
@@ -610,18 +611,11 @@ namespace PaperRAGDesktop
 
         internal static string SanitizeDownloadFilename(string suggested)
         {
-            string name = string.Empty;
-            if (!string.IsNullOrWhiteSpace(suggested))
-            {
-                try
-                {
-                    name = Path.GetFileName(suggested.Trim());
-                }
-                catch (Exception)
-                {
-                    name = string.Empty;
-                }
-            }
+            // Path.GetFileName on .NET Framework treats ':' as a volume separator
+            // even inside a filename. Strip only the directory before sanitizing.
+            string name = (suggested ?? string.Empty).Trim();
+            int split = Math.Max(name.LastIndexOf('\\'), name.LastIndexOf('/'));
+            name = name.Substring(split + 1);
             if (string.IsNullOrWhiteSpace(name))
             {
                 return "download";
@@ -640,10 +634,17 @@ namespace PaperRAGDesktop
                     sb.Append(ch);
                 }
             }
-            string cleaned = sb.ToString().Trim();
+            string cleaned = sb.ToString().Trim().TrimEnd('.', ' ');
             if (string.IsNullOrEmpty(cleaned) || cleaned == "." || cleaned == "..")
             {
                 return "download";
+            }
+            string stem = cleaned.Split('.')[0].TrimEnd().ToUpperInvariant();
+            if (stem == "CON" || stem == "NUL" || stem == "AUX" || stem == "PRN"
+                || (stem.Length == 4 && (stem.StartsWith("COM") || stem.StartsWith("LPT"))
+                    && char.IsDigit(stem[3])))
+            {
+                return "_" + cleaned;
             }
             return cleaned;
         }
@@ -1066,7 +1067,7 @@ namespace PaperRAGDesktop
                 reqUri,
                 _archiveUri,
                 UriComponents.SchemeAndServer | UriComponents.PathAndQuery,
-                UriFormat.Unescaped,
+                UriFormat.UriEscaped,
                 StringComparison.Ordinal) == 0;
             if (!isArchiveRequest)
             {
@@ -1343,6 +1344,30 @@ namespace PaperRAGDesktop
             card.Controls.Add(_recoveryBodyLabel);
             card.Controls.Add(_recoveryRetryButton);
             card.Controls.Add(_recoveryCloseButton);
+            if (!string.IsNullOrWhiteSpace(_config.CompatLauncher) && File.Exists(_config.CompatLauncher))
+            {
+                Button browser = new Button();
+                browser.Text = "\u7528\u6d4f\u89c8\u5668\u6253\u5f00";
+                browser.Bounds = new Rectangle(264, 156, 132, 36);
+                browser.Font = _bodyFont;
+                browser.Click += delegate
+                {
+                    try
+                    {
+                        using (Process helper = Process.Start(new ProcessStartInfo(
+                            Path.Combine(Environment.SystemDirectory, "wscript.exe"),
+                            "\"" + _config.CompatLauncher + "\"") { UseShellExecute = false }))
+                        {
+                            if (helper != null) Close();
+                        }
+                    }
+                    catch (Exception)
+                    {
+                        _recoveryBodyLabel.Text = UiPages.DefaultFailureMessage;
+                    }
+                };
+                card.Controls.Add(browser);
+            }
             _recoveryPanel.Controls.Add(card);
 
             _recoveryPanel.Resize += delegate
@@ -1372,7 +1397,6 @@ namespace PaperRAGDesktop
             }
             if (WindowState == FormWindowState.Minimized)
             {
-                WindowState = FormWindowState.Normal;
                 NativeMethods.ShowWindow(Handle, NativeMethods.SW_RESTORE);
             }
             Show();
@@ -2370,6 +2394,11 @@ namespace PaperRAGDesktop
                 "Non-HTML MIME must be rejected for snapshot");
             Check(NavigationPolicy.SanitizeDownloadFilename(@"C:\tmp\report:v1.docx") == "report_v1.docx",
                 "Filename sanitization must strip directory and invalid characters");
+
+            Check(NavigationPolicy.SanitizeDownloadFilename("dir/sub/a?b|c.md. ") == "a_b_c.md",
+                "Invalid characters and trailing dots must not discard the basename");
+            Check(NavigationPolicy.SanitizeDownloadFilename("CON.docx") == "_CON.docx",
+                "Reserved Windows device names cannot be used as export names");
 
             // 2. Recovery HTML checks
             string recoveryHtml = UiPages.BuildRecoveryHtml(UiPages.FailedHeading, UiPages.WrongBackendMessage);

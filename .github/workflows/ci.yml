@@ -58,6 +58,12 @@ jobs:
               print("PAPERRAG_WEBVIEW2_SDK_DIR=" + str(exe.parent / "webview2_sdk" / WEBVIEW2_NUGET_VERSION), file=env)
           PY
 
+      - name: Exercise real Windows desktop, window restoration, preview and save dialog
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        shell: pwsh
+        run: uv run python -u -m tests.windows_desktop_smoke
+
       - name: Verify and restore offline models for release candidates
         if: startsWith(github.ref, 'refs/heads/codex/release-')
         shell: bash

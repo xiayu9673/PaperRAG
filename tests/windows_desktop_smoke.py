@@ -1,0 +1,213 @@
+"""Real Windows WebView2 smoke test in a temporary installation on an isolated CI desktop.
+
+Run explicitly, never on a researcher's interactive desktop. Only interact with
+windows owned by the executable we start. No extension, account or user library.
+"""
+from __future__ import annotations
+
+from collections import Counter
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+from queue import Queue, Empty
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from unittest.mock import patch
+
+from scripts import build_windows_app as builder
+
+if sys.platform == "win32":
+    import win32con as con
+    import win32gui as gui
+    import win32process
+    import pythoncom
+    from win32com.shell import shell
+    from win32com.propsys import propsys, pscon
+
+
+PAGE = b"""<!doctype html><meta charset="utf-8"><title>PaperRAG Windows fixture</title>
+<p>Temporary workspace</p>
+<script>
+const notify=what=>fetch('/test/'+what,{cache:'no-store'});
+const revoke=URL.revokeObjectURL.bind(URL);
+URL.revokeObjectURL=u=>{revoke(u);notify('released');};
+async function tick(){
+  const cmd=await (await notify('next')).text();
+  if(cmd==='preview') location.assign('/api/file/snapshot?kb=theory&rel_path=test.md');
+  if(cmd==='export'){
+    const a=document.createElement('a');
+    a.download='check.md';a.href=URL.createObjectURL(new Blob(['local export'],{type:'text/markdown'}));
+    document.body.appendChild(a);a.click();a.remove();
+  }
+  setTimeout(tick,150);
+}
+if(window.paperRagNativeDownloads && window.chrome?.webview) notify('native').then(tick);
+else notify('browser');
+</script>"""
+ARCHIVE = b"""<!doctype html><title>Verified Archive</title>
+<p>Saved page</p><script>fetch('/test/forbidden-script')</script>
+<iframe src="/test/forbidden-frame"></iframe>
+<meta http-equiv="refresh" content="0.2;url=/test/forbidden-navigation">"""
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        path = self.path.split('?')[0]
+        self.server.seen[path] += 1
+        content_type = "text/plain"
+        if path == "/api/health":
+            content_type = "application/json"
+            body = json.dumps(dict(ok=True, app="Paper RAG Studio", config_path=str(self.server.config))).encode()
+        elif path == "/":
+            body, content_type = PAGE, "text/html"
+        elif path == "/api/file/snapshot":
+            body, content_type = ARCHIVE, "text/html"
+        elif path == "/test/next":
+            try:
+                body = self.server.commands.get_nowait().encode()
+            except Empty:
+                body = b""
+        else:
+            body = b""
+        self.send_response(200)
+        self.send_header("Content-Type",content_type+"; charset=utf-8")
+        self.send_header("Content-Length",str(len(body)))
+        self.send_header("Cache-Control","no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def windows(pid):
+    found = []
+    def record(hwnd, unused):
+        if win32process.GetWindowThreadProcessId(hwnd)[1] == pid and gui.IsWindowVisible(hwnd):
+            found.append(hwnd)
+        return True
+    gui.EnumWindows(record,None)
+    return found
+
+
+def wait(proc, check, label, timeout=25):
+    until = time.monotonic()+timeout
+    while time.monotonic()<until:
+        if proc.poll() is not None:
+            raise AssertionError(f"Exited before {label}: {proc.returncode}")
+        value = check()
+        if value:
+            return value
+        time.sleep(.1)
+    raise AssertionError(f"Timeout waiting for {label}, windows: "
+                         f"{[(gui.GetClassName(w),gui.GetWindowText(w)) for w in windows(proc.pid)]}")
+
+
+def shell_link(path):
+    link = pythoncom.CoCreateInstance(shell.CLSID_ShellLink,None,pythoncom.CLSCTX_INPROC_SERVER,shell.IID_IShellLink)
+    link.QueryInterface(pythoncom.IID_IPersistFile).Load(str(path))
+    return link
+
+
+def install(root, compat=False):
+    # The shell links are real, but redirected to the fixture instead of the runner's user folders.
+    with patch.object(builder, "resolve_windows_desktop_dir", return_value=root/"Desktop"), \
+            patch.dict(os.environ, APPDATA=str(root/"AppData")):
+        return builder.install_windows_shortcuts(root,compat_browser=compat,allow_download=False)
+
+
+def exercise(root, server):
+    config = root/"config.toml"
+    root.mkdir()
+    config.write_text("# synthetic only\n", encoding="utf-8")
+    server.seen, server.commands, server.config = Counter(), Queue(), config
+    result = install(root)
+    assert result["mode"]=="native",result.get("fallback_reason")
+    exe = result["desktop_exe"]
+    builder.write_desktop_config(root,result["desktop_config"],port=server.server_port)
+    for place in ("desktop_lnk","start_menu_lnk"):
+        link = shell_link(result[place])
+        assert Path(link.GetPath(0)[0]).samefile(exe)
+        assert Path(link.GetIconLocation()[0]).samefile(result["ico"])
+        key = link.QueryInterface(propsys.IID_IPropertyStore).GetValue(pscon.PKEY_AppUserModel_ID)
+        assert key.GetValue()==result["app_user_model_id"],str(key)
+    assert "start_backend_hidden.vbs" in shell_link(result["startup_lnk"]).GetArguments()
+    print("PASS: real Desktop/Start menu shortcuts, AppUserModelID, icon, and backend startup target",flush=True)
+    proc = subprocess.Popen([str(exe)],cwd=root)
+    try:
+        seen = server.seen
+        wait(proc,lambda:seen["/test/native"],"WebView2 page and native bridge",timeout=50)
+        hwnd=wait(proc,lambda:next((w for w in windows(proc.pid) if gui.GetWindowText(w)==builder.APP_TITLE),0),
+                  "main window")
+        assert gui.SendMessage(hwnd,con.WM_GETICON,con.ICON_BIG,0)
+        gui.ShowWindow(hwnd,con.SW_MINIMIZE)
+        wait(proc,lambda:gui.IsIconic(hwnd),"minimized")
+        subprocess.run([str(exe)],check=True,timeout=15)
+        wait(proc,lambda:not gui.IsIconic(hwnd),"second launch restored previous window")
+        assert len(windows(proc.pid))==1 and seen["/test/native"]==1
+        print("PASS: WebView2 loaded, native icon, minimized window restored by second launch",flush=True)
+
+        server.commands.put("preview")
+        preview=wait(proc,lambda:next((w for w in windows(proc.pid) if "Verified Archive" in gui.GetWindowText(w)),0),
+                     "snapshot rendered in separate view")
+        time.sleep(1)
+        assert seen["/api/file/snapshot"]==1
+        assert not [k for k in seen if k.startswith("/test/forbidden")],dict(seen)
+        gui.PostMessage(preview,con.WM_CLOSE,0,0)
+        wait(proc,lambda:not gui.IsWindow(preview) and gui.IsWindowVisible(hwnd),"closed preview only")
+        print("PASS: isolated snapshot, scripts, frames and second navigations blocked, main still open",flush=True)
+
+        def dialog():
+            return next((w for w in windows(proc.pid) if gui.GetClassName(w)=="#32770"),0)
+        server.commands.put("export")
+        cancel=wait(proc,dialog,"cancel dialog")
+        gui.PostMessage(cancel,con.WM_COMMAND,con.IDCANCEL,0)
+        wait(proc,lambda:not dialog() and seen["/test/released"]==1,"cancel without error and release blob")
+        server.commands.put("export")
+        save=wait(proc,dialog,"save dialog")
+        def edits():
+            choices=[]
+            def child(w,unused):
+                if gui.IsWindowVisible(w) and gui.GetClassName(w)=="Edit":
+                    choices.append(w)
+                return True
+            gui.EnumChildWindows(save,child,None)
+            return choices
+        edit=wait(proc,edits,"save name field")[0]
+        dest=root/"verified.md"
+        gui.SendMessage(edit,con.WM_SETTEXT,0,str(dest))
+        gui.PostMessage(save,con.WM_COMMAND,con.IDOK,0)
+        wait(proc,lambda:dest.is_file() and seen["/test/released"]==2,"file written and download released")
+        assert dest.read_bytes()==b"local export"
+        print("PASS: native Save As cancellation and successful export, byte-for-byte",flush=True)
+        gui.PostMessage(hwnd,con.WM_CLOSE,0,0)
+        assert proc.wait(timeout=15)==0
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=10)
+    compat=install(root,compat=True)
+    assert compat["mode"]=="compat"
+    for place in ("desktop_lnk","start_menu_lnk"):
+        lnk=shell_link(compat[place])
+        assert Path(lnk.GetPath(0)[0]).name.lower()=="wscript.exe"
+        assert "launch_studio_windows.vbs" in lnk.GetArguments()
+    assert config.read_text(encoding="utf-8")=="# synthetic only\n"
+    print("PASS: switched existing installation back to browser mode, original config preserved",flush=True)
+
+
+if __name__=="__main__":
+    if sys.platform!="win32" or os.environ.get("GITHUB_ACTIONS")!="true":
+        raise SystemExit("Only run on an isolated Windows CI desktop")
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, ThreadingHTTPServer(("127.0.0.1",0),Fixture) as server:
+        th=threading.Thread(target=server.serve_forever,daemon=True)
+        th.start()
+        try:
+            exercise(Path(tmp)/"PaperRAG 中文",server)
+        finally:
+            server.shutdown()
+            th.join(5)
