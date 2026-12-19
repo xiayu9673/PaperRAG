@@ -141,12 +141,17 @@ def check_browser(root,server,config):
     print("PASS: switched existing installation back to browser mode, original config preserved",flush=True)
     venv.EnvBuilder(with_pip=False).create(root/".venv")
     shutil.copy2(builder.__file__,root/"scripts"/"build_windows_app.py")
-    launch = ["cscript.exe","//B","//Nologo",str(compat["launcher_vbs"])]
+    launch = ["cscript.exe","//Nologo",str(compat["launcher_vbs"]),"/quiet"]
+    probe = [str(root/".venv"/"Scripts"/"python.exe"),"-I","-S",str(root/"scripts"/"build_windows_app.py"),
+             "--verify-backend",str(server.server_port)]
     server.config = root/"other.toml"
     server.config.touch()
+    assert subprocess.run(probe,timeout=10).returncode == 2
     denied=subprocess.run(launch,timeout=20)
+    print("Mismatched config:",denied.returncode,dict(server.seen),flush=True)
     assert denied.returncode==2 and not server.seen["/test/browser"],denied.returncode
     server.config=config
+    assert subprocess.run(probe,timeout=10).returncode == 0
     subprocess.run(launch,timeout=20,check=True)
     until=time.monotonic()+30
     while not server.seen["/test/browser"] and time.monotonic()<until:
@@ -166,7 +171,15 @@ def exercise(root, server):
     root.mkdir()
     config.write_text("# synthetic only\n", encoding="utf-8")
     server.seen, server.commands, server.config = Counter(), Queue(), config
-    check_browser(root,server,config)
+    # Exercise both paths even if one fails, then propagate the failure.
+    try:
+        check_browser(root,server,config)
+    finally:
+        server.config = config
+        exercise_native(root,server,config)
+
+
+def exercise_native(root,server,config):
     result = install(root)
     assert result["mode"]=="native",result.get("fallback_reason")
     exe = result["desktop_exe"]

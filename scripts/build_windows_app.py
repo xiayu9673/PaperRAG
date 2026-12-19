@@ -539,6 +539,7 @@ Function IsServerHealthy()
 End Function
 
 If Not IsServerHealthy() Then
+  If WScript.Arguments.Named.Exists("quiet") Then WScript.Quit 1
   If Not fso.FileExists(backendScript) Or Not fso.FileExists("{str(python_exe)}") Then
     MsgBox "找不到工作台的启动文件。请确认安装文件夹没有被移动，再运行双击安装程序。", vbExclamation, "个人rag知识库"
     WScript.Quit 1
@@ -566,6 +567,7 @@ If shell.Run(probe, 0, True) = 0 Then
 End If
 On Error GoTo 0
 If Not valid Then
+  If WScript.Arguments.Named.Exists("quiet") Then WScript.Quit 2
   MsgBox "无法确认当前后台连接的是这份知识库。请先关闭其他安装目录的后台，再重新打开。", vbExclamation, "个人rag知识库"
   WScript.Quit 2
 End If
