@@ -8,18 +8,21 @@ the original PDF permanently read-only.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import gc
 from functools import lru_cache
 import hashlib
 import importlib.util
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,6 +38,10 @@ from paper_rag.feedback import OperationProblem
 _COMPILE_LOCK = threading.Lock()
 _RAPIDOCR_LOCK = threading.Lock()
 _RAPIDOCR_INSTANCE: Any = None
+_PAGE_CACHE_LOCK = threading.Lock()
+_PAGE_TEXT_CACHE: OrderedDict[tuple[str, int, int, int, int, int], str] = OrderedDict()
+_PAGE_CACHE_MAX = 600
+_NON_MATCH_CHARS = re.compile(r"[^\w\u4e00-\u9fff]+")
 
 _VISION_SWIFT_SOURCE = r"""
 import Foundation
@@ -535,3 +542,229 @@ def parse_pdf_with_local_ocr(
         engine=detected_engine,
         char_count=len(full_markdown),
     )
+
+
+def _normalize_for_match(text: str) -> str:
+    return _NON_MATCH_CHARS.sub("", unicodedata.normalize("NFKC", text or "").casefold())
+
+
+def _extract_match_signals(phrase: str, snippet: str) -> tuple[str, list[str], list[str]]:
+    norm_phrase = _normalize_for_match(phrase)
+    if len(norm_phrase) < 2:
+        norm_phrase = ""
+    norm_snippet = _normalize_for_match(snippet)
+    if norm_phrase and norm_phrase in norm_snippet and len(norm_snippet) > 420:
+        idx = norm_snippet.index(norm_phrase)
+        lo = max(0, idx - 200)
+        norm_snippet = norm_snippet[lo : lo + 420]
+    elif len(norm_snippet) > 420:
+        norm_snippet = norm_snippet[:420]
+
+    anchors: list[str] = []
+    if len(norm_snippet) >= 6:
+        win = min(8, len(norm_snippet))
+        step = max(win, len(norm_snippet) // 8)
+        for pos in range(0, len(norm_snippet) - win + 1, step):
+            chunk = norm_snippet[pos : pos + win]
+            if chunk not in anchors:
+                anchors.append(chunk)
+            if len(anchors) >= 8:
+                break
+
+    bigrams: list[str] = []
+    seen_bg: set[str] = set()
+    for pos in range(0, max(0, len(norm_snippet) - 1)):
+        bg = norm_snippet[pos : pos + 2]
+        if bg not in seen_bg:
+            seen_bg.add(bg)
+            bigrams.append(bg)
+            if len(bigrams) >= 80:
+                break
+    return norm_phrase, anchors, bigrams
+
+
+def _score_page_text(
+    page_norm: str, norm_phrase: str, anchors: list[str], bigrams: list[str]
+) -> tuple[float, bool, bool, int, float]:
+    if not page_norm:
+        return 0.0, False, False, 0, 0.0
+    phrase_hit = bool(norm_phrase and norm_phrase in page_norm)
+    anchor_hits = sum(1 for a in anchors if a in page_norm)
+    bigram_ratio = (sum(1 for bg in bigrams if bg in page_norm) / len(bigrams)) if bigrams else 0.0
+    score = (10.0 if phrase_hit else 0.0) + anchor_hits * 2.0 + bigram_ratio * 5.0
+    matched = (
+        phrase_hit
+        or (anchor_hits >= 2 and bigram_ratio >= 0.25)
+        or (len(bigrams) >= 8 and bigram_ratio >= 0.35)
+    )
+    strong = (
+        (phrase_hit and (bigram_ratio >= 0.45 or not bigrams))
+        or (not norm_phrase and anchor_hits >= 3 and bigram_ratio >= 0.5)
+    )
+    return score, matched, strong, anchor_hits, bigram_ratio
+
+
+def _cache_get(key: tuple[str, int, int, int, int, int]) -> str | None:
+    with _PAGE_CACHE_LOCK:
+        val = _PAGE_TEXT_CACHE.get(key)
+        if val is not None:
+            _PAGE_TEXT_CACHE.move_to_end(key)
+        return val
+
+
+def _cache_put(key: tuple[str, int, int, int, int, int], norm_text: str) -> None:
+    with _PAGE_CACHE_LOCK:
+        _PAGE_TEXT_CACHE[key] = norm_text
+        _PAGE_TEXT_CACHE.move_to_end(key)
+        while len(_PAGE_TEXT_CACHE) > _PAGE_CACHE_MAX:
+            _PAGE_TEXT_CACHE.popitem(last=False)
+
+
+def _extract_native_pages(doc: pymupdf.Document, page_nos: list[int]) -> dict[int, str]:
+    return {pno: _normalize_for_match(doc[pno - 1].get_text("text") or "") for pno in page_nos}
+
+
+def _render_pages(doc: pymupdf.Document, page_nos: list[int], dpi: int, root: Path) -> list[Path]:
+    images: list[Path] = []
+    for pno in page_nos:
+        img = root / f"page_{pno:04d}.png"
+        doc[pno - 1].get_pixmap(dpi=dpi, alpha=False).save(str(img))
+        images.append(img)
+    try:
+        pymupdf.TOOLS.store_shrink(100)
+    except Exception:
+        pass
+    gc.collect()
+    return images
+
+
+def locate_batch_page(
+    pdf_path: Path,
+    *,
+    page_start: int,
+    page_end: int,
+    phrase: str = "",
+    snippet: str = "",
+    cache_dir: Path | None = None,
+    dpi: int = 150,
+    mini_batch: int = 5,
+    ocr_images_fn: Callable[[list[Path]], list[str]] | None = None,
+) -> dict[str, Any]:
+    """Locate the exact scanned PDF page inside a multi-page OCR/OXR batch range.
+
+    Read-only on the source PDF; caches per-page normalized OCR text in memory.
+    Never guesses a page number from character length—returns matched=False if
+    no page in [page_start, page_end] actually matches the target text.
+    """
+    resolved_pdf = Path(pdf_path).resolve()
+    if not resolved_pdf.is_file() or resolved_pdf.suffix.lower() != ".pdf":
+        raise ValueError("仅支持定位本地 PDF 影印页。")
+
+    norm_phrase, anchors, bigrams = _extract_match_signals(phrase, snippet)
+    # A semantic query need not occur in the passage: in that case match the
+    # passage itself, never an unrelated occurrence of the query elsewhere.
+    if norm_phrase and snippet and norm_phrase not in _normalize_for_match(snippet):
+        norm_phrase = ""
+    if not norm_phrase and not anchors and not bigrams:
+        return {
+            "matched": False,
+            "page": max(1, int(page_start)),
+            "page_start": max(1, int(page_start)),
+            "page_end": max(1, int(page_end)),
+            "candidate_pages": [],
+            "engine": "",
+            "cached": True,
+            "reason": "缺少可供匹配的定位文本。",
+        }
+
+    st = resolved_pdf.stat()
+    def identity(stat):
+        return (str(resolved_pdf), stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+    pdf_key = identity(st)
+    render_dpi = max(110, min(int(dpi or 150), 220))
+    step_pages = max(1, min(int(mini_batch or 5), 10))
+    ocr_cache = Path(cache_dir) if cache_dir is not None else Path(tempfile.gettempdir()) / "paper_rag_ocr_cache"
+
+    best_page = 0
+    best_score = 0.0
+    best_matched = False
+    phrase_pages: list[int] = []
+    all_cached = True
+    engine_used = "cache"
+
+    def evaluate(page_no: int, page_norm: str) -> None:
+        nonlocal best_page, best_score, best_matched
+        score, matched, _, _, _ = _score_page_text(page_norm, norm_phrase, anchors, bigrams)
+        if norm_phrase and norm_phrase in page_norm and page_no not in phrase_pages:
+            phrase_pages.append(page_no)
+        if norm_phrase and norm_phrase not in page_norm:
+            return
+        if matched and (score > best_score or (score == best_score and page_no < best_page)):
+            best_score = score
+            best_page = page_no
+            best_matched = True
+
+    with pdf_session(resolved_pdf, "定位影印页") as (total_pages, pdf):
+        start_p = max(1, min(int(page_start), total_pages))
+        end_p = max(start_p, min(int(page_end), total_pages))
+        if end_p - start_p + 1 > 50:
+            raise ValueError("单次定位最多支持 50 页批次范围。")
+
+        uncached: list[int] = []
+        for pno in range(start_p, end_p + 1):
+            cached_text = _cache_get((*pdf_key, pno))
+            if cached_text is not None:
+                evaluate(pno, cached_text)
+            else:
+                uncached.append(pno)
+
+        # Inspect every page in the authorized range. An early match in a
+        # contents page or a cached page cannot rule out a better match later.
+        missing: list[int] = []
+        if uncached:
+            all_cached = False
+            native_map = pdf(_extract_native_pages, uncached)
+            for pno in uncached:
+                native_norm = native_map.get(pno, "")
+                if len(native_norm) >= 15:
+                    _cache_put((*pdf_key, pno), native_norm)
+                    engine_used = "PDF 文本层"
+                    evaluate(pno, native_norm)
+                else:
+                    missing.append(pno)
+
+        unavailable = bool(missing and ocr_images_fn is None and not is_local_ocr_available())
+        if unavailable:
+            # Even a sparse native text layer can contain the requested words.
+            for pno in missing:
+                evaluate(pno, native_map.get(pno, ""))
+        elif missing:
+            for idx in range(0, len(missing), step_pages):
+                chunk_pages = missing[idx : idx + step_pages]
+                with tempfile.TemporaryDirectory(prefix="paper_rag_locate_") as tmpdir:
+                    img_paths = pdf(_render_pages, chunk_pages, render_dpi, Path(tmpdir))
+                    if ocr_images_fn is not None:
+                        texts = ocr_images_fn(img_paths)
+                        engine_used = "local-ocr-custom"
+                    else:
+                        texts, engine_used = _run_local_ocr_dispatch(img_paths, ocr_cache)
+                if len(texts) != len(chunk_pages):
+                    raise ValueError("本次识别结果与页数不一致，请逐页核对。")
+                for pno, raw_txt in zip(chunk_pages, texts):
+                    norm_txt = _normalize_for_match(raw_txt) or native_map.get(pno, "")
+                    _cache_put((*pdf_key, pno), norm_txt)
+                    evaluate(pno, norm_txt)
+
+    if identity(resolved_pdf.stat()) != pdf_key:
+        raise ValueError("影印件已变化，请同步后重新检索。")
+    return {
+        "matched": best_matched,
+        "page": best_page if best_matched else start_p,
+        "page_start": start_p,
+        "page_end": end_p,
+        "candidate_pages": sorted(phrase_pages),
+        "engine": engine_used,
+        "cached": all_cached,
+        "partial": unavailable,
+    }

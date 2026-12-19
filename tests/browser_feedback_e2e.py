@@ -189,7 +189,8 @@ def exercise(page, engine, base, requests):
     loc("#nav-search").click()
     loc("#search-query-input").fill("灌区工程")
     loc("#btn-run-search").click()
-    loc(".hit-card").filter(has_text="原书页码 p.202 | PDF p.2").get_by_text("核对影印页").click()
+    loc(".hit-card").filter(has_text="原书页码 p.202 | PDF p.2").get_by_text("查看原文", exact=True).click()
+    loc(".reading-actions .check-scan").click()
     loc("#btn-trigger-oxr").click()
     err = httpx.Response(503, json={"error": {"message": "synthetic-private", "request_id": "test"}})
     with patch.object(oxr_client, "OXR_RETRY_BASE_DELAY", 0), patch.object(httpx.Client, "post", return_value=err) as post:

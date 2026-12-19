@@ -15,7 +15,7 @@
     return [formatSubKbName(parts.join("/")),file].filter(Boolean).join(" / ");
   };
   const policyPath = path => formatSubKbName(path).split("/").slice(0,-1).some(s=>s.trim()==="政策与档案");
-  const supports = path => !policyPath(path) && /\.(txt|md|markdown|docx)$/i.test(path) && !/\.(snapshot|ocr|oxr)\.md$/i.test(path);
+  const supports = path => !policyPath(path) && /\.(txt|md|markdown|docx|srt|vtt|json)$/i.test(path) && !/\.(snapshot|ocr|oxr)\.md$/i.test(path);
   const compact = (s, n=110) => s?.length > n ? s.slice(0,n) + "…" : s || "";
   const post = (action, body) => api("/api/review/" + action, {
     method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body),
@@ -124,7 +124,7 @@
       if (!files.length) {
         resetDoc();
         renderFiles();
-        return empty("这个项目还没有访谈稿。支持 Word（.docx）、TXT 和 Markdown。政策与档案仅作已核验参考。", true);
+        return empty("这个项目还没有访谈稿。支持 Word（.docx）、TXT、Markdown、SRT、VTT 和转写 JSON。政策与档案仅作已核验参考。", true);
       }
       if (!chosen && desired?.path) notice("当前项目里找不到这份访谈稿，请核对文件位置。");
       await openFile(chosen || files[0], desired?.segmentId);
@@ -155,8 +155,11 @@
   }
   function renderFiles() {
     const box=$("review-files");
+    const counts=new Map();
+    for (const file of files) counts.set(file.title,(counts.get(file.title)||0)+1);
+    const fileTitle=f=>counts.get(f.title)>1 ? f.rel_path.split("/").pop() : f.title || displayPath(f.rel_path);
     const list=files.map(f=>`<button type="button" data-file="${esc(f.rel_path)}" ${[f.title,f.rel_path].join(" ").toLowerCase().includes(search.toLowerCase())?"":"hidden"} aria-pressed="${rel===f.rel_path}" title="${esc(displayPath(f.rel_path))}">
-      <strong>${esc(f.title || displayPath(f.rel_path))}</strong><small>${esc(formatSubKbName(f.rel_path.split("/").slice(0,-1).join("/")) || "未归类")}</small>
+      <strong>${esc(fileTitle(f))}</strong><small>${esc(formatSubKbName(f.rel_path.split("/").slice(0,-1).join("/")) || "未归类")}</small>
       <small class="rv-indicator">${f.stale ? "原件已变更" : f.pending ? `${f.pending} 条待核对` : f.confirmed ? "已确认" : f.total ? `已检查 ${f.checked}/${f.total} 段` : "未开始"}</small></button>`).join("");
     box.innerHTML = `<div class="rv-line"><strong>访谈稿 · ${files.length}</strong><button type="button" class="icon-btn" aria-label="收起访谈稿" data-hide-files>✕</button></div>
       ${files.length>5?`<input type="search" placeholder="查找文件" aria-label="查找访谈稿" value="${esc(search)}" />`:""}
@@ -487,6 +490,7 @@
 
   function renderDocument(focus=false) {
     if (!doc) return;
+    recomputeEstimates();
     const start=doc.segments.findIndex(s=>s.id===target);
     const at=Math.max(0,Math.floor(start/PAGE_SIZE)*PAGE_SIZE);
     const title=files.find(f=>f.rel_path===rel)?.title || displayPath(rel);
@@ -565,9 +569,12 @@
       return shortBtn(`data-page="${index}"`,label);
     }
     const previous=turns.scrollTop;
+    const audioReady=!!objectUrl && Number.isFinite(audio.duration) && audio.duration>0;
     turns.innerHTML= (at>0?pageButton(at-1,"向前阅读"):"")+doc.segments.slice(at,at+PAGE_SIZE).map(s=>{
       const speaker=(view!=="original" && s[view+"_speaker"]) || s.speaker || "未标注发言人";
+      const est=s.start==null ? estimatedTimes.get(s.id) : null;
       const canPlay=s.start!=null && !doc.stale;
+      const canEst=!canPlay && !!est && !doc.stale;
       const expanded=view!=="readable" || !s.folded;
       let text=esc(s[view] ?? s.original);
       if(view==="original" && active && active.segment_id===s.id && active.type!=="speaker" && active.original){
@@ -576,10 +583,15 @@
         if(Number.isInteger(a) && a>=0 && chars.slice(a,b).join("")===active.original)
           text=esc(chars.slice(0,a).join("")) + "<mark>" + esc(active.original) + "</mark>" + esc(chars.slice(b).join(""));
       }
+      const playBtn=canPlay
+        ? shortBtn('data-play title="从发言段开头回听"', "▶ "+timestamp(s.start))
+        : canEst
+          ? `<button class="btn btn-xs btn-ghost rv-est-play" type="button" data-play title="按字数估算的回听位置，点击大致跳转，听准后点「打点校准」">▶ 约 ${esc(timestamp(est.start,false))}</button>`
+          : "";
       return `<article data-segment="${esc(s.id)}" class="rv-turn ${target===s.id?"rv-active":""}">
         <div class="rv-line rv-meta">
           <span class="rv-speaker">${esc(speaker)}</span>
-          ${canPlay?shortBtn('data-play title="从发言段开头回听"', "▶ "+timestamp(s.start)) : ""}
+          ${playBtn}
           <span>${esc(s.location)}</span>
           ${s.checked?'<span class="rv-verified">已检查</span>':""}
         </div>
@@ -594,12 +606,18 @@
           ${shortBtn("data-direct","直接编辑",doc.stale)}
           ${shortBtn("data-edit","提出修改",doc.stale)}
           ${shortBtn("data-time","时间码",doc.stale)}
+          ${audioReady && !doc.stale ? shortBtn('data-mark-here title="将当前录音播放位置设为本段开始时间"',"打点校准") : ""}
           ${shortBtn("data-evidence","查找依据",doc.stale)}
           ${shortBtn("data-check",s.checked?"撤销检查":"标记已检查",doc.stale)}
           ${shortBtn("data-copy","复制出处",doc.stale)}
         </div>
       </article>`;
     }).join("")+(at+PAGE_SIZE<doc.total?pageButton(at+PAGE_SIZE,"继续向后阅读"):"");
+    if (!objectUrl && !doc.stale && linkBtn.textContent==="关联录音") {
+      audioNote.textContent=doc.segments.some(s=>s.start==null)
+        ? "关联录音后，无时间码段落将按字数估算回听位置，支持边听边打点校准。录音仅在本机播放。"
+        : audioHint;
+    }
     if (focus) {
       const node=turns.querySelector(".rv-active");
       if (node) {
@@ -648,7 +666,7 @@
       </div>
       ${s && !doc.stale ? `
         <div class="rv-tools">${shortBtn("data-locate", "定位原句")}
-        ${s.start!=null?shortBtn("data-listen","回听原音"):""}
+        ${(s.start!=null || estimatedTimes.has(s.id))?shortBtn("data-listen",s.start!=null?"回听原音":"估算回听"):""}
         ${shortBtn("data-evidence","查找依据")}</div>
         ${p.status==="pending" && learnable(p.type,p.original,p.suggestion)?saveLayers(p.type):""}
         ${p.type==="listen" && p.status!=="rejected"?
@@ -843,6 +861,7 @@
     if("direct" in b)return directEdit(s,selectedSpan());
     if("edit" in b) return propose(s);
     if("time" in b) return editTime(s);
+    if("markHere" in b) return markHere(s);
     if("evidence" in b) return findEvidence(s);
     if("check" in b) return mutate("check",{segment_id:s.id,checked:!s.checked},{target:s.id});
     if("copy" in b) {
@@ -864,7 +883,7 @@
     target=s.id;
     turns.querySelector(".rv-active")?.classList.remove("rv-active");
     node.classList.add("rv-active");
-    if("play" in b || event.target.closest(".rv-body") && s.start!=null && audio.src && window.getSelection()?.isCollapsed) playTurn(s);
+    if("play" in b || event.target.closest(".rv-body") && (s.start!=null || estimatedTimes.has(s.id)) && audio.src && window.getSelection()?.isCollapsed) playTurn(s);
   });
 
   function download(data,filename) {
@@ -1047,18 +1066,93 @@
     if(min>59 && hour!==undefined) throw error("分钟请填写 00 至 59。");
     return (hour||0)*3600+min*60+sec;
   }
+  function computeEstimatedTimes(segments, duration) {
+    const out=new Map();
+    if(!segments?.length || !Number.isFinite(duration) || duration<=0) return out;
+    const weights=segments.map(seg=>Math.max(1, Array.from(String(seg.original||"").replace(/\s+/g,"")).length));
+    const anchors=[];
+    let lastTime=-1;
+    for(let i=0;i<segments.length;i++){
+      const seg=segments[i];
+      if(seg.start==null || seg.time_warning || !Number.isFinite(seg.start) || seg.start<0 || seg.start>duration) continue;
+      if(seg.start<lastTime) continue;
+      anchors.push([i, seg.start, seg]);
+      lastTime=seg.start;
+    }
+    const bounds=[[-1,0,null], ...anchors, [segments.length,duration,null]];
+    for(let b=0;b<bounds.length-1;b++){
+      const [prevIdx, prevStart, prevSeg]=bounds[b];
+      const [nextIdx, nextStart]=bounds[b+1];
+      const gap=[];
+      for(let k=prevIdx+1;k<nextIdx;k++){
+        if(segments[k].start==null) gap.push(k);
+      }
+      if(!gap.length) continue;
+      const spanEnd=Math.max(prevStart, nextStart);
+      const useExplicitEnd=!!(prevSeg && prevSeg.end!=null && !prevSeg.inferred_end &&
+        Number.isFinite(prevSeg.end) && prevSeg.end>=prevStart && prevSeg.end<=spanEnd);
+      let spanStart=0, elapsed=0, totalWeight=0;
+      if(useExplicitEnd){
+        spanStart=prevSeg.end;
+        totalWeight=gap.reduce((acc,k)=>acc+weights[k],0);
+      } else if(prevSeg){
+        spanStart=prevStart;
+        elapsed=weights[prevIdx];
+        totalWeight=elapsed+gap.reduce((acc,k)=>acc+weights[k],0);
+      } else {
+        spanStart=0;
+        totalWeight=gap.reduce((acc,k)=>acc+weights[k],0);
+      }
+      const span=Math.max(0, spanEnd-spanStart);
+      for(const k of gap){
+        const estStart=Math.round((spanStart+span*(elapsed/totalWeight))*10)/10;
+        elapsed+=weights[k];
+        const estEnd=Math.round((spanStart+span*(elapsed/totalWeight))*10)/10;
+        out.set(segments[k].id,{start:estStart,end:Math.max(estStart,estEnd)});
+      }
+    }
+    return out;
+  }
+  let estimatedTimes=new Map();
+  function recomputeEstimates(){
+    if(!doc || doc.stale || !objectUrl || !Number.isFinite(audio.duration) || audio.duration<=0){
+      estimatedTimes=new Map();
+      return;
+    }
+    estimatedTimes=computeEstimatedTimes(doc.segments, audio.duration);
+  }
+  async function markHere(s){
+    if(!doc || doc.stale || !objectUrl || !Number.isFinite(audio.duration) || audio.duration<=0) return;
+    const ceiling=audio.duration>0.2 ? Math.floor((audio.duration-0.1)*10)/10 : 0;
+    const now=Math.min(Math.max(0, Math.round(audio.currentTime*10)/10), Math.max(0, ceiling));
+    const end=(s.end!=null && !s.inferred_end && s.end>now) ? s.end : null;
+    clearLoop();
+    const res=await mutate("time",{segment_id:s.id,start:now,end},{target:s.id});
+    if(res){
+      const hasUntimed=doc?.segments?.some(seg=>seg.start==null);
+      toast("已将 "+timestamp(now,false)+" 设为本段起点"+(hasUntimed?"，其余无时间码段落已重新估算":""),"success");
+    }
+  }
   function editTime(s) {
+    const est=s.start==null ? estimatedTimes.get(s.id) : null;
     modal("核对发言段时间",`
       <div class="rv-sample">${esc(compact(s.original))}</div>
       <div class="rv-pair">
-        <label>开始时间<input name="start" placeholder="00:03:21" value="${timestamp(s.start)}"/></label>
+        <label>开始时间<input name="start" placeholder="${est?"约 "+timestamp(est.start,false):"00:03:21"}" value="${timestamp(s.start)}"/></label>
         <label>结束时间<input name="end" placeholder="下一段开始时" value="${s.inferred_end?"":timestamp(s.end)}"/></label>
       </div>
-      <p class="review-caption">留空的结束时间可借用下一发言段的开始时间。只改变本机回听位置，原始时间码保留在原件中。</p>
-      ${audio.src?shortBtn("data-now","使用当前播放位置作为开始时间"):""}
+      <p class="review-caption">${est?`当前未记录真实时间码，已按录音时长与字数估算为约 ${timestamp(est.start,false)}。保存后将作为锚点重新估算前后段落；只改变本机回听位置，原件不变。`:"留空的结束时间可借用下一发言段的开始时间。只改变本机回听位置，原始时间码保留在原件中。"}</p>
+      <div class="rv-tools">
+        ${audio.src?shortBtn("data-now","使用当前播放位置作为开始时间"):""}
+        ${s.calibrated?shortBtn("data-clear-time","清除校准"):""}
+      </div>
       <div class="modal-footer">${closeBtn}<button type="submit" class="btn btn-primary">保存时间码</button></div>`,
       form=>{
         query(form,"[data-now]")?.addEventListener("click",()=>{form.elements.start.value=timestamp(audio.currentTime);});
+        query(form,"[data-clear-time]")?.addEventListener("click",()=>{
+          clearLoop();
+          mutate("time",{segment_id:s.id,clear:true},{target:s.id},form);
+        });
         form.onsubmit=e=>{
           e.preventDefault();
           try {
@@ -1095,6 +1189,7 @@
   }
   function stopPlayer(){
     pendingTurn=null;
+    estimatedTimes=new Map();
     clearLoop();
     audio.pause();
     $("review-play").textContent="播放";
@@ -1179,6 +1274,8 @@
     audio.playbackRate=Number($("review-rate").value);
     tick();
     notice("");
+    recomputeEstimates();
+    if(doc && !doc.stale) renderDocument(false);
     if (pendingTurn) {
       const s=pendingTurn;
       pendingTurn=null;
@@ -1200,11 +1297,12 @@
     });
   }
   function playTurn(s){
-    if(s.start==null || doc.stale)return;
+    const pos=s.start!=null ? s.start : estimatedTimes.get(s.id)?.start;
+    if(pos==null || doc.stale)return;
     if(!objectUrl) { pendingTurn=s;linkBtn.click();return; }
-    if(s.start>=audio.duration) return notice("本段超出了录音长度，请核对时间码或更换录音。");
+    if(pos>=audio.duration) return notice("本段超出了录音长度，请核对时间码或更换录音。");
     clearLoop();
-    audio.currentTime=s.start;
+    audio.currentTime=pos;
     target=s.id;
     playAudio();
   }
@@ -1234,7 +1332,18 @@
   };
 
   let job=null,pollTimer=null,watchSeq=0;
-  const clients={codex:"Codex",antigravity:"Antigravity",workbuddy:"WorkBuddy"};
+  const clients={
+    codex:"Codex",
+    claude:"Claude Code",
+    antigravity:"Antigravity",
+    workbuddy:"WorkBuddy",
+    deepseek_harness:"DeepSeek Harness",
+    trae:"Trae",
+    qwen_code:"Qwen Code",
+    kimi:"Kimi Code",
+    cursor:"Cursor",
+    other:"其他 MCP 智能助手",
+  };
   const jobLabels={running:"进行中",error:"未完成",stopped:"已停止",done:"已完成"};
   function setJob(j) {
     job=j;
@@ -1795,7 +1904,7 @@
             const update=()=>{
               const entry=data.agents.find(a=>a.id===client.value);
               query(host,"[data-client]").textContent=entry?.detail || "";
-              config.value=client.value==="codex"?data.toml:data.json;
+              config.value=client.value==="codex" ? data.toml : client.value==="deepseek_harness" ? (data.dsh_yaml || data.json) : data.json;
             };
             client.onchange=update;
             update();
@@ -1820,5 +1929,5 @@
   $("review-glossary").onclick=()=>glossary();
   $("review-export").onclick=exportDialog;
   $("review-files-toggle").onclick=()=>showFiles(!layout.classList.contains("with-files"));
-  window.ReviewUI={position:()=>({path:rel,segmentId:target}),refresh,leave,settings,forgetProject,prepareRemoval,supports,taskCard,taskAction,refreshNotifications};
+  window.ReviewUI={position:()=>({path:rel,segmentId:target}),refresh,leave,settings,forgetProject,prepareRemoval,supports,taskCard,taskAction,refreshNotifications,computeEstimatedTimes};
 })();

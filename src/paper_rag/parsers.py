@@ -24,7 +24,7 @@ from docx.text.paragraph import Paragraph
 from paper_rag.office_input import read_word
 from paper_rag.pdf_worker import pdf_task, run_pdf
 
-SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".md", ".markdown", ".txt"}
+SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".md", ".markdown", ".txt", ".srt", ".vtt", ".json"}
 SKIP_FILENAMES = {"_README.md", "README.md", ".DS_Store"}
 
 # Heading detection heuristics for Chinese & English academic papers
@@ -487,6 +487,9 @@ def extract_file_front_metadata(path: Path) -> dict[str, str]:
         except Exception:
             return {"year": _extract_year_from_filename(path.name), "author": ""}
 
+    if ext in {".srt", ".vtt", ".json"}:
+        return {"year": _extract_year_from_filename(path.name), "author": ""}
+
     if ext == ".docx":
         try:
             doc = read_word(path)
@@ -542,7 +545,11 @@ def is_indexable_file(path: Path) -> bool:
         return False
     if name in SKIP_FILENAMES:
         return False
-    return path.suffix.lower() in SUPPORTED_EXTENSIONS
+    ext = path.suffix.lower()
+    if ext == ".json":
+        from paper_rag.review_text import is_transcript_json_path
+        return is_transcript_json_path(path)
+    return ext in SUPPORTED_EXTENSIONS
 
 
 def iter_indexable_files(root_dir: Path) -> Iterator[Path]:
@@ -1202,6 +1209,39 @@ def _parse_text(path: Path) -> ParsedDocument:
     )
 
 
+def _parse_transcript_document(path: Path) -> ParsedDocument:
+    """Parse structured transcript formats (.srt, .vtt, vendor .json) into searchable blocks."""
+    from paper_rag.review_text import parse_turns
+
+    turns = parse_turns(path)
+    blocks: list[ParsedBlock] = []
+    for idx, turn in enumerate(turns, start=1):
+        prefix_parts: list[str] = []
+        if turn.get("clock"):
+            prefix_parts.append(f"[{turn['clock']}]")
+        if turn.get("speaker"):
+            prefix_parts.append(f"{turn['speaker']}：")
+        prefix = " ".join(prefix_parts)
+        text = f"{prefix} {turn['original']}".strip() if prefix and not prefix.endswith("：") else f"{prefix}{turn['original']}".strip()
+        blocks.append(
+            ParsedBlock(
+                text=text,
+                section="",
+                para_start=idx,
+                para_end=idx,
+            )
+        )
+    return ParsedDocument(
+        source_path=path,
+        title=path.stem,
+        author="",
+        page_count=0,
+        blocks=blocks,
+        warnings=[],
+        year=_extract_year_from_filename(path.name),
+    )
+
+
 def parse_document(
     path: Path, batch_pages: int = 30, long_pdf_threshold: int = 50
 ) -> ParsedDocument:
@@ -1215,4 +1255,6 @@ def parse_document(
         return _parse_docx(path)
     if ext in {".md", ".markdown", ".txt"}:
         return _parse_text(path)
+    if ext in {".srt", ".vtt", ".json"}:
+        return _parse_transcript_document(path)
     raise ValueError(f"Unsupported file format: {path}")

@@ -33,7 +33,7 @@ def _align(source, text):
 
 
 def _text_window(path, hit, offset):
-    if path.suffix.lower() == ".docx":
+    if path.suffix.lower() in {".docx", ".srt", ".vtt", ".json"}:
         blocks = parse_document(path).blocks
         lines = [b.text for b in blocks]
         para = PARAGRAPH.match(hit["location"])

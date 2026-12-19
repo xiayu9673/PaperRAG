@@ -19,8 +19,10 @@ from mcp.types import ToolAnnotations
 
 from paper_rag import __version__
 from paper_rag.config import load_config, validate_project_name
-from paper_rag.feedback import explain
+from paper_rag.feedback import InputProblem, explain
 from paper_rag.indexer import DualKnowledgeEngine
+from paper_rag.review_core import ReviewCore
+from paper_rag.review_index import ReviewIndex, passage
 from paper_rag.store import SearchHit, normalize_nfc
 
 # Strictly route all logging to stderr so stdout remains pure JSON-RPC
@@ -43,10 +45,12 @@ SERVER_INSTRUCTIONS = """\
 - 严禁混淆理论文献与一手资料来源：论证理论对话调用 `search_theory`，呈现经验/田野证据调用 `search_primary`（强烈建议先确认并传入 `project`，必要时传入 `sub_kb` 精准锁定子库）。
 - 凡需直接引用或长段转述，务必先调用 `get_chunk_context` 展开前后文核实语境，杜绝断章取义。
 - 引用一手资料原话时必须一字不改、保留受访者/文件与页码/行号出处。
+- 通用 MCP 默认读取原始资料（`edition="original"`）；仅当用户或任务明确需要已确认的「忠实校对稿」时，在 `search_primary` / `get_chunk_context` / `read_document_excerpt` 中显式传入 `edition="confirmed"`（只读取人工确认且未过期的忠实校对稿，绝不读取未确认草稿或易读整理稿）。
 - 若双库均未检索到相关证据，如实告知用户，严禁编造文献或原话。
 """
 
 _engine: DualKnowledgeEngine | None = None
+_review_bundle: tuple[DualKnowledgeEngine, ReviewCore, ReviewIndex] | None = None
 
 
 def get_engine() -> DualKnowledgeEngine:
@@ -55,6 +59,22 @@ def get_engine() -> DualKnowledgeEngine:
         cfg = load_config()
         _engine = DualKnowledgeEngine(cfg)
     return _engine
+
+
+def get_review_bundle() -> tuple[ReviewCore, ReviewIndex]:
+    """Return a ReviewCore + ReviewIndex bound to the current active engine."""
+    global _review_bundle
+    eng = get_engine()
+    if _review_bundle is None or _review_bundle[0] is not eng:
+        if _review_bundle is not None:
+            try:
+                _review_bundle[2].close()
+            except Exception:
+                pass
+        core = ReviewCore(eng)
+        rindex = ReviewIndex(eng, core)
+        _review_bundle = (eng, core, rindex)
+    return _review_bundle[1], _review_bundle[2]
 
 
 _BACKTICK_RUN_RE = re.compile(r"`+")
@@ -74,20 +94,25 @@ def _json_error(message: str) -> str:
     return json.dumps({"ok": False, "error": message}, ensure_ascii=False, indent=2)
 
 
-def _format_hits(hits: list[SearchHit], kb: str) -> str:
+def _format_hits(hits: list[SearchHit], kb: str, *, edition: str = "original") -> str:
     if not hits:
         return (
             f"在 `{kb}` 知识库中未检索到匹配片段。"
             "建议：检查是否已执行 `sync_knowledge_base`，或放宽 `topic`/`project`/`sub_kb`/`tag`/`exact_phrase` 过滤条件，也可改用 `mode='keyword'` 尝试。"
         )
 
-    header_note = (
-        "[理论文献库检索结果 — 引用请核对页码与原文语境]"
-        if kb == "theory"
-        else "[一手资料库检索结果 — 原话只读溯源：严禁擅自改写/润色引号内受访者原话]"
-    )
+    if kb == "theory":
+        header_note = "[理论文献库检索结果 — 引用请核对页码与原文语境]"
+    elif edition == "confirmed":
+        header_note = (
+            "[一手资料库检索结果（显式优先忠实校对稿）— 仅人工确认且未过期的忠实校对稿优先展示，"
+            "其余回退原始资料；引用请标明版本与出处]"
+        )
+    else:
+        header_note = "[一手资料库检索结果 — 原话只读溯源：严禁擅自改写/润色引号内受访者原话]"
     lines: list[str] = [header_note, f"共命中 {len(hits)} 条相关片段：", ""]
 
+    has_confirmed = False
     for i, h in enumerate(hits, start=1):
         meta_parts = [f"doc_id={h.doc_id}", f"chunk_index={h.chunk_index}"]
         if kb == "theory":
@@ -99,9 +124,19 @@ def _format_hits(hits: list[SearchHit], kb: str) -> str:
             meta_parts.append(f"项目={h.project}")
             if h.sub_kb:
                 meta_parts.append(f"一手子库={h.sub_kb}")
+            if h.review_version:
+                has_confirmed = True
+                meta_parts.append("版本=忠实校对稿")
+                meta_parts.append(f"review_version={h.review_version}")
+                if h.segment_id:
+                    meta_parts.append(f"segment_id={h.segment_id}")
+            elif h.review_stale:
+                meta_parts.append("版本=原始资料（原件已更新，旧校对稿待重新核对）")
+            elif edition == "confirmed":
+                meta_parts.append("版本=原始资料（尚无确认校对稿）")
         if h.location:
             meta_parts.append(f"位置={h.location}")
-        if h.section:
+        if h.section and not (h.review_version and h.section == "忠实校对稿"):
             meta_parts.append(f"章节={h.section}")
         score_info = f"rrf={h.score:.4f}"
         if h.rerank_score is not None:
@@ -120,9 +155,16 @@ def _format_hits(hits: list[SearchHit], kb: str) -> str:
         lines.append(fence)
         lines.append("")
 
-    lines.append(
-        "提示：如需避免断章取义，可调用 `get_chunk_context(kb, doc_id, chunk_index, window=2)` 查看相邻前后文。"
-    )
+    if has_confirmed:
+        lines.append(
+            "提示：如需查看「忠实校对稿」片段的前后文，请调用 "
+            "`get_chunk_context(kb='primary', doc_id=..., chunk_index=..., window=2, edition='confirmed', review_version='...')`；"
+            "未标注 review_version 的原始资料片段仍使用默认 `edition='original'`。"
+        )
+    else:
+        lines.append(
+            "提示：如需避免断章取义，可调用 `get_chunk_context(kb, doc_id, chunk_index, window=2)` 查看相邻前后文。"
+        )
     return "\n".join(lines)
 
 
@@ -197,6 +239,7 @@ def create_server() -> MCPServer:
         mode: Literal["hybrid", "semantic", "keyword"] = "hybrid",
         exact_phrase: str | None = None,
         rerank: bool | None = None,
+        edition: Literal["original", "confirmed"] = "original",
     ) -> str:
         """检索按「论文项目 -> 一手子库」分区的【一手资料库】（primary_kb）。
 
@@ -211,9 +254,13 @@ def create_server() -> MCPServer:
             mode: 检索模式："hybrid"（默认）、"semantic"、"keyword"。
             exact_phrase: 可选，精确匹配原话片段或特定代号，最多 4096 字。
             rerank: 可选，是否启用本地 Cross-Encoder 重排精排（默认 None 跟随 config.toml 全局开关，传 True/False 可单次覆盖）。
+            edition: 读取版本："original"（默认，始终检索原始资料）或 "confirmed"（显式优先检索人工已确认且未过期的「忠实校对稿」，其余无校对稿或原件已更新的资料自动回退原始资料）。
         """
+        if edition not in {"original", "confirmed"}:
+            return "读取版本（edition）仅支持 original（原始资料）或 confirmed（确认校对稿）。"
         try:
             safe_top_k = max(1, min(int(top_k), 50))
+            rindex = get_review_bundle()[1] if edition == "confirmed" else None
             hits = get_engine().search_primary(
                 query=query,
                 project=project,
@@ -225,8 +272,9 @@ def create_server() -> MCPServer:
                 mode=mode,
                 exact_phrase=exact_phrase,
                 rerank=rerank,
+                review_index=rindex,
             )
-            return _format_hits(hits, kb="primary")
+            return _format_hits(hits, kb="primary", edition=edition)
         except Exception as exc:
             return explain(exc, "search")
 
@@ -236,15 +284,82 @@ def create_server() -> MCPServer:
         doc_id: int,
         chunk_index: int,
         window: int = 2,
+        edition: Literal["original", "confirmed"] = "original",
+        review_version: str | None = None,
     ) -> str:
-        """展开某个检索命中片段的前后相邻切片，还原完整语境，防止引用断章取义。"""
+        """展开某个检索命中片段的前后相邻切片，还原完整语境，防止引用断章取义。
+
+        Args:
+            kb: 知识库类型："theory" 或 "primary"。
+            doc_id: 文献或一手资料编号（读取确认校对稿时须使用 search_primary(..., edition='confirmed') 或 list_primary_sources 返回的 confirmed_doc_id）。
+            chunk_index: 命中切片编号（从 0 开始）。
+            window: 前后各展开的切片数（0 到 10，默认 2）。
+            edition: 一手资料读取版本："original"（默认原件）或 "confirmed"（显式读取已确认的忠实校对稿）。
+            review_version: 可选，读取 confirmed 版本时用于校验校对稿版本号未过期或撤回。
+        """
         if doc_id <= 0:
             return "资料编号无效。请重新检索并选择一份资料。"
         if chunk_index < 0:
             return "片段编号不能为负数。请从第 0 段开始。"
         if window < 0 or window > 10:
             return "前后各读几段（window）请填写 0 到 10 之间的整数。"
+        if edition not in {"original", "confirmed"}:
+            return "读取版本（edition）仅支持 original（原始资料）或 confirmed（确认校对稿）。"
+        if edition == "confirmed" and kb != "primary":
+            return "理论文献库没有校对稿版本，请使用默认原件读取（edition='original'）。"
         try:
+            if edition == "confirmed":
+                core, rindex = get_review_bundle()
+                rindex.refresh()
+                ctx = rindex.store.get_chunk_context(doc_id=doc_id, chunk_index=chunk_index, window=window)
+                if ctx is None:
+                    return (
+                        "没有找到对应的确认校对稿（可能已撤回、更新或原件已变更）。"
+                        "请重新调用 `search_primary(..., edition='confirmed')` 或 `list_primary_sources` 核对最新版本。"
+                    )
+                try:
+                    pub = core.published(ctx["project"], ctx["relative_path"])
+                except InputProblem:
+                    pub = None
+                indexed = rindex.store.get_indexed_documents(project=ctx["project"]).get(ctx["source_path"])
+                if not pub or not indexed or indexed["file_hash"] != pub["version"]:
+                    return "该校对稿已撤回或原件已变更，请重新检索核对最新版本。"
+                if review_version and pub["version"] != review_version:
+                    return "所指定的校对稿版本（review_version）已过期或已撤回，请重新检索获取最新校对稿。"
+                total_chunks = int(ctx["total_chunks"])
+                if total_chunks == 0:
+                    return "这份校对稿还没有可检索的正文，请在工作台重新核对。"
+                if chunk_index >= total_chunks:
+                    return f"选择的片段超出文档范围，请改选第 0 至 {total_chunks - 1} 段。"
+                seg_map = {seg["id"]: seg for seg in pub["segments"]}
+                lines = [
+                    f"# 上下文展开（忠实校对稿）：{ctx['title']} (`{ctx['relative_path']}`)",
+                    f"- 知识库: `primary` | 版本: 忠实校对稿 | review_version=`{pub['version']}` | doc_id={ctx['doc_id']} | 总切片数={total_chunks} | 焦点切片=#{ctx['target_chunk_index']}",
+                    f"- 论文项目: `{ctx['project']}` | [忠实校对稿：仅人工确认修改，不改写原始文件]",
+                    "",
+                ]
+                for ch in ctx["chunks"]:
+                    marker = " <<< [命中焦点]" if ch["is_target"] else ""
+                    loc = f" | {ch['location']}" if ch["location"] else ""
+                    seg_id = ch["section"]
+                    seg_note = f" | segment_id={seg_id}" if seg_id else ""
+                    lines.append(f"## Chunk #{ch['chunk_index']}{loc}{seg_note}{marker}")
+                    fence = _markdown_fence(ch["content"])
+                    lines.append(f"{fence}text")
+                    lines.append(ch["content"])
+                    lines.append(fence)
+                    if ch["is_target"] and seg_id in seg_map:
+                        seg = seg_map[seg_id]
+                        orig_text = passage(seg, original=True)
+                        if orig_text != passage(seg, original=False):
+                            orig_fence = _markdown_fence(orig_text)
+                            lines.append("- 对照原始转录稿：")
+                            lines.append(f"{orig_fence}text")
+                            lines.append(orig_text)
+                            lines.append(orig_fence)
+                    lines.append("")
+                return "\n".join(lines)
+
             store = get_engine().get_store(kb)
             ctx = store.get_chunk_context(doc_id=doc_id, chunk_index=chunk_index, window=window)
         except Exception as exc:
@@ -285,15 +400,77 @@ def create_server() -> MCPServer:
         doc_id: int,
         start_chunk: int = 0,
         limit: int = 10,
+        edition: Literal["original", "confirmed"] = "original",
+        review_version: str | None = None,
     ) -> str:
-        """按顺序分页读取指定文献或一手文档的连续区段全文。"""
+        """按顺序分页读取指定文献或一手文档的连续区段全文。
+
+        Args:
+            kb: 知识库类型："theory" 或 "primary"。
+            doc_id: 文献或一手资料编号（读取确认校对稿时须使用 search_primary(..., edition='confirmed') 或 list_primary_sources 返回的 confirmed_doc_id）。
+            start_chunk: 起始切片编号（从 0 开始）。
+            limit: 每次读取的切片数量（1 到 30，默认 10）。
+            edition: 一手资料读取版本："original"（默认原件）或 "confirmed"（显式读取已确认的忠实校对稿）。
+            review_version: 可选，读取 confirmed 版本时用于校验校对稿版本号未过期或撤回。
+        """
         if doc_id <= 0:
             return "资料编号无效。请重新检索并选择一份资料。"
         if start_chunk < 0:
             return "起始片段编号不能为负数。请从第 0 段开始。"
         if limit < 1 or limit > 30:
             return "每次读取的段数（limit）请填写 1 到 30 之间的整数。"
+        if edition not in {"original", "confirmed"}:
+            return "读取版本（edition）仅支持 original（原始资料）或 confirmed（确认校对稿）。"
+        if edition == "confirmed" and kb != "primary":
+            return "理论文献库没有校对稿版本，请使用默认原件读取（edition='original'）。"
         try:
+            if edition == "confirmed":
+                core, rindex = get_review_bundle()
+                rindex.refresh()
+                data = rindex.store.read_document_excerpt(
+                    doc_id=doc_id, start_chunk=start_chunk, limit=limit
+                )
+                if data is None:
+                    return (
+                        "没有找到对应的确认校对稿（可能已撤回、更新或原件已变更）。"
+                        "请重新调用 `search_primary(..., edition='confirmed')` 或 `list_primary_sources` 核对最新版本。"
+                    )
+                try:
+                    pub = core.published(data["project"], data["relative_path"])
+                except InputProblem:
+                    pub = None
+                indexed = rindex.store.get_indexed_documents(project=data["project"]).get(data["source_path"])
+                if not pub or not indexed or indexed["file_hash"] != pub["version"]:
+                    return "该校对稿已撤回或原件已变更，请重新检索核对最新版本。"
+                if review_version and pub["version"] != review_version:
+                    return "所指定的校对稿版本（review_version）已过期或已撤回，请重新检索获取最新校对稿。"
+                total_chunks = int(data["total_chunks"])
+                if total_chunks == 0:
+                    return "这份校对稿还没有可检索的正文，请在工作台重新核对。"
+                if start_chunk >= total_chunks:
+                    return f"选择的片段超出文档范围，请改选第 0 至 {total_chunks - 1} 段。"
+                lines = [
+                    f"# 文档顺序阅读（忠实校对稿）：{data['title']} (`{data['relative_path']}`)",
+                    f"- 知识库: `primary` | 版本: 忠实校对稿 | review_version=`{pub['version']}` | doc_id={data['doc_id']} | 当前切片: {data['start_chunk']}..{data['start_chunk'] + data['returned_chunks'] - 1} / 共 {total_chunks} 片",
+                    f"- 原路径: `{data['source_path']}`",
+                    "",
+                ]
+                for ch in data["chunks"]:
+                    loc = f" | {ch['location']}" if ch["location"] else ""
+                    seg_note = f" | segment_id={ch['section']}" if ch["section"] else ""
+                    lines.append(f"## Chunk #{ch['chunk_index']}{loc}{seg_note}")
+                    fence = _markdown_fence(ch["content"])
+                    lines.append(f"{fence}text")
+                    lines.append(ch["content"])
+                    lines.append(fence)
+                    lines.append("")
+                if data["next_start_chunk"] is not None:
+                    lines.append(
+                        f"提示：文档尚未读完，可继续调用 `read_document_excerpt(kb='primary', doc_id={doc_id}, "
+                        f"start_chunk={data['next_start_chunk']}, limit={limit}, edition='confirmed', review_version='{pub['version']}')`。"
+                    )
+                return "\n".join(lines)
+
             store = get_engine().get_store(kb)
             data = store.read_document_excerpt(
                 doc_id=doc_id, start_chunk=start_chunk, limit=limit
@@ -432,13 +609,38 @@ def create_server() -> MCPServer:
                 (normalize_nfc(p), normalize_nfc(r)): v
                 for (p, r), v in eng.studio_store.list_annotations("primary", project=project).items()
             }
+            core, rindex = get_review_bundle()
+            published_sources = core.published_sources()
+            valid_confirmed: dict[tuple[str, str], str] = {}
+            confirmed_doc_ids: dict[tuple[str, str], int] = {}
+            if published_sources:
+                valid_confirmed = rindex.refresh(project=project)
+                for rec in rindex.store.get_indexed_documents(project=project).values():
+                    k = (normalize_nfc(rec["project"]), normalize_nfc(rec["relative_path"]))
+                    if valid_confirmed.get((rec["project"], rec["relative_path"])) == rec["file_hash"]:
+                        confirmed_doc_ids[k] = int(rec["doc_id"])
+            norm_valid = {
+                (normalize_nfc(p), normalize_nfc(r)): v for (p, r), v in valid_confirmed.items()
+            }
+            norm_published = {
+                (normalize_nfc(p), normalize_nfc(r)): v for (p, r), v in published_sources.items()
+            }
             for d in page_docs:
-                ann = anns.get((normalize_nfc(d["project"]), normalize_nfc(d["relative_path"])))
+                key = (normalize_nfc(d["project"]), normalize_nfc(d["relative_path"]))
+                ann = anns.get(key)
                 if ann:
                     d["tags"] = ann["tags"]
                     d["clean_status"] = ann["clean_status"]
                     d["author_or_role"] = ann["author_or_role"]
                     d["year_or_date"] = ann["year_or_date"]
+                if key in norm_valid and key in confirmed_doc_ids:
+                    d["has_confirmed_edition"] = True
+                    d["confirmed_doc_id"] = confirmed_doc_ids[key]
+                    d["confirmed_review_version"] = norm_valid[key]
+                else:
+                    d["has_confirmed_edition"] = False
+                    if key in norm_published:
+                        d["confirmed_stale"] = True
             returned_count = len(page_docs)
             range_start = safe_offset + 1 if returned_count > 0 else 0
             range_end = safe_offset + returned_count

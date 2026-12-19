@@ -27,6 +27,10 @@ const state = {
   offlineDismissed: false,
   dashGapFilter: "all",
   searchKb: "theory",
+  searchReqSeq: 0,
+  searchAbort: null,
+  lastSearchInputKey: "",
+  searchResultsStale: false,
   drawerDoc: null,
   drawerReqSeq: 0,
   navHistory: [],
@@ -937,6 +941,7 @@ function attachModalTaskProgress(root, taskId, initialTitle, cancelBtn, initialD
 
 function invalidateFrontendSearchCache() {
   state.allFilesCache = null;
+  state.searchResultsStale = true;
   state.gsearch.fulltextHits = null;
   state.gsearch.fulltextQuery = "";
   state.gsearch.fulltextReqSeq = (state.gsearch.fulltextReqSeq || 0) + 1;
@@ -1031,6 +1036,9 @@ function selectPrimaryProject(projectName, opts = {}) {
   } else if (state.activeView === "cleaning") {
     refreshCleaningView();
     if (changed && opts.recordHistory !== false) pushNavHistory();
+  } else if (state.activeView === "search" && state.searchKb === "primary" && changed) {
+    syncSearchSelectors({ forceProject: state.selectedProject });
+    handleSearchScopeChange();
   }
 }
 
@@ -1590,6 +1598,10 @@ function switchView(viewName, opts = {}) {
     renderDashboard();
   } else if (viewName === "search") {
     syncSearchSelectors();
+    if (state.searchResultsStale && state.lastSearchInputKey) {
+      state.searchResultsStale = false;
+      handleSearchScopeChange();
+    }
     $("search-query-input").focus();
   } else if (viewName === "cleaning") {
     refreshCleaningView();
@@ -2106,7 +2118,7 @@ function renderFocus(pane, doc, hit) {
     <div class="reading-actions">
       <strong>${f.review_version ? "忠实校对稿" : pdf ? "文字摘录" : f.excerpt ? "检索摘录" : "命中位置"} · ${esc(label)}</strong>
       <div>
-      ${hit.scan_pdf && f.page ? `<button class="btn btn-xs btn-secondary check-scan">${f.page !== f.end_page ? "核对起始页" : "核对影印页"}</button>` : ""}
+      ${hit.scan_pdf && f.page ? `<button class="btn btn-xs btn-secondary check-scan" title="${f.page !== f.end_page ? "在本机核对当前批次的文字，打开匹配页。未匹配时打开起始页" : "直接打开对应原扫描 PDF 影印页"}">${f.page !== f.end_page ? "定位影印页" : "核对影印页"}</button>` : ""}
       ${f.review_version ? `
         <button type="button" class="btn btn-xs btn-ghost check-recording">校对与回听</button>
         <button type="button" class="btn btn-xs btn-secondary copy-original">复制原始转录及出处</button>` : ""}
@@ -2158,7 +2170,58 @@ function renderFocus(pane, doc, hit) {
     await copyPlainText(f.text + "\n\n出处　" + [...new Set(source)].join(" · "), "已复制原文及出处");
   });
   const scan = section.querySelector(".check-scan");
-  if (scan) scan.onclick = () => read(0, () => openDocDrawer(doc.kb, doc.project, hit.scan_pdf, "preview", f.page));
+  if (scan) {
+    const returnHit = { ...hit, phrase };
+    scan.onclick = async () => {
+      if (f.page === f.end_page) {
+        return read(0, () => openDocDrawer(doc.kb, doc.project, hit.scan_pdf, "preview", f.page, null, { returnHit }));
+      }
+      if (scan.disabled) return;
+      const origLabel = scan.textContent;
+      scan.disabled = true;
+      scan.textContent = "定位中…";
+      notice.textContent = `正在本机离线定位第 ${f.page}–${f.end_page} 页影印出处…`;
+      try {
+        await read(0, async () => {
+          let res;
+          try {
+            res = await api("/api/file/locate-page", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                kb: doc.kb,
+                project: doc.project,
+                rel_path: hit.scan_pdf,
+                page_start: f.page,
+                page_end: f.end_page,
+                phrase: phrase || "",
+                snippet: f.text || "",
+              }),
+            });
+          } catch (err) {
+            if (doc !== state.drawerDoc || !section.isConnected) return;
+            toast("本机未完成定位，先打开批次起始页。请核对影印件和识别稿是否一致。","info");
+            return openDocDrawer(doc.kb, doc.project, hit.scan_pdf, "preview", f.page, null, { returnHit });
+          }
+          if (doc !== state.drawerDoc || !section.isConnected) return;
+          const targetPage = res.page || f.page;
+          openDocDrawer(doc.kb, doc.project, hit.scan_pdf, "preview", targetPage, null, { returnHit });
+          if (res.matched) {
+            const others = (res.candidate_pages || []).filter((p) => p !== targetPage);
+            const extra = others.length ? `（同批次另见第 ${others.join("、")} 页）` : "";
+            toast(`请核对 PDF 第 ${targetPage} 页${extra}。${res.partial?"部分页面缺少可读文字，请同时核对其他页。":""}`, "info");
+          } else {
+            toast(`未能在本批次自动匹配到单页，已按「核对起始页」打开第 ${f.page} 页，请向后翻页核对。`, "info");
+          }
+        });
+      } finally {
+        if (scan.isConnected) {
+          scan.disabled = false;
+          scan.textContent = origLabel;
+        }
+      }
+    };
+  }
   const area = section.querySelector(".reading-context");
   for (const direction of ["earlier", "later"]) {
     const prior = direction === "earlier";
@@ -2185,10 +2248,22 @@ function renderFocus(pane, doc, hit) {
   });
 }
 
-async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfPage = 0, hit = null) {
+async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfPage = 0, hit = null, options = null) {
   const reqSeq = ++state.drawerReqSeq;
   // Immediately open drawer with filename & lightweight loading state to avoid blank delay or stale content
   $("btn-drawer-clean")?.classList.add("hidden");
+  state.drawerReturnHit = options?.returnHit || null;
+  const returnHitBtn = $("btn-drawer-return-hit");
+  if (returnHitBtn) {
+    returnHitBtn.classList.toggle("hidden", !state.drawerReturnHit);
+    returnHitBtn.onclick = state.drawerReturnHit ? () => {
+      const saved = state.drawerReturnHit;
+      state.drawerReturnHit = null;
+      if (saved) openHit(saved);
+    } : null;
+  }
+  const initAiSlot = $("drawer-ai-trigger-slot");
+  if (initAiSlot) initAiSlot.innerHTML = "";
   const fallbackName = String(rel_path || "").split("/").pop() || "文档详情";
   state.drawerDoc = null;
   $("drawer-title").textContent = fallbackName;
@@ -2206,7 +2281,10 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
     initOxrBar.innerHTML = "";
   }
   const initAiSummary = $("drawer-ai-summary");
-  if (initAiSummary) initAiSummary.innerHTML = "";
+  if (initAiSummary) {
+    initAiSummary.innerHTML = "";
+    initAiSummary.classList.add("hidden");
+  }
   $("drawer-tab-btn-ocr")?.classList.add("hidden");
   const initOcrPane = $("drawer-tab-ocr");
   if (initOcrPane) initOcrPane.innerHTML = "";
@@ -2232,13 +2310,21 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
 
     $("drawer-title").textContent = doc.title;
     $("drawer-title").title = doc.title;
-    $("drawer-path").textContent = formatSubKbName(doc.relative_path || rel_path);
-    $("drawer-path").title = doc.source_path;
+    const rawRel = doc.relative_path || rel_path || "";
+    const isDerivedOcr = /\.(?:oxr|ocr)\.md$/i.test(rawRel);
+    const displayRel = isDerivedOcr ? rawRel.replace(/\.(?:oxr|ocr)\.md$/i, ".pdf") : rawRel;
+    $("drawer-path").textContent = formatSubKbName(displayRel);
+    $("drawer-path").title = isDerivedOcr
+      ? `识别派生文本：${rawRel}（${doc.source_path}）`
+      : doc.source_path;
     $("drawer-chunk-count").textContent = String(doc.chunk_count || doc.chunks.length);
 
+    const extBadge = isDerivedOcr
+      ? `<span class="badge badge-neutral" title="扫描件文字识别稿（${esc(rawRel.split("/").pop())}）">识别全文</span>`
+      : `<span class="badge badge-neutral">${esc(doc.extension.toUpperCase())}</span>`;
     $("drawer-badges").innerHTML = `
       <span class="badge ${kb === "theory" ? "badge-theory" : "badge-primary"}">${kb === "theory" ? "理论文献库" : `一手资料 · ${esc(formatProjectName(project))}`}</span>
-      <span class="badge badge-neutral">${esc(doc.extension.toUpperCase())}</span>
+      ${extBadge}
       ${doc.page_count ? `<span class="badge badge-neutral">${esc(doc.page_count)} 页</span>` : ""}
       ${doc.read_only ? `<span class="badge badge-warn">外部只读</span>` : ""}
     `;
@@ -2424,6 +2510,10 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
 
 function closeDocDrawer() {
   state.drawerReqSeq += 1;
+  state.drawerReturnHit = null;
+  $("btn-drawer-return-hit")?.classList.add("hidden");
+  const slot = $("drawer-ai-trigger-slot");
+  if (slot) slot.innerHTML = "";
   $("drawer-backdrop").classList.add("hidden");
   $("doc-drawer").classList.add("hidden");
   state.drawerDoc = null;
@@ -2441,7 +2531,7 @@ function setDrawerTab(tab) {
 /* =========================================================================
    Hybrid Search Sandbox
    ========================================================================= */
-function syncSearchSelectors() {
+function syncSearchSelectors({ forceProject = null } = {}) {
   $("search-edition")?.classList.toggle("hidden", state.searchKb === "theory");
   const ov = state.overview;
   if (!ov) return;
@@ -2453,6 +2543,7 @@ function syncSearchSelectors() {
   const isPrimary = state.searchKb === "primary";
   const projSel = $("search-project");
   const subSel = $("search-subkb");
+  const prevSub = subSel.value;
 
   projSel.classList.toggle("hidden", !isPrimary);
   subSel.disabled = isAll;
@@ -2460,9 +2551,11 @@ function syncSearchSelectors() {
     subSel.innerHTML = `<option value="">全部理论与一手子库</option>`;
   } else if (isPrimary) {
     const projects = ov.primary.projects || [];
-    const curVal = projSel.value || state.selectedProject;
+    const hasOptions = projSel.options.length > 0;
+    const rawCur = forceProject !== null ? forceProject : hasOptions ? projSel.value : state.selectedProject;
+    const curVal = rawCur && projects.some((p) => p.project === rawCur) ? rawCur : "";
     projSel.innerHTML =
-      `<option value="">全部项目</option>` +
+      `<option value="" ${curVal === "" ? "selected" : ""}>全部项目</option>` +
       projects
         .map(
           (p) =>
@@ -2471,14 +2564,17 @@ function syncSearchSelectors() {
         .join("");
     const activeProj = projects.find((p) => p.project === projSel.value);
     const subs = activeProj ? activeProj.sub_kbs : [];
+    const keepSub = subs.some((s) => s.sub_kb === prevSub) ? prevSub : "";
     subSel.innerHTML =
       `<option value="">全部一手子库</option>` +
-      subs.map((s) => `<option value="${esc(s.sub_kb)}">${esc(formatSubKbName(s.sub_kb))}</option>`).join("");
+      subs.map((s) => `<option value="${esc(s.sub_kb)}" ${s.sub_kb === keepSub ? "selected" : ""}>${esc(formatSubKbName(s.sub_kb))}</option>`).join("");
   } else {
+    const subs = ov.theory.sub_kbs || [];
+    const keepSub = subs.some((s) => s.sub_kb === prevSub) ? prevSub : "";
     subSel.innerHTML =
       `<option value="">全部理论子库</option>` +
-      ov.theory.sub_kbs
-        .map((s) => `<option value="${esc(s.sub_kb)}">${esc(formatSubKbName(s.sub_kb))}</option>`)
+      subs
+        .map((s) => `<option value="${esc(s.sub_kb)}" ${s.sub_kb === keepSub ? "selected" : ""}>${esc(formatSubKbName(s.sub_kb))}</option>`)
         .join("");
   }
 }
@@ -2489,7 +2585,38 @@ function searchFailure(err) {
   return "本次检索未完成。" + (msg === uncertainMessage ? offlineMessage : msg);
 }
 
-async function runSearch(e) {
+function handleSearchScopeChange() {
+  const query = $("search-query-input")?.value.trim() || "";
+  const exact = $("search-exact")?.value.trim() || "";
+  const key = `${query}\0${exact}`;
+  if (state.lastSearchInputKey && key === state.lastSearchInputKey && (query || exact)) {
+    runSearch(null, { force: true });
+    return;
+  }
+  if (state.lastSearchInputKey) {
+    state.searchReqSeq += 1;
+    state.searchAbort?.abort();
+    state.searchAbort = null;
+    state.lastSearchInputKey = "";
+    const bar = $("search-progress-bar");
+    if (bar) {
+      bar.classList.add("hidden");
+      bar.classList.remove("is-done");
+      bar.textContent = "";
+    }
+    const box = $("search-results");
+    if (box) {
+      box.innerHTML = `<div class="empty-state">已切换检索范围，点「检索」查看当前库的结果。</div>`;
+    }
+    const btn = $("btn-run-search");
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "检索";
+    }
+  }
+}
+
+async function runSearch(e, { force = false } = {}) {
   if (e) e.preventDefault();
   const query = $("search-query-input").value.trim();
   const exact_phrase = $("search-exact").value.trim();
@@ -2499,7 +2626,13 @@ async function runSearch(e) {
   }
 
   const btn = $("btn-run-search");
-  if (btn.disabled) return;
+  if (btn.disabled && !force) return;
+  const reqSeq = ++state.searchReqSeq;
+  state.searchAbort?.abort();
+  const controller = new AbortController();
+  state.searchAbort = controller;
+  state.lastSearchInputKey = `${query}\0${exact_phrase}`;
+  state.searchResultsStale = false;
   const bar = $("search-progress-bar");
   const taskId = genTaskId("search");
   $("search-results").innerHTML = "";
@@ -2516,7 +2649,7 @@ async function runSearch(e) {
     `;
   }
   const unsub = subscribeTask(taskId, (task) => {
-    if (!bar) return;
+    if (!bar || reqSeq !== state.searchReqSeq) return;
     const isDone = task.status === "done";
     const isErr = task.status === "error";
     const hasPct = typeof task.percent === "number" && Number.isFinite(task.percent);
@@ -2556,7 +2689,9 @@ async function runSearch(e) {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Task-Id": taskId },
       body: JSON.stringify(payload),
+      signal: controller.signal,
     });
+    if (reqSeq !== state.searchReqSeq) return;
 
     if (bar && resp.timing_ms) {
       const tm = resp.timing_ms;
@@ -2601,9 +2736,6 @@ async function runSearch(e) {
                 ${hasRerank && resp.reranked ? `<span class="badge badge-success" title="${esc(scoreTitle)}">${esc(scoreLabel)}</span>` : ""}
               </div>
             </div>
-            ${h.scan_pdf ? `<button class="btn btn-xs btn-secondary hit-open-btn"
-              data-kb="${esc(h.kb)}" data-project="${esc(h.project)}" data-rel="${esc(h.scan_pdf)}"
-              data-page="${Number(h.location.match(/PDF p\.(\d+)/)?.[1])}">${h.location.includes("批次范围") ? "核对起始页" : "核对影印页"}</button>` : ""}
             <button class="btn btn-xs btn-ghost hit-open-btn" data-index="${idx}" data-kb="${esc(h.kb)}" data-project="${esc(h.project)}" data-rel="${esc(h.relative_path)}">${h.review_version ? "查看校对稿" : "查看原文"}</button>
           </div>
           <pre class="hit-content">${esc(h.content)}</pre>
@@ -2614,14 +2746,11 @@ async function runSearch(e) {
 
     box.querySelectorAll(".hit-open-btn").forEach((b) => {
       b.addEventListener("click", () => {
-        if (b.dataset.index !== undefined) {
-          openHit({...resp.hits[Number(b.dataset.index)], phrase: exact_phrase || query});
-        } else {
-          openDocDrawer(b.dataset.kb, b.dataset.project, b.dataset.rel, "preview", Number(b.dataset.page || 0));
-        }
+        openHit({...resp.hits[Number(b.dataset.index)], phrase: exact_phrase || query});
       });
     });
   } catch (err) {
+    if (reqSeq !== state.searchReqSeq || err?.name === "AbortError") return;
     if (bar) {
       bar.classList.remove("hidden", "is-done");
       bar.setAttribute("role", "alert");
@@ -2629,8 +2758,11 @@ async function runSearch(e) {
     }
   } finally {
     unsub();
-    btn.disabled = false;
-    btn.textContent = "检索";
+    if (reqSeq === state.searchReqSeq) {
+      if (state.searchAbort === controller) state.searchAbort = null;
+      btn.disabled = false;
+      btn.textContent = "检索";
+    }
   }
 }
 
@@ -4260,19 +4392,24 @@ function showModelIssue(box, err, fallbackTitle, openSettings) {
 
 function renderDrawerAiSummary(doc, expanded = false) {
   const box = $("drawer-ai-summary");
+  const slot = $("drawer-ai-trigger-slot");
   if (!box || !doc) return;
   const ann = doc.annotation || {};
   const summary = String(ann.ai_summary || "").trim();
   const model = String(ann.ai_summary_model || "").trim();
 
   if (!summary) {
-    box.innerHTML = `
-      <div class="ai-summary-empty">
-        <span>尚未生成摘要。生成时会将题录和正文节选发送给所选模型。</span>
-        <button type="button" class="btn btn-xs btn-secondary" id="btn-doc-ai-summary">✦ 生成 AI 摘要</button>
-      </div>
-    `;
+    box.innerHTML = "";
+    box.classList.add("hidden");
+    if (slot) {
+      slot.innerHTML = `<button type="button" class="btn btn-xs btn-secondary" id="btn-doc-ai-summary" title="生成时会将题录和正文节选发送给所选模型">✦ 生成 AI 摘要</button>`;
+    } else {
+      box.classList.remove("hidden");
+      box.innerHTML = `<button type="button" class="btn btn-xs btn-secondary" id="btn-doc-ai-summary" title="生成时会将题录和正文节选发送给所选模型">✦ 生成 AI 摘要</button>`;
+    }
   } else {
+    if (slot) slot.innerHTML = "";
+    box.classList.remove("hidden");
     box.innerHTML = `
       <div class="ai-summary-card">
         <div class="ai-summary-head">
@@ -4322,6 +4459,7 @@ function renderDrawerAiSummary(doc, expanded = false) {
     }
     const origText = btn.textContent;
     issue.classList.add("hidden");
+    if (!summary) box.classList.add("hidden");
     btn.disabled = true;
     btn.textContent = "生成中…";
     try {
@@ -4353,6 +4491,7 @@ function renderDrawerAiSummary(doc, expanded = false) {
       toast("AI 摘要已生成并保存", "success");
     } catch (err) {
       if (state.drawerDoc === doc && btn.isConnected) {
+        box.classList.remove("hidden");
         showModelIssue(issue, err, "这次没能生成摘要", openLlmSettingsModal);
         btn.disabled = false;
         btn.textContent = origText;
@@ -4612,7 +4751,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
     <!-- Tab 2: LLM API Settings -->
     <div class="settings-pane ${validTab === "llm" ? "" : "hidden"}" data-settings-pane="llm">
       <form class="modal-form" id="modal-llm-form">
-        <p style="margin:0;font-size:12.5px;line-height:1.55;color:var(--ink-secondary)">
+        <p class="settings-intro-note">
           测试连接只发送问候语。摘要发送题录和正文节选。缺口诊断默认附上已有摘要，手写备注另行勾选。整篇清洗会发送所选访谈全文和获准词条，录音留在本机。在线服务可能计费。密钥保存在本机配置文件。
         </p>
         <label>
@@ -4682,7 +4821,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
         <p class="settings-note" id="mcp-help"></p>
         <textarea id="mcp-preview" readonly aria-label="本机 MCP 配置" spellcheck="false" rows="11" wrap="soft"></textarea>
         <div class="settings-status-row">
-          <span class="settings-note">只读模式仍可返回原文。复制的配置含本机路径，不含模型密钥。</span>
+          <span class="settings-note">只读模式仍可返回原文。默认读取原件，指定 edition="confirmed" 可优先检索已确认的忠实校对稿。复制的配置含本机路径，不含模型密钥。</span>
           <button type="button" id="btn-copy-mcp" class="btn btn-primary" disabled>复制本机配置</button>
         </div>
       </details>
@@ -5611,7 +5750,7 @@ async function runSync(kb = "all", project = null, { triggerBtn = null } = {}) {
 const materialLabels={interview:"访谈转录",fieldnote:"田野笔记",minutes:"会议纪要",report:"工作总结",policy:"政策文件",other:"其他材料"};
 const materialFolders={interview:"01_访谈转录",fieldnote:"02_田野笔记",minutes:"会议纪要",report:"工作总结",policy:"03_政策与档案"};
 function isTextMaterial(name){
-  return /\.(?:txt|md|markdown|docx)$/i.test(name) && !/\.(?:ocr|oxr|snapshot)\.md$/i.test(name);
+  return /\.(?:txt|md|markdown|docx|srt|vtt|json)$/i.test(name) && !/\.(?:ocr|oxr|snapshot)\.md$/i.test(name);
 }
 function policyFolder(folder){
   return formatSubKbName(folder).split("/").some(part=>part.trim()==="政策与档案");
@@ -5644,8 +5783,8 @@ function openMaterialImport(destination, initialFiles=null) {
   const fixed=sub_kb==="__root__"?"":sub_kb;
   openModal("识别与确认归类 · "+formatProjectName(project),`
     <form class="modal-form rv-form material-import" id="material-import">
-      ${initialFiles?"":'<label>选择一份或多份材料<input type="file" multiple id="review-upload" accept=".docx,.txt,.md,.markdown"></label>'}
-      <p class="review-caption">本机识别 Word、TXT 和 Markdown，不调用 AI。请核对每份材料的类型和子库。只有标为「访谈转录」的文字材料进入清洗列表。</p>
+      ${initialFiles?"":'<label>选择一份或多份材料<input type="file" multiple id="review-upload" accept=".docx,.txt,.md,.markdown,.srt,.vtt,.json"></label>'}
+      <p class="review-caption">本机识别 Word、TXT、Markdown、SRT、VTT 和转写 JSON，不调用 AI。请核对每份材料的类型和子库。只有标为「访谈转录」的文字材料进入清洗列表。</p>
       <div role="status" data-material-status>选择文件后显示建议和判断依据。</div>
       <div data-material-rows></div>
       <div class="modal-footer">
@@ -5681,7 +5820,7 @@ function openMaterialImport(destination, initialFiles=null) {
       results=[];
       const texts=files.filter(f=>isTextMaterial(f.name));
       if(!texts.length || (!initialFiles && texts.length!==files.length)){
-        status.textContent="请选择 DOCX、TXT 或 Markdown 文件。";return;
+        status.textContent="请选择 Word、TXT、Markdown、SRT、VTT 或转写 JSON 文件。";return;
       }
       status.textContent=`正在本机识别 ${texts.length} 份材料…`;
       const fd=new FormData();
@@ -6565,12 +6704,21 @@ function wireEvents() {
   // Search view
   $("search-kb-toggle").querySelectorAll(".toggle-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      state.searchKb = btn.dataset.kb;
+      const nextKb = btn.dataset.kb;
+      if (nextKb === state.searchKb) return;
+      state.searchKb = nextKb;
       $("search-kb-toggle").querySelectorAll(".toggle-btn").forEach((x) => x.classList.toggle("active", x === btn));
       syncSearchSelectors();
+      handleSearchScopeChange();
     });
   });
-  $("search-project").addEventListener("change", syncSearchSelectors);
+  $("search-project").addEventListener("change", () => {
+    syncSearchSelectors();
+    handleSearchScopeChange();
+  });
+  $("search-subkb")?.addEventListener("change", handleSearchScopeChange);
+  $("search-edition")?.addEventListener("change", handleSearchScopeChange);
+  $("search-mode")?.addEventListener("change", handleSearchScopeChange);
   $("form-search").addEventListener("submit", runSearch);
 
   // Drawer events

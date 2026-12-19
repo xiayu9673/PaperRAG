@@ -181,7 +181,7 @@ class ReviewCore:
             raise InputProblem("「政策与档案」是本项目已核验的参考资料，请在访谈稿中点「查找依据」查阅。")
         if (not path or rel.startswith(("/", "\\")) or ":" in rel
                 or any(part.startswith(".") for part in path.split("/")) or not _supported(path)):
-            raise InputProblem("请选择当前项目中的 TXT、Markdown 或 Word 访谈稿。")
+            raise InputProblem("请选择当前项目中的 TXT、Markdown、Word、SRT、VTT 或转写 JSON 访谈稿。")
         if self.store.get_annotation("primary", path, project).get("material_kind") not in ("", "interview"):
             raise InputProblem("这份资料已归为非访谈材料。需要校对时，请先在资料列表中更改类型。")
         target = check_unlinked(root / path, root)
@@ -522,14 +522,22 @@ class ReviewCore:
             event.update(segment_id=turn["id"], checked=value)
         elif action == "time":
             turn = _segment(turns, body)
-            start, end = body.get("start"), body.get("end")
-            for t in (start, end):
-                if t is not None and (type(t) not in (int, float) or not 0 <= t <= 3_600_000 or not math.isfinite(t)):
-                    raise InputProblem("请填写有效的时间码，不能为负数。")
-            if end is not None and (start is None or end <= start):
-                raise InputProblem("片段结束时间应晚于开始时间。")
-            progress.setdefault("times", {})[turn["id"]] = dict(start=start, end=end)
-            event.update(segment_id=turn["id"], start=start, end=end, original=turn["clock"])
+            if body.get("clear") is True:
+                progress.setdefault("times", {}).pop(turn["id"], None)
+                event.update(segment_id=turn["id"], cleared=True, original=turn["clock"])
+            else:
+                start, end = body.get("start"), body.get("end")
+                for t in (start, end):
+                    if t is not None and (type(t) not in (int, float) or not 0 <= t <= 3_600_000 or not math.isfinite(t)):
+                        raise InputProblem("请填写有效的时间码，不能为负数。")
+                if end is not None and (start is None or end <= start):
+                    raise InputProblem("片段结束时间应晚于开始时间。")
+                if start is None and end is None and not turn.get("clock"):
+                    progress.setdefault("times", {}).pop(turn["id"], None)
+                    event.update(segment_id=turn["id"], cleared=True, original=turn["clock"])
+                else:
+                    progress.setdefault("times", {})[turn["id"]] = dict(start=start, end=end)
+                    event.update(segment_id=turn["id"], start=start, end=end, original=turn["clock"])
         elif action == "confirm":
             approved = [p for p in self._proposals(row["version"]) if p["status"] == "approved"]
             segments = _render(row, approved)

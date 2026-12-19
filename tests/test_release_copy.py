@@ -120,3 +120,11 @@ def test_bulk_clipper_instructions_and_packaged_entry_points():
     assert '"batch.js"' in read("browser_extension/background/service_worker.js")
     assert 'src="batch.js"' in read("browser_extension/popup/popup.html")
     assert "每批最多 20 篇" in read("browser_extension/manifest.json")
+
+
+def test_v21_workbench_and_distribution_guidance():
+    for text in (read("README.md"), read("USAGE.md"), read("安装与体验指南.md"), read(release_log()),
+                 read(".github/workflows/release.yml"), README_MAC_FULL_TXT, README_MAC_TEST_TXT,
+                 README_WIN_FULL_TXT, README_WIN_TEST_TXT):
+        for term in ("打点校准", "SRT", "VTT", "JSON", "定位影印页", "Claude Code", "DeepSeek Harness", "confirmed"):
+            assert term in text, term

@@ -74,10 +74,12 @@ from paper_rag.llm_client import (
 from paper_rag.local_ocr import (
     get_local_ocr_engine_name,
     is_local_ocr_available,
+    locate_batch_page,
     parse_pdf_with_local_ocr,
 )
 from paper_rag.oxr_client import parse_pdf_with_oxr
 from paper_rag.parsers import SUPPORTED_EXTENSIONS, parse_document
+from paper_rag.review_text import is_transcript_json_path
 from paper_rag.pdf_tools import inspect_pdf_toc, printed_start_hint, slice_pdf_pages
 from paper_rag.platform_utils import (
     check_unlinked,
@@ -1088,7 +1090,9 @@ def create_app(
                 return _err("不允许访问隐藏文件或隐藏目录", 403)
             if not target.exists() or not target.is_file():
                 return _err("找不到这份文件。请确认文件是否已移动，再刷新列表。", 404)
-            if target.suffix.lower() not in SUPPORTED_EXTENSIONS:
+            if target.suffix.lower() not in SUPPORTED_EXTENSIONS or (
+                target.suffix.lower() == ".json" and not is_transcript_json_path(target)
+            ):
                 return _err(
                     f"不允许直接读取不支持的文件类型：{target.suffix or '(无后缀)'}",
                     403,
@@ -1099,6 +1103,47 @@ def create_app(
                 "X-Content-Type-Options": "nosniff",
             }
             return FileResponse(str(target), media_type=media, headers=headers)
+        except PermissionError as exc:
+            return _err(exc, 403, action="file")
+        except Exception as exc:
+            return _err(exc, 400, action="file")
+
+    async def api_file_locate_page(request: Request) -> JSONResponse:
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        rel_path_raw = str(body.get("rel_path") or "").strip()
+        if not rel_path_raw:
+            return _err("请先选择要定位的扫描 PDF。", 400)
+        try:
+            kb = _validate_kb(body.get("kb"), default="theory")
+            project = str(body.get("project") or "")
+            rel_in = _prepare_rel_path_for_fs(rel_path_raw)
+            root, _ = _resolve_scope_root(active_engine, kb, project)
+            target = _assert_within_root(check_unlinked(root / rel_in, root), root)
+            rel_to_root = target.relative_to(root)
+            if any(part.startswith(".") for part in rel_to_root.parts):
+                return _err("不允许访问隐藏文件或隐藏目录", 403)
+            if not target.is_file() or target.suffix.lower() != ".pdf":
+                return _err("仅支持定位扫描 PDF 的影印页。", 400)
+            p_start = int(body.get("page_start") or 0)
+            p_end = int(body.get("page_end") or p_start)
+            if p_start < 1 or p_end < p_start or (p_end - p_start + 1) > 50:
+                return _err("页码范围无效（单次最多定位 50 页批次）。", 400)
+            phrase = str(body.get("phrase") or "")[:500]
+            snippet = str(body.get("snippet") or "")[:4000]
+            result = await anyio.to_thread.run_sync(
+                lambda: locate_batch_page(
+                    target,
+                    page_start=p_start,
+                    page_end=p_end,
+                    phrase=phrase,
+                    snippet=snippet,
+                    cache_dir=active_engine.config.model_cache_dir,
+                    ocr_images_fn=local_ocr_override,
+                )
+            )
+            return JSONResponse({"ok": True, **result})
         except PermissionError as exc:
             return _err(exc, 403, action="file")
         except Exception as exc:
@@ -1129,7 +1174,9 @@ def create_app(
             if mode not in {"open", "reveal"}:
                 return _err("请选择在文件夹中定位或打开原件。")
             if mode == "open" and not target.is_dir() and (
-                not target.is_file() or target.suffix.lower() not in SUPPORTED_EXTENSIONS
+                not target.is_file()
+                or target.suffix.lower() not in SUPPORTED_EXTENSIONS
+                or (target.suffix.lower() == ".json" and not is_transcript_json_path(target))
             ):
                 return _err("这类文件不能直接打开。请先在文件夹中核对。", 403)
             reveal_in_file_manager(target, mode=mode)
@@ -1167,7 +1214,7 @@ def create_app(
                 for item in uploads:
                     name = _safe_filename(getattr(item, "filename", "") or "")
                     if not materials.supported(name):
-                        raise InputProblem("本机识别支持 DOCX、TXT 和 Markdown 正文。")
+                        raise InputProblem("本机识别支持 Word、TXT、Markdown、SRT、VTT 和转写 JSON。")
                     rows.append(await anyio.to_thread.run_sync(
                         materials.inspect_upload, classification_key, project, name, item.file))
                 return JSONResponse({"items": rows}, headers={"Cache-Control": "no-store"})
@@ -1261,7 +1308,7 @@ def create_app(
                     try:
                         fname = _safe_filename(filename_raw)
                     except ValueError:
-                        rejected.append({"file": display_name, "reason": "请检查文件名和格式，支持 PDF、Word、Markdown 和文本文件。"})
+                        rejected.append({"file": display_name, "reason": "请检查文件名和格式，支持 PDF、Word、Markdown、TXT、SRT、VTT 及转写 JSON。"})
                         continue
                     try:
                         dest_dir, kind = decisions.get(idx_up, (default_dir, ""))
@@ -1272,6 +1319,13 @@ def create_app(
                             with out_f:
                                 while chunk := await item.read(UPLOAD_CHUNK_BYTES):
                                     out_f.write(chunk)
+                            if dest_path.suffix.lower() == ".json" and not is_transcript_json_path(dest_path):
+                                dest_path.unlink(missing_ok=True)
+                                rejected.append({
+                                    "file": display_name,
+                                    "reason": "这份 JSON 不是常见转写格式（支持 Whisper、通义听悟、飞书妙记、讯飞听见及标准分段 JSON）。",
+                                })
+                                continue
                             if kind:
                                 active_engine.studio_store.set_material_kind(
                                     project, _canonical_rel_path(dest_path, root), kind)
@@ -2759,7 +2813,9 @@ def create_app(
         target = _assert_within_root(root / rel_in, root)
         if not target.exists() or not target.is_file():
             raise FileNotFoundError("文件不存在")
-        if target.suffix.lower() not in SUPPORTED_EXTENSIONS:
+        if target.suffix.lower() not in SUPPORTED_EXTENSIONS or (
+            target.suffix.lower() == ".json" and not is_transcript_json_path(target)
+        ):
             raise InputProblem("此格式无法生成摘要。请先转换为文档或文本。")
         rel_path = _canonical_rel_path(target, root)
 
@@ -4106,6 +4162,7 @@ def create_app(
         Route("/api/overview", api_overview, methods=["GET"]),
         Route("/api/files", api_files, methods=["GET"]),
         Route("/api/file/preview", api_file_preview, methods=["GET"]),
+        Route("/api/file/locate-page", api_file_locate_page, methods=["POST"]),
         Route("/api/file/raw", api_file_raw, methods=["GET"]),
         Route("/api/file/snapshot", api_file_snapshot, methods=["GET"]),
         Route("/api/file/reveal", api_file_reveal, methods=["POST"]),

@@ -16,7 +16,19 @@ import httpx
 from paper_rag.feedback import InputProblem
 from paper_rag.review_mcp import TOOLS
 
-CLIENTS = {"codex": "Codex", "workbuddy": "WorkBuddy", "antigravity": "Antigravity"}
+CLIENTS = {
+    "codex": "Codex",
+    "claude": "Claude Code",
+    "antigravity": "Antigravity",
+    "workbuddy": "WorkBuddy",
+    "deepseek_harness": "DeepSeek Harness",
+    "trae": "Trae",
+    "qwen_code": "Qwen Code",
+    "kimi": "Kimi Code",
+    "cursor": "Cursor",
+    "other": "其他 MCP 智能助手",
+}
+_DIRECT_CLI_AGENTS = frozenset({"codex", "claude", "antigravity"})
 SERVER = "paper-rag-review"
 
 
@@ -75,6 +87,21 @@ def selection(model, effort):
     raise InputProblem("Codex 当前没有这个模型或思考强度，请重新打开清洗窗口选择。")
 
 
+def _dsh_yaml(spec: dict) -> str:
+    args_block = "".join(f"        - {json.dumps(arg, ensure_ascii=False)}\n" for arg in spec["args"])
+    return (
+        f"- insert:\n"
+        f"  - id: mcp-{SERVER}\n"
+        f"    name: '@deepseek-ai/dsh-mcp-client'\n"
+        f"    config:\n"
+        f"      serverName: {SERVER}\n"
+        f"      transport: stdio\n"
+        f"      command: {json.dumps(spec['command'], ensure_ascii=False)}\n"
+        f"      args:\n"
+        f"{args_block}"
+    )
+
+
 def settings(port: int) -> dict:
     spec = _server(port)
     skill = Path(__file__).with_name("skills") / SERVER / "SKILL.md"
@@ -82,6 +109,7 @@ def settings(port: int) -> dict:
         "toml": f"[mcp_servers.{SERVER}]\n" + "".join(
             f"{key} = {json.dumps(val, ensure_ascii=False)}\n" for key, val in spec.items()),
         "json": json.dumps({"mcpServers": {SERVER: spec}}, ensure_ascii=False, indent=2),
+        "dsh_yaml": _dsh_yaml(spec),
         "skill": skill.read_text(encoding="utf-8"),
         "agents": [capabilities(k) for k in CLIENTS],
         "codex_models": codex_models(),
@@ -102,12 +130,12 @@ def task_prompt(task_id: str, code: str) -> str:
 
 
 def _cli(agent: str) -> str | None:
-    name = {"codex": "codex", "antigravity": "agy"}.get(agent)
+    name = {"codex": "codex", "claude": "claude", "antigravity": "agy"}.get(agent)
     if not name:
         return None
     executable = shutil.which(name + (".exe" if os.name == "nt" else ""))
-    if not executable and agent == "antigravity":
-        candidate = Path.home() / ".local" / "bin" / ("agy.exe" if os.name == "nt" else "agy")
+    if not executable and agent in ("antigravity", "claude"):
+        candidate = Path.home() / ".local" / "bin" / (name + (".exe" if os.name == "nt" else ""))
         if candidate.is_file() and os.access(candidate, os.X_OK):
             executable = str(candidate)
     if not executable and agent == "codex" and sys.platform == "darwin":
@@ -125,7 +153,21 @@ def capabilities(agent: str) -> dict:
         note = ("已配置开放平台授权。确认后会检查本地助理在线状态，经 WorkBuddy 转交任务指令。"
                 if enabled else "请配置专用 MCP 后复制任务指令。直接转交需要 WorkBuddy 开放平台授权。")
         return {"id": agent, "name": CLIENTS[agent], "available": enabled, "detail": note}
-    elif _cli(agent):
+    if agent == "deepseek_harness":
+        return {
+            "id": agent,
+            "name": CLIENTS[agent],
+            "available": False,
+            "detail": "请将专用 MCP 的 @deepseek-ai/dsh-mcp-client YAML 配置加入 cordis.patch.yml，重启后复制清洗任务指令。",
+        }
+    if agent not in _DIRECT_CLI_AGENTS:
+        return {
+            "id": agent,
+            "name": CLIENTS[agent],
+            "available": False,
+            "detail": "请配置标准专用 MCP（JSON）后在独立对话中复制任务指令领取。",
+        }
+    if _cli(agent):
         note = "已检测到本机命令行。启动时检查登录与工具权限，不满足条件请复制指令。"
     else:
         note = "未检测到独立命令行。可以在已登录的客户端用专用 MCP 领取任务。"
@@ -137,7 +179,8 @@ def _environment() -> dict:
     allowed = {
         "HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "SHELL", "TMPDIR", "TMP", "TEMP",
         "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "LOCALAPPDATA", "APPDATA", "PROGRAMDATA",
-        "PROGRAMFILES", "USERPROFILE", "HOMEPATH", "HOMEDRIVE", "USERNAME", "CODEX_HOME",
+        "PROGRAMFILES", "USERPROFILE", "HOMEPATH", "HOMEDRIVE", "USERNAME",
+        "CODEX_HOME", "CLAUDE_CONFIG_DIR",
     }
     return {k: v for k, v in os.environ.items() if k.upper() in allowed}
 
@@ -155,6 +198,22 @@ def _probe(exe, args, cwd):
 
 def _check(exe, agent, cwd):
     _probe(exe, ["--version"], cwd)
+    if agent == "claude":
+        flags = [
+            "--strict-mcp-config", "--mcp-config", "--allowedTools", "--tools",
+            "--disable-slash-commands", "--no-session-persistence", "--output-format",
+        ]
+        help_text = _probe(exe, ["--help"], cwd)
+        if not all(flag in help_text for flag in flags):
+            raise InputProblem("该版本 Claude Code 无法限制工具权限，请使用独立会话复制任务指令。")
+        status_out = _probe(exe, ["auth", "status"], cwd)
+        try:
+            parsed = json.loads(status_out)
+        except ValueError:
+            parsed = None
+        if not isinstance(parsed, dict) or parsed.get("loggedIn") is not True:
+            raise InputProblem("Claude Code 尚未登录，请先在终端登录，或改用复制任务指令。")
+        return
     flags = ["--ignore-user-config", "--ephemeral", "--sandbox"] if agent == "codex" else [
         "--settings", "--sandbox", "--input-format", "--output-format", "--disable-slash-commands",
     ]
@@ -190,6 +249,20 @@ def _invocation(agent, port, prompt, choice=None):
             prefix + "default_tools_approval_mode": "approve",
         }
         return [*_codex_args(choice, config), "-"], prompt.encode()
+    if agent == "claude":
+        mcp_cfg = json.dumps({"mcpServers": {SERVER: _server(port)}}, ensure_ascii=False)
+        allowed = ",".join(f"mcp__{SERVER}__{name}" for name in TOOLS)
+        return [
+            "-p",
+            "--tools", "",
+            "--strict-mcp-config",
+            "--mcp-config", mcp_cfg,
+            "--allowedTools", allowed,
+            "--disable-slash-commands",
+            "--no-session-persistence",
+            "--output-format", "stream-json",
+            "--verbose",
+        ], prompt.encode()
     if agent == "antigravity":
         policy = {
             "agentMode": "", "toolPermission": "request-review", "allowNonWorkspaceAccess": False,
@@ -231,6 +304,8 @@ def usage_event(agent, line, previous=None):
             return None
         if agent == "codex" and event.get("type") == "turn.completed":
             counters = event["usage"]
+        elif agent == "claude" and event.get("type") == "result":
+            counters = event["usage"]
         elif agent == "antigravity" and event.get("event") == "result":
             counters = event["result"]["usage"]
         elif agent == "antigravity" and event.get("event") == "step_update":
@@ -242,7 +317,10 @@ def usage_event(agent, line, previous=None):
             return None
         if any(type(counters[k]) is not int or counters[k] < 0 for k in ("input_tokens", "output_tokens")):
             return None
-        cache = counters.get("cached_input_tokens", counters.get("cache_read_tokens"))
+        cache = counters.get(
+            "cached_input_tokens",
+            counters.get("cache_read_tokens", counters.get("cache_read_input_tokens")),
+        )
         usage = {
             "input_tokens": counters["input_tokens"], "output_tokens": counters["output_tokens"],
             "cache_tokens": cache if type(cache) is int and cache >= 0 else None,

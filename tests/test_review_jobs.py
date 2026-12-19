@@ -849,3 +849,73 @@ def test_rename_keeps_candidate_evidence_and_consent(review, monkeypatch):
     assert candidates[0]["refs"][0]["path"] == "录音/一组/" + source.name
     picked = dict(**job, items=[dict(index=0, query="民法典 施行日期")])
     assert post(client, "job_web_preview", picked)["public_queries"] == ["民法典 施行日期"]
+
+
+def test_expanded_mcp_agents_claude_and_deepseek_harness(review, monkeypatch):
+    import yaml
+    from paper_rag.feedback import InputProblem
+
+    client, _, _, _ = review
+    cfg = post(client, "job_settings", {})
+    ids = [entry["id"] for entry in cfg["agents"]]
+    assert ids == list(review_agent.CLIENTS)
+    for expected in ("codex", "claude", "antigravity", "workbuddy", "deepseek_harness",
+                     "trae", "qwen_code", "kimi", "cursor", "other"):
+        assert expected in ids
+
+    # Verify frontend clients map stays in exact sync with backend CLIENTS
+    review_js = (Path(__file__).resolve().parents[1] / "src/paper_rag/web/review.js").read_text(encoding="utf-8")
+    m_clients = re.search(r"const clients=\{(.*?)\};", review_js, re.S)
+    assert m_clients
+    js_keys = re.findall(r"([a-z_]+)\s*:", m_clients.group(1))
+    assert js_keys == list(review_agent.CLIENTS)
+
+    # DeepSeek Harness YAML patch is valid YAML with @deepseek-ai/dsh-mcp-client
+    parsed_yaml = yaml.safe_load(cfg["dsh_yaml"])
+    assert isinstance(parsed_yaml, list) and parsed_yaml[0]["insert"][0]["name"] == "@deepseek-ai/dsh-mcp-client"
+    dsh_cfg = parsed_yaml[0]["insert"][0]["config"]
+    assert dsh_cfg["serverName"] == "paper-rag-review" and dsh_cfg["transport"] == "stdio"
+    assert "--port" in dsh_cfg["args"]
+
+    # Claude Code isolated invocation keeps one-time code off argv and restricts tools strictly
+    args, stdin_data = review_agent._invocation("claude", 8765, "secret-code-123")
+    assert "secret-code-123" not in " ".join(args) and b"secret-code-123" in stdin_data
+    assert "--strict-mcp-config" in args and "--no-session-persistence" in args and "--disable-slash-commands" in args
+    assert args[args.index("--tools") + 1] == ""
+    mcp_cfg = json.loads(args[args.index("--mcp-config") + 1])
+    assert list(mcp_cfg["mcpServers"]) == ["paper-rag-review"]
+    allowed = args[args.index("--allowedTools") + 1].split(",")
+    assert allowed == [f"mcp__paper-rag-review__{tool}" for tool in review_agent.TOOLS]
+
+    # Claude Code usage event parsing
+    usage = review_agent.usage_event(
+        "claude",
+        json.dumps({"type": "result", "usage": {"input_tokens": 1200, "output_tokens": 345, "cache_read_input_tokens": 800}}),
+    )
+    assert usage == {"input_tokens": 1200, "output_tokens": 345, "cache_tokens": 800}
+
+    # Claude Code preflight check rejects unauthenticated or missing-flag builds
+    def fake_probe_logged_out(exe, probe_args, cwd):
+        if probe_args == ["--version"]:
+            return "2.1.0"
+        if probe_args == ["--help"]:
+            return "--strict-mcp-config --mcp-config --allowedTools --tools --disable-slash-commands --no-session-persistence --output-format"
+        if probe_args == ["auth", "status"]:
+            return '{"loggedIn": false}'
+        return ""
+
+    monkeypatch.setattr(review_agent, "_probe", fake_probe_logged_out)
+    with pytest.raises(InputProblem, match="尚未登录"):
+        review_agent._check("claude", "claude", ".")
+
+    # Copy-instruction agents work end-to-end via job_preview & job_start and refuse direct launch
+    for agent_id in ("deepseek_harness", "trae", "qwen_code", "kimi", "cursor", "other"):
+        cap = next(a for a in cfg["agents"] if a["id"] == agent_id)
+        assert cap["available"] is False
+        with pytest.raises(InputProblem):
+            review_agent._invocation(agent_id, 8765, "p")
+        pre = post(client, "job_preview", dict(AGENT, agent=agent_id, launch=False))
+        assert pre["agent"] == agent_id and not pre["launch"]
+        started = start(client, dict(AGENT, agent=agent_id, launch=False), pre)
+        assert "paper-rag-review" in started["prompt"]
+        post(client, "job_stop", dict(**SCOPE, id=started["job"]["id"]))

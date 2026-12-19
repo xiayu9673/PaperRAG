@@ -11,7 +11,13 @@ from xml.etree import ElementTree
 from paper_rag.feedback import InputProblem
 from paper_rag.office_input import word_body
 from paper_rag.parsers import decode_text_bytes
-from paper_rag.review_text import TRANSCRIPT_FORMATS, _header, seconds
+from paper_rag.review_text import (
+    STRUCTURED_TRANSCRIPT_FORMATS,
+    TRANSCRIPT_FORMATS,
+    _header,
+    parse_turns_from_text,
+    seconds,
+)
 from paper_rag.studio_db import is_policy_path
 
 # Only an explicit choice is stored. Existing untyped records retain their old behavior.
@@ -63,10 +69,29 @@ def _unclear(reason):
     return {"kind":"unknown", "reasons":[reason]}
 
 
+def _classify_structured(text, ext):
+    try:
+        turns = parse_turns_from_text(text, ext)
+    except InputProblem as exc:
+        return _unclear(str(exc))
+    speakers = {t["speaker"] for t in turns if t.get("speaker")}
+    timed = sum(1 for t in turns if t.get("start") is not None)
+    label = {".srt": "SRT 字幕", ".vtt": "VTT 字幕", ".json": "转写 JSON"}[ext]
+    reasons = [f"检测到{label}结构，共 {len(turns)} 段发言"]
+    if timed:
+        reasons.append(f"含 {timed} 段时间码")
+    if speakers:
+        reasons.append(f"标注了 {len(speakers)} 位说话人")
+    return {"kind": "interview", "reasons": reasons}
+
+
 def classify(text, filename=""):
     """Require corroborating structural evidence. A weak signal alone never files a document."""
     if not text.strip():
         return _unclear("没有读到正文，请检查文件。")
+    ext = Path(filename).suffix.lower()
+    if ext in STRUCTURED_TRANSCRIPT_FORMATS:
+        return _classify_structured(text, ext)
     sample = unicodedata.normalize("NFKC", text[:_SAMPLE])
     name_hint = bool(_HINT.search(Path(filename).stem))
     headings = []
@@ -159,7 +184,17 @@ def ticket(key, project, filename, stream):
 def inspect_upload(key, project, name, stream):
     signature = ticket(key, project, name, stream)
     try:
-        info = classify(_body(stream, name), name)
+        ext = Path(name).suffix.lower()
+        if ext == ".json":
+            raw = stream.read(16 * 1024 * 1024 + 1)
+            if len(raw) > 16 * 1024 * 1024:
+                raise ValueError
+            text, warnings = decode_text_bytes(raw)
+            if warnings or "\0" in text:
+                raise ValueError
+            info = classify(text, name)
+        else:
+            info = classify(_body(stream, name), name)
     except Exception:
         info = _unclear("无法安全读取正文，可能是格式、编码或文件大小问题。请核实或跳过。")
     return {**info, "ticket":signature}

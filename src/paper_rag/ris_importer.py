@@ -15,6 +15,8 @@ from urllib.parse import unquote, urlparse
 
 from paper_rag.feedback import explain
 from paper_rag.parsers import SUPPORTED_EXTENSIONS
+
+_RIS_ATTACHMENT_EXTENSIONS = {".pdf", ".docx", ".md", ".markdown", ".txt"}
 from paper_rag.platform_utils import is_path_within
 from paper_rag.studio_db import StudioStore
 
@@ -159,7 +161,7 @@ def resolve_attachment_path(
         if (
             resolved.exists()
             and resolved.is_file()
-            and resolved.suffix.lower() in SUPPORTED_EXTENSIONS
+            and resolved.suffix.lower() in _RIS_ATTACHMENT_EXTENSIONS
         ):
             return resolved, is_relative
     except (OSError, ValueError):
@@ -311,24 +313,24 @@ def _match_uploaded_candidate(
     if norm in lk.exact_paths:
         p = lk.exact_paths[norm]
         try:
-            if p.exists() and p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS:
+            if p.exists() and p.is_file() and p.suffix.lower() in _RIS_ATTACHMENT_EXTENSIONS:
                 return p, lk.exact_keys.get(norm, norm)
         except (OSError, ValueError):
             pass
-    if norm in lk.exact_keys and Path(norm).suffix.lower() in SUPPORTED_EXTENSIONS:
+    if norm in lk.exact_keys and Path(norm).suffix.lower() in _RIS_ATTACHMENT_EXTENSIONS:
         return None, lk.exact_keys[norm]
 
     base = normalize_rel_key(Path(norm).name)
     if base in lk.base_paths and lk.base_paths[base] is not None:
         p = lk.base_paths[base]
         try:
-            if p is not None and p.exists() and p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS:
+            if p is not None and p.exists() and p.is_file() and p.suffix.lower() in _RIS_ATTACHMENT_EXTENSIONS:
                 return p, lk.base_keys.get(base) or base
         except (OSError, ValueError):
             pass
     if base in lk.base_keys and lk.base_keys[base] is not None:
         matched_key = lk.base_keys[base] or ""
-        if Path(matched_key).suffix.lower() in SUPPORTED_EXTENSIONS:
+        if Path(matched_key).suffix.lower() in _RIS_ATTACHMENT_EXTENSIONS:
             return None, matched_key
 
     return None, ""
