@@ -259,7 +259,11 @@ def exercise_native(root,server,config):
                   "save name field containing suggested filename")
         dest=root/"verified.md"
         time.sleep(.4)
-        assert send(edit,con.WM_SETTEXT,0,ctypes.create_unicode_buffer(str(dest)))
+        # Send editing messages instead of assigning the dialog's display text.
+        # The Windows shell file picker tracks typed edits via EN_CHANGE.
+        gui.SendMessage(edit,con.EM_SETSEL,0,-1)
+        for ch in str(dest):
+            send(edit,con.WM_CHAR,ord(ch),1)
         time.sleep(.4)
         assert read_edit(edit)==str(dest),read_edit(edit)
         gui.PostMessage(gui.GetDlgItem(save,con.IDOK),con.BM_CLICK,0,0)
@@ -268,6 +272,10 @@ def exercise_native(root,server,config):
             wait(proc,lambda:seen["/test/released"]==2,"download URL released",timeout=10)
         finally:
             print("Download status",dict(seen),"file exists",dest.exists(),flush=True)
+            for base in (root, Path.home()/"Documents", Path.home()/"Downloads", Path.cwd()):
+                if base.is_dir():
+                    print("Export candidates:",base.name,[(p.name,p.stat().st_size) for p in base.iterdir()
+                          if p.is_file() and p.name.lower().startswith(("check","verified"))],flush=True)
         assert dest.read_bytes()==b"local export"
         print("PASS: native Save As cancellation and successful export, byte-for-byte",flush=True)
         gui.PostMessage(hwnd,con.WM_CLOSE,0,0)
