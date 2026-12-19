@@ -616,3 +616,48 @@ def test_windows_native_desktop_compile_and_selftest(tmp_path: Path) -> None:
             s.server_close()
         for t in threads:
             t.join(timeout=5)
+
+
+@pytest.mark.parametrize("mode", ["healthy", "wrong_app", "redirect", "wrong_path", "missing"])
+def test_browser_health_guard_for_installed_project(tmp_path, mode):
+    from scripts import build_windows_app as builder
+
+    expected=tmp_path/"配置 + 工作"/"config.toml"
+    expected.parent.mkdir()
+    if mode != "missing":
+        expected.write_text("# fixture",encoding="utf-8")
+    other=tmp_path/"other.toml"
+    other.write_text("# unrelated",encoding="utf-8")
+    reported=other if mode=="wrong_path" else expected
+    with ThreadingHTTPServer(("127.0.0.1",0),_make_handler(mode,str(reported))) as server:
+        thread=threading.Thread(target=server.serve_forever,daemon=True)
+        thread.start()
+        try:
+            assert builder.verify_backend(server.server_port,expected) is (mode=="healthy")
+            tool=expected.parent/"scripts/build_windows_app.py"
+            tool.parent.mkdir()
+            tool.write_bytes(Path(builder.__file__).read_bytes())
+            # VBS uses isolated Python. This check must not depend on UI or OCR packages.
+            probe=subprocess.run([sys.executable,"-I","-S",str(tool),"--verify-backend",str(server.server_port)],
+                                 capture_output=True,timeout=10)
+            assert probe.returncode==(0 if mode=="healthy" else 2),probe.stderr
+            assert not probe.stdout and not probe.stderr
+        finally:
+            server.shutdown()
+            thread.join(5)
+    _, launcher=builder.write_windows_launchers(expected.parent)
+    text=launcher.read_text(encoding="utf-16")
+    assert text.index("--verify-backend")<text.index("If browserExe <>")
+    assert "http.Option(6) = False" in text
+
+
+def test_missing_cache_offline_uses_compat_mode(tmp_path,monkeypatch):
+    from scripts import build_windows_app as builder
+    root,shortcuts=_setup_mock_win_env(tmp_path/"nocache",monkeypatch)
+    monkeypatch.delenv("PAPERRAG_WEBVIEW2_SDK_DIR",raising=False)
+    monkeypatch.setattr(builder,"detect_webview2_runtime",lambda:"158.0.0.1")
+    monkeypatch.setattr(builder,"find_csc_compiler",lambda:root/"csc.exe")
+    monkeypatch.setattr(builder,"_download_bytes",lambda *a,**k:pytest.fail("offline setup requested network"))
+    result=builder.install_windows_shortcuts(root,allow_download=False)
+    assert result["mode"]=="compat" and "SDK" in result["fallback_reason"]
+    assert sum("launch_studio_windows.vbs" in s["arguments"] for s in shortcuts)==2

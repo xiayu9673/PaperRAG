@@ -12,6 +12,8 @@ import os
 from pathlib import Path
 from queue import Queue, Empty
 import subprocess
+import shutil
+import venv
 import sys
 import tempfile
 import threading
@@ -30,7 +32,7 @@ if sys.platform == "win32":
 
 
 PAGE = b"""<!doctype html><meta charset="utf-8"><title>PaperRAG Windows fixture</title>
-<p>Temporary workspace</p>
+<button id="save" style="position:fixed;inset:0">Export</button>
 <script>
 const notify=what=>fetch('/test/'+what,{cache:'no-store'});
 const revoke=URL.revokeObjectURL.bind(URL);
@@ -43,13 +45,14 @@ async function tick(){
     a.target='_blank';a.rel='noopener noreferrer';
     document.body.appendChild(a);a.click();a.remove();
   }
-  if(cmd==='export'){
+  setTimeout(tick,150);
+}
+document.querySelector('#save').onclick=async()=>{
+    await notify('clicked');
     const a=document.createElement('a');
     a.download='check.md';a.href=URL.createObjectURL(new Blob(['local export'],{type:'text/markdown'}));
     document.body.appendChild(a);a.click();a.remove();
-  }
-  setTimeout(tick,150);
-}
+};
 if(window.paperRagNativeDownloads && window.chrome?.webview) notify('native').then(tick);
 else notify('browser');
 </script>"""
@@ -168,11 +171,27 @@ def exercise(root, server):
 
         def dialog():
             return next((w for w in windows(proc.pid) if gui.GetClassName(w)=="#32770"),0)
-        server.commands.put("export")
+        # Use a real pointer activation in the fixture WebView, as in Studio.
+        # Two scripted automatic downloads do not simulate two export clicks.
+        def export(number):
+            targets=[]
+            def child(w,unused):
+                if gui.GetClassName(w)=="Chrome_RenderWidgetHostHWND" and gui.IsWindowVisible(w):
+                    targets.append(w)
+                return True
+            gui.EnumChildWindows(hwnd,child,None)
+            assert targets, "No WebView2 rendering surface"
+            point=(100<<16)|100
+            gui.PostMessage(targets[0],con.WM_MOUSEMOVE,0,point)
+            gui.PostMessage(targets[0],con.WM_LBUTTONDOWN,con.MK_LBUTTON,point)
+            gui.PostMessage(targets[0],con.WM_LBUTTONUP,0,point)
+            wait(proc,lambda:seen["/test/clicked"]==number,"WebView2 export click",timeout=8)
+        export(1)
         cancel=wait(proc,dialog,"cancel dialog")
         gui.PostMessage(cancel,con.WM_COMMAND,con.IDCANCEL,0)
         wait(proc,lambda:not dialog() and seen["/test/released"]==1,"cancel without error and release blob")
-        server.commands.put("export")
+        print("PASS: native Save As cancel released the first download",flush=True)
+        export(2)
         save=wait(proc,dialog,"save dialog")
         def edits():
             choices=[]
@@ -185,6 +204,7 @@ def exercise(root, server):
         edit=wait(proc,edits,"save name field")[0]
         dest=root/"verified.md"
         gui.SendMessage(edit,con.WM_SETTEXT,0,str(dest))
+        time.sleep(.25)
         gui.PostMessage(save,con.WM_COMMAND,con.IDOK,0)
         wait(proc,lambda:dest.is_file() and seen["/test/released"]==2,"file written and download released")
         assert dest.read_bytes()==b"local export"
@@ -195,7 +215,8 @@ def exercise(root, server):
         if proc.poll() is None:
             proc.terminate()
             proc.wait(timeout=10)
-    compat=install(root,compat=True)
+    with patch.object(builder,"PORT",server.server_port):
+        compat=install(root,compat=True)
     assert compat["mode"]=="compat"
     for place in ("desktop_lnk","start_menu_lnk"):
         lnk=shell_link(compat[place])
@@ -203,6 +224,20 @@ def exercise(root, server):
         assert "launch_studio_windows.vbs" in lnk.GetArguments()
     assert config.read_text(encoding="utf-8")=="# synthetic only\n"
     print("PASS: switched existing installation back to browser mode, original config preserved",flush=True)
+    venv.EnvBuilder(with_pip=False).create(root/".venv")
+    shutil.copy2(builder.__file__,root/"scripts"/"build_windows_app.py")
+    launch = ["cscript.exe","//B","//Nologo",str(compat["launcher_vbs"])]
+    server.config = root/"other.toml"
+    server.config.touch()
+    denied=subprocess.run(launch,timeout=20)
+    assert denied.returncode==2 and not server.seen["/test/browser"],denied.returncode
+    server.config=config
+    subprocess.run(launch,timeout=20,check=True)
+    until=time.monotonic()+30
+    while not server.seen["/test/browser"] and time.monotonic()<until:
+        time.sleep(.1)
+    assert server.seen["/test/browser"],"Edge/Chrome did not load test page"
+    print("PASS: real compatibility launcher refused other library and opened browser on correct one",flush=True)
 
 
 if __name__=="__main__":

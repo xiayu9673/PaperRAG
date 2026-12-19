@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -19,8 +20,6 @@ from pathlib import Path
 from typing import Any
 from zipfile import ZipFile
 
-import pymupdf
-from PIL import Image
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 APP_TITLE = "个人rag知识库"
@@ -60,6 +59,9 @@ _WEBVIEW2_CLIENT_GUID = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 
 def generate_ico(dest_ico: Path) -> Path:
     """Render the unfolding-scroll vector mark to a multi-size Windows `.ico` file."""
+    import pymupdf
+    from PIL import Image
+
     size = 1024
     svg = f"""<svg width="{size}" height="{size}" viewBox="0 0 {size} {size}" fill="none" xmlns="http://www.w3.org/2000/svg">
   <rect x="76" y="76" width="872" height="872" rx="196" fill="#faf8f4" stroke="#d6d0c4" stroke-width="10"/>
@@ -289,7 +291,12 @@ def write_desktop_config(
         "compat_launcher": str(resolved_launcher),
     }
     dest_json.parent.mkdir(parents=True, exist_ok=True)
-    dest_json.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=dest_json.parent, delete=False) as temp:
+        temp.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    try:
+        Path(temp.name).replace(dest_json)
+    finally:
+        Path(temp.name).unlink(missing_ok=True)
     return payload
 
 
@@ -407,6 +414,11 @@ def build_native_desktop(
             _stage_runtime_assemblies(sdk_files, win_app_dir, arch)
             if ico_path.resolve() != (win_app_dir / "AppIcon.ico").resolve():
                 _copy_if_changed(ico_path, win_app_dir / "AppIcon.ico")
+            try:
+                tmp_exe.replace(target_exe)
+            except PermissionError:
+                if not target_exe.is_file() or _file_sha256(tmp_exe) != _file_sha256(target_exe):
+                    return {"mode": "compat", "reason": "Close the previous desktop window and rerun setup."}
             cfg_data = write_desktop_config(
                 project_root,
                 target_cfg,
@@ -414,12 +426,6 @@ def build_native_desktop(
                 backend_vbs=backend_vbs,
                 launcher_vbs=launcher_vbs,
             )
-            try:
-                tmp_exe.replace(target_exe)
-            except PermissionError:
-                # Existing PaperRAGDesktop.exe is currently running; keep working binary + updated config.
-                if not target_exe.is_file():
-                    raise
             return {
                 "mode": "native",
                 "exe": target_exe,
@@ -430,6 +436,33 @@ def build_native_desktop(
             }
     except Exception as exc:
         return {"mode": "compat", "reason": f"Native desktop build failed: {exc}"}
+
+
+def verify_backend(port: int, config_file: Path) -> bool:
+    """Check the final loopback response before opening a compatibility browser.
+
+    This path runs under the installation's python -I -S, with no proxy,
+    redirects, network dependencies or exposure of the configuration contents.
+    """
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+    try:
+        conn.request("GET", "/api/health", headers={"Cache-Control": "no-store"})
+        response = conn.getresponse()
+        if response.status != 200:
+            return False
+        raw = response.read(65537)
+        if len(raw) > 65536:
+            return False
+        data = json.loads(raw)
+        if not isinstance(data, dict) or data.get("ok") is not True or data.get("app") != "Paper RAG Studio":
+            return False
+        actual = data.get("config_path")
+        return (isinstance(actual, str) and Path(actual).is_absolute() and config_file.is_file()
+                and config_file.resolve(strict=True) == Path(actual).resolve(strict=True))
+    except (OSError, ValueError, http.client.HTTPException, RuntimeError):
+        return False
+    finally:
+        conn.close()
 
 
 def write_windows_launchers(project_root: Path) -> tuple[Path, Path]:
@@ -479,7 +512,7 @@ shell.Run cmd, 0, False
     launcher_vbs.write_text(
         f'''Option Explicit
 Dim shell, fso, url, healthUrl, i, http, backendScript, profileDir
-Dim edgeCands, chromeCands, c, browserExe, args, choice
+Dim edgeCands, chromeCands, c, browserExe, args, choice, probe, valid
 Set shell = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
 
@@ -490,8 +523,9 @@ profileDir = "{str(profile_dir)}"
 
 Function IsServerHealthy()
   On Error Resume Next
-  Set http = CreateObject("MSXML2.ServerXMLHTTP.6.0")
+  Set http = CreateObject("WinHttp.WinHttpRequest.5.1")
   http.setProxy 1
+  http.Option(6) = False
   http.setTimeouts 400, 400, 400, 600
   http.open "GET", healthUrl, False
   http.send
@@ -523,6 +557,18 @@ Do Until IsServerHealthy()
   If choice <> vbRetry Then WScript.Quit 1
   WScript.Sleep 1000
 Loop
+
+probe = """{str(python_exe)}"" -I -S ""{str(scripts_dir / 'build_windows_app.py')}"" --verify-backend {PORT}"
+valid = False
+On Error Resume Next
+If shell.Run(probe, 0, True) = 0 Then
+  If Err.Number = 0 Then valid = True
+End If
+On Error GoTo 0
+If Not valid Then
+  MsgBox "无法确认当前后台连接的是这份知识库。请先关闭其他安装目录的后台，再重新打开。", vbExclamation, "个人rag知识库"
+  WScript.Quit 2
+End If
 
 If Not fso.FolderExists(profileDir) Then
   shell.Run "cmd /c mkdir """ & profileDir & """", 0, True
@@ -942,7 +988,12 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="Do not download Microsoft.Web.WebView2 NuGet package if not already cached.",
     )
+    parser.add_argument("--verify-backend", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.verify_backend is not None:
+        ok = verify_backend(args.verify_backend, PROJECT_ROOT / "config.toml")
+        raise SystemExit(0 if ok else 2)
+
 
     if args.ico_only:
         out = generate_ico(Path(args.ico_only).expanduser().resolve())
