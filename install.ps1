@@ -2,7 +2,8 @@
     [switch]$CheckOnly,
     [switch]$InitConfigOnly,
     [switch]$NoLaunch,
-    [switch]$RestartBackend
+    [switch]$RestartBackend,
+    [switch]$CompatBrowser
 )
 
 $ErrorActionPreference = "Stop"
@@ -195,6 +196,41 @@ function Find-Browser {
     return $null
 }
 
+function Get-WebView2RuntimeVersion {
+    $guid = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    $regPaths = @(
+        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$guid",
+        "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$guid",
+        "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$guid"
+    )
+    foreach ($rp in $regPaths) {
+        try {
+            if (Test-Path -LiteralPath $rp) {
+                $props = Get-ItemProperty -LiteralPath $rp -Name "pv" -ErrorAction SilentlyContinue
+                if ($props -and $props.pv -and ([string]$props.pv).Trim() -ne "" -and ([string]$props.pv).Trim() -ne "0.0.0.0") {
+                    return ([string]$props.pv).Trim()
+                }
+            }
+        } catch {
+        }
+    }
+    return $null
+}
+
+function Find-DotNetCsc {
+    $sysRoot = if ($env:SystemRoot) { $env:SystemRoot } else { "C:\Windows" }
+    $candidates = @(
+        (Join-Path $sysRoot "Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
+        (Join-Path $sysRoot "Microsoft.NET\Framework\v4.0.30319\csc.exe")
+    )
+    foreach ($p in $candidates) {
+        if (Test-Path -LiteralPath $p -PathType Leaf) {
+            return $p
+        }
+    }
+    return $null
+}
+
 function Find-Uv {
     $cmd = Get-Command uv -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
@@ -225,8 +261,20 @@ if ($disk -and $disk.FreeSpace) {
 }
 Write-Host ""
 
-# ---- Step 1: Browser & VC++ Runtime check ----
-Write-Log "1/6 检测独立窗口浏览器与 Microsoft Visual C++ 运行库..."
+# ---- Step 1: WebView2 Runtime, Browser & VC++ Runtime check ----
+Write-Log "1/6 检测原生桌面运行库 (WebView2)、浏览器与 Microsoft Visual C++ 运行库..."
+$wv2Ver = Get-WebView2RuntimeVersion
+$cscExe = Find-DotNetCsc
+if ($CompatBrowser) {
+    Write-Warn "已指定 -CompatBrowser，本次将使用独立浏览器兼容模式（Edge/Chrome）"
+} elseif ($wv2Ver -and $cscExe) {
+    Write-Ok "原生桌面窗口运行库已就绪 (WebView2 Runtime $wv2Ver)"
+} elseif ($wv2Ver) {
+    Write-Warn "检测到 WebView2 Runtime ($wv2Ver)，但缺少系统 .NET 编译组件，将自动降级为独立浏览器窗口模式"
+} else {
+    Write-Warn "未检测到 WebView2 Runtime，将自动降级为独立浏览器窗口模式（Edge/Chrome）"
+}
+
 $browserExe = Find-Browser
 if ($browserExe) {
     Write-Ok "浏览器已就绪"
@@ -329,6 +377,25 @@ if ($CheckOnly) {
         if (Test-Path $existingVenvPy) { $checkPy = $existingVenvPy }
     }
     $cacheStatus = Get-ModelCacheStatus $checkPy
+    $nativeExeCheck = Join-Path $ProjectDir "knowledge_base\.cache\win_app\PaperRAGDesktop.exe"
+    $modeJsonCheck = Join-Path $ProjectDir "knowledge_base\.cache\win_app\desktop_mode.json"
+    Write-Host ""
+    Write-Log "桌面外壳状态检查:"
+    if ($wv2Ver) { Write-Ok "WebView2 Runtime 已安装 ($wv2Ver)" } else { Write-Warn "未检测到 WebView2 Runtime（将使用 Edge/Chrome 兼容模式）" }
+    if ($cscExe) { Write-Ok "系统 .NET 4.x 编译组件已就绪" } else { Write-Warn "未检测到系统 .NET 4.x 编译组件（将使用 Edge/Chrome 兼容模式）" }
+    if (Test-Path -LiteralPath $nativeExeCheck -PathType Leaf) {
+        $detectedMode = "native"
+        if (Test-Path -LiteralPath $modeJsonCheck -PathType Leaf) {
+            try {
+                $modeObj = (Get-Content -LiteralPath $modeJsonCheck -Raw -Encoding UTF8) | ConvertFrom-Json
+                if ($modeObj -and $modeObj.mode) { $detectedMode = [string]$modeObj.mode }
+            } catch {
+            }
+        }
+        Write-Ok "已存在原生桌面外壳 PaperRAGDesktop.exe（当前快捷方式模式: $detectedMode）"
+    } else {
+        Write-Warn "尚未生成原生桌面外壳 PaperRAGDesktop.exe（运行安装程序时会自动构建或降级）"
+    }
     Write-Host ""
     Write-Log "模型缓存检查:"
     if ($cacheStatus.qwen) { Write-Ok "Qwen3-Embedding-0.6B INT8 已就绪" } else { Write-Warn "Qwen3-Embedding-0.6B 缓存不完整或尚未核验" }
@@ -414,11 +481,32 @@ Write-Log "5/6 初始化知识库模板、生成桌面快捷方式与开机自�
 if ($LASTEXITCODE -ne 0) {
     Stop-PaperRagSetup "未能初始化知识库。请确认安装文件夹可以写入后重试。"
 }
-& $venvPy (Join-Path $ProjectDir "scripts\build_windows_app.py") *> $null
+$buildWinArgs = @((Join-Path $ProjectDir "scripts\build_windows_app.py"))
+if ($CompatBrowser) {
+    $buildWinArgs += "--compat-browser"
+}
+& $venvPy @buildWinArgs *> $null
 if ($LASTEXITCODE -ne 0) {
     Stop-PaperRagSetup "未能创建桌面快捷方式。请确认桌面允许写入后重试。"
 }
-Write-Ok "桌面快捷方式、开始菜单及开机静默后台启动项创建完成"
+$nativeDesktopExe = Join-Path $ProjectDir "knowledge_base\.cache\win_app\PaperRAGDesktop.exe"
+$desktopModeJson = Join-Path $ProjectDir "knowledge_base\.cache\win_app\desktop_mode.json"
+$desktopShellMode = "compat"
+if (-not $CompatBrowser -and (Test-Path -LiteralPath $nativeDesktopExe -PathType Leaf) -and (Test-Path -LiteralPath $desktopModeJson -PathType Leaf)) {
+    try {
+        $modeMeta = (Get-Content -LiteralPath $desktopModeJson -Raw -Encoding UTF8) | ConvertFrom-Json
+        if ($modeMeta -and $modeMeta.mode -eq "native") {
+            $desktopShellMode = "native"
+        }
+    } catch {
+        $desktopShellMode = "compat"
+    }
+}
+if ($desktopShellMode -eq "native") {
+    Write-Ok "原生桌面外壳 (PaperRAGDesktop.exe)、开始菜单及开机静默后台启动项创建完成"
+} else {
+    Write-Ok "桌面快捷方式（独立浏览器兼容模式）、开始菜单及开机静默后台启动项创建完成"
+}
 
 # ---- Step 6: Start hidden backend & health check ----
 Write-Log "6/6 启动本地后台服务..."
@@ -469,5 +557,9 @@ Write-Host ""
 
 if (-not $NoLaunch) {
     Write-Log "正在为你打开「个人rag知识库」..."
-    Start-Process -FilePath "wscript.exe" -ArgumentList "`"$launcherVbs`""
+    if ($desktopShellMode -eq "native" -and (Test-Path -LiteralPath $nativeDesktopExe -PathType Leaf)) {
+        Start-Process -FilePath $nativeDesktopExe -WorkingDirectory $ProjectDir
+    } else {
+        Start-Process -FilePath "wscript.exe" -ArgumentList "`"$launcherVbs`""
+    }
 }

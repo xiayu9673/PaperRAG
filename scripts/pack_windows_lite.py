@@ -277,6 +277,7 @@ def build_windows_lite_zip(
 
         # 6. Selected Windows helper scripts only (exclude macOS script & generated .vbs)
         for script_rel in (
+            "scripts/PaperRAGDesktop.cs",
             "scripts/build_windows_app.py",
             "scripts/build_extension_icons.py",
         ):

@@ -22,6 +22,8 @@ def check_review_files(archive: ZipFile, root: str, platform: str) -> None:
     ))
     if platform == "macOS":
         files.update([Path("scripts/PaperRAGDesktop.m"), Path("scripts/build_macos_app.py")])
+    elif platform == "Windows":
+        files.update([Path("scripts/PaperRAGDesktop.cs"), Path("scripts/build_windows_app.py")])
     entries = archive.namelist()
     for source in sorted(files):
         entry = f"{root}/{source.as_posix()}"
