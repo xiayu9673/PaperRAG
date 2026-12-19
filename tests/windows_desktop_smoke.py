@@ -37,7 +37,12 @@ const revoke=URL.revokeObjectURL.bind(URL);
 URL.revokeObjectURL=u=>{revoke(u);notify('released');};
 async function tick(){
   const cmd=await (await notify('next')).text();
-  if(cmd==='preview') location.assign('/api/file/snapshot?kb=theory&rel_path=test.md');
+  if(cmd==='preview'){
+    const a=document.createElement('a');
+    a.href='/api/file/snapshot?kb=theory&rel_path=test.md';
+    a.target='_blank';a.rel='noopener noreferrer';
+    document.body.appendChild(a);a.click();a.remove();
+  }
   if(cmd==='export'){
     const a=document.createElement('a');
     a.download='check.md';a.href=URL.createObjectURL(new Blob(['local export'],{type:'text/markdown'}));
@@ -50,7 +55,7 @@ else notify('browser');
 </script>"""
 ARCHIVE = b"""<!doctype html><title>Verified Archive</title>
 <p>Saved page</p><script>fetch('/test/forbidden-script')</script>
-<iframe src="/test/forbidden-frame"></iframe>
+<iframe src="/test/forbidden-frame"></iframe><img src="/test/forbidden-image">
 <meta http-equiv="refresh" content="0.2;url=/test/forbidden-navigation">"""
 
 
@@ -155,7 +160,7 @@ def exercise(root, server):
         preview=wait(proc,lambda:next((w for w in windows(proc.pid) if "Verified Archive" in gui.GetWindowText(w)),0),
                      "snapshot rendered in separate view")
         time.sleep(1)
-        assert seen["/api/file/snapshot"]==1
+        assert seen["/api/file/snapshot"]==1, dict(seen)
         assert not [k for k in seen if k.startswith("/test/forbidden")],dict(seen)
         gui.PostMessage(preview,con.WM_CLOSE,0,0)
         wait(proc,lambda:not gui.IsWindow(preview) and gui.IsWindowVisible(hwnd),"closed preview only")

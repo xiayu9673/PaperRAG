@@ -929,6 +929,7 @@ namespace PaperRAGDesktop
         private WebView2 _webView;
         private bool _started;
         private bool _disposedWebView;
+        private bool _archiveRequested;
 
         internal SnapshotPreviewForm(
             CoreWebView2Environment environment,
@@ -995,6 +996,8 @@ namespace PaperRAGDesktop
                 core.FrameNavigationStarting += OnFrameNavigationStarting;
                 core.NewWindowRequested += OnNewWindowRequested;
                 core.DownloadStarting += OnDownloadStarting;
+                core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
+                core.WebResourceRequested += OnArchiveResourceRequested;
                 core.WebResourceResponseReceived += OnWebResourceResponseReceived;
                 core.DocumentTitleChanged += OnDocumentTitleChanged;
 
@@ -1050,6 +1053,27 @@ namespace PaperRAGDesktop
         {
             e.Cancel = true;
             e.Handled = true;
+        }
+
+        private void OnArchiveResourceRequested(object sender, CoreWebView2WebResourceRequestedEventArgs e)
+        {
+            // Snapshots are self-contained. No network requests for scripts, subframes,
+            // images or a second navigation, even before the navigation event fires.
+            Uri url;
+            if (Uri.TryCreate(e.Request.Uri, UriKind.Absolute, out url))
+            {
+                if (url.Scheme == "data" && e.ResourceContext == CoreWebView2WebResourceContext.Image)
+                {
+                    return;
+                }
+                if (!_archiveRequested && e.ResourceContext == CoreWebView2WebResourceContext.Document
+                    && e.Request.Method == "GET" && url.AbsoluteUri == _archiveUri.AbsoluteUri)
+                {
+                    _archiveRequested = true;
+                    return;
+                }
+            }
+            e.Response = _environment.CreateWebResourceResponse(null, 403, "Forbidden", "Content-Type: text/plain");
         }
 
         private void OnWebResourceResponseReceived(object sender, CoreWebView2WebResourceResponseReceivedEventArgs e)
@@ -1132,6 +1156,7 @@ namespace PaperRAGDesktop
                         core.FrameNavigationStarting -= OnFrameNavigationStarting;
                         core.NewWindowRequested -= OnNewWindowRequested;
                         core.DownloadStarting -= OnDownloadStarting;
+                        core.WebResourceRequested -= OnArchiveResourceRequested;
                         core.WebResourceResponseReceived -= OnWebResourceResponseReceived;
                         core.DocumentTitleChanged -= OnDocumentTitleChanged;
                         core.Stop();
