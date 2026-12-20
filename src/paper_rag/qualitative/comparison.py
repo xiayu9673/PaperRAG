@@ -1,0 +1,368 @@
+"""Build matrix counts, per-cell evidence and summary provenance from the same rows."""
+
+from __future__ import annotations
+
+import json
+from collections import defaultdict
+
+from paper_rag.evidence_resolver import Resolver
+from paper_rag.evidence_store import ROLES, check, encode, fingerprint, string
+from paper_rag.indexer import source_stamp
+from paper_rag.platform_utils import check_unlinked
+from paper_rag.qualitative.codes import OPEN, Book, key, proof_key
+from paper_rag.qualitative.research import RELATIONS, Research, ids
+
+STALE_MATRIX = "矩阵依据已变化。请刷新矩阵，核对明细后再保存概括。"
+
+
+def conditions(data):
+    check(isinstance(data, dict))
+    out = {}
+    for k, values, default in (
+        ("edition", ("prefer", "original", "confirmed"), "prefer"),
+        ("relation", ("", *RELATIONS), ""),
+        ("role", ("", *ROLES), ""),
+    ):
+        out[k] = data.get(k, default)
+        check(out[k] in values)
+    for k in ("direct", "formal"):
+        out[k] = data.get(k, False)
+        check(type(out[k]) is bool)
+    for k in ("kind", "period", "topic", "intersect"):
+        out[k] = string(data.get(k, ""), 100)
+    attrs = data.get("attributes", [])
+    check(isinstance(attrs, list))
+    out["attributes"] = []
+    for a in attrs:
+        check(isinstance(a, dict))
+        out["attributes"].append(
+            {
+                "name": key(string(a.get("name"), 80, required=True)),
+                "value": string(a.get("value", ""), 500),
+                "period": string(a.get("period", ""), 100),
+            }
+        )
+    out["attributes"].sort(key=encode)
+    return out
+
+
+def matches(case, f):
+    if any(f[k] and case[k] != f[k] for k in ("kind", "period")):
+        return False
+    for attr in f["attributes"]:
+        rows = [
+            x
+            for x in case["attributes"]
+            if key(x["name"]) == attr["name"]
+            and (not attr["period"] or attr["period"] == x["period"])
+        ]
+        if attr["value"] not in ([x["value"] for x in rows] or [""]):
+            return False
+    return True
+
+
+def cell_key(case_id, code_id, filters):
+    return fingerprint([case_id, code_id, filters])
+
+
+class Counts:
+    """One item can appear in multiple cases, columns or argument roles."""
+
+    def __init__(self):
+        self.items = set()
+        self.sources = set()
+        self.marks = set()
+
+    def add(self, x, codes):
+        self.items.add(x["id"])
+        self.sources.add(x["source_id"])
+        self.marks.update((x["id"], cid) for cid in codes)
+
+    def numbers(self):
+        return {
+            "items": len(self.items),
+            "sources": len(self.sources),
+            "marks": len(self.marks),
+        }
+
+
+class Matrix:
+    def __init__(self, rec, data):
+        self.serial = rec.serial
+        f = self.filters = conditions(data.get("filters", {}))
+        self.codes = {c["id"]: c for c, _ in Book(rec).ordered() if c["state"] in OPEN}
+        columns = ids(data.get("columns", []))
+        self.columns = columns or [
+            cid for cid, c in self.codes.items() if not c["parent_id"]
+        ]
+        check(
+            set(self.columns) <= self.codes.keys()
+            and (not f["intersect"] or f["intersect"] in self.codes),
+            STALE_MATRIX,
+        )
+        cases = [c for c in Research(rec).records("case") if not c["archived"]]
+        selected = ids(data.get("cases", []))
+        check(set(selected) <= {c["id"] for c in cases}, STALE_MATRIX)
+        self.cases = sorted(
+            [
+                c
+                for c in cases
+                if (not selected or c["id"] in selected) and matches(c, f)
+            ],
+            key=lambda c: key(c["name"]),
+        )
+        self.groups = {cid: set() for cid in self.columns}
+        if f["intersect"]:
+            self.groups.setdefault(f["intersect"], set())
+        for cid in self.codes:
+            k = cid
+            while k:
+                if k in self.groups:
+                    self.groups[k].add(cid)
+                k = None if f["direct"] else self.codes[k]["parent_id"]
+
+        self.topics = {t["id"]: t for t in rec.topics()}
+        check(not f["topic"] or f["topic"] in self.topics, STALE_MATRIX)
+        linked = {x["id"] for c in self.cases for x in c["items"]}
+        self.unassigned = rec.one("""SELECT count(*) n FROM evidence_items i WHERE i.space_id=?
+            AND NOT EXISTS(SELECT 1 FROM qa_case_links l JOIN qa_cases c
+              ON c.space_id=l.space_id AND c.id=l.case_id WHERE c.archived=0
+              AND l.space_id=i.space_id AND l.item_id=i.id)""")["n"]
+        as_json = encode(sorted(linked))
+        self.items = {}
+        for x in rec.rows(
+            """SELECT i.*,s.kb,s.relative_path FROM evidence_items i
+              JOIN evidence_sources s ON (s.space_id,s.id)=(i.space_id,i.source_id)
+              WHERE i.space_id=? AND i.id IN (SELECT value FROM json_each(?))""",
+            as_json,
+        ):
+            x["selector"] = json.loads(x.pop("selector_json"))
+            self.items[x["id"]] = x
+
+        self.marks = defaultdict(dict)
+        self.pending = defaultdict(set)
+        for m in rec.rows(
+            """SELECT * FROM qa_marks WHERE space_id=? AND active=1
+              AND item_id IN (SELECT value FROM json_each(?))""",
+            as_json,
+        ):
+            k, cid = m["item_id"], m["code_id"]
+            code = self.codes.get(cid)
+            if not code or (f["formal"] and code["state"] != "active"):
+                continue
+            if m["checked_rule"] != code["rule_rev"] or m["proof_key"] != proof_key(
+                self.items[k]
+            ):
+                self.pending[k].add(cid)
+            else:
+                self.marks[k][cid] = m["rev"]
+        self.roles = defaultdict(list)
+        self.pending_roles = set()
+        for u in rec.rows(
+            """SELECT item_id,topic_id,role,rev,checked_statement_rev FROM evidence_uses
+             WHERE space_id=? AND item_id IN (SELECT value FROM json_each(?)) ORDER BY topic_id""",
+            as_json,
+        ):
+            topic = self.topics[u["topic_id"]]
+            if f["topic"] and f["topic"] not in (topic["id"], topic["parent_id"]):
+                continue
+            if f["role"] and f["role"] != u["role"]:
+                continue
+            if u["checked_statement_rev"] != topic["statement_rev"]:
+                self.pending_roles.add(u["item_id"])
+            else:
+                self.roles[u["item_id"]].append(u)
+        self.summaries = {
+            n["cell_key"]: n
+            for n in rec.rows(
+                "SELECT id,cell,cell_key FROM qa_notes WHERE space_id=? AND cell_key IS NOT NULL AND archived=0"
+            )
+        }
+
+    def verify(self, api, project):
+        # Resolve each document version once per run. Do not keep a whole corpus
+        # of transcripts or rendered pages alive at the same time.
+        sources = defaultdict(list)
+        for item in self.items.values():
+            sources[item["source_id"]].append(item)
+        self.excluded = {}
+        self.files = {}
+        for batch in sources.values():
+            resolver = Resolver(api.engine, api.review, project)
+            confirmed = False
+            originals = False
+            for x in batch:
+                proof = resolver.resolve(x)
+                if not proof["valid"]:
+                    self.excluded[x["id"]] = proof["reason"]
+                else:
+                    confirmed |= x["edition"] == "confirmed"
+                    originals |= x["edition"] == "original"
+            for source in resolver.sources.values():
+                for path, stamp in source.files.items():
+                    previous = self.files.setdefault((source.root, path), stamp)
+                    check(previous == stamp, STALE_MATRIX)
+            mode = self.filters["edition"]
+            prefer = (
+                "confirmed"
+                if (mode == "confirmed" or mode == "prefer" and confirmed)
+                else "original"
+            )
+            for x in batch:
+                if x["edition"] in ("confirmed", "original") and x["edition"] != prefer:
+                    self.excluded.setdefault(x["id"], "本次选择了另一转录版本")
+                elif x["edition"] == "text" and (confirmed or originals):
+                    self.excluded.setdefault(x["id"], "同一资料已有转录版本")
+
+    def skip_reason(self, k, relation):
+        f = self.filters
+        if k in self.excluded:
+            return self.excluded[k]
+        if f["relation"] and relation != f["relation"]:
+            return "与所选案例关系不符"
+        if (f["topic"] or f["role"]) and not self.roles[k]:
+            return (
+                "论点用途待复核" if k in self.pending_roles else "不符合论点或用途条件"
+            )
+        if f["intersect"] and not self.groups[f["intersect"]].intersection(
+            self.marks[k]
+        ):
+            return "同一摘录未命中交集条件"
+        return ""
+
+    def build(self):
+        whole = Counts()
+        totals = {c: Counts() for c in self.columns}
+        rows = []
+        matched = 0
+        for case in self.cases:
+            line = Counts()
+            cells = []
+            entries = []
+            for link in case["items"]:
+                k = link["id"]
+                entries.append(
+                    (k, link["relation"], self.skip_reason(k, link["relation"]))
+                )
+            for col in self.columns:
+                count = Counts()
+                evidence = []
+                blocked = []
+                signature = []
+                for k, relation, reason in entries:
+                    item = self.items[k]
+                    codes = sorted(self.groups[col].intersection(self.marks[k]))
+                    pending = sorted(self.groups[col].intersection(self.pending[k]))
+                    if reason or not codes:
+                        if reason or pending:
+                            blocked.append({"id": k, "reason": reason or "赋码待复核"})
+                        continue
+                    for counter in (count, line, totals[col], whole):
+                        counter.add(item, codes)
+                    evidence.append(
+                        {
+                            "id": k,
+                            "codes": codes,
+                            "relation": relation,
+                            "roles": self.roles[k],
+                            "pending": pending,
+                        }
+                    )
+                    signature.append(
+                        [
+                            k,
+                            relation,
+                            item["rev"],
+                            proof_key(item),
+                            [
+                                [cid, self.marks[k][cid], self.codes[cid]["rev"]]
+                                for cid in codes
+                            ],
+                            self.roles[k],
+                        ]
+                    )
+                ck = cell_key(case["id"], col, self.filters)
+                basis = fingerprint(
+                    [ck, case["rev"], self.codes[col]["rev"], signature, blocked]
+                )
+                summary = self.summaries.get(ck)
+                reason = ""
+                if not evidence:
+                    if not entries:
+                        reason = "尚未关联摘录"
+                    elif len(blocked) == len(entries):
+                        reason = (
+                            blocked[0]["reason"]
+                            if len({x["reason"] for x in blocked}) == 1
+                            else "本格摘录均未计入"
+                        )
+                    elif not any(
+                        self.marks[k] or self.pending[k] for k, _, _ in entries
+                    ):
+                        reason = "没有符合条件的赋码"
+                    else:
+                        reason = "未见该编码"
+                cells.append(
+                    {
+                        "code_id": col,
+                        "key": ck,
+                        "basis": basis,
+                        "counts": count.numbers(),
+                        "evidence": evidence,
+                        "blocked": blocked,
+                        "empty": reason,
+                        "summary": summary["id"] if summary else None,
+                        "outdated": bool(
+                            summary and json.loads(summary["cell"])["basis"] != basis
+                        ),
+                    }
+                )
+            matched += bool(line.items)
+            rows.append(
+                {"case_id": case["id"], "counts": line.numbers(), "cells": cells}
+            )
+        return {
+            "serial": self.serial,
+            "filters": self.filters,
+            "rows": rows,
+            "columns": self.columns,
+            "totals": {cid: c.numbers() for cid, c in totals.items()},
+            "counts": whole.numbers(),
+            "matched": matched,
+            "unassigned": self.unassigned,
+            "examined": len(self.items),
+            "excluded": len(self.excluded),
+        }
+
+    def run(self, api, project):
+        self.verify(api, project)
+        result = self.build()
+        try:
+            for (root, path), stamp in self.files.items():
+                check(
+                    source_stamp(check_unlinked(path, root).stat()) == stamp,
+                    STALE_MATRIX,
+                )
+        except OSError:
+            check(False, STALE_MATRIX)
+        return result
+
+
+def summary_basis(result, body):
+    for row in result["rows"]:
+        if row["case_id"] == body.get("case_id"):
+            for cell in row["cells"]:
+                if cell["code_id"] == body.get("code_id"):
+                    check(
+                        cell["basis"] == body.get("basis") and cell["evidence"],
+                        STALE_MATRIX,
+                    )
+                    return {
+                        "key": cell["key"],
+                        "basis": cell["basis"],
+                        "filters": result["filters"],
+                        "case_id": row["case_id"],
+                        "code_id": cell["code_id"],
+                        "ids": sorted(x["id"] for x in cell["evidence"]),
+                    }
+    check(False, STALE_MATRIX)

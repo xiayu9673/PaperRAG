@@ -29,7 +29,8 @@ from paper_rag.feedback import InputProblem
 from paper_rag.indexer import DualKnowledgeEngine, source_stamp, compute_file_sha256
 from paper_rag.platform_utils import check_unlinked
 
-FORMAT = "PaperRAG/3"
+FORMAT = "PaperRAG/4"
+CODING_FORMAT = "PaperRAG/3"
 EVIDENCE_FORMAT = "PaperRAG/2"
 LEGACY = "PaperRAG/1"
 NAME = re.compile(r"PaperRAG-(?:Auto-)?\d{8}-\d{6}-[0-9a-f]{8}\.zip")
@@ -43,12 +44,14 @@ MAX_ROW = 128 * CHUNK
 STUDIO_V1 = ("sub_kb_settings", "gap_items", "doc_annotations", "ai_reports", "cleaning_rules",
           "cleaning_proposals", "review_documents", "review_trash", "review_jobs", "scan_citations")
 STUDIO_V2 = STUDIO_V1 + evidence_store.TABLES
+STUDIO_V3 = STUDIO_V2 + qualitative.CODING_TABLES
 STUDIO = STUDIO_V2 + qualitative.TABLES
 INDEX = ("meta", "documents", "chunks", "chunks_fts")
 TABLES = {"studio": STUDIO, "theory": INDEX, "primary": INDEX}
 TABLES_V1 = {**TABLES, "studio": STUDIO_V1}
 TABLES_V2 = {**TABLES, "studio": STUDIO_V2}
-SCHEMAS = {LEGACY: TABLES_V1, EVIDENCE_FORMAT: TABLES_V2, FORMAT: TABLES}
+TABLES_V3 = {**TABLES, "studio": STUDIO_V3}
+SCHEMAS = {LEGACY: TABLES_V1, EVIDENCE_FORMAT: TABLES_V2, CODING_FORMAT: TABLES_V3, FORMAT: TABLES}
 PATHS = ("theory_dir", "primary_dir", "index_dir")
 
 
@@ -292,9 +295,11 @@ def create(cfg, directory, progress, *, light=False, include=(), audio=None, aut
         with os.fdopen(fd, "wb") as stream, _snapshot(cfg) as stores:
             # Keep v2 readable on existing installations until the first code is created.
             has_codes = stores["studio"].execute("SELECT 1 FROM qa_codes LIMIT 1").fetchone()
-            fmt = FORMAT if has_codes else EVIDENCE_FORMAT
-            if has_codes:
-                counts.update(dict.fromkeys(qualitative.TABLES, 0))
+            has_research = stores["studio"].execute(
+                "SELECT 1 FROM qa_cases UNION ALL SELECT 1 FROM qa_notes LIMIT 1").fetchone()
+            fmt = FORMAT if has_research else CODING_FORMAT if has_codes else EVIDENCE_FORMAT
+            if has_research or has_codes:
+                counts.update(dict.fromkeys(qualitative.TABLES if has_research else qualitative.CODING_TABLES, 0))
             with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED, compresslevel=2) as z:
                 for i, (name, (path, is_dir, *_)) in enumerate(tree.items()):
                     if not is_dir:
@@ -545,9 +550,12 @@ def populate(path, digest, engine, progress, *, rehearsal=False):
                             skipped.append(key)
                 if key == "studio" and m["format"] != LEGACY:
                     evidence_store.validate_restore(db, engine.config, m["projects"], rehearsal)
-                    if m["format"] == FORMAT:
+                    if m["format"] in (CODING_FORMAT, FORMAT):
                         from paper_rag.qualitative.service import validate_restore
                         validate_restore(db)
+                    if m["format"] == FORMAT:
+                        from paper_rag.qualitative.research import validate_research
+                        validate_research(db)
                 if key != "studio" and not skip:
                     _check(not db.execute("SELECT 1 FROM chunks WHERE length(embedding)<>? LIMIT 1",
                                           (4*int(store.get_meta("embedding_dim") or 0),)).fetchone())

@@ -26,17 +26,18 @@
     if(!b)return;
     b.onclick = async e=>{
       e.preventDefault();
-      if(b.disabled)return;
+      if(b.disabled||b.hasAttribute("aria-busy"))return;
       const error = root.querySelector(".ev-error");
       if(error)error.textContent="";
       const original=b.textContent;
-      b.disabled=true;
+      // Keep the launch control focusable so a nested dialog can restore keyboard focus.
+      b.setAttribute("aria-busy","true");
       const timer=setTimeout(()=>{if(b.isConnected)b.textContent="处理中…";},250);
       try{await fn();}
       catch(err){
         if(error && root.isConnected)error.textContent=issueMessage(err);
         else if(root.isConnected)toast(issueMessage(err),"error");
-      }finally{clearTimeout(timer);b.disabled=false;b.textContent=original;}
+      }finally{clearTimeout(timer);b.removeAttribute("aria-busy");b.textContent=original;}
     };
   }
   function paths(codes){
@@ -248,6 +249,7 @@
         ${p.corrected?`<details><summary>对照原始转录</summary><p>${esc(p.original)}</p></details>`:""}
         <div class="qa-row">${p.valid?btn("source","回到原文","secondary")+btn("copy","复制原句及出处"):""}
           ${btn("evidence",p.valid?"查看研究摘录":"到研究证据核对")}</div>
+        ${window.ResearchComparison?window.ResearchComparison.itemActions(x):""}
         ${x.marks.map((m,n)=>`<details class="qa-mark">
           <summary>${esc(names.get(m.code_id))}　${label(m.state)}${m.pending?' · <b class="ev-warn">待复核</b>':""}</summary>
           ${m.pending&&open(m)?'<p class="ev-note">'+(m.source_changed?"影印页依据已更新，请对照原页再判断。":!m.checked_rule?"从其他编码合并而来，请按目标定义核对。":"编码规则有调整或已拆分，请重新判断这句是否适用。")+'</p>':""}
@@ -299,6 +301,7 @@
           d.close();done();
         });
       }
+      window.ResearchComparison?.connectItem(d,scope,x,changed);
       x.marks.forEach((m,n)=>{
         action(d,"withdraw"+n,()=>submit("withdraw",m));
         action(d,"confirm"+n,()=>submit("confirm",m,{memo:ctrl(d,"note"+n).value}));
@@ -486,7 +489,10 @@
         if(live()&&task===seq&&book.serial!==now.serial)await refresh();
       }catch(e){if(task===seq)error(e);}
     }
+    if(window.ResearchComparison){
+      return window.ResearchComparison.mount(root,scope,showEvidence,{refresh,resume});
+    }
     return {refresh,resume};
   }
-  window.Qualitative={linkCapture,mount,itemDialog};
+  window.Qualitative={linkCapture,mount,itemDialog,ui:{action,dialog,btn,one,ctrl,post,locationLabel,paths,stamp}};
 })();

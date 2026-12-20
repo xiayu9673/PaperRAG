@@ -214,7 +214,7 @@
     tools.id="ev-drawer";
     tools.className="ev-controls";
     tools.innerHTML=btn("excerpt","保存摘录","secondary")+
-      (window.Qualitative?btn("code","编码","secondary"):"")+btn("back",analysis?"← 返回编码":"← 返回证据");
+      (window.Qualitative?btn("code","编码","secondary"):"")+btn("back",analysis?(workspace?.returnLabel?.()||"← 返回编码"):"← 返回证据");
     const tabs=document.querySelector(".drawer-tabs");
     tabs.appendChild(tools);
     by("back").hidden=!active();
@@ -250,6 +250,7 @@
   }
 
   function leave(){
+    workspace?.destroy?.();
     workspace=null;
     sequence++;
     controller?.abort();
@@ -512,7 +513,7 @@
     if(seq!==sequence||!active())return;
     const titles={use:"从此问题或论点移除？",item:"删除整条摘录？",topic:"删除问题或论点？",conflict:"解除矛盾标记？"};
     const note=body.kind==="item"?"原件保持不变。摘录和备忘将被删除。":"原文摘录将保留。";
-    if(!await confirmAction(titles[body.kind],`${note}涉及 ${r.uses} 条用途和 ${r.conflicts} 处分歧。${r.coding?"还会删除 "+r.coding+" 份赋码记录及其历史。":""}`,"确认"))return;
+    if(!await confirmAction(titles[body.kind],`${note}涉及 ${r.uses} 条用途和 ${r.conflicts} 处分歧。${r.coding?"还会删除 "+r.coding+" 份赋码记录及其历史。":""}${r.cases||r.notes?"将解除 "+r.cases+" 个案例和 "+r.notes+" 篇研究备忘的原句关联，已写的备忘保留。":""}`,"确认"))return;
     await post("removal/confirm",{ticket:r.ticket});
     d?.close();
     if(body.kind==="topic"){filters.topic_id="";compare=[];}

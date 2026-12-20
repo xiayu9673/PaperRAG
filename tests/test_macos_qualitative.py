@@ -43,6 +43,28 @@ if((await wait('.qa-context mark')).textContent!=='这次有人代送。')return
 if((await wait('.ev-reading mark')).textContent!=='这次有人代送。')return 'wrong source';
 (await wait('#ev-back')).click();
 await wait('#qa-tree','这次有人代送。');
+(await wait('[data-panel="case"]')).click();
+(await wait('[data-qa="new-record"]')).click();
+(await wait('.qc-dialog input[name="name"]')).value='原生试用村';
+(await wait('[data-qa="add-attr"]')).click();
+(await wait('input[name="attr-name"]')).value='交通';
+(await wait('input[name="attr-value"]')).value='有公交';
+(await wait('[data-qa="select-items"]')).click();
+(await wait('[data-qa="save-record"]')).click();
+await wait('.qc-properties','有公交');
+(await wait('[data-qa="attach-note"]')).click();
+(await wait('.qc-dialog input[name="title"]')).value='反例';
+(await wait('.qc-dialog textarea[name="body"]')).value='还需走访代办人';
+(await wait('[data-qa="save-record"]')).click();
+await wait('.qc-note-text','还需走访代办人');
+(await wait('[data-panel="matrix"]')).click();
+await wait('.qc-totals','1 / 1 个案例');
+(await wait('[data-cell]','1')).click();
+await wait('.qc-quote','这次有人代送。');
+(await wait('[data-qa="summarize-0"]')).click();
+(await wait('.qc-dialog textarea[name="body"]')).value='已见代送';
+(await wait('[data-qa="save-summary"]')).click();
+await wait('.qc-evidence .qc-note-text','已见代送');
 return 'passed';
 """
 

@@ -19,13 +19,63 @@ from paper_rag.qualitative.codes import (
 )
 
 
+def matrix_action(api, action, body):
+    from paper_rag.qualitative.comparison import Matrix, summary_basis
+    from paper_rag.qualitative.research import Research
+
+    store = api.store
+    db = store._conn
+    with store._lock:
+        rec = Records(db, api.engine.config, body)
+        check(rec.serial == body.get("serial"), STALE)
+        if action == "summary":
+            serial, query = api.recall("matrix", rec, body)
+            check(serial == rec.serial, STALE)
+        else:
+            query = {k: body[k] for k in ("filters", "cases", "columns") if k in body}
+        plan = Matrix(rec, query)
+    result = plan.run(api, rec.project)
+    with store._lock, db:
+        if action == "summary":
+            db.execute("BEGIN IMMEDIATE")
+        current = Records(db, api.engine.config, rec.scope)
+        check(current.serial == rec.serial, STALE)
+        if action == "matrix":
+            result["ticket"] = api.remember("matrix", rec, (rec.serial, query))
+            return result
+        basis = summary_basis(result, body)
+        saved = Research(current).save("note", body, cell=basis)
+        current.touch()
+        return saved
+
+
 def handle(api, action, body):
+    from paper_rag.qualitative.research import Research, references
+
+    if action in ("matrix", "summary"):
+        return matrix_action(api, action, body)
+    writes = ("case", "note", "archive", "relate")
     store, engine = api.store, api.engine
     db = store._conn
     with store._lock, db:
-        if action in ("create", "commit"):
+        if action in ("create", "commit", *writes):
             db.execute("BEGIN IMMEDIATE")
         rec = Records(db, engine.config, body)
+        research = Research(rec)
+        if action == "catalog":
+            return research.catalog()
+        if action == "journal":
+            return research.history(body.get("target"), body.get("id"))
+        if action in writes:
+            check(body.get("serial") == rec.serial, STALE)
+            if action == "relate":
+                result = research.relate(body)
+            elif action == "archive":
+                result = research.archive(body)
+            else:
+                result = research.save(action, body)
+            rec.touch()
+            return result
         book = Book(rec)
         if action == "book":
             return book.book()
@@ -52,6 +102,7 @@ def handle(api, action, body):
         item = rec.item(body.get("id"))
         if action == "item":
             book.describe([item], history=True)
+            item.update(references(rec, item["id"]))
         else:
             check(
                 body.get("serial") == rec.serial and item["rev"] == body.get("rev"),
