@@ -99,6 +99,12 @@ class Book:
     def book(self):
         # Historical, non-withdrawn references, not a promise of current source validity.
         ordered = self.ordered()
+        groups = {
+            x["code_id"]
+            for x in self.rec.rows(
+                "SELECT code_id FROM qa_refi_codes WHERE space_id=? AND codable=0"
+            )
+        }
         direct = {c["id"]: set() for c, _ in ordered}
         review = {cid: 0 for cid in direct}
         for mark in self.rec.rows("""SELECT m.item_id,m.code_id,m.checked_rule<>c.rule_rev pending
@@ -116,6 +122,7 @@ class Book:
                 {
                     **c,
                     "depth": d,
+                    "category": c["id"] in groups,
                     "direct": len(direct[c["id"]]),
                     "count": len(totals[c["id"]]),
                     "pending": review[c["id"]],
@@ -188,6 +195,14 @@ class Book:
         return dict(row) if row else None
 
     def record(self, item_id, code, action, *, active, rule, proof, memo, op):
+        if active:
+            check(
+                not self.rec.rows(
+                    "SELECT 1 FROM qa_refi_codes WHERE space_id=? AND code_id=? AND codable=0",
+                    code["id"],
+                ),
+                "这是导入的分组，只能用它的子码赋码。",
+            )
         old = self.mark(item_id, code["id"])
         rev = old["rev"] + 1 if old else 1
         values = (self.sid, item_id, code["id"], rev, int(active), rule, proof, memo)

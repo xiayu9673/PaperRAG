@@ -70,7 +70,14 @@ def codebook(rec, selected):
     result = {}
     for n, cid in enumerate(ids(selected), 1):
         c = book.code(cid)
-        check(c["state"] in OPEN, STALE_BOOK)
+        check(
+            c["state"] in OPEN
+            and not rec.rows(
+                "SELECT 1 FROM qa_refi_codes WHERE space_id=? AND code_id=? AND codable=0",
+                cid,
+            ),
+            STALE_BOOK,
+        )
         # Examples may contain fieldwork quotations. Only offer definitions and rules.
         result[f"K{n}"] = {
             k: c[k]

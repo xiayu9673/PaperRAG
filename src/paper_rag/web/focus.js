@@ -11,7 +11,7 @@
       <details><summary>可附加的补证 · 最多两条摘录</summary>
         <p class="ev-note">仅在明确需要时勾选。正文将和主句一起提供，按片预览。</p><div class="qc-source"></div></details>
       ${env.cat.codes.length?`<details><summary>选择项目码本</summary><div class="qa-row">
-        ${checks(env.cat.codes,"codes",[],x=>env.cat.paths.get(x.id))}</div>
+        ${checks(env.cat.codes.filter(x=>!x.category),"codes",[],x=>env.cat.paths.get(x.id))}</div>
         <small class="ev-note">勾选后只允许使用这些编码。将提供名称、定义、纳入与排除条件，不提供个人示例。</small></details>`:""}
       <p class="ev-note">选定的文字可能由云端模型处理。不会附上之前的判断或私人备忘。请在新对话中独立复核，工作台无法清除助手已有的对话记忆。</p>`,
       btn("focus-preview","预览授权范围","primary"),true);

@@ -105,7 +105,7 @@
         <label class="qai-claim" hidden>希望检验的具体命题<textarea name="claim" rows="2" maxlength="1000" placeholder="例如，设点后每位申请人都不用亲自到镇里。"></textarea></label>
         <small class="ev-note qai-advice">助手先逐段编码，再提交带原句的综合建议。研究者确认后才保存为分析备忘。</small></div>
         <details><summary>授权码本（默认不提供）</summary><div class="qa-row">
-        ${checks(cat.codes,"codes",[],c=>cat.paths.get(c.id))||"请先在「原句编码」建立编码。"}
+        ${checks(cat.codes.filter(x=>!x.category),"codes",[],c=>cat.paths.get(c.id))||"请先在「原句编码」建立编码。"}
         </div><small class="ev-note">只发勾选码的名称、定义和纳入排除条件。不提供例句、其他建议和既有人工判断。</small></details>
         <section class="qai-excerpts"><div class="qc-source"></div>
           ${cat.cases.some(c=>!c.archived)?`<details><summary>可选的案例分组</summary>
@@ -184,7 +184,7 @@
   function human(env,t,c){
     const p=c.proposal,prev=last(c),adopted=prev?.decision==="accept";
     const state=p?(p.new||t.codes[p.code]):null;
-    const known=[...env.cat.codes];
+    const known=env.cat.codes.filter(x=>!x.category);
     const history=c.history.map(h=>`<p>${esc(stamp(h.stamp))} · ${decisions[h.decision]}
        ${h.details.name?" · "+esc(h.details.name):""}${h.details.note?"　"+esc(h.details.note):""}</p>`).join("");
     const d=newDialog("核对助手回交",`

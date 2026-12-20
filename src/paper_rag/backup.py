@@ -29,7 +29,8 @@ from paper_rag.feedback import InputProblem
 from paper_rag.indexer import DualKnowledgeEngine, source_stamp, compute_file_sha256
 from paper_rag.platform_utils import check_unlinked
 
-FORMAT = "PaperRAG/10"
+FORMAT = "PaperRAG/11"
+VISUAL_FORMAT = "PaperRAG/10"
 VERIFICATION_FORMAT = "PaperRAG/9"
 CURATION_FORMAT = "PaperRAG/8"
 SYNTHESIS_FORMAT = "PaperRAG/7"
@@ -57,6 +58,7 @@ STUDIO_V6 = STUDIO_V2 + qualitative.RECEIPT_TABLES
 STUDIO_V7 = STUDIO_V2 + qualitative.SYNTHESIS_TABLES
 STUDIO_V8 = STUDIO_V2 + qualitative.CURATION_TABLES
 STUDIO_V9 = STUDIO_V2 + qualitative.VERIFICATION_TABLES
+STUDIO_V10 = STUDIO_V2 + qualitative.VISUAL_TABLES
 STUDIO = STUDIO_V2 + qualitative.TABLES
 INDEX = ("meta", "documents", "chunks", "chunks_fts")
 TABLES = {"studio": STUDIO, "theory": INDEX, "primary": INDEX}
@@ -69,8 +71,9 @@ TABLES_V6 = {**TABLES,"studio": STUDIO_V6}
 TABLES_V7 = {**TABLES,"studio": STUDIO_V7}
 TABLES_V8 = {**TABLES,"studio": STUDIO_V8}
 TABLES_V9 = {**TABLES,"studio": STUDIO_V9}
+TABLES_V10 = {**TABLES,"studio": STUDIO_V10}
 SCHEMAS = {LEGACY: TABLES_V1, EVIDENCE_FORMAT: TABLES_V2, CODING_FORMAT: TABLES_V3,
-           FIELD_FORMAT: TABLES_V4, FINDING_FORMAT: TABLES_V5, TASK_FORMAT: TABLES_V6, SYNTHESIS_FORMAT: TABLES_V7, CURATION_FORMAT: TABLES_V8, VERIFICATION_FORMAT: TABLES_V9, FORMAT: TABLES}
+           FIELD_FORMAT: TABLES_V4, FINDING_FORMAT: TABLES_V5, TASK_FORMAT: TABLES_V6, SYNTHESIS_FORMAT: TABLES_V7, CURATION_FORMAT: TABLES_V8, VERIFICATION_FORMAT: TABLES_V9, VISUAL_FORMAT: TABLES_V10, FORMAT: TABLES}
 PATHS = ("theory_dir", "primary_dir", "index_dir")
 
 
@@ -336,7 +339,10 @@ def create(cfg, directory, progress, *, light=False, include=(), audio=None, aut
                 UNION ALL SELECT 1 FROM qa_snapshots WHERE json_type(settings,'$.query.filters.search') IS NOT NULL
                     OR json_type(settings,'$.diagrams') IS NOT NULL
                 UNION ALL SELECT 1 FROM qa_audit WHERE json_type(details,'$.query') IS NOT NULL LIMIT 1""").fetchone()
-            fmt = (FORMAT if exploration else VERIFICATION_FORMAT if advanced else CURATION_FORMAT if has_curation else SYNTHESIS_FORMAT if has_insights else
+            exchange_records=stores["studio"].execute(
+                """SELECT 1 FROM qa_refi_codes UNION ALL SELECT 1 FROM qa_refi_imports
+                UNION ALL SELECT 1 FROM qa_panels LIMIT 1""").fetchone()
+            fmt = (FORMAT if exchange_records else VISUAL_FORMAT if exploration else VERIFICATION_FORMAT if advanced else CURATION_FORMAT if has_curation else SYNTHESIS_FORMAT if has_insights else
                    TASK_FORMAT if has_tasks else FINDING_FORMAT if has_findings else FIELD_FORMAT if has_research else
                    CODING_FORMAT if has_codes else EVIDENCE_FORMAT)
             counts.update(dict.fromkeys(SCHEMAS[fmt]["studio"][len(STUDIO_V2):], 0))
@@ -590,30 +596,34 @@ def populate(path, digest, engine, progress, *, rehearsal=False):
                             skipped.append(key)
                 if key == "studio" and m["format"] != LEGACY:
                     evidence_store.validate_restore(db, engine.config, m["projects"], rehearsal)
-                    if m["format"] in (CODING_FORMAT, FIELD_FORMAT, FINDING_FORMAT, TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, FORMAT):
+                    if m["format"] in (CODING_FORMAT, FIELD_FORMAT, FINDING_FORMAT, TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT):
                         from paper_rag.qualitative.service import validate_restore
                         validate_restore(db)
-                    if m["format"] in (FIELD_FORMAT, FINDING_FORMAT, TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, FORMAT):
+                    if m["format"] in (FIELD_FORMAT, FINDING_FORMAT, TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT):
                         from paper_rag.qualitative.research import validate_research
                         validate_research(db)
-                    if m["format"] in (FINDING_FORMAT, TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, FORMAT):
+                    if m["format"] in (FINDING_FORMAT, TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT):
                         from paper_rag.qualitative.findings import validate_findings
                         validate_findings(db)
-                    if m["format"] in (TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, FORMAT):
+                    if m["format"] in (TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT):
                         if m["format"] == TASK_FORMAT:
                             _check(not db.execute("SELECT 1 FROM qa_tasks WHERE json_array_length(plan,'$.goals')>0").fetchone())
                         from paper_rag.qualitative.analysis_ledger import validate_tasks
                         validate_tasks(db)
-                    if m["format"] in (CURATION_FORMAT, VERIFICATION_FORMAT, FORMAT):
+                    if m["format"] in (CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT):
                         from paper_rag.qualitative.curation import validate_curation
                         validate_curation(db)
-                    if m["format"] in (VERIFICATION_FORMAT, FORMAT):
+                    if m["format"] in (VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT):
                         from paper_rag.qualitative import arguments
                         arguments.validate(db)
-                    if m["format"]==FORMAT:
+                    if m["format"] in (VISUAL_FORMAT, FORMAT):
                         from paper_rag.qualitative import diagrams, explore
                         explore.validate(db)
                         diagrams.validate(db)
+                    if m["format"]==FORMAT:
+                        from paper_rag.qualitative import exchange, panel
+                        exchange.validate(db)
+                        panel.validate(db)
                 if key != "studio" and not skip:
                     _check(not db.execute("SELECT 1 FROM chunks WHERE length(embedding)<>? LIMIT 1",
                                           (4*int(store.get_meta("embedding_dim") or 0),)).fetchone())

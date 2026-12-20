@@ -973,6 +973,7 @@
         ${impact?.codes?'<p class="review-caption">还会清除本项目的 '+impact.codes+' 个编码和 '+impact.marks+' 份赋码记录及其历史。项目记录导出不包含这些内容，请先备份。</p>':""}
         ${impact?.cases||impact?.notes?'<p class="review-caption">将清除 '+impact.cases+' 个案例及属性、'+impact.notes+' 篇研究备忘和格内概括，包括归档与历史。项目记录导出不包含这些内容，需保留时请先备份。</p>':""}
         ${impact?.process||impact?.snapshots?'<p class="review-caption">另含 '+impact.process+' 条事件与解释记录及 '+impact.snapshots+' 份分析快照。归档和版本也将清除，请先备份整个知识库。</p>':""}
+        ${impact?.panels||impact?.refi_imports?'<p class="review-caption">还会清理 '+impact.panels+' 轮独立编码、'+impact.panel_votes+' 份回交及 '+impact.refi_imports+' 次导入记录。已下载的交换文件和离线编码页不会被删除。</p>':""}
         ${impact?.diagrams||impact?.queries||impact?.readings?'<p class="review-caption">还会清理 '+impact.diagrams+' 张概念关系或机制图、'+impact.queries+' 个保存的查询和 '+impact.readings+' 项通读记录。请先备份。</p>':""}
         ${impact?.arguments?'<p class="review-caption">本机的 '+impact.arguments+' 个研究命题、对应依据和判断历史也会删除，请先备份。</p>':""}
         ${impact?.arrangements||impact?.reconciliations?'<p class="review-caption">还会删除 '+impact.arrangements+' 次码本整理、'+impact.aliases+' 条候选名称对应和 '+impact.reconciliations+' 次一致性复核。请先备份。</p>':""}

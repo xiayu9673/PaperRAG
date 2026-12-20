@@ -168,6 +168,7 @@ function backupSettings(root) {
       ${c.qa_cases!=null?'<p class="settings-note">含 '+esc(c.qa_cases)+' 个案例和 '+esc(c.qa_notes)+' 篇研究备忘及格内概括，包括归档。恢复时需支持证据矩阵。</p>':""}
       ${c.qa_process!=null?'<p class="settings-note">含事件及解释版本 '+esc(c.qa_process)+' 条，分析快照 '+esc(c.qa_snapshots)+' 份。请使用支持快照与导出的版本恢复。</p>':""}
       ${c.qa_tasks!=null?'<p class="settings-note">AI 分析任务 '+esc(c.qa_tasks)+' 个 · 已核收 '+esc(c.qa_receipts)+' 批 · 人工决定 '+esc(c.qa_decisions)+' 次。不会恢复助手的访问权限。</p>':""}
+      ${c.qa_panels!=null?'<p class="settings-note">独立编码 '+esc(c.qa_panels)+' 轮 · 回交 '+esc(c.qa_panel_votes)+' 份 · 文件导入 '+esc(c.qa_refi_imports)+' 次。含未揭盲答案和裁决理由，请妥善保管。跨项目授权不会恢复。</p>':""}
       ${c.qa_diagrams!=null?'<p class="settings-note">关系图版本 '+esc(c.qa_diagrams)+' 条 · 保存的查询 '+esc(c.qa_queries)+' 个 · 通读记录 '+esc(c.qa_readings)+' 项。请使用支持组合查询和机制图的版本恢复。</p>':""}
       ${c.qa_arguments!=null?'<p class="settings-note">研究论证版本 '+esc(c.qa_arguments)+' 条，含核验理由和待补材料。请使用支持研究论证和定向复核的版本恢复。</p>':""}
       ${c.qa_arrangements!=null?'<p class="settings-note">码本整理 '+esc(c.qa_arrangements)+' 次 · 候选名称对应 '+esc(c.qa_aliases)+' 条 · 一致性复核 '+esc(c.qa_reconciliations)+' 次。请用支持码本整理的版本恢复。</p>':""}

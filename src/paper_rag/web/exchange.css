@@ -1,0 +1,36 @@
+.qs-host {display:flex;flex:1;min-height:0;min-width:0;overflow:hidden;font-size:14px;line-height:1.7;overflow-wrap:anywhere}
+.qs-sheet {padding:20px 26px;flex:1;min-width:0;overflow:auto;overscroll-behavior:contain;background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--radius-md)}
+.qs-file,.qs-permissions>.ev-between,.qs-seats>.ev-between,.qs-axis,.qs-result:not(:empty),.qs-history:not(:empty),.qs-compare,.qs-options:not(:empty) {padding-block:14px;border-top:1px solid var(--border-hairline)}
+.qs-file,.qs-host .ev-between,.qs-dialog .ev-between {display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:10px}
+.qs-file>div {flex:1 1 270px}
+.qs-file h3,.qs-host h3 {font-size:15px;line-height:1.6;margin:6px 0}
+.qs-host .ev-note,.qs-dialog .ev-note {font-size:13px;color:var(--ink-secondary);line-height:1.65;margin:6px 0}
+.qs-permissions,.qs-host .qa-row,.qs-seats,.qs-result {margin-block:10px}
+.qs-file .btn,.qs-host .btn {white-space:nowrap}
+.qs-dialog [hidden] {display:none}
+.qs-host details,.qs-dialog details {margin-block:8px}
+.qs-dialog input[type="file"] {font-size:14px;max-width:100%}
+.qs-dialog .qa-row {margin-block:9px}
+.qs-sample {padding:9px 0;border-top:1px solid var(--border-hairline)}
+.qs-sample p {white-space:pre-wrap;margin:4px 0}
+.qs-projects,.qs-people {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:14px 22px;padding-block:10px}
+.qs-projects section,.qs-projects label,.qs-people section {min-width:0}
+.qs-projects .qa-search,.qs-verdict textarea {width:100%;margin:6px 0}
+.qs-projects small,.qs-verdict label {display:block}
+.qs-projects .qa-check,.qs-verdict label.qa-check {display:flex;gap:9px;align-items:flex-start;line-height:1.8}
+.qs-axis .ev-between input {flex:1;min-width:145px}
+.qs-verdict textarea {font:inherit;color:var(--ink);border:1px solid var(--ink-muted);border-radius:var(--radius-sm);padding:8px;background:var(--bg-surface)}
+.qs-result {font-variant-numeric:tabular-nums}
+.qs-result h3 {padding-top:12px;border-top:1px solid var(--border)}
+.qs-host .qc-list .qa-entry {gap:2px}
+.qs-host .qa-search {max-width:100%;font-size:14px}
+.qs-host .qc-main {overflow:auto;overflow-wrap:anywhere}
+.qs-host .qc-tools {position:relative}
+.qs-options label {padding-block:5px}
+@container (max-width:700px) {
+  .qs-sheet {padding:14px}
+  .qs-projects,.qs-people {gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(195px,100%),1fr))}
+}
+.qs-picker {width:100%;min-width:0}
+.qs-picker input[type=search] {flex:1 1 150px;min-width:0}
+.qs-dialog .qs-picker [hidden] {display:none}

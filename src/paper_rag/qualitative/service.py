@@ -52,6 +52,18 @@ def matrix_action(api, action, body):
 def handle(api, action, body):
     from paper_rag.qualitative.research import Research, references
 
+    if action.startswith("exchange/"):
+        from paper_rag.qualitative import exchange
+
+        return exchange.handle(api, action[9:], body)
+    if action.startswith("panel/"):
+        from paper_rag.qualitative import panel
+
+        return panel.handle(api, action[6:], body)
+    if action.startswith("cross/"):
+        from paper_rag.qualitative import cross
+
+        return cross.handle(api, action[6:], body)
     if action.startswith("explore/"):
         from paper_rag.qualitative import explore
 

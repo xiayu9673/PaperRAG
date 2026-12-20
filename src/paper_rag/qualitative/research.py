@@ -144,6 +144,12 @@ class Research:
             json_extract(selector_json,'$.location') location FROM evidence_items
             WHERE space_id=? ORDER BY title_snapshot,source_id,json_extract(selector_json,'$.unit'),
             json_extract(selector_json,'$.start'),id""")
+        categories = {
+            c["code_id"]
+            for c in self.rec.rows(
+                "SELECT code_id FROM qa_refi_codes WHERE space_id=? AND codable=0"
+            )
+        }
         return {
             "serial": self.rec.serial,
             "cases": self.records("case"),
@@ -155,6 +161,7 @@ class Research:
                     "id": c["id"],
                     "name": c["name"],
                     "state": c["state"],
+                    "category": c["id"] in categories,
                     "rev": c["rev"],
                     "parent_id": c["parent_id"],
                 }

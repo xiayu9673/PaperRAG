@@ -546,7 +546,7 @@
     tabs.className="qc-nav";tabs.setAttribute("aria-label","质性分析功能");
     host.className="qc-host";host.hidden=true;
     const labels={coding:"原句编码",case:"案例与属性",note:"研究备忘",matrix:"证据矩阵",
-      event:"事件时间线",contest:"竞争性解释",argument:"研究论证",diagram:"概念与机制",output:"快照与导出",ai:"AI 辅助分析"};
+      event:"事件时间线",contest:"竞争性解释",argument:"研究论证",diagram:"概念与机制",output:"快照与导出",ai:"AI 辅助分析",exchange:"交换与协作"};
     tabs.innerHTML=Object.entries(labels).map(([k,t])=>`<button data-panel="${k}" aria-pressed="${k==="coding"}">${t}</button>`).join("");
     create.insertAdjacentHTML("afterend",btn("new-record","＋ 新建案例","primary"));
     const add=one(header,"new-record");add.hidden=true;
@@ -593,7 +593,9 @@
         const cat=catalogMaps(await post(scope,"catalog",{},controller.signal));
         if(!valid())return;
         env.cat=cat;
-        if(mode==="tidy"){
+        if(mode==="exchange"){
+          window.ExchangeUI.mount(env,controller.signal);
+        }else if(mode==="tidy"){
           const data=await post(scope,"tidy/catalog",{},controller.signal);
           if(!valid())return;
           if(data.serial!==cat.serial)throw new StudioProblem("码本有变化，请重新读取。");

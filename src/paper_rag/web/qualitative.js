@@ -58,7 +58,7 @@
   // checked set while filtering, and never turn an existing mark into a reapproval.
   function picker(root,book,quote,marks=[]){
     const names=paths(book.codes);
-    const choices=book.codes.filter(c=>open(c)&&!marks.some(m=>m.code_id===c.id));
+    const choices=book.codes.filter(c=>open(c)&&!c.category&&!marks.some(m=>m.code_id===c.id));
     root.innerHTML=`
       <div class="qa-fields"><label>新编码<input name="name" maxlength="80" placeholder="输入名称，先记为暂定码"></label>
         <label>上级编码<select name="parent"><option value="">顶层</option>${menu(book.codes,names)}</select></label></div>
@@ -370,7 +370,7 @@
           clipped=!query&&collapsed.has(c.id)?c.depth:-1;
           const prefix=parents.has(c.id)&&!query?`<button type="button" class="qa-fold" aria-label="${collapsed.has(c.id)?"展开":"收起"}${esc(c.name)}"
             aria-expanded="${!collapsed.has(c.id)}" data-fold="${c.id}">${collapsed.has(c.id)?"▸":"▾"}</button>`:'<span class="qa-spacer"></span>';
-          return `<div class="qa-line" style="--level:${query?0:Math.min(6,c.depth)}" title="${esc(names.get(c.id))}">${prefix}${branch(c.id,(query?names.get(c.id):c.name)+(c.state==="draft"?" · 暂定":""),c.count)}</div>`;
+          return `<div class="qa-line" style="--level:${query?0:Math.min(6,c.depth)}" title="${esc(names.get(c.id))}">${prefix}${branch(c.id,(query?names.get(c.id):c.name)+(c.category?" · 分组":c.state==="draft"?" · 暂定":""),c.count)}</div>`;
         }).join("")+'</div>'+
         (!rows.length?`<p class="ev-note">${query?"未找到匹配编码。":"先给原句编码，也可以直接新建。"}</p>`:"")+
         (bins.length?`<details ${bins.some(c=>c.id===chosen)||query?"open":""}><summary>已停用与合并 · ${bins.length}</summary>${bins.map(c=>branch(c.id,names.get(c.id)+" · "+label(c.state),c.direct)).join("")}</details>`:"");

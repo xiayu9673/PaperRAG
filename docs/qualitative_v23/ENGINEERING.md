@@ -2,6 +2,19 @@
 
 [产品方案](README.md) · [方法和竞品依据](RESEARCH.md) · [模型任务与验收](AGENTS_AND_EVALUATION.md) · [隔离实验](lab/verify_design.py)
 
+## 第九阶段实施记录 · 2026 年 12 月 20 日
+
+| 模块 | 本机职责 | 边界与恢复 |
+|---|---|---|
+| [文本交换](../../src/paper_rag/qualitative/refi.py) | 读写 REFI-QDA Codebook 1.0 与 Project 1.0 的文本子集。按导入方式换算字符位置，内置文本保留换行。 | 拒绝实体声明、目录穿越、重复成员和外部文本路径。XML 限 8 MB，单份文本限 6 MB 和 200 万字，解压总量限 64 MB，交换文件限 24 MB。只在内存读取受支持的成员，忽略的对象计入差异。 |
+| [预览与导入](../../src/paper_rag/qualitative/exchange.py) | 根据当前项目和码本重算冲突与层级。按标识和规则复用，或另建编码。跨段选文以新建的 .refi.txt 文件为位置基准。 | 确认必须对应相同文件、项目、库代次和版本。写入失败时数据库回滚并清理本次新文件。禁止在外部挂载目录创建副本。原文件与已知定义不被覆盖。 |
+| [独立轮次](../../src/paper_rag/qualitative/panel.py) | 固定问句、原句位置、版本与码本。逐席位交付[单文件离线页](../../src/paper_rag/qualitative/coding_packet.html)，按码点回收多选区和理由。 | 终稿逐份核对、完整收齐后方可揭盲。回交原判和研究者裁决分开。撤回时检查后续变动。页面和备份未加密，不能证明真人身份。 |
+| [临时对读](../../src/paper_rag/qualitative/cross.py) | 用户勾选 2 至 6 个项目，按手动对应的维度分别复算已有矩阵。统计与原句权限分开，案例名另行选择。 | 比较只在当前页面和临时授权期内使用，最长 15 分钟，明细和下载重核结果。资料版本发生变化时拒绝旧结果。没有写入跨项目复制关系或扩大助手范围。 |
+
+备份新增 qa_refi_codes、qa_refi_imports、qa_panels、qa_panel_votes、qa_panel_decisions。新增记录存在时写 PaperRAG/11。旧版格式继续按对应清单读取。恢复不继承临时授权。未揭盲的回交和研究者理由可能敏感，应限制备份文件访问。
+
+[兼容性与复算](interchange/REPORT.md) · [业务回归](../../tests/test_qualitative_exchange.py) · [浏览器回归](../../tests/browser_exchange_e2e.py) · [原生窗口](../../tests/test_macos_qualitative.py)
+
 ## 第八阶段实施记录 · 2026 年 12 月 20 日
 
 | 模块 | 责任 | 回查和保护 |

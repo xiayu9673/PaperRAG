@@ -437,8 +437,8 @@
         <blockquote>${esc(i.exact)}</blockquote>
         <div class="ev-controls">
         ${p.valid?btn("copy","复制摘录及出处","secondary"):""}
-        ${window.Qualitative?btn("item-code","编码","secondary"):""}
         ${sel.segment_id?btn("listen","对照与回听"):""}
+        ${window.Qualitative?btn("item-code","编码","secondary"):""}
         ${p.scan_hit&&!p.valid?btn("scan","核对影印页"):""}
         ${p.available_proof&&!p.valid?btn("recheck","关联新核验","secondary"):""}
         ${!p.valid&&!p.scan_hit?btn("again","重新选句"):""}
@@ -516,7 +516,7 @@
     if(seq!==sequence||!active())return;
     const titles={use:"从此问题或论点移除？",item:"删除整条摘录？",topic:"删除问题或论点？",conflict:"解除矛盾标记？"};
     const note=body.kind==="item"?"原件保持不变。摘录和备忘将被删除。":"原文摘录将保留。";
-    if(!await confirmAction(titles[body.kind],`${note}涉及 ${r.uses} 条用途和 ${r.conflicts} 处分歧。${r.coding?"还会删除 "+r.coding+" 份赋码记录及其历史。":""}${r.cases||r.notes?"将解除 "+r.cases+" 个案例和 "+r.notes+" 篇研究备忘的原句关联，已写的备忘保留。":""}${r.process||r.snapshots?"另有 "+r.process+" 条事件或解释、"+r.snapshots+" 份快照使用这句话。历史判断保留，此句不能再回查或导出。":""}${r.diagrams?"另有 "+r.diagrams+" 张关系图引用此句，需重新核对。":""}${r.arguments?"另有 "+r.arguments+" 个研究命题引用该句，相关判断将标为待复核。":""}${r.tasks?"涉及 "+r.tasks+" 个 AI 分析任务。任务中已交回的建议和摘引仍保留，需要时请一并删除任务。":""}`,"确认"))return;
+    if(!await confirmAction(titles[body.kind],`${note}涉及 ${r.uses} 条用途和 ${r.conflicts} 处分歧。${r.coding?"还会删除 "+r.coding+" 份赋码记录及其历史。":""}${r.cases||r.notes?"将解除 "+r.cases+" 个案例和 "+r.notes+" 篇研究备忘的原句关联，已写的备忘保留。":""}${r.process||r.snapshots?"另有 "+r.process+" 条事件或解释、"+r.snapshots+" 份快照使用这句话。历史判断保留，此句不能再回查或导出。":""}${r.panels?"还有 "+r.panels+" 轮独立编码引用本条，删除后不能再交付或采纳。已下载的编码页无法收回。":""}${r.diagrams?"另有 "+r.diagrams+" 张关系图引用此句，需重新核对。":""}${r.arguments?"另有 "+r.arguments+" 个研究命题引用该句，相关判断将标为待复核。":""}${r.tasks?"涉及 "+r.tasks+" 个 AI 分析任务。任务中已交回的建议和摘引仍保留，需要时请一并删除任务。":""}`,"确认"))return;
     await post("removal/confirm",{ticket:r.ticket});
     d?.close();
     if(body.kind==="topic"){filters.topic_id="";compare=[];}

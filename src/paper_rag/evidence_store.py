@@ -393,11 +393,13 @@ class Records:
                 *(args if kind == "topic" else (*args, args[-1])),
             )["n"]
         coding = self.one("SELECT count(*) n FROM qa_marks WHERE space_id=? AND item_id=?", row["id"])["n"] if kind == "item" else 0
-        linked_cases = linked_notes = linked_process = linked_snapshots = linked_tasks = linked_arguments = linked_diagrams = 0
+        linked_cases = linked_notes = linked_process = linked_snapshots = linked_tasks = linked_arguments = linked_diagrams = linked_panels = 0
         if kind=="item":
             linked_cases = self.one("SELECT count(*) n FROM qa_case_links WHERE space_id=? AND item_id=?", row["id"])["n"]
             linked_notes = self.one("SELECT count(*) n FROM qa_note_items WHERE space_id=? AND item_id=?", row["id"])["n"]
             linked_process = self.one("SELECT count(*) n FROM qa_process_items WHERE space_id=? AND item_id=?", row["id"])["n"]
+            linked_panels = self.one("""SELECT count(*) n FROM qa_panels p WHERE p.space_id=? AND EXISTS(
+                       SELECT 1 FROM json_each(p.manifest,'$.items') x WHERE json_extract(x.value,'$.id')=?)""",row["id"])["n"]
             linked_diagrams = self.one("SELECT count(*) n FROM qa_diagram_items WHERE space_id=? AND item_id=?",row["id"])["n"]
             linked_arguments = self.one("SELECT count(*) n FROM qa_argument_items WHERE space_id=? AND item_id=?",row["id"])["n"]
             linked_tasks = self.one("SELECT count(*) n FROM qa_task_links WHERE space_id=? AND item_id=?", row["id"])["n"]
@@ -411,7 +413,7 @@ class Records:
                     (self.sid, row["source_id"], self.sid, row["source_id"]),
                 )
         return dict(uses=uses, conflicts=conflicts, coding=coding, cases=linked_cases, notes=linked_notes,
-                    process=linked_process, snapshots=linked_snapshots, tasks=linked_tasks, arguments=linked_arguments, diagrams=linked_diagrams)
+                    process=linked_process, snapshots=linked_snapshots, tasks=linked_tasks, arguments=linked_arguments, diagrams=linked_diagrams, panels=linked_panels)
 
     def query(self, filters, *, offset=0, limit=50, ids=None, coding=False):
         sql = """ FROM evidence_items i JOIN evidence_sources s

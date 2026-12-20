@@ -158,6 +158,12 @@ class Source:
             check(source_stamp(check_unlinked(path, self.root).stat()) == stamp, CHANGED)
 
     def _blocks(self):
+        # Managed exchange copies keep a single Unicode coordinate system,
+        # including CRLF, multiple paragraphs, combining marks and whitespace.
+        if self.edition=="text" and self.rel.endswith(".refi.txt"):
+            text=self.path.read_bytes().decode("utf-8")
+            self.units.append(dict(text=text,line=1,location="L1",exchange_hash=fingerprint(text)))
+            return
         body = self.edition != "snapshot"
         for b in parse_document(self.path).blocks:
             if not body:
@@ -234,7 +240,7 @@ class Source:
             page=block.get("page"),
             segment_id=block.get("segment_id", ""),
             review_version=self.review_version,
-            block_hash=fingerprint(text),
+            block_hash=block["exchange_hash"] if "exchange_hash" in block else fingerprint(text),
         )
         return dict(
             kb=self.kb,

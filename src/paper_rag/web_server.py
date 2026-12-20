@@ -837,7 +837,8 @@ def create_app(
         for name in ("qualitative.css", "qualitative.js", "comparison.css", "comparison.js",
                      "findings.css", "process.js", "findings.js", "analysis.css", "insights.js", "analysis.js",
                      "curation.css", "curation.js", "arguments.css", "arguments.js", "focus.js",
-                     "explore.css", "explore.js", "diagrams.js"):
+                     "explore.css", "explore.js", "diagrams.js",
+                     "exchange.css", "exchange.js", "independent.js", "cross.js"):
             file = WEB_ASSETS_DIR / name
             if file.is_file():
                 url = f"/assets/{name}?v={file.stat().st_mtime_ns}"
@@ -1327,9 +1328,21 @@ def create_app(
         action = request.path_params["action"]
         if action not in ("bridge", "analysis-bridge") and request.headers.get("x-paperrag-library") != library["id"]:
             return _err(evidence_store.SCOPE, 409)
-        body, err = await _read_json_dict(request)
-        if err is not None:
-            return err
+        if action.startswith(("qa/exchange/", "qa/panel/")):
+            raw=bytearray()
+            async for chunk in request.stream():
+                if len(raw)+len(chunk)>34*1024*1024:
+                    return _err("文件过大，请缩小材料范围后再试。",413)
+                raw.extend(chunk)
+            try:
+                body=json.loads(raw)
+                if not isinstance(body,dict):raise ValueError
+            except (ValueError,RecursionError):
+                return _err("文件内容不完整，请重新选择。",400)
+        else:
+            body, err = await _read_json_dict(request)
+            if err is not None:
+                return err
         try:
             result = await anyio.to_thread.run_sync(evidence.handle, action, body)
             if isinstance(result, Response):

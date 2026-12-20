@@ -290,3 +290,35 @@ CREATE TABLE IF NOT EXISTS qa_diagram_items (
 );
 CREATE INDEX IF NOT EXISTS qa_diagrams_by_item ON qa_diagram_items(space_id,item_id);
 """
+
+# The exchange layer contains no active cross-project credentials.
+VISUAL_TABLES = TABLES
+EXCHANGE_TABLES = ("qa_refi_codes", "qa_refi_imports", "qa_panels", "qa_panel_votes", "qa_panel_decisions")
+TABLES = VISUAL_TABLES + EXCHANGE_TABLES
+SCHEMA += """
+CREATE TABLE IF NOT EXISTS qa_refi_codes (
+ space_id TEXT NOT NULL, code_id TEXT NOT NULL, guid TEXT NOT NULL, color TEXT NOT NULL,
+ codable INTEGER NOT NULL CHECK(codable IN (0,1)),
+ PRIMARY KEY(space_id,code_id), UNIQUE(space_id,guid),
+ FOREIGN KEY(space_id,code_id) REFERENCES qa_codes(space_id,id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS qa_refi_imports (
+ space_id TEXT NOT NULL REFERENCES evidence_spaces(id) ON DELETE CASCADE,
+ digest TEXT NOT NULL, stamp TEXT NOT NULL, report TEXT NOT NULL, PRIMARY KEY(space_id,digest)
+);
+CREATE TABLE IF NOT EXISTS qa_panels (
+ space_id TEXT NOT NULL REFERENCES evidence_spaces(id) ON DELETE CASCADE,
+ id TEXT NOT NULL, rev INTEGER NOT NULL CHECK(rev>0), manifest TEXT NOT NULL, digest TEXT NOT NULL,
+ stamp TEXT NOT NULL, revealed TEXT, closed TEXT, PRIMARY KEY(space_id,id)
+);
+CREATE TABLE IF NOT EXISTS qa_panel_votes (
+ space_id TEXT NOT NULL, panel TEXT NOT NULL, slot TEXT NOT NULL, stamp TEXT NOT NULL,
+ answers TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(space_id,panel,slot),
+ FOREIGN KEY(space_id,panel) REFERENCES qa_panels(space_id,id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS qa_panel_decisions (
+ space_id TEXT NOT NULL, panel TEXT NOT NULL, item TEXT NOT NULL, rev INTEGER NOT NULL CHECK(rev>0),
+ stamp TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(space_id,panel,item,rev),
+ FOREIGN KEY(space_id,panel) REFERENCES qa_panels(space_id,id) ON DELETE CASCADE
+);
+"""
