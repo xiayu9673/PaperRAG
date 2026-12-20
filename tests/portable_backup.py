@@ -15,6 +15,7 @@ from starlette.testclient import TestClient
 
 from paper_rag import backup
 from paper_rag.config import add_mounted_primary_project, load_config
+from paper_rag.review_eval.offline import restore as replay_evaluation
 from paper_rag.web_server import create_app
 from tests.test_backup import pick, restore, run
 from tests.test_evidence_workbench import Studio
@@ -56,6 +57,40 @@ def citation(client):
     return dict(scope, revision=info["revision"]), info["citations"]
 
 
+def portable_evaluation(client, cfg, scope, publication, outgoing):
+    """An explicit export, never an automatic inclusion of human notes in either backup."""
+    def call(action, **params):
+        resp = client.post("/api/review-eval/" + action, json={**scope, **params},
+                           headers={"X-PaperRAG-Library":backup.workspace(cfg)})
+        assert resp.is_success and resp.headers["cache-control"] == "no-store"
+        return resp.json()
+    run = call("create", edition="published", publication=publication)
+    p, = run["points"]
+    assert (p["original"], p["candidate"], p["start"]) == ("何","河",1)
+    call("decision", run_id=run["run_id"], point_id=p["id"], choice="check", note="仅在独立回放包中")
+    data = call("export", run_id=run["run_id"], confirmed=True)
+    serialized = json.dumps(data,ensure_ascii=False)
+    assert "乙村" not in serialized and "乙项目" not in serialized and "仅在独立回放包中" in serialized
+    (outgoing/"synthetic-evaluation.json").write_text(serialized,encoding="utf8")
+
+
+def read_evaluation(client, cfg, incoming):
+    report = replay_evaluation(json.loads((incoming/"synthetic-evaluation.json").read_text(encoding="utf8")))
+    p, = report["points"]
+    assert p["decisions"][0]["note"] == "仅在独立回放包中"
+    s = report["snapshot"]
+    assert s["project"] == "Alpha" and s["doc"] == "甲.txt"
+    scope = dict(project="Alpha",rel_path=s["doc"])
+    current = post(client,"open",scope)
+    assert current["published_id"] == s["publication"]
+    t = next(row for row in current["segments"] if row["id"] == p["segment_id"])
+    assert t["original"][p["start"]:p["end"]] == "何"
+    assert t["corrected"][p["c_start"]:p["c_end"]] == "河" and t["start"] == 215
+    result=client.post("/api/review-eval/list",json=dict(scope,version=current["version"]),
+                       headers={"X-PaperRAG-Library":backup.workspace(cfg)})
+    assert result.is_success and result.json()["runs"]==[]
+
+
 def produce(home, outgoing):
     outgoing.mkdir(parents=True, exist_ok=True)
     config = _write_test_config(home)
@@ -79,7 +114,9 @@ def produce(home, outgoing):
         (cfg.theory_dir / (SCAN + ".oxr.md")).write_bytes(
             "## [原书页码 p.11-13 | PDF p.1-3]\n\n柳堤水闸。施工记录。".encode())
         assert not engine.sync_theory().errors and not engine.sync_primary().errors
-        version = post(client, "confirm", approve(client))["published_id"]
+        approved = approve(client)
+        version = post(client, "confirm", approved)["published_id"]
+        portable_evaluation(client, cfg, approved, version, outgoing)
         scope, items = citation(client)
         assert not items
         assert client.post(API, json=dict(scope, action="confirm", quote="柳堤水闸。",
@@ -102,6 +139,7 @@ def produce(home, outgoing):
         with ZipFile(path) as z:
             assert z.testzip() is None and not any(n.startswith("external/") for n in z.namelist())
             assert not any(str(home).encode() in z.read(n) for n in z.namelist())
+            assert not any("仅在独立回放包中".encode() in z.read(n) for n in z.namelist())
         shutil.copyfile(path, outgoing / path.name)
         light = run(client, "create", light=True)
         shutil.copyfile(Path(light["directory"]) / light["name"], outgoing / light["name"])
@@ -154,6 +192,7 @@ def consume(home, incoming):
         assert not client.post("/api/file/trash", json=dict(kb="primary", project=MOUNT, rel_path=REF)).is_success
         assert before == (original / REF).read_bytes()
         if not legacy:
+            read_evaluation(client,cfg,incoming)
             identities = verify_records(client, cfg)
             light = packages[True]
             shutil.copyfile(light, library / light.name)
@@ -166,6 +205,7 @@ def consume(home, incoming):
     with session(config) as (engine, client):
         assert not engine.sync_theory().errors and not engine.sync_primary().errors
         assert verify_records(client, engine.config) == identities
+        read_evaluation(client,engine.config,incoming)
         verify_withdrawals(client, engine.config)
         run(client, "previous", confirmed=True)
         assert load_config(config).index_dir == cfg.index_dir

@@ -74,6 +74,7 @@
   }
 
   function leave() {
+    window.ReviewEvaluation?.leave();
     selectionButton.classList.add("hidden");
     generation++;
     clearTimeout(pollTimer);
@@ -138,6 +139,7 @@
   }
 
   function resetDoc() {
+    window.ReviewEvaluation?.leave();
     stopPlayer();
     doc=null; target=""; selected="";
     view="original"; filter="pending"; type=""; queueHidden=false;
@@ -512,11 +514,32 @@
     <div class="rv-line">
       <span class="review-caption">已检查 ${doc.checked} / ${doc.total} 段${doc.stale?"":doc.dirty && doc.confirmed?" · 有新修改待确认":doc.confirmed?" · 已用于研究":" · 原稿用于研究"}</span>
       ${doc.proposals.length ? shortBtn('id="review-toggle-queue"',`待核对 ${doc.pending} 条`) : '<span class="review-caption">待核对 0 条</span>'}
+      ${!doc.stale && window.ReviewEvaluation ? shortBtn('id="review-evaluate"',window.ReviewEvaluation.label(scope())) : ""}
     </div>
     <div class="rv-modes" role="group" aria-label="选择文稿版本">
     ${Object.entries(names).filter(([key])=>key!=="history").map(([key,n])=>`
       <button type="button" data-view-mode="${key}" aria-pressed="${key===view}">${n}</button>`).join("")}
     </div>`;
+    $("review-evaluate")?.addEventListener("click",()=>window.ReviewEvaluation.open({
+      scope:scope(), doc, download, locate(p,action) {
+        const s=byId(p.segment_id);
+        if(!s || doc.stale) return;
+        target=s.id; selected=""; view="original";
+        renderDocument(true);
+        const node=turns.querySelector(".rv-active");
+        const speaker=p.field==="speaker";
+        const field=node?.querySelector(speaker?".rv-speaker":".rv-body");
+        const chars=Array.from(speaker?s.speaker:s.original);
+        if(field && chars.slice(p.start,p.end).join("")===p.original) {
+          field.innerHTML=esc(chars.slice(0,p.start).join(""))+"<mark>"+esc(p.original)+"</mark>"+esc(chars.slice(p.end).join(""));
+          field.querySelector("mark")?.scrollIntoView({block:"nearest"});
+          node.tabIndex=-1;node.focus({preventScroll:true});
+        }
+        if(action==="listen") playTurn(s);
+        if(action==="revise") propose(s,speaker?"speaker":"text","","",p);
+        if(action==="evidence") findEvidence(s);
+      }
+    }));
     query(heads,"[data-repeat-saved]")?.addEventListener("click",()=>directEdit(byId(justSaved.segment_id),null,justSaved,"file"));
     query(heads,"[data-undo-group]")?.addEventListener("click",()=>undoGroup(recentEdit.edit,recentEdit.changed));
     query(heads,"[data-close-edit]")?.addEventListener("click",()=>{recentEdit=null;renderDocument();});
@@ -736,13 +759,13 @@
   }
 
   // Proposals refer to the original, with a code-point offset for repeated targets.
-  function propose(s, initial="text", evidence="", annotation="") {
+  function propose(s, initial="text", evidence="", annotation="", point=null) {
     const sel=window.getSelection();
-    const part=sel?.toString() || "";
+    const part=point ? point.original : sel?.toString() || "";
     const range=sel?.rangeCount ? sel.getRangeAt(0) : null;
     const anchor=range?.startContainer.parentElement?.closest(".rv-body");
-    const selectedPhrase=part && anchor?.textContent===s.original && anchor.contains(range.endContainer);
-    const selectedAt=selectedPhrase ? (()=>{
+    const selectedPhrase=part && (point || anchor?.textContent===s.original && anchor.contains(range.endContainer));
+    const selectedAt=point ? point.start : selectedPhrase ? (()=>{
       const r=range.cloneRange();
       r.selectNodeContents(anchor);r.setEnd(range.startContainer,range.startOffset);
       return Array.from(r.toString()).length;

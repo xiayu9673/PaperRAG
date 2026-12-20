@@ -98,6 +98,7 @@ from paper_rag.reading import STALE, focused_reading
 from paper_rag.review_core import ReviewCore
 from paper_rag.review_index import ReviewIndex, passage
 from paper_rag.review_jobs import ReviewJobs
+from paper_rag.review_eval.service import Evaluations
 from paper_rag.review_routes import review_endpoint
 from paper_rag.ris_importer import (
     decode_ris_bytes,
@@ -297,7 +298,7 @@ class _LibraryGate:
         self.state["busy"] = exclusive
         try:
             # Keep a checked export and a simultaneous revoke/move in a defined order.
-            guarded = (path.startswith(("/api/evidence/", "/api/project/", "/api/subkb/")) or
+            guarded = (path.startswith(("/api/evidence/", "/api/review-eval/", "/api/project/", "/api/subkb/")) or
                        path in ("/api/file/trash", "/api/file/move", "/api/file/scan-citation",
                                 "/api/review/confirm", "/api/review/unconfirm", "/api/review/rebase"))
             async with self.records_lock if guarded else contextlib.nullcontext():
@@ -577,6 +578,7 @@ def create_app(
     evidence = Evidence(active_engine, review)
     review_index = ReviewIndex(active_engine, review)
     review_jobs = ReviewJobs(active_engine, review, task_tracker, llm_transport_override)
+    evaluations = Evaluations(review, review_jobs, task_tracker)
     batches = SummaryBatch(task_tracker)
     diagnoses = GapJobs(active_engine, task_tracker, llm_transport_override)
     clipper_sync_executor = ThreadPoolExecutor(
@@ -835,7 +837,11 @@ def create_app(
                             '<script src="/assets/evidence.js"></script>')
         if active_engine.config.index_dir.parent.name.startswith("restored-"):
             html = html.replace('data-library="', f'data-recovered="{library["id"]}" data-library="', 1)
-        for asset in ("review.css", "review.js", "citations.js", "backup.js", "evidence.js", "evidence.css"):
+        html = html.replace("<!-- review-eval-assets -->",
+                            '<link rel="stylesheet" href="/assets/review_eval.css">'
+                            '<script src="/assets/review_eval.js"></script>')
+        for asset in ("review_eval.js", "review_eval.css", "review.css", "review.js",
+                      "citations.js", "backup.js", "evidence.js", "evidence.css"):
             file = WEB_ASSETS_DIR / asset
             if file.is_file():
                 html = html.replace(f"/assets/{asset}", f"/assets/{asset}?v={file.stat().st_mtime_ns}")
@@ -1188,6 +1194,7 @@ def create_app(
 
     def _switch_library(path, digest, mounts, progress, sources=None):
         nonlocal active_engine, owns_engine, review, review_index, review_jobs, batches, diagnoses, evidence
+        nonlocal evaluations
         cfg = active_engine.config
         if path is None:
             target = backup.previous(cfg)
@@ -1219,6 +1226,7 @@ def create_app(
                 shutil.rmtree(target.index_dir.parent, ignore_errors=True)
             raise
         active_engine, review, review_index, review_jobs = new_engine, core, index, jobs
+        evaluations = Evaluations(review, review_jobs, task_tracker)
         batches, diagnoses, owns_engine = new_batches, new_gaps, True
         evidence = Evidence(active_engine, review)
         library["id"] = backup.workspace(target)
@@ -1324,6 +1332,20 @@ def create_app(
             if action == "bridge":
                 return _err("授权或记录已变化，请在研究证据中重新核对。", 403)
             return _err(exc, 409 if isinstance(exc, InputProblem) else 400, action="file")
+
+    async def api_review_eval(request):
+        if request.headers.get("x-paperrag-library") != library["id"]:
+            return _err(evidence_store.SCOPE, 409)
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        try:
+            result = await evaluations.handle(request.path_params["action"], body)
+            return JSONResponse(result, headers={"Cache-Control": "no-store"})
+        except InputProblem as exc:
+            return _err(exc, 409, action="file")
+        except Exception:
+            return _err("无法完成评测。请核对文稿版本和标注格式后重试。", 400)
 
     async def api_review(request):
         return await review_endpoint(active_engine, review, review_index, review_jobs,
@@ -4513,6 +4535,7 @@ def create_app(
         Route("/api/ai/analyze-gaps/{task_id:str}/cancel", api_cancel_diagnosis, methods=["POST"]),
         Route("/api/ai/analyze-gaps", api_ai_analyze_gaps, methods=["POST"]),
         Route("/api/ai/latest-report", api_ai_latest_report, methods=["GET"]),
+        Route("/api/review-eval/{action:str}", api_review_eval, methods=["POST"]),
         Route("/api/review/{action:str}", api_review, methods=["POST"]),
         Route("/api/cleaning/overview", api_cleaning_overview, methods=["GET"]),
         Route("/api/clipper/targets", api_clipper_targets, methods=["GET", "POST"]),
@@ -4569,6 +4592,7 @@ def create_app(
                 finally:
                     stop.set()
         finally:
+            await evaluations.close()
             await review_jobs.close()
             review_index.close()
             await diagnoses.close()

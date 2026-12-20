@@ -1,0 +1,95 @@
+/* Interview quality review shares the transcript reader's typography and palette. */
+dialog.qe {
+  margin:auto; padding:0; width:min(720px,calc(100vw - 36px)); max-width:none; max-height:calc(100dvh - 36px);
+  border:1px solid var(--border); border-radius:var(--radius-lg); background:var(--bg-surface);
+  box-shadow:var(--shadow-lg); color:var(--ink); font:14px/1.65 var(--font-sans);
+  font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
+}
+.qe[open] { display:flex; flex-direction:column; overflow:hidden; }
+.qe::backdrop { background:color-mix(in srgb,var(--ink) 30%,transparent); }
+.qe.qe-wide { width:min(1140px,calc(100vw - 36px)); height:min(850px,calc(100dvh - 36px)); }
+.qe [hidden] { display:none; }
+.qe header,.qe-bar,.qe-actions,.qe-footer,.qe-filter { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.qe header,.qe-bar { padding:14px 22px; border-bottom:1px solid var(--border); }
+.qe header > div:first-child,.qe-bar > div:first-child { flex:1; min-width:128px; }
+.qe header .qe-caption { text-overflow:ellipsis; white-space:nowrap; overflow:hidden; }
+.qe header .qe-actions { justify-content:flex-end; }
+.qe #qe-history { width:215px; text-overflow:ellipsis; }
+.qe h2,.qe h3,.qe h4 { margin:0; line-height:1.55; color:var(--ink); }
+.qe h2 { font-size:20px; }
+.qe h3 { font-size:16px; margin:5px 0 12px; }
+.qe h4 { font-size:14px; margin:18px 0 6px; }
+.qe p { margin:6px 0; }
+.qe small,.qe-caption { font-size:12px; color:var(--ink-muted); }
+.qe .btn-primary { background:var(--cleaning); border-color:var(--cleaning); }
+.qe .btn-primary:hover { background:var(--cleaning-strong); border-color:var(--cleaning-strong); }
+.qe :is(input,select) {
+  display:block; min-width:0; width:100%; margin:0; font:13px/1.5 var(--font-sans); color:var(--ink);
+  padding:7px 9px; background:var(--bg-surface); border:1px solid var(--border-strong); border-radius:var(--radius-sm);
+}
+.qe :focus-visible { outline:2px solid var(--cleaning); outline-offset:2px; }
+.qe :is(aside,article,#qe-main,#qe-list) { min-height:0; min-width:0; overflow:auto; scrollbar-width:thin; }
+.qe #qe-main[aria-busy="true"] { cursor:progress; }
+.qe-wide #qe-main { display:flex; flex-direction:column; flex:1; }
+.qe-form { padding:18px 24px 22px; }
+.qe-form label,.qe #qe-decision label { display:grid; gap:5px; font-size:13px; color:var(--ink-secondary); }
+.qe-form label { margin:14px 0 6px; }
+.qe-footer { border-top:1px solid var(--border); margin-top:16px; padding-top:16px; justify-content:flex-end; }
+.qe-footer small { margin-right:auto; }
+.qe-bar { padding-block:12px; font-size:13px; color:var(--ink-secondary); }
+.qe-bar strong { font-size:16px; color:var(--ink); }
+.qe-alert,.qe #qe-issue { margin:0; padding:10px 22px; background:var(--warn-soft); color:var(--warn-ink); font-size:13px; }
+.qe #qe-issue { background:var(--danger-soft); color:var(--danger-strong); }
+.qe .qe-alert { margin:0; }
+.qe-columns { display:grid; grid-template-columns:clamp(204px,25%,290px) minmax(0,1fr); flex:1; min-height:0; }
+.qe aside { display:flex; flex-direction:column; background:var(--bg-surface-warm); border-right:1px solid var(--border); }
+.qe-filter { padding:14px 16px; color:var(--ink-secondary); font-size:13px; }
+.qe-filter select { flex:1; }
+.qe #qe-list { padding:0 8px 8px; }
+.qe #qe-list .qe-caption { padding:0 10px; }
+.qe #qe-list button {
+  text-align:left; display:block; width:100%; margin:0 0 3px; padding:10px 12px; overflow-wrap:anywhere;
+  font:13px/1.65 var(--font-sans); border:none; border-radius:var(--radius-md); cursor:pointer;
+  background:transparent; color:var(--ink-secondary);
+}
+.qe #qe-list button:hover { background:var(--bg-hover); }
+.qe #qe-list button[aria-pressed="true"] { background:var(--cleaning-soft-hover); color:var(--cleaning-strong); }
+.qe #qe-list strong { display:block; font-size:14px; color:var(--ink); }
+.qe #qe-list span { font-size:12px; }
+.qe article { padding:20px 24px 28px; }
+.qe article:focus-visible { outline-offset:-3px; }
+.qe-risk { font-size:12px; font-weight:500; margin-left:5px; color:var(--warn-ink); }
+.qe-compare { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); border-block:1px solid var(--border); }
+.qe-compare section { padding:12px 14px; background:var(--bg-surface-warm); }
+.qe-compare section + section { background:var(--cleaning-soft); }
+.qe-compare p { white-space:pre-wrap; line-height:1.9; font-size:16px; }
+.qe mark,#review-segments .rv-body mark:empty { color:var(--mark-strong-ink); background:var(--mark-strong-bg); border-radius:3px; }
+#review-segments .rv-body mark:empty { border-left:2px solid var(--primary); }
+.qe summary { cursor:pointer; font-size:13px; color:var(--cleaning-strong); }
+.qe details { padding:10px 0; }
+.qe article .qe-actions { gap:4px; margin-top:8px; }
+.qe-opinion { display:grid; grid-template-columns:76px minmax(0,1fr); padding:9px 0; border-top:1px solid var(--border); }
+.qe-opinion strong { color:var(--ink-secondary); font-size:13px; }
+.qe-record { padding:8px 0; border-top:1px solid var(--border-hairline); font-size:13px; }
+.qe #qe-decision { display:flex; align-items:end; gap:10px; margin:16px 0 6px; flex-wrap:wrap; }
+.qe #qe-decision label + label { flex:1; min-width:160px; }
+.qe #qe-decision button { min-height:35px; }
+.qe table { width:100%; border-collapse:collapse; font-size:13px; text-align:right; }
+.qe th,.qe td { padding:8px; border-bottom:1px solid var(--border); }
+.qe th { font-weight:500; background:var(--bg-surface-warm); }
+.qe th:first-child,.qe td:first-child { text-align:left; }
+@media (max-width:960px) {
+  .qe header,.qe-bar { padding:10px 14px; }
+  .qe article { padding:14px 16px 22px; }
+  .qe .qe-actions { gap:3px; }
+  .qe .btn { padding-inline:8px; }
+}
+@media (max-width:720px) {
+  .qe-columns { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(115px,30%) 1fr; }
+  .qe aside { border-bottom:1px solid var(--border); }
+  .qe-filter { padding:8px 12px; }
+  .qe .qe-compare { grid-template-columns:minmax(0,1fr); }
+}
+
+.qe-form label.qe-share { display:flex; align-items:center; gap:8px; }
+.qe-form .qe-share input { width:auto; accent-color:var(--cleaning); }

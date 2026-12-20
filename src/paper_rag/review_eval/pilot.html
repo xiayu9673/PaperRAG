@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; media-src blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>访谈稿独立盲标 · PaperRAG</title>
+<style>
+:root{--bg:#f7f5f0;--white:#fff;--ink:#221f1a;--sub:#635f58;--line:#e2ded6;--soft:#edf7f5;--green:#0f766e;--deep:#115d58;--warn:#8b4212;--tint:#fff8e9}
+*{box-sizing:border-box}body{margin:0;font:14px/1.65 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--ink);background:var(--bg);font-variant-numeric:tabular-nums}
+main{max-width:1220px;padding:20px 26px 40px;margin:auto}
+header,.line,footer,.tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{justify-content:space-between;margin-bottom:14px}
+h1,h2,p{margin:0}h1{font-size:22px;letter-spacing:.02em}h2{font-size:16px}b,summary{color:var(--deep)}
+small,.caption{color:var(--sub);font-size:12px}small{display:block}
+section,details{background:var(--white);border:1px solid var(--line);border-radius:12px;margin-bottom:12px}
+details{padding:10px 16px}details p{margin:6px auto;color:var(--sub)}summary,button,select{cursor:pointer}
+select,button,input,textarea{font:inherit;color:inherit;border:1px solid var(--line);background:var(--white);border-radius:7px;padding:6px 10px;min-width:0}
+button:hover:not(:disabled){background:var(--soft);border-color:var(--green)}button:disabled{cursor:default;opacity:.5}
+button.primary{background:var(--green);color:var(--white);border-color:var(--green)}button.primary:hover:not(:disabled){background:var(--deep)}
+button,input,select{font-size:13px}input[type=checkbox]{accent-color:var(--green)}
+:focus-visible{outline:2px solid var(--green);outline-offset:2px}audio{height:36px;min-width:200px;flex:1}
+#player{padding:12px 16px}#player .line+.line,.row{margin-top:10px}
+#player .line>span:last-child,.end{margin-left:auto}
+#msg{padding:0 4px 10px;color:var(--warn);font-size:13px}
+#msg:empty{display:none}
+.board{display:grid;grid-template-columns:206px minmax(0,1fr);overflow:hidden}
+aside{padding:14px 10px;border-right:1px solid var(--line);background:var(--white)}
+#list{max-height:490px;overflow:auto;margin-top:8px;padding:4px}
+#list button{display:block;width:100%;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border:0;padding:9px}
+#list button[aria-current=true]{background:var(--soft);color:var(--deep)}#list small{overflow:hidden;text-overflow:ellipsis}
+article{padding:16px 20px 18px;min-width:0}
+textarea{display:block;width:100%;resize:vertical;min-height:132px;max-height:380px;line-height:1.85;font-size:16px;background:var(--bg);margin:12px 0 4px}
+textarea::selection{background:#f7d697}
+#mark{display:flex;align-items:end;gap:8px;flex-wrap:wrap}
+#mark label:not(.risk){display:grid;gap:4px;font-size:13px;color:var(--sub)}
+#edit{min-width:135px;flex:1}.risk{align-self:center;padding-top:20px;font-size:13px}
+#marks{margin:9px 0}.added{border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px;font-size:13px;padding:6px 0;overflow-wrap:anywhere}
+#chosen{color:var(--deep);background:var(--soft);padding:6px 10px;overflow-wrap:anywhere;font-size:13px;border-radius:6px}
+#marks button{margin-left:auto;flex-shrink:0}
+footer{padding:12px 0;border-top:1px solid var(--line)}
+#progress{height:5px;flex:1;min-width:110px;accent-color:var(--green)}
+#reviewer{width:138px}#heard{margin-top:0}#sound{color:var(--sub);font-size:12px}
+button:disabled{color:var(--sub);opacity:1;background:var(--bg)}
+@media(max-width:890px){main{padding:16px}.board{grid-template-columns:170px minmax(0,1fr)}article{padding:14px}#mark{gap:6px}.end{margin-left:0}}
+@media(max-width:690px){.board{display:block}aside{border-right:none;border-bottom:1px solid var(--line)}#list{max-height:108px}audio{flex-basis:100%}}
+</style>
+<main>
+<header><div><h1>访谈稿独立盲标 <b id="slot"></b></h1><small>PaperRAG　/　六组试标　·　仅供获准研究者本机使用</small></div>
+<div class="tools"><button id="load">恢复进度</button><button id="save">保存进度</button><input type="file" id="resume" accept=".json" hidden></div></header>
+<details id="guide" open><summary>如何独立核对</summary>
+<p>先为自己取一个代号，不用真名。点击「选择录音」，从同批「仅限本机回听」目录一次选中六个 WAV 文件。页面按文件摘要配对，录音只在本机播放。时间以十分钟片段开头为零，跳转可能有偏差，请回听前后文。</p>
+<p>按顺序通读每段并回听。选中最小的原文范围，记录必改、保留原话、允许改法、待回听或查证。仅凭政策或常识不能改写陈述。否定、话语归属、方言、数量、语气和自我修正等需重点保护。缺字时点到插入处，删字时将改法留空。保留空位置可标记不应新增标点。</p>
+<p>〔〕内是已隐去的信息，不要补回真实身份。没有可靠发言标签的片段只核正文。完全遮盖的行会排除。无错也要点「本段已核」。每组听完后勾选已核对录音。页面不会自动保存，请在休息或关闭前下载进度文件。不要查看其他人的标注、候选稿或模型意见。</p></details>
+<section id="player">
+<div class="line"><label>材料 <select id="case"></select></label><span id="sound"></span><button id="pick">选择录音</button><input type="file" id="audiofiles" multiple hidden accept=".wav"><span><label><input type="checkbox" id="heard"> 已核对本组录音</label></span></div>
+<div class="line"><button id="jump">回听本段</button><button id="back">回退 5 秒</button><audio id="audio" controls preload="metadata"></audio><label>速度 <select id="speed"><option>0.75</option><option selected>1</option><option>1.25</option><option>1.5</option><option>2</option></select> 倍</label></div></section>
+<div id="msg" role="status"></div>
+<section class="board"><aside><div class="line"><b id="stat"></b><button id="todo">下一未核段</button></div><div id="list"></div></aside>
+<article>
+<div class="line"><h2 id="head"></h2><span id="where" class="caption"></span><button id="prev" class="end">上一段</button><button id="next">下一段</button></div>
+<textarea readonly id="source" aria-label="选中需要标注的原文"></textarea>
+<small>请用鼠标选择字句，或用方向键配合 Shift 选择。标注不会改变原文。</small>
+<div id="chosen" class="row"></div>
+<div id="mark" class="row">
+<label>字段<select id="field"><option value="body">正文</option><option value="speaker">发言代号</option></select></label>
+<label>判断<select id="action"><option value="correct">必改</option><option value="keep">保留原话</option><option value="allow">允许改法</option><option value="listen">待回听</option><option value="fact">查证依据</option></select></label>
+<label id="edit">可接受改法<input id="answer" placeholder="多个用 | 分开，留空表示删除"></label>
+<label class="risk"><input type="checkbox" id="high"> 高风险</label><button id="add">添加标注</button>
+</div>
+<div id="marks"></div>
+<div class="line row"><span id="state" class="caption"></span><button id="undo" class="end">重新核对</button><button class="primary" id="done">本段已核，继续</button></div>
+</article></section>
+<footer><span id="total"></span><progress id="progress"></progress><label>个人代号 <input id="reviewer" placeholder="3–32 位字母或数字" maxlength="32"></label><label><input id="attest" type="checkbox"> 我已独立完成</label><button id="submit">下载标注终稿</button></footer>
+<small>文件含脱敏后的标注和引文，仍需保密。下载后请放入受保护的本机目录。此页面不联网。</small>
+</main>
+<script type="application/json" id="input">__BLIND_FORM__</script>
+<script>
+"use strict";
+const $=k=>document.getElementById(k), form=JSON.parse($("input").textContent);
+const player=$("audio"), files=new Map(), src=$("source"), labels={correct:"必改",keep:"保留原话",allow:"允许改法",listen:"待回听",fact:"查证依据"};
+let g=0,n=0,dirty=false,loaded="",answers=blank();
+function blank(){return {protocol:form.protocol,slot:form.slot,nonce:form.nonce,reviewer:"",independent:false,final:false,
+ samples:form.samples.map(s=>({code:s.code,audio:s.audio,listened:false,rows:s.rows.map((t,i)=>({index:i,done:false,marks:[]}))}))}}
+const sample=()=>form.samples[g], turn=()=>sample().rows[n], response=()=>answers.samples[g], current=()=>response().rows[n];
+const say=t=>$("msg").textContent=t;
+const masked=s=>!s.replace(/〔[^〕]*〕/g,"").match(/[\u3400-\u9fffA-Za-z0-9]/);
+const edit=()=>{dirty=true;$("attest").checked=false;totals()};
+function totals(){
+ const all=answers.samples.flatMap(s=>s.rows), done=all.filter(r=>r.done).length;
+ $("total").textContent=`已核 ${done} / ${all.length} 段`;
+ $("progress").max=all.length;$("progress").value=done;
+ $("submit").disabled=!(done===all.length && answers.samples.every(x=>x.listened) && $("attest").checked && /^[A-Za-z0-9_-]{3,32}$/.test($("reviewer").value));
+}
+function selection(){
+ const field=$("field").value, speaker=field==="speaker", full=speaker?turn().role:turn().source;
+ const start=speaker?0:Array.from(full.slice(0,src.selectionStart)).length,end=speaker?Array.from(full).length:Array.from(full.slice(0,src.selectionEnd)).length;
+ return {field,start,end,original:Array.from(full).slice(start,end).join("")};
+}
+function picked(){
+ const q=selection();
+ $("chosen").textContent= q.start===q.end ? (q.start?`插入位置 · 第 ${q.start} 字后`:"插入位置 · 开头") : `第 ${q.start+1}–${q.end} 字　${q.original}`;
+}
+function syncAudio(){
+ const name=sample().code, link=files.get(name);
+ if(loaded!==name){player.pause();player.removeAttribute("src");player.load();loaded="";}
+ if(link && loaded!==name){player.src=link;loaded=name;player.playbackRate=Number($("speed").value)}
+ $("sound").textContent=link?`已配对 ${files.size} / 6 份`:`请选择 ${name}.wav`;
+ $("heard").checked=response().listened;$("heard").disabled=!link;
+ $("jump").disabled=$("back").disabled=!link;
+}
+function show(){
+ $("case").replaceChildren(...form.samples.map((s,i)=>new Option(`第 ${i+1} 组 · ${s.code}${answers.samples[i].rows.every(r=>r.done)?" · 已核":""}`,i)));
+ $("case").value=g;
+ const s=sample(),r=current();
+ $("stat").textContent=`本组 ${response().rows.filter(v=>v.done).length} / ${s.rows.length}`;
+ $("list").replaceChildren(...s.rows.map((t,i)=>{
+   const b=document.createElement("button"), q=document.createElement("small");
+   b.setAttribute("aria-current",String(i===n));b.textContent=`${response().rows[i].done?"✓ ":""}${i+1} · ${t.at} ${t.role}`;
+   q.textContent=t.source.slice(0,24);b.append(q);b.onclick=()=>move(g,i);return b;
+ }));
+ $("list").querySelector('[aria-current="true"]').scrollIntoView({block:"nearest"});
+ $("head").textContent=`第 ${n+1} 段　${turn().role || "未标发言人"}`;
+ $("where").textContent="约 "+turn().at;
+ $("prev").disabled=!g&&!n;$("next").disabled=g===5&&n===s.rows.length-1;
+ $("field").value="body";$("field").options[1].disabled=!turn().role;
+ src.value=turn().source;src.setSelectionRange(0,0);src.scrollTop=0;
+ src.style.height="auto";src.style.height=Math.min(340,src.scrollHeight+4)+"px";
+ $("answer").value="";$("high").checked=false;
+ $("action").value="correct";$("answer").disabled=false;
+ $("marks").replaceChildren(...r.marks.map((m,i)=>{
+    const box=document.createElement("div");box.className="added";
+    const span=document.createElement("span");span.textContent=`${m.risk==="high"?"高风险 · ":""}${m.field==="body"?"正文":"发言人"} · ${labels[m.action]}　${m.original||"∅"}${m.accepted.length?" → "+m.accepted.map(x=>x||"删除").join(" / "):""}`;
+    const b=document.createElement("button");b.textContent="移除";b.onclick=()=>{r.marks.splice(i,1);r.done=false;edit();show()};
+    box.append(span,b);return box;
+ }));
+ $("add").disabled=masked(turn().source);
+ $("state").textContent=masked(turn().source)?"本段无可判读文字，核对后排除。":r.done?"本段已核":r.marks.length?"请核对后确认本段":"没有问题也请确认本段";
+ $("undo").disabled=!r.done;
+ syncAudio();picked();totals();
+}
+function move(i,j){
+ if($("answer").value && !confirm("还有未添加的改法，放弃这项输入吗？")){$("case").value=g;return}
+ g=i;n=j;say("");show();
+}
+function step(dir){
+ const at=n+dir;
+ if(at<0){if(g>0)move(g-1,form.samples[g-1].rows.length-1)}
+ else if(at>=sample().rows.length){if(g<5)move(g+1,0);else show()}
+ else move(g,at);
+}
+$("case").onchange=()=>move(Number($("case").value),0);
+$("prev").onclick=()=>step(-1);$("next").onclick=()=>step(1);
+$("todo").onclick=()=>{
+ for(let i=0;i<6;i++){const x=(g+i)%6,at=answers.samples[x].rows.findIndex(t=>!t.done);if(at>=0)return move(x,at)}
+ say("所有段落已核对，请核对六份录音及终稿签收状态。");
+};
+src.onselect=src.onkeyup=src.onclick=$("field").onchange=picked;
+$("action").onchange=()=>{$("answer").disabled=!["correct","allow"].includes($("action").value);if($("answer").disabled)$("answer").value=""};
+$("add").onclick=()=>{
+ const m=selection(), a=$("action").value,r=current();
+ const fix=["correct","allow"].includes(a);
+ const val=fix?$("answer").value.split("|").map(v=>v.trim()):[];
+ if(m.field==="body"&&[...turn().source.matchAll(/〔[^〕]*〕/gu)].some(k=>{const x=Array.from(turn().source.slice(0,k.index)).length,y=x+Array.from(k[0]).length;
+  return Math.max(m.start,x)<Math.min(m.end,y) || (m.start===m.end && x<m.start && m.start<y)}))return say("请避开脱敏区，不要补写真实身份。");
+ if(!fix&&!m.original&&a!=="keep")return say("请先选中要核对的字句。");
+ if(val.includes(m.original)||val.length>32)return say("改法不能与原文相同，最多列 32 项。");
+ if(r.marks.some(x=>x.field===m.field && ((x.start===m.start && x.end===m.end && (x.action===a||fix||x.accepted.length))||
+   ((fix||x.accepted.length) && (Math.max(x.start,m.start)<Math.min(x.end,m.end)||x.start===m.start||
+      (x.start<m.start && m.start<x.end)||(m.start<x.start && x.start<m.end))))))return say("已有重叠标注，请核对或合并改法。");
+ r.marks.push({...m,action:a,accepted:val,risk:$("high").checked?"high":"normal"});
+ r.done=false;edit();show();say("已添加。请确认本段。");
+};
+$("done").onclick=()=>{
+ if($("answer").value)return say("请先添加这项改法。");
+ current().done=true;edit();step(1)
+};
+$("undo").onclick=()=>{current().done=false;edit();show()};
+$("heard").onchange=e=>{response().listened=e.target.checked;edit()};
+$("reviewer").oninput=edit;$("attest").onchange=totals;
+$("pick").onclick=()=>$("audiofiles").click();
+$("audiofiles").onchange=async e=>{
+ try{
+   let refused=0;
+   for(const f of e.target.files){
+    if(f.size>32000000){refused++;continue}
+    const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await f.arrayBuffer()))).map(x=>x.toString(16).padStart(2,"0")).join("");
+    const hit=form.samples.find(s=>s.audio===hash);
+    if(!hit){refused++;continue}
+    if(!files.has(hit.code))files.set(hit.code,URL.createObjectURL(f));
+   }
+   syncAudio();say(`已核验 ${files.size} 份录音。${refused?refused+" 份不匹配，未载入。":""}`);
+ }catch{say("无法校验本机文件，请用新版 Chrome 或 Edge 打开本页。")}
+ e.target.value="";
+};
+$("jump").onclick=()=>{const [m,s]=turn().at.split(":").map(Number);player.currentTime=Math.max(0,m*60+s-1);player.play().catch(()=>say("请尝试使用录音控件播放。"))};
+$("back").onclick=()=>{player.currentTime=Math.max(0,player.currentTime-5)};
+$("speed").onchange=e=>{player.playbackRate=Number(e.target.value)};
+function save(final){
+ if(final&&$("submit").disabled)return;
+ const obj={...answers,reviewer:$("reviewer").value,final,independent:final && $("attest").checked,saved:new Date().toISOString()};
+ const a=document.createElement("a");a.download=`独立标注-${form.slot}-${final?"终稿":"进度"}.json`;
+ a.href=URL.createObjectURL(new Blob([JSON.stringify(obj)],{type:"application/json"}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+ dirty=false;say("已请求下载，请确认文件已保存。");
+}
+$("save").onclick=()=>save(false);$("submit").onclick=()=>save(true);
+$("load").onclick=()=>$("resume").click();
+$("resume").onchange=async e=>{
+ try{
+  const f=JSON.parse(await e.target.files[0].text());
+  if(f.protocol!==form.protocol||f.nonce!==form.nonce||f.slot!==form.slot||f.samples.length!==6||
+     !f.samples.every((d,i)=>d.code===form.samples[i].code&&d.audio===form.samples[i].audio&&d.rows.length===form.samples[i].rows.length&&
+     d.rows.every((r,j)=>r.index===j&&typeof r.done==="boolean"&&Array.isArray(r.marks)&&r.marks.every(m=>Array.isArray(m.accepted)))))throw Error();
+  if(dirty&&!confirm("恢复会替换当前页的未保存进度，继续吗？"))return;
+  answers=f;dirty=false;g=n=0;$("reviewer").value=f.reviewer;$("attest").checked=false;show();say("已恢复本份标注。");
+ }catch{say("文件与本份标注不匹配。原进度保留。")}
+ finally{e.target.value=""}
+};
+window.addEventListener("beforeunload",e=>{if(dirty){e.preventDefault();e.returnValue=""}});
+$("slot").textContent=form.slot;show();
+</script>
+</html>
