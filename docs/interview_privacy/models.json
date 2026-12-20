@@ -1,0 +1,20 @@
+{
+ "versions": {
+  "onnxruntime": "1.32.0",
+  "tokenizers": "0.23.3",
+  "numpy": "2.5.5",
+  "p": {
+   "model.onnx": "b9fd1677ec0d908fdcd439341304cf324129dcb9bbe98b271d8e9e3e3b185d61",
+   "tokenizer.json": "436a31d5834272f60ece0cac944abdda1e990a0ac07bea15520235b4f515a382",
+   "config.json": "318ba5f2842e39e3be6158a8d6c9562122627dee1f13edf8ed28a1ca060f04c1",
+   "model.onnx.data": "adab9ef31cbe23558871c9467ccb40e36ed5f5f54eb20fb620532c3de24c06fd"
+  },
+  "x": {
+   "model_quantized.onnx": "7f8e1a4dac9c65d880b41c8ebedda02f074536f5ab249bdae66cfe41ae709dee",
+   "tokenizer.json": "48cea5d44424912a6fd1ea647bf4fe50b55ab8b1e5879c3275f80e339e8fae26",
+   "config.json": "fbcd62e5b97cf06ce28fb6eaf8f39d6e1e6c82ea9519e3df9c5adfb8571bff32"
+  }
+ },
+ "init_s": 0.768,
+ "detect_s": 0.969
+}
