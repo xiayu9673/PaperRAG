@@ -696,3 +696,33 @@ def test_rescan_keeps_decisions_rechecks_changed_segments(setup_board):
     assert any(m["id"] == original and m["choice"] == "mask" for m in v["marks"])
     assert v["units"][0]["pending"] == 1 and not v["units"][0]["approved"]
     assert v["units"][1]["approved"]
+
+
+def test_p3_unconfirmed_number_is_not_a_cross_interview_name():
+    from paper_rag.privacy import detect, identity
+
+    state = identity.initial()
+    text = "２０、19、09:28、小祝、7号艇长、007"
+    values = ("２０", "19", "09:28", "小祝", "7号艇长", "007")
+    seeds = []
+    for word in values:
+        a = text.index(word)
+        hit = {"unit": 0, "field": "text", "exact": word, "start": a, "stop": a + len(word)}
+        seeds.append(identity.mark(state, hit, "person"))
+    other = "2019年领了1200元，09:28遇见小祝和7号艇长。他的代号是007。"
+    for key, line, marks in [("first", text, seeds), ("second", other, [])]:
+        state["docs"][key] = {
+            "marks": marks,
+            "units": [{"text": line}],
+            "stale": False,
+            "checked": {},
+            "scan_done": True,
+        }
+    detect.sweep(state, include_checked=False)
+    assert [x["exact"] for x in seeds[:6]] == list(values)
+    found = state["docs"]["second"]["marks"]
+    assert [x["exact"] for x in found] == ["小祝", "7号艇长"]
+    assert all(x["choice"] == "pending" for x in found) and not state["links"]
+    # Explicit searches for real numeric aliases are still allowed.
+    detect.repeat(state, "first", {"id": seeds[5]["id"]})
+    assert found[-1]["exact"] == "007"

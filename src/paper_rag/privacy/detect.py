@@ -284,6 +284,11 @@ def sweep(state, *, include_checked):
             if m["kind"] != "person" or m["choice"] == "keep":
                 continue
             value = normalized(m["exact"])[0]
+            # A token from a clock or amount may be classified as a person. Never spread
+            # a bare number or punctuation across a project. Keep the initial hit and
+            # allow the researcher to request an explicit search for numeric aliases.
+            if not any(c.isalpha() for c in value):
+                continue
             if not 2 <= len(value) <= 24 or re.fullmatch(
                 r"(?:说话人|受访者|发言人|访谈者|提问者|采访者|speaker)\d*", value
             ):
