@@ -20,7 +20,7 @@ def run():
     p.parse_args()
     for line in (HERE/"frozen.sha256").read_text().splitlines():
         digest,name=line.split()
-        if hashlib.sha256((HERE/name).read_bytes()).hexdigest()!=digest:
+        if hashlib.sha256((HERE/name).read_bytes().replace(b"\r\n",b"\n")).hexdigest()!=digest:
             raise ValueError("Frozen inputs changed")
     if sha((HERE/"synthetic.json").read_text("utf8"))!="accb0ee7929917273d242440c79fe442b22891bae66bb81767fc2b73c73501bf":
         raise ValueError("Only the original synthetic cases may be used")

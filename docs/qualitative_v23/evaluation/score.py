@@ -21,7 +21,7 @@ def digest(value):
 def verify():
     for line in (HERE / "frozen.sha256").read_text().splitlines():
         expected, name = line.split()
-        if hashlib.sha256((HERE / name).read_bytes()).hexdigest() != expected:
+        if hashlib.sha256((HERE / name).read_bytes().replace(b"\r\n", b"\n")).hexdigest() != expected:
             raise ValueError(f"Input changed: {name}")
 
 
