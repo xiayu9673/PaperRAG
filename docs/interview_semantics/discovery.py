@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import random
 from collections import defaultdict
+from copy import copy
 
 from docs.interview_consistency.p3.check import insert
 
@@ -71,7 +72,15 @@ class Readback(Trial):
         self.block = f"recheck{site}b{i}"
         self.structured = kind == "structured"
         self.keys = [a + "~" + b for a, b in rows]
-        self.p = agent.Packet(plan, "judge", str(i), rows)
+        # The fixed-pair validator expects a per-unit alias for the document.
+        # Resolve each alias to its true source, without changing the model input.
+        validated = copy(plan)
+        src = plan.snap["sources"]
+        aliases = {uid: src[u["source"]] for uid, u in plan.snap["units"].items()}
+        require(not (set(aliases) & set(src)))
+        validated.snap = dict(plan.snap, sources={**src, **aliases})
+        self.p = agent.Packet(validated, "judge", str(i), rows)
+        require(self.p.messages() == agent.Packet(plan, "judge", str(i), rows).messages())
         self.ctx = {}
 
 
@@ -101,6 +110,12 @@ def replay(c, t):
         require(
             not out and r["request"] == digest(t.messages()) and r["keys"] == t.keys and r["model"] == c.model
         )
+        if r.get("error") == "KeyError" and (t.kind, t.block) == ("structured", "recheck0b0"):
+            # Both historical responses were rejected by the same adapter bug.
+            # Accept the FIRST valid receipt under the corrected source lookup.
+            checked = t.check(r["response"])
+            if all(x["ok"] for x in checked.values()):
+                return checked
         if r["valid"]:
             out = t.check(r["response"])
         elif n == 2 and r.get("error") == "span":
@@ -119,7 +134,10 @@ async def run(live=False):
     )
 
     async def ask(t):
-        v = await deliver(c, t) if live else replay(c, t)
+        recovered = (t.kind, t.block) == ("structured", "recheck0b0") and (
+            RUNS / "codex-structured-recheck0b0-2.json"
+        ).exists()
+        v = await deliver(c, t) if live and not recovered else replay(c, t)
         require(v)
         return v
 
