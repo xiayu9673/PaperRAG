@@ -507,7 +507,10 @@
     tabs.innerHTML=Object.entries(labels).map(([k,t])=>`<button data-panel="${k}" aria-pressed="${k==="coding"}">${t}</button>`).join("");
     create.insertAdjacentHTML("afterend",btn("new-record","＋ 新建案例","primary"));
     const add=one(header,"new-record");add.hidden=true;
+    add.insertAdjacentHTML("afterend",btn("exit","← 返回编码"));
+    const exit=one(header,"exit");exit.hidden=true;
     let seq=0,controller;
+    one(root,"tidy").onclick=()=>{env.tidy={mode:"book",origin:"coding"};go("tidy");};
     const env={scope,showEvidence,root,host,mode:"coding",chosen:{},listFilters:{case:{},note:{}},
       query:{},unit:"items",page:0,detail:[],pin:null,go,refresh};
     function go(mode,id){
@@ -519,6 +522,10 @@
         env.listFilters[mode]={archived:!!row?.archived};
       }
       env.mode=mode;
+      tabs.hidden=mode==="tidy";
+      one(header,"back").hidden=tabs.hidden;
+      exit.hidden=!tabs.hidden;
+      exit.onclick=()=>go(env.tidy?.origin||"coding");
       tabs.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.panel===mode)));
       codingView.hidden=mode!=="coding";create.hidden=codingView.hidden;
       host.hidden=!codingView.hidden;
@@ -543,7 +550,12 @@
         const cat=catalogMaps(await post(scope,"catalog",{},controller.signal));
         if(!valid())return;
         env.cat=cat;
-        if(mode==="ai"){
+        if(mode==="tidy"){
+          const data=await post(scope,"tidy/catalog",{},controller.signal);
+          if(!valid())return;
+          if(data.serial!==cat.serial)throw new StudioProblem("码本有变化，请重新读取。");
+          window.CodeTidy.mount(env,data,controller.signal);
+        }else if(mode==="ai"){
           const info=await post(scope,"ai/list",{},controller.signal);
           if(!valid())return;
           if(info.serial!==cat.serial)throw new StudioProblem("研究记录已变化，请重新读取。");
@@ -591,7 +603,7 @@
     });
     observer.observe(host);
     return {refresh,resume:()=>env.mode==="coding"?coding.resume():refresh(),
-      returnLabel:()=>env.mode==="coding"?null:env.mode==="matrix"&&env.detail.length?"← 返回矩阵明细":"← 返回"+labels[env.mode],
+      returnLabel:()=>env.mode==="coding"?null:env.mode==="tidy"?"← 返回码本整理":env.mode==="matrix"&&env.detail.length?"← 返回矩阵明细":"← 返回"+labels[env.mode],
       destroy(){env.closeAnalysis?.();observer.disconnect();controller?.abort();seq++;}};
   }
   window.ResearchComparison={mount,itemActions,connectItem,

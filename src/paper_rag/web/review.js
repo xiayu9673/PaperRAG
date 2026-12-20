@@ -973,6 +973,7 @@
         ${impact?.codes?'<p class="review-caption">还会清除本项目的 '+impact.codes+' 个编码和 '+impact.marks+' 份赋码记录及其历史。项目记录导出不包含这些内容，请先备份。</p>':""}
         ${impact?.cases||impact?.notes?'<p class="review-caption">将清除 '+impact.cases+' 个案例及属性、'+impact.notes+' 篇研究备忘和格内概括，包括归档与历史。项目记录导出不包含这些内容，需保留时请先备份。</p>':""}
         ${impact?.process||impact?.snapshots?'<p class="review-caption">另含 '+impact.process+' 条事件与解释记录及 '+impact.snapshots+' 份分析快照。归档和版本也将清除，请先备份整个知识库。</p>':""}
+        ${impact?.arrangements||impact?.reconciliations?'<p class="review-caption">还会删除 '+impact.arrangements+' 次码本整理、'+impact.aliases+' 条候选名称对应和 '+impact.reconciliations+' 次一致性复核。请先备份。</p>':""}
         ${impact?.tasks?'<p class="review-caption">将停止本项目的 AI 分析授权并删除 '+impact.tasks+' 个分析任务及审批记录。请先备份。</p>':""}
         <button type="button" class="btn btn-secondary" id="review-project-export">先导出项目记录</button>`;
       const btn=query(host,"button");

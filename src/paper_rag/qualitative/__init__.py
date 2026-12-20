@@ -211,3 +211,33 @@ CREATE TABLE IF NOT EXISTS qa_insight_decisions (
     FOREIGN KEY(space_id,task,ordinal) REFERENCES qa_insights(space_id,task,ordinal) ON DELETE CASCADE
 );
 """
+
+# Local codebook decisions never enter an assistant's authorization scope.
+SYNTHESIS_TABLES = TABLES
+AUDIT_TABLES = ("qa_arrangements", "qa_aliases", "qa_reconciliations")
+TABLES = SYNTHESIS_TABLES + AUDIT_TABLES
+SCHEMA += """
+CREATE TABLE IF NOT EXISTS qa_arrangements (
+    space_id TEXT NOT NULL REFERENCES evidence_spaces(id) ON DELETE CASCADE,
+    id TEXT NOT NULL, payload TEXT NOT NULL, digest TEXT NOT NULL,
+    stamp TEXT NOT NULL, undone TEXT,
+    PRIMARY KEY(space_id,id)
+);
+CREATE TABLE IF NOT EXISTS qa_aliases (
+    space_id TEXT NOT NULL, alias TEXT NOT NULL, name TEXT NOT NULL,
+    definition TEXT NOT NULL, code_id TEXT NOT NULL, code_rev INTEGER NOT NULL,
+    operation TEXT NOT NULL, PRIMARY KEY(space_id,alias),
+    FOREIGN KEY(space_id,code_id,code_rev) REFERENCES qa_versions(space_id,code_id,rev) ON DELETE CASCADE,
+    FOREIGN KEY(space_id,operation) REFERENCES qa_arrangements(space_id,id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS qa_alias_dest ON qa_aliases(space_id,code_id);
+CREATE TABLE IF NOT EXISTS qa_reconciliations (
+    space_id TEXT NOT NULL, first_task TEXT NOT NULL, second_task TEXT NOT NULL,
+    anchor TEXT NOT NULL, rev INTEGER NOT NULL CHECK(rev>0),
+    basis TEXT NOT NULL, decision TEXT NOT NULL, reason TEXT NOT NULL, stamp TEXT NOT NULL,
+    PRIMARY KEY(space_id,first_task,second_task,anchor,rev),
+    FOREIGN KEY(space_id,first_task) REFERENCES qa_tasks(space_id,id) ON DELETE CASCADE,
+    FOREIGN KEY(space_id,second_task) REFERENCES qa_tasks(space_id,id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS qa_recon_other ON qa_reconciliations(space_id,second_task);
+"""

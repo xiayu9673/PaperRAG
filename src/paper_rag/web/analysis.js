@@ -196,7 +196,8 @@
       ${history?`<details><summary>人工决定 · ${c.history.length} 次</summary>${history}</details>`:""}
       ${!adopted&&p?`<section class="qai-target">
         <label>采纳到<select name="target">${option("","新建暂定码")}
-          ${known.map(code=>option(code.id,env.cat.paths.get(code.id),state.id)).join("")}</select></label>
+          ${known.map(code=>option(code.id,env.cat.paths.get(code.id),state.id||c.recommended)).join("")}</select></label>
+        ${c.recommended?'<small class="ev-note">已按项目中确认的名称和定义预选，仍需核对本处原句。</small>':""}
         <div class="qai-new-code">
           <label>名称<input name="name" maxlength="80" value="${esc(state.name)}"></label>
           <label>定义<textarea name="definition" maxlength="2000" rows="2">${esc(state.definition)}</textarea></label>
@@ -298,7 +299,7 @@
         <div class="ev-note">${v.returned_pieces} / ${v.pieces} 片有有效回执。已交付只说明工具提供了文字，不代表模型或研究者通读。</div>
         ${v.unknown_batches.length?`<div class="ev-note">${v.unknown_batches.length} 批可能已发送，尚未收到有效回执。</div>`:""}
         ${excluded(t)}
-        <div class="qa-row">${btn("manifest","覆盖明细")}${btn("audit","执行记录")}</div>
+        <div class="qa-row">${btn("consistency","一致性复核")}${btn("manifest","覆盖明细")}${btn("audit","执行记录")}</div>
       </section>
       <div class="ev-note">模型${models.length?"（助手自报） "+esc(models.join("、")):"未回报"} · 用量以客户端为准</div>
       ${t.goals?.length?'<section class="qai-synthesis"></section>':""}
@@ -331,13 +332,17 @@
       list.querySelectorAll("[data-item]").forEach(b=>b.onclick=()=>window.Qualitative.itemDialog(env.scope,b.dataset.item,env.refresh,env.showEvidence));
     };
     filter.onchange();
+    action(main,"consistency",()=>{
+      env.tidy={mode:"compare",origin:"ai",left:t.id};
+      env.go("tidy");
+    });
     action(main,"manifest",()=>showManifest(env,t));
     action(main,"audit",()=>showAudit(t));
     action(main,"refresh-task",env.refresh);
     action(main,"resume",()=>create(env,t));
     action(main,"resume-text",()=>copyPlainText(resumeText,"已复制继续指令"));
     for(const [key,cmd,title,message] of [
-      ["delete-task","delete","删除分析任务？","将停止访问并删除任务回执、候选和审批历史。已经采纳的编码、备忘与原句保留。"],
+      ["delete-task","delete","删除分析任务？","将停止访问并删除回执、候选、审批历史和关联的一致性复核。项目中确认的名称对应、整理记录、编码、备忘与原句保留。"],
       ["stop","revoke","停止助手授权？","立即停止后续领取与回交。已核收的结果和人工决定保留。已发送的文字无法收回。"],
       ["close-task","close","结束本次任务？",t.goals?.length?"尚未收到综合建议。结束后只保留逐片结果，若需补做请另起任务。":"已交齐的结果仍可逐条核对，连接将停止访问。"]]){
       action(main,key,async()=>{
@@ -402,5 +407,5 @@
     update();
     return ()=>{closed=true;clearTimeout(timer);};
   }
-  window.QualitativeAI={mount};
+  window.QualitativeAI={mount,human};
 })();

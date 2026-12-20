@@ -327,8 +327,8 @@
       <header class="view-header"><div><div class="breadcrumb">${esc(name)}</div><h1>质性分析工作台</h1></div>
         <div class="header-actions">${btn("back","← 研究证据")}${btn("create","＋ 新建编码","primary")}</div></header>
       <div class="qa-panels">
-        <section class="qa-catalog" aria-label="项目码本"><h2>项目码本</h2>
-          <input type="search" class="qa-search" aria-label="搜索码本" placeholder="搜索编码或定义" id="qa-search">
+        <section class="qa-catalog" aria-label="项目码本"><div class="qa-row qt-title"><h2>项目码本</h2>${btn("tidy","整理码本")}</div>
+          <input type="search" class="qa-search" aria-label="搜索码本" placeholder="搜编码、旧称或定义" id="qa-search">
           <div id="qa-tree"></div>
         </section>
         <section aria-label="原句列表" class="qa-right">
@@ -356,7 +356,7 @@
       if(!book)return;
       const query=find.value.trim().toLocaleLowerCase();
       const names=paths(book.codes);
-      const rows=book.codes.filter(c=>!query||[names.get(c.id),c.definition].join(" ").toLocaleLowerCase().includes(query));
+      const rows=book.codes.filter(c=>!query||[names.get(c.id),c.definition,...(c.other_names||[])].join(" ").toLocaleLowerCase().includes(query));
       const parents=new Set(rows.filter(open).map(c=>c.parent_id));
       const branch=(id,label,n=null)=>`<button class="qa-node" data-node="${esc(id)}" aria-pressed="${id===chosen}">
         <span>${esc(label)}</span>${n==null?"":`<small>${n}</small>`}</button>`;
@@ -494,5 +494,5 @@
     }
     return {refresh,resume};
   }
-  window.Qualitative={linkCapture,mount,itemDialog,ui:{action,dialog,btn,one,ctrl,post,locationLabel,paths,stamp}};
+  window.Qualitative={linkCapture,mount,itemDialog,ui:{action,dialog,btn,one,ctrl,post,locationLabel,paths,stamp,editCode,manage,label,open,definitions}};
 })();

@@ -87,12 +87,19 @@ def _normalize_rows(mat: np.ndarray) -> np.ndarray:
 class _Qwen3OnnxBackend:
     """Zero-PyTorch ONNX Runtime backend for Qwen3-Embedding-0.6B (INT8)."""
 
-    def __init__(self, cache_dir: Path | None) -> None:
+    def __init__(self, cache_dir: Path | None, *, cached_only: bool = False) -> None:
         import onnxruntime as ort
         from huggingface_hub import hf_hub_download
         from tokenizers import Tokenizer
 
-        model_dir = self._resolve_or_download(cache_dir, hf_hub_download)
+        if cached_only:
+            if cache_dir is None:
+                raise FileNotFoundError("No local cache")
+            model_dir = next((p for p in (cache_dir, cache_dir / "qwen3-onnx") if self._has_all_files(p)), None)
+            if model_dir is None:
+                raise FileNotFoundError("No cached local model")
+        else:
+            model_dir = self._resolve_or_download(cache_dir, hf_hub_download)
         tok_path = model_dir / "tokenizer.json"
         onnx_path = model_dir / "onnx" / "model_int8.onnx"
 
@@ -328,6 +335,21 @@ class LocalEmbedder:
         """Download (if needed) and load the model, returning vector dimensionality."""
         vec = self.embed_query("学术知识库初始化测试 academic knowledge base warmup")
         return int(vec.shape[0])
+
+    def cached_code_vectors(self, texts: list[str]) -> np.ndarray:
+        """Explicit offline-only use. Never invoke a downloader on cache miss."""
+        with self._lock:
+            if not self._is_qwen3():
+                raise FileNotFoundError("Offline code matching requires the local Qwen model")
+            try:
+                if self._model is None:
+                    self._model = _Qwen3OnnxBackend(self._cache_dir, cached_only=True)
+                return self.embed_documents(texts)
+            except (FileNotFoundError, MemoryError):
+                raise
+            except Exception as exc:
+                # Tokenizers and ONNX have their own exceptions for corrupt caches.
+                raise RuntimeError("Local semantic matching unavailable") from exc
 
     def _prepare_passages(self, texts: Iterable[str]) -> list[str]:
         if self._uses_e5_prefix():

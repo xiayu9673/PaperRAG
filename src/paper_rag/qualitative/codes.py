@@ -431,7 +431,7 @@ class Book:
             code["rev"],
         )
 
-    def commit(self, body):
+    def commit(self, body, *, report=False):
         impact, row, children = self.plan(body)
         op = uid()
         self.db.execute(
@@ -499,4 +499,4 @@ class Book:
                     memo=m["memo"],
                     op=op,
                 )
-        return {"id": row["id"], "rev": row["rev"]}
+        return impact if report else {"id": row["id"], "rev": row["rev"]}

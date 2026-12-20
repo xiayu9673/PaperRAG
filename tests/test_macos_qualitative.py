@@ -43,6 +43,13 @@ if((await wait('.qa-context mark')).textContent!=='这次有人代送。')return
 if((await wait('.ev-reading mark')).textContent!=='这次有人代送。')return 'wrong source';
 (await wait('#ev-back')).click();
 await wait('#qa-tree','这次有人代送。');
+(await wait('[data-qa="tidy"]')).click();
+await wait('.qt-choice','这次有人代送。');
+(await wait('[data-tidy="near"]')).click();
+await wait('.qt-total','1 个名称');
+(await wait('[data-tidy="compare"]')).click();
+await wait('.qt-panel','没有助手任务');
+(await wait('[data-qa="exit"]')).click();
 (await wait('[data-panel="case"]')).click();
 (await wait('[data-qa="new-record"]')).click();
 (await wait('.qc-dialog input[name="name"]')).value='原生试用村';

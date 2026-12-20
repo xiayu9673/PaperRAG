@@ -168,6 +168,7 @@ function backupSettings(root) {
       ${c.qa_cases!=null?'<p class="settings-note">含 '+esc(c.qa_cases)+' 个案例和 '+esc(c.qa_notes)+' 篇研究备忘及格内概括，包括归档。恢复时需支持证据矩阵。</p>':""}
       ${c.qa_process!=null?'<p class="settings-note">含事件及解释版本 '+esc(c.qa_process)+' 条，分析快照 '+esc(c.qa_snapshots)+' 份。请使用支持快照与导出的版本恢复。</p>':""}
       ${c.qa_tasks!=null?'<p class="settings-note">AI 分析任务 '+esc(c.qa_tasks)+' 个 · 已核收 '+esc(c.qa_receipts)+' 批 · 人工决定 '+esc(c.qa_decisions)+' 次。不会恢复助手的访问权限。</p>':""}
+      ${c.qa_arrangements!=null?'<p class="settings-note">码本整理 '+esc(c.qa_arrangements)+' 次 · 候选名称对应 '+esc(c.qa_aliases)+' 条 · 一致性复核 '+esc(c.qa_reconciliations)+' 次。请用支持码本整理的版本恢复。</p>':""}
       ${c.qa_insights!=null?'<p class="settings-note">含 '+esc(c.qa_insights)+' 条综合回交和 '+esc(c.qa_insight_decisions)+' 次研究者决定。请用支持综合任务的新版恢复。</p>':""}
       <div class="backup-folders"></div>
       <p class="settings-note">保留本机模型与接口设置。恢复后请同步双库并重新连接助手。</p>

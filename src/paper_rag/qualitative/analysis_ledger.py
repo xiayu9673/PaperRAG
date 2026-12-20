@@ -227,15 +227,21 @@ class Ledger:
         }
 
     def details(self, active):
+        from paper_rag.qualitative.curation import aliases, current_alias, identity
+
+        held = aliases(self.rec)
         entries = []
         units = {u["unit"]: u for u in self.plan["units"]}
         for k, r in results(self.receipts):
             u = units[r["unit"]]
+            concept = (r["proposal"] or {}).get("new")
+            mapping = held.get(identity(concept)) if concept else None
             entries.append(
                 dict(
                     id=k,
                     **r,
                     history=self.decisions.get(k, []),
+                    recommended=mapping["code_id"] if current_alias(mapping) else None,
                     item=u["item"],
                     source=u["source"],
                     recipient=self.grants[r["turn"] - 1]["recipient"],
