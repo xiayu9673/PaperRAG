@@ -10,7 +10,7 @@ from collections import defaultdict
 from paper_rag.evidence_store import check, encode, fingerprint
 from paper_rag.feedback import InputProblem
 
-from . import agent, comparison, gaps, retrieval, scope, support
+from . import agent, comparison, fact_review, facts, gaps, retrieval, scope, support
 
 PROTOCOL = "focus-2"
 MAX_CHARS = 120000
@@ -120,6 +120,9 @@ def choices(body, events, target):
         )
 
     current(cat)
+    if body.get("fact_protocol") and cat.get("purpose"):
+        check(cat["purpose"] in support.PURPOSES and cat["side"] in (None, "L", "R"), INVALID)
+        target["focus"] = {"purpose": cat["purpose"], "side": cat["side"] or "B"}
     check(len(ids) <= 6 and all(0 <= i < len(cat["ranges"]) for i in ids), INVALID)
     picked = [cat["ranges"][i] for i in ids]
     prior = None
@@ -127,6 +130,14 @@ def choices(body, events, target):
         check(body.get("previous") == cat["previous"] and picked, INVALID)
         prior = lookup(events, "reading", target["pair_id"], cat["previous"])
         current(prior)
+        if body.get("fact_protocol"):
+            need = prior.get("gap") or {}
+            check(
+                need.get("request")
+                and need["purpose"] == cat["purpose"]
+                and need["side"] in ("B", cat["side"]),
+                "申请的端别或条件已变化，请按原申请重新补查。",
+            )
         check(
             prior.get("client") == body["client"]
             and prior.get("model") == body.get("resolved_model")
@@ -181,6 +192,7 @@ def formulate(ledger, b, client, board):
         and not b.get("dates"),
         "请指定原话对。定向阅读不附词表或日期。",
     )
+    check(b.get("fact_protocol") in (None, facts.VERSION), INVALID)
     masked = b.get("projected", False)
     check(type(masked) is bool and (masked or not b.get("privacy_session")), PRIVATE)
     projected = []
@@ -222,6 +234,8 @@ class Plan:
         self.reader = self
         self.client = client
         self.target = target
+        self.fact_protocol = b.get("fact_protocol")
+        check(not prior or prior.get("fact_protocol") == self.fact_protocol, INVALID)
         self.policy = b.get("policy") is True
         self.masked = b.get("projected") is True
         self.mode = b["reading"]
@@ -453,6 +467,8 @@ class Plan:
     def manifest(self):
         return {
             "client": self.client.name,
+            "fact_protocol": self.fact_protocol,
+            "focus": self.target.get("focus"),
             "mode": self.mode,
             "projected": self.masked,
             "more": bool(self.parent),
@@ -486,6 +502,8 @@ class Plan:
         return dict(
             **info,
             protocol=PROTOCOL,
+            fact_protocol=self.fact_protocol,
+            focus=self.target.get("focus"),
             reading=self.mode,
             projected=self.masked,
             more=bool(self.parent),
@@ -549,8 +567,20 @@ class Packet:
                 supplements.append(
                     [key, v["side"], medium + " · " + title + ("（部分）" if v["partial"] else ""), v["text"]]
                 )
+        instructions = PROMPT
+        if getattr(p, "fact_protocol", None):
+            instructions += fact_review.INSTRUCTION
+            focus = p.target.get("focus")
+            if focus:
+                instructions += (
+                    "\n本轮重点核对"
+                    + gaps.SIDES[focus["side"]]
+                    + "的"
+                    + support.PURPOSES[focus["purpose"]]
+                    + "，其他必要条件仍须检查。"
+                )
         return [
-            {"role": "system", "content": PROMPT},
+            {"role": "system", "content": instructions},
             {"role": "user", "content": encode({"main": main, "rows": supplements})},
         ]
 
@@ -563,7 +593,10 @@ class Packet:
             msg = msg[3:-3].removeprefix("json").strip()
         try:
             obj = json.loads(msg, object_pairs_hook=agent.unique)
-            check(isinstance(obj, dict) and set(obj) == {"kind", "main", "used", "reason", "gap"})
+            fields = {"kind", "main", "used", "reason", "gap"}
+            if getattr(p, "fact_protocol", None):
+                fields.add("checks")
+            check(isinstance(obj, dict) and set(obj) == fields)
             kind = obj["kind"]
             check(
                 kind in (*scope.LABELS_PAIR, "N")
@@ -638,6 +671,11 @@ class Packet:
         custody = gaps.custody_gap(p.primary, cites) if kind == "C" and not blocked else None
         if custody:
             blocked.append(custody)
+        trace = None
+        if getattr(p, "fact_protocol", None):
+            trace, unanswered = fact_review.inspect(p, obj, cites, gap)
+            if unanswered:
+                blocked.append(unanswered)
         if blocked:
             gap = blocked[0]
         final = "U" if blocked else kind
@@ -669,6 +707,7 @@ class Packet:
             "read_support": bool(len(p.parts) > 2),
             "requirements": p.target["requirements"],
             "stamps": sorted(p.stamps),
+            "fact_review": trace,
         }
         return {
             "judgments": [judgment],
@@ -716,6 +755,10 @@ def bind(ledger, active, hit, cited, live, fields):
             or local["status"] == "missing"
         )
     )
+    trace = hit.get("fact_review")
+    if trace:
+        trace["different"] = trace["local"] not in ("U", hit["reported_kind"]) and hit["reported_kind"] != "U"
+        disagreement = disagreement or trace["different"]
     if hit["kind"] == "U":
         disagreement = False
     hit.update(
@@ -723,7 +766,7 @@ def bind(ledger, active, hit, cited, live, fields):
         proposals=proposals,
         reading_id=active.attempt,
         semantic_disagreement=bool(disagreement),
-        local_reason=local["reason"],
+        local_reason=trace["reason"] if trace and trace["different"] else local["reason"],
         consulted=[x["id"] for x in target["refs"]],
     )
     if disagreement:
@@ -803,6 +846,18 @@ def validate_history(item, readings, snap, rid, live, valid, stamps, export):
             reading["invalid"] = True
         if export:
             # Proposals and disclosure scope remain in the project, never an offline side-channel.
+            # Export only anonymous condition labels and side, never a slot referring to an omitted excerpt.
+            if op.get("fact_review"):
+                detail = op.pop("fact_review")
+                if reading and not reading.get("projected") and not op["proposals"]:
+                    op["condition_summary"] = [
+                        {
+                            "state": x["state"],
+                            "purpose": x["purpose"],
+                            "sides": [k for k in x["codes"] if k in ("L", "R")],
+                        }
+                        for x in detail["conditions"]
+                    ]
             for key in ("proposals", "stamps", "reading_id", "consulted", "reported_reason", "local_reason"):
                 op.pop(key, None)
             if op.get("read_support") or (reading and reading.get("projected")):

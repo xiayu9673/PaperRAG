@@ -126,3 +126,10 @@ dialog.cx {
  .cx .cx-options { grid-template-columns:minmax(0,1fr); }
  .cx .cx-summary .cx-tools { flex-wrap:wrap; }
 }
+
+.cx .cx-fact-step { margin-block:12px; padding:8px 12px; background:var(--bg-surface-warm); border-inline-start:2px solid var(--cleaning-strong); }
+.cx .cx-fact-step p,.cx .cx-trace p { margin:4px 0; }
+.cx .cx-fact-step .cx-tools { flex-wrap:wrap; margin-top:6px; }
+.cx #cx-fact-body,.cx .cx-formula,.cx .cx-trace { overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.cx .cx-formula { font-size:14px; color:var(--cleaning-strong); }
+.cx #cx-fact-open summary:focus-visible,.cx .cx-trace summary:focus-visible { outline:2px solid var(--cleaning-strong); outline-offset:2px; }

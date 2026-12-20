@@ -184,6 +184,8 @@
       showPairs();
     }
     const scoped=()=>report?.retrieval_protocol==="focus-2";
+    const withFacts=()=>scoped()&&report?.facts_version==="facts-1";
+    let factView=null;
     const chosen=()=>report.pairs.find(p=>p.id===pairId);
     const unit=e=>report.snapshot.units[e.id];
     const doc=e=>report.snapshot.sources[unit(e).source];
@@ -266,7 +268,86 @@
         ${p.must_review?'<p class="cx-note">原判断使用的补证已失效。请根据仍有效的原话重新判断，再存入研究证据。</p>':""}
         </div>`;
     }
+    const speech={rule:"条款",statement:"陈述",negative:"否定陈述",question:"提问",answer:"回答",uncertain:"不确定",hearsay:"转述",hypothesis:"假设",mixed:"语气待辨"};
+    const conditions={matched:"可比",distinct:"可分别成立",missing:"待补",supported:"有可比依据",excluded:"有排除依据",unparsed:"规则未能判读",unavailable:"本轮不可用",stale:"依据失效",unverified:"待核实",settled:"已核实"};
+    function stepSummary(p,c){
+      return `<b>${sides[c.side]} · ${purposes[c.purpose]} · ${conditions[c.state]}</b>
+        <p>${esc(c.reason)}</p>${c.formula?`<p class="cx-formula">${esc(c.formula)}</p>`:""}
+        ${c.depends?.length?`<small>采用　${esc(basisText(p,c))}</small>`:""}`;
+    }
+    const factNames={...purposes,basis:"统计口径",modality:"约束强度",negative:"否定",batch:"批次",measure:"量值",date:"时间"};
+    function pastFacts(p,t){
+      const r=t.fact_record;
+      if(!r)return "";
+      return `<details><summary>当时的逐项核对 · ${findings[r.kind]}${t.invalid?" · 已失效":""}</summary>
+       ${r.checks.map(x=>`<div class="cx-fact-step">${stepSummary(p,x)}</div>`).join("")}</details>`;
+    }
+    function pastReview(p,o){
+      const r=o.fact_review;
+      if(!r)return "";
+      const reading=(p.readings||[]).find(v=>v.id===o.reading_id);
+      function slot(c){
+        if(c==="L"||c==="R")return sides[c]+"主引";
+        const pos=reading?.provided?.find(x=>x.code===c);
+        return pos?`${sides[pos.side]} · ${location(pos)} · 第 ${pos.start+1}–${pos.stop} 字`:"历史补证";
+      }
+      return `<details class="cx-trace"><summary>判断回放 · ${o.invalid?"依据已失效":o.semantic_disagreement||r.different?"有分歧":"逐项复核"}</summary>
+        <p>助手原判　${findings[o.reported_kind]}　${esc(o.reported_reason)}</p>
+        <p>本机逐项　${findings[r.local]}　${esc(r.reason)}</p>
+        <p>本轮保留　${findings[o.kind]}${o.incomplete?" · 依据未齐":""}</p>
+        ${r.conditions.map(c=>`<small>${purposes[c.purpose]} · ${conditions[c.state]}　${esc(c.codes.map(slot).join(" ／ "))}</small>`).join("")}</details>`;
+    }
+    async function inspectFacts(){
+      const host=find("fact-body"),p=chosen();
+      if(!host||!p||p.stale||host.dataset.loading)return;
+      host.dataset.loading="true";host.textContent="正在核对原话、版本和补证…";
+      try{
+        const view=await send("facts",revision(p));
+        if(!host.isConnected||chosen()!==p||screen!=="pairs"||view.pair_id!==p.id)return;
+        factView=view;
+        const state=view.blocked?"必要条件未核实":view.kind==="U"&&view.checks.every(c=>c.state==="unparsed")?"规则未能判读":findings[view.kind];
+        const position=new Map(view.clauses.map((c,i)=>[c.key,i+1]));
+        host.innerHTML=`<p><strong>本机建议 · ${state}</strong>${view.checks.some(c=>c.reason===view.reason)?"":"　"+esc(view.reason)}</p>
+          <small>只检查当前原话和有效补证。建议不改变研究者判断。</small>
+          ${view.explicit.map(g=>`<small>${sides[g.side]} · ${purposes[g.purpose]} · ${conditions[g.state]}${g.state==="settled"?"":" · "+missingCauses[g.cause]}</small>`).join("")}
+          ${view.retired.map(g=>`<small>${sides[g.side]} · ${purposes[g.purpose]}已${g.state==="withdrawn"?"撤回":"失效"}，未纳入计算。</small>`).join("")}
+          ${view.checks.map((c,i)=>{
+            const tools=c.kind==="U"&&c.state!=="supported";
+            return `<div class="cx-fact-step">${stepSummary(p,c)}
+              <small>对应原话　${c.facts.map(key=>position.get(key)).join("、")||"尚无"}</small>
+              ${tools?`<div class="cx-tools">${(c.side==="B"?["L","R"]:[c.side]).map(s=>button("fact-seek","补查"+sides[s],"secondary",`data-i="${i}" data-side="${s}"`)).join("")}
+                ${button("fact-gap","记为缺证","ghost",`data-i="${i}"`)}
+                ${report.job?.running?"":button("fact-agent","定向复核","ghost",`data-i="${i}"`)}</div>`:""}</div>`;
+          }).join("")}
+          ${view.clauses.map((r,i)=>{
+            const a=r.anchor,u=unit(a),s=doc(a);
+            const source=r.ref?"补证 "+(p.supports.findIndex(x=>x.id===r.ref)+1):"主引";
+            return `<div class="cx-record"><div class="cx-bar"><b>${i+1}　${sides[r.side]} · ${source} · ${speech[r.act]}</b>
+             ${button("fact-locate","定位这句","ghost",`data-i="${i}"`)}</div>
+             <small>${esc([s.title,u.speaker||(!s.group?"":"发言人未标明"),u.location,"版本 "+r.rev.slice(0,10)].filter(Boolean).join(" · "))} · 第 ${a.start+1}–${a.stop} 字</small>
+             <p>${esc(a.exact)}</p>${r.fields.length?`<small>线索　${esc([...new Set(r.fields.map(x=>factNames[x.field]+" "+x.word))].join("　"))}</small>`:""}</div>`;
+          }).join("")}`;
+        host.dataset.ready="true";
+      }catch(e){
+        if(host.isConnected)host.innerHTML=`<p>${esc(e instanceof StudioProblem?e.message:issueMessage(e))}</p>${button("pairs","重新核对版本","secondary")}`;
+      }finally{delete host.dataset.loading}
+    }
+    async function factAction(cmd,el){
+      const p=chosen();
+      if(!p||!factView||factView.pair_id!==p.id||p.stale)return;
+      const i=Number(el.dataset.i);
+      if(cmd==="fact-locate"){
+        const row=factView.clauses[i],v=await send("facts",{...revision(p),fact_id:row.key});
+        if(!live()||chosen()!==p)return;
+        return openLocated(v.anchor,unit(v.anchor),doc(v.anchor),v.proof,false);
+      }
+      const c=factView.checks[i],hint={side:el.dataset.side||c.side,purpose:c.purpose,cause:"insufficient"};
+      if(cmd==="fact-gap")return gapEditor(null,false,{...hint,side:c.side==="B"?"L":c.side});
+      if(cmd==="fact-seek")return attach(hint);
+      if(cmd==="fact-agent")return focused(null,hint);
+    }
     function detail(p){
+      factView=null;
       const box=find("detail");
       box.scrollTop=0;
       if(!p){
@@ -278,9 +359,10 @@
       box.innerHTML=`<div class="cx-bar"><h3>${esc(names)}</h3><span>${p.stale?"来源已变化 · 只读":p.must_review?"需重新判断":p.decision?choices[p.decision.choice]:"待判断"}</span></div>
         <div class="cx-quotes">${p.ends.map((e,i)=>side(e,i,p.stale)).join("")}</div>
         ${linkedEvidence(p)}
+        ${!p.stale&&withFacts()?'<details id="cx-fact-open"><summary>逐项事实与依据</summary><div id="cx-fact-body" aria-live="polite"></div></details>':""}
         <h4>核对依据</h4>
         ${p.opinions.map((o,n)=>`<div class="cx-record"><b>${esc(({manual:"手工对读",local:"本机线索",basis:"补证核对"})[o.actor]||o.actor)} · ${findings[o.kind]}${o.invalid?" · 依据已失效，仅供回看":""}</b>　${esc(o.reason)}
-          ${proposed(p,o,n)}${o.semantic_disagreement&&o.protocol!=="focus-2"?`<small>判断有分歧 · 助手给出${findings[o.reported_kind]}，本机提示${esc(o.local_reason)}</small>`:""}${o.incomplete?`<small>复核返回「${findings[o.reported_kind]}」，缺少可核实的条件，本机保留待核。</small>`:""}
+          ${pastFacts(p,o)}${pastReview(p,o)}${proposed(p,o,n)}${o.semantic_disagreement&&o.protocol!=="focus-2"?`<small>判断有分歧 · 助手给出${findings[o.reported_kind]}，本机提示${esc(o.local_reason)}</small>`:""}${o.incomplete?`<small>复核返回「${findings[o.reported_kind]}」，缺少可核实的条件，本机保留待核。</small>`:""}
           ${o.witness?`<small>主引　${o.witness.map(e=>esc(e.exact)).join(" ／ ")}</small>`:""}
           ${o.depends?.length?`<small>依据　${basisText(p,o)}</small>`:""}</div>`).join("")}
         ${readingLog(p)}
@@ -290,7 +372,7 @@
           const labels=opinionLabels(other);
           return `<button type="button" class="btn btn-sm btn-ghost" data-related="${id}">查看重叠引文 · ${esc(labels)}</button>`;
         }).join("")}
-        ${p.decisions.length?`<details><summary>判断记录 · ${p.decisions.length} 次</summary>${p.decisions.map(t=>`<p>${when(t.at)}　${choices[t.choice]}　${esc(t.note)}　${basisText(p,t)}${t.invalid?"（已失效）":""}</p>`).join("")}</details>`:""}
+        ${p.decisions.length?`<details><summary>判断记录 · ${p.decisions.length} 次</summary>${p.decisions.map(t=>`<p>${when(t.at)}　${choices[t.choice]}　${esc(t.note)}　${basisText(p,t)}${t.invalid?"（已失效）":""}</p>${pastFacts(p,t)}`).join("")}</details>`:""}
         ${p.saved.map((t,i)=>`<div class="cx-record">存入研究问题　${esc(t.title)} ${button("evidence","查看摘录","ghost",`data-saved="${i}"`)}</div>`).join("")}
         ${p.stale?"":`<form id="cx-decision">
           ${activeRefs(p).length?`<fieldset class="cx-deps"><legend>本次判断采用的补证</legend>
@@ -300,6 +382,8 @@
           <button type="submit" class="btn btn-sm btn-secondary">记录判断</button>
           ${p.decision?button("promote","存入研究证据","secondary"):""}</form>
           <small>判断只保存在这里，不会改动原话。选「撤销上次判断」可追加撤销记录。</small>`}`;
+      const inspect=find("fact-open");
+      if(inspect)inspect.ontoggle=()=>{if(inspect.open&&!find("fact-body")?.dataset.ready)inspectFacts()};
     }
 
 
@@ -382,6 +466,7 @@
         find("client").value=r.client==="codex"?"antigravity":"codex";
         find("model").value=models[find("client").value];
         find("projected").checked=r.projected;
+        if(find("semantic-review"))find("semantic-review").checked=!!r.fact_protocol;
         find("supplement").value=r.mode;
         for(const node of main.querySelectorAll("[data-share-ref]"))node.checked=r.support_ids.includes(node.dataset.shareRef);
         for(const node of main.querySelectorAll("[data-candidate]")){
@@ -565,7 +650,8 @@
     async function focused(previous=null,hint=null,semantic=!!report.vector){
       const p=chosen();
       if(!p||p.stale)return;
-      const supplement=previous?{side:hint.side==="B"?"L":hint.side,purpose:hint.purpose,more:true,previous:previous.id}:{};
+      const supplement=previous?{side:hint.side==="B"?"L":hint.side,purpose:hint.purpose,more:true,previous:previous.id}:
+        hint?{side:hint.side==="B"?null:hint.side,purpose:hint.purpose}:{};
       const data=await send("suggest",{...revision(p),semantic,...supplement});
       if(data.basis_revision!==p.basis_revision||data.gap_revision!==p.gap_revision)return load(await send("get"));
       prior=previous;fullList=data;
@@ -584,7 +670,10 @@
         }
       }
       const host=find("focus");
-      host.innerHTML=`<label class="cx-check"><input type="checkbox" id="cx-projected" ${previous?.projected?"checked":""} ${previous?"disabled":""}>仅提交已核准的代号稿</label>
+      host.innerHTML=`${withFacts()?`<label class="cx-check"><input type="checkbox" id="cx-semantic-review" ${(previous?previous.fact_protocol:hint)?"checked":""} ${previous?"disabled":""}>逐项语义复核</label>
+        <small>要求助手逐项标明条件和所用引文，保留判断分歧。只提交下方预览中的内容。</small>`:""}
+        ${hint?`<p>本次补查　${sides[hint.side]} · ${purposes[hint.purpose]}</p>`:""}
+        <label class="cx-check"><input type="checkbox" id="cx-projected" ${previous?.projected?"checked":""} ${previous?"disabled":""}>仅提交已核准的代号稿</label>
         <div id="cx-unlock" hidden><p>使用已核准的访谈副本，不能混入原稿、未核准段落或政策档案。口令仅在本机解锁。</p>
         <label class="cx-field">口令保护时填写，系统凭据可留空<input type="password" id="cx-password" autocomplete="off"></label></div>
         <div id="cx-shortlist">
@@ -618,6 +707,7 @@
         policy:!!find("policy")?.checked,client:find("client").value,model:find("model").value.trim(),
         support_ids:[...main.querySelectorAll("[data-share-ref]:checked")].map(i=>i.dataset.shareRef),
         request_limit:find("limit").value?Number(find("limit").value):null};
+      if(find("semantic-review")?.checked)cfg.fact_protocol="facts-1";
       if(!cfg.model&&cfg.client!=="api")throw new StudioProblem("请填写本轮模型名称。");
       if(mode==="excerpt"){
         cfg.catalog_id=fullList.id;
@@ -651,6 +741,7 @@
       const lines=[["L","L",...payload.main.L],["R","R",...payload.main.R],...payload.rows];
       find("permission").innerHTML=`<div class="cx-note"><b>${esc(a.recipient)} · ${esc(a.model)}</b>
         <p>${a.projected?"仅核准代号稿":"选定原文"} · ${a.reading==="full"?"两端完整选段":a.more?"定向补查":"限定节选"} · ${a.units} 段 · 正文累计 ${a.chars} 字 · 1 次请求</p>
+        ${a.fact_protocol?`<p>逐项语义复核 · ${a.focus?sides[a.focus.side]+"的"+purposes[a.focus.purpose]:"逐条核对助手引用与本机判断"}</p>`:""}
         ${a.omitted?`<p>已排除副本中跳过的 ${a.omitted} 段。</p>`:""}
         ${a.blocked.length?`<p>本轮保留待核。${a.blocked.map(g=>esc(gapText(g))).join("。")}</p>`:""}
         ${a.unknown?`<p>上次提交未取得可用结果，重发可能再次计费。</p>`:""}
@@ -751,11 +842,14 @@
         box.hidden=!box.hidden;
         return;
       }
+      return openLocated(e,u,s,proof,cmd==="listen");
+    }
+    function openLocated(e,u,s,proof,listen){
       remember();
       if(s.edition==="policy"){
         const name=s.rel_path.replace(/\.(?:ocr|oxr)\.md$/i,".pdf");
         openDocDrawer("primary",project,name,"preview",proof.page||0,null,{evidence:{item:e,proof}});
-      }else window.openReview(project,s.rel_path,u.segment,{unit:u,end:e,source:s,listen:cmd==="listen"});
+      }else window.openReview(project,s.rel_path,u.segment,{unit:u,end:e,source:s,listen});
     }
     async function download(format){
       const response=await fetch("/api/consistency/export",{method:"POST",
@@ -779,6 +873,7 @@
         pairId="";filter="all";return load(r);
       }
       if(["new-gap","note-gap","resolve-gap","drop-gap","seek","gap","satisfy","retract","adopt","follow","peer"].includes(cmd))return gapAction(cmd,el);
+      if(cmd.startsWith("fact-"))return factAction(cmd,el);
       if(cmd==="manual")return manual();
       if(cmd==="attach")return attach();
       if(cmd==="link"){
@@ -848,7 +943,7 @@
       }
       if(b.dataset.pair){pairId=b.dataset.pair;list();find("detail").focus({preventScroll:true})}
       if(b.dataset.cross)guard(()=>execute(b.dataset.cross,b),
-        ({attach:"正在核对已选材料…",target:"正在准备本机候选…",follow:"正在查找可补充的文字…",seek:"正在查找这一侧…",create:"正在本机核对选稿和出处…",new:"正在刷新项目…",start:"正在重新核对授权和版本…",preview:"正在生成发送预览…"})[b.dataset.cross]);
+        ({"fact-seek":"正在补查这一侧…","fact-agent":"正在筛选可复核的材料…","fact-locate":"正在核对出处…",attach:"正在核对已选材料…",target:"正在准备本机候选…",follow:"正在查找可补充的文字…",seek:"正在查找这一侧…",create:"正在本机核对选稿和出处…",new:"正在刷新项目…",start:"正在重新核对授权和版本…",preview:"正在生成发送预览…"})[b.dataset.cross]);
     };
     d.oninput=e=>{
       if(e.target===find("search")){

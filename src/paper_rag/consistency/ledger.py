@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from paper_rag.evidence_store import ROLES, Records, check, encode, fingerprint, string
 from paper_rag.feedback import InputProblem
 
-from . import comparison, focused, gaps, retrieval, scope, support
+from . import comparison, facts, focused, gaps, retrieval, scope, support
 
 MISSING = "这份核对记录不属于当前项目或已被清理，请重新打开。"
 SCHEMA = (
@@ -375,6 +375,7 @@ class Ledger:
                         )
                     )
                 data.update(
+                    facts_version=facts.VERSION,
                     retrieval_protocol=focused.PROTOCOL,
                     stale=stale,
                     topics=rec.topics(),
@@ -430,6 +431,51 @@ class Ledger:
                 seen.add((r["id"], row["pair_id"]))
                 links.append(dict(run=r["id"], id=row["pair_id"], label=r["label"], at=row["at"]))
             return {"links": links}
+
+    def inspect_facts(self, body):
+        """Evaluate one pair only, from the same proofs as the locator. No model or source edits."""
+        pid = string(body.get("pair_id"), 64, required=True)
+        with self.store._lock:
+            rec, snap, events, ends, proofs = self.selected(body, pid)
+            links = support.index(events)[pid]
+            requirements = gaps.index(events)[pid]
+            gaps.verify_version(body, requirements)
+            check(
+                type(body.get("basis_revision")) is int and body["basis_revision"] == len(links),
+                support.CHANGED,
+            )
+            item = dict(id=pid, ends=ends, opinions=[], decisions=[], saved=[])
+            ids = {r["binding"]["source"] for r in support.active(links).values()}
+            live, bad = scope.refresh(self.core, rec.project, snap, ids) if ids else ({}, {})
+            lost = sorted(set(bad) - snap.retired)
+            if lost and not self.db.in_transaction:
+                with self.db:
+                    self.event(body["run_id"], "expired", sources=lost)
+            refs = support.materialize(item, links, snap, body["run_id"], live)
+            retired = [
+                dict(
+                    ref=r["id"],
+                    side="L" if r["target"] == ends[0]["id"] else "R",
+                    purpose=r["purpose"],
+                    state="withdrawn" if r["withdrawn"] else "stale",
+                )
+                for r in item["supports"]
+                if r["withdrawn"] or r["stale"]
+            ]
+            result = facts.analyze(
+                snap, ends, refs, run=body["run_id"], pair=pid, history=requirements, retired=retired
+            )
+            if "fact_id" in body:
+                key = string(body.get("fact_id"), 64, required=True)
+                part = next((r for r in result["clauses"] if r["key"] == key), None)
+                check(part, support.CHANGED)
+                sources = {snap["units"][e["id"]]["source"]: p[0] for e, p in zip(ends, proofs, strict=True)}
+                src, _, proof = scope.verify_anchor(snap, part["anchor"], {**sources, **live})
+                src.assert_current()
+                return dict(anchor=part["anchor"], proof=proof, side=part["side"])
+            for src in [*live.values(), *(x[0] for x in proofs)]:
+                src.assert_current()
+            return dict(result, pair_id=pid, basis_revision=len(links), gap_revision=len(requirements))
 
     def suggest(self, body):
         pid = string(body.get("pair_id"), 64, required=True)
@@ -567,6 +613,8 @@ class Ledger:
             with self.store._lock:
                 rec = self.records(body)
                 return scope.options(self.core, rec.project, body)
+        if action == "facts":
+            return self.inspect_facts(body)
         if action == "suggest":
             return self.suggest(body)
         if action == "create":
@@ -652,6 +700,9 @@ class Ledger:
                             "opinion",
                             pair_id=pair_id,
                             actor="basis",
+                            fact_record=facts.record(
+                                facts.analyze(snap, ends, latest, run=rid, pair=pair_id, history=requirements)
+                            ),
                             kind=kind,
                             reason=assessment["reason"],
                             depends=assessment["depends"],
@@ -736,6 +787,11 @@ class Ledger:
                         requirements=gaps.binding(requirements),
                         note=note,
                         depends=deps,
+                        fact_record=facts.record(
+                            facts.analyze(snap, ends, refs, run=rid, pair=pair_id, history=requirements)
+                        )
+                        if choice != "undo"
+                        else None,
                         assessment=comparison.assess(snap, ends, refs),
                     )
                 else:
