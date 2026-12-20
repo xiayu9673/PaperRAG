@@ -540,10 +540,17 @@ def test_antigravity_fails_closed_and_checks_model_usage(monkeypatch, tmp_path):
 
     response, meta = transport._answer(client, encode(event) + "\n" + answer())
     assert response == "{}" and meta["reported"] is None
+    # Observed agy 1.6.1 text-only stream. Deltas are not the authoritative final answer.
+    stream = [encode({"event": "init"}), encode(event)]
+    for state in ("ACTIVE", "DONE"):
+        step = {"step_type": "agent_response", "state": state, "text_delta": "untrusted"}
+        stream.append(encode({"event": "step_update", "step_update": step}))
+    assert transport._answer(client, "\n".join([*stream, answer()])) == (response, meta)
     assert meta["usage"] == {"input_tokens": 14, "output_tokens": 5, "cache_tokens": 2}
     tool = encode({"event": "step_update", "step_update": {"step_type": "tool", "tool_name": "read_file"}})
     for bad in (
         tool + "\n" + answer(),
+        encode({"event": "step_update", "step_update": dict(step, tool_name="read_file")}) + "\n" + answer(),
         answer() + "\n" + answer(),
         answer(status="ERROR"),
         answer(error="failed"),
