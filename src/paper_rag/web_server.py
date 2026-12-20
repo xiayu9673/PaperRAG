@@ -95,6 +95,7 @@ from paper_rag.platform_utils import (
 )
 from paper_rag.ranking import recall_size
 from paper_rag.reading import STALE, focused_reading
+from paper_rag.transcription.service import Transcriptions
 from paper_rag.review_core import ReviewCore
 from paper_rag.review_index import ReviewIndex, passage
 from paper_rag.review_jobs import ReviewJobs
@@ -305,6 +306,7 @@ class _LibraryGate:
             guarded = (path.startswith(("/api/evidence/", "/api/review-eval/", "/api/consistency/", "/api/privacy/", "/api/project/", "/api/subkb/")) or
                        path in ("/api/file/trash", "/api/file/move", "/api/file/scan-citation",
                                 "/api/review/confirm", "/api/review/unconfirm", "/api/review/rebase"))
+            guarded = guarded or path in ("/api/transcription/start", "/api/transcription/discard")
             async with self.records_lock if guarded else contextlib.nullcontext():
                 await self.app(scope, receive, send)
         finally:
@@ -594,6 +596,8 @@ def create_app(
     privacy = privacy_service(review, review_jobs)
     batches = SummaryBatch(task_tracker)
     diagnoses = GapJobs(active_engine, task_tracker, llm_transport_override)
+    transcriptions = Transcriptions(active_engine, task_tracker, _sanitize_sub_kb,
+                                    _safe_filename, _open_unique_file_exclusive)
     clipper_sync_executor = ThreadPoolExecutor(
         max_workers=2,
         thread_name_prefix="paper-rag-clipper-sync",
@@ -866,6 +870,10 @@ def create_app(
                 html = html.replace(f"/assets/{asset}", f"/assets/{asset}?v={file.stat().st_mtime_ns}")
         css_file = WEB_ASSETS_DIR / "styles.css"
         js_file = WEB_ASSETS_DIR / "app.js"
+        for asset in ("transcription.js", "transcription.css"):
+            file = WEB_ASSETS_DIR / asset
+            if file.is_file():
+                html = html.replace(f"/assets/{asset}", f"/assets/{asset}?v={file.stat().st_mtime_ns}")
         if css_file.exists():
             html = html.replace(
                 "/assets/styles.css",
@@ -1251,6 +1259,8 @@ def create_app(
         privacy = privacy_service(review, review_jobs)
         batches, diagnoses, owns_engine = new_batches, new_gaps, True
         evidence = Evidence(active_engine, review)
+        transcriptions.clear()
+        transcriptions.engine = active_engine
         library["id"] = backup.workspace(target)
         task_tracker.clear_recent()
         with contextlib.suppress(Exception):
@@ -1407,6 +1417,14 @@ def create_app(
             return _err(exc, 409, action="file")
         except Exception:
             return _err("无法完成评测。请核对文稿版本和标注格式后重试。", 400)
+
+    async def api_transcription(request):
+        try:
+            return await transcriptions.handle(request, library["id"])
+        except InputProblem as exc:
+            return _err(exc)
+        except Exception as exc:
+            return _err(exc, action="upload")
 
     async def api_review(request):
         return await review_endpoint(active_engine, review, review_index, review_jobs,
@@ -2364,6 +2382,9 @@ def create_app(
         if old_proj == new_proj:
             return _err("新旧项目名称相同")
 
+        if transcriptions.busy(old_proj):
+            return _err("该项目有录音正在转写。请先到通知中心停止，等当前片段返回后再改名。", 409)
+
         def _do_project_rename() -> JSONResponse:
             with active_engine._primary_sync_lock:
                 active_engine.reload_config_if_changed()
@@ -2468,6 +2489,9 @@ def create_app(
             proj = validate_project_name(raw_proj)
         except Exception as exc:
             return _err(exc, 400, action="save")
+
+        if transcriptions.busy(proj):
+            return _err("该项目有录音正在转写。请先到通知中心停止，等当前片段返回后再移除。", 409)
 
         def _do_delete() -> JSONResponse:
             with active_engine._primary_sync_lock:
@@ -4557,6 +4581,7 @@ def create_app(
         Route("/api/file/reveal", api_file_reveal, methods=["POST"]),
         Route("/api/file/classify", api_material_preview, methods=["POST"]),
         Route("/api/file/upload", api_file_upload, methods=["POST"]),
+        Route("/api/transcription/{action:str}", api_transcription, methods=["POST"]),
         Route("/api/file/move", api_file_move, methods=["POST"]),
         Route("/api/file/trash", api_file_trash, methods=["POST"]),
         Route("/api/file/oxr-parse", api_file_oxr_parse, methods=["POST"]),
@@ -4655,6 +4680,7 @@ def create_app(
                 finally:
                     stop.set()
         finally:
+            await transcriptions.close()
             await evaluations.close()
             await privacy.close()
             await consistency.close()

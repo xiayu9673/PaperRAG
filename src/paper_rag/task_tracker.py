@@ -280,6 +280,7 @@ class TaskTracker:
         *,
         summary: str = "",
         detail: str = "",
+        stopped: bool = False,
         meta_update: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         with self._lock:
@@ -293,7 +294,10 @@ class TaskTracker:
                         st.elapsed_ms = max(0, int((now_m - st._started_mono) * 1000))
                     st.status = "done"
             task.status = "attention" if (meta_update or {}).get("issues") else "done"
-            task.percent = 100.0
+            if stopped:
+                task.status = "stopped"
+            else:
+                task.percent = 100.0
             task.eta_ms = 0
             task.finished_at = _utc_now_iso()
             if summary:

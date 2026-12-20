@@ -1,0 +1,22 @@
+/* Local recording preparation and the separate cloud authorization. */
+#recording-form { color:var(--ink); font-size:14px; line-height:1.55; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+#recording-form small { color:var(--ink-secondary); font-size:13px; font-weight:400; }
+#recording-form .btn-primary { background:var(--cleaning); border-color:var(--cleaning); }
+#recording-form .btn-primary:hover { background:var(--cleaning-strong); }
+#recording-form :focus-visible,#review-transcribe:focus-visible,#review-follow:focus-visible { outline:2px solid var(--cleaning); outline-offset:2px; }
+#recording-form :is(input,select) { border-color:var(--ink-muted); }
+#recording-form .modal-footer { margin-top:0; flex-wrap:wrap; }
+.asr-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); gap:12px; }
+.asr-resume { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.asr-resume span { flex:1; min-width:130px; font-size:13px; }
+.asr-summary { display:grid; grid-template-columns:max-content 1fr; gap:6px 16px; align-items:baseline; }
+.asr-summary span { font-size:13px; color:var(--ink-secondary); }
+.asr-summary b { font-weight:500; }
+#review-follow[aria-pressed=true] { color:var(--cleaning-strong); background:var(--cleaning-soft); }
+#review-follow[aria-pressed=true]::before { content:"✓ "; }
+.rv-turn[aria-current=time] { box-shadow:inset 3px 0 var(--cleaning); }
+.rv-turn[aria-current=time] .rv-meta::after { content:"原音位置"; color:var(--cleaning-strong); }
+@media (max-width:1100px) {
+  #view-cleaning .header-actions button { padding-inline:6px; font-size:13px; }
+  #view-cleaning .header-actions { justify-content:flex-end; }
+}

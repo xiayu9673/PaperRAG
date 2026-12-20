@@ -1,0 +1,247 @@
+/* Separate, explicit voice disclosure. Keep the File only in this browser session. */
+(() => {
+  "use strict";
+  const base="/api/transcription/";
+  const post=(action, data)=>api(base+action, {
+    method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(data)
+  });
+  const entry=$("review-transcribe");
+  const files=new Map();
+  const label=mode=>mode==="dialect" ? "保留方言原话" : "区分说话人";
+  const clock=ms=>{
+    const sec=Math.floor(ms/1000);
+    return [Math.floor(sec/3600),Math.floor(sec/60)%60,sec%60].map(n=>String(n).padStart(2,"0")).join(":")
+      + (ms%1000 ? "."+String(ms%1000).padStart(3,"0") : "");
+  };
+
+  function open(project, resume=""){
+    const info=state.overview?.primary?.projects?.find(p=>p.project===project);
+    if(!info || info.read_only)return toast("请先选择可写的一手资料项目。","error");
+    const paths=info.sub_kbs.map(s=>s.sub_kb).filter(p=>p && !policyFolder(p));
+    const preferred=recommendedFolder("interview",paths);
+    const folders=[...new Set([preferred,...paths])];
+    let draft=null, chosen=null, plan=null, workspace="", sending=false;
+    const back=document.activeElement;
+    const release=()=>{
+      const token=plan?.token;
+      plan=null;
+      if(token && !sending)post("cancel-preview",{token}).catch(()=>{});
+    };
+    openModal("录音转写 · "+formatProjectName(project),
+      '<form id="recording-form" class="modal-form rv-form" autocomplete="off"><div role="status">正在读取本机转写进度…</div></form>',
+      root=>{
+        const form=root.querySelector("form");
+        const find=selector=>form.querySelector(selector);
+        const close='<button type="button" class="btn btn-ghost" data-close>关闭</button>';
+        const start=title=>`<button type="submit" class="btn btn-primary">${title}</button>`;
+        function frame(html){
+          form.innerHTML=html;
+          root.scrollTop=0;
+          find("[data-close]").onclick=closeModal;
+        }
+        async function load(){
+          try {
+            const data=await post("list",{project});
+            if(!form.isConnected)return;
+            workspace=workspace || data.workspace;
+            const prior=data.pending.find(p=>p.job===resume);
+            if(resume && !prior){
+              resume="";
+              chosen=null;
+            }
+            display(data,prior);
+          } catch(error) {
+            if(!form.isConnected)return;
+            frame(`<div class="modal-footer">${close}<button type="button" data-again class="btn btn-secondary">重试</button></div>`);
+            fieldIssue(form,error);
+            find("[data-again]").onclick=load;
+          }
+        }
+        function display(data,prior){
+          const pending=data.pending.filter(p=>!data.active.some(a=>a.job===p.job));
+          if(data.active.length){
+            closeModal();showNotificationCenter(true);return;
+          }
+          if(prior && !folders.includes(prior.folder))folders.push(prior.folder);
+          const folder=prior?.folder || draft?.folder || preferred;
+          const mode=prior?.mode || draft?.mode || "dialect";
+          frame(`
+            ${prior?`<div class="rv-callout">${esc(prior.name)} · 已保存 ${prior.done}/${prior.total} 片。请重新选择同一份录音，本机会核对文件内容。</div>`:
+            pending.map((p,i)=>`<div class="asr-resume">
+              <span>${esc(p.name)} · 已保存 ${p.done}/${p.total} 片</span>
+              <button type="button" class="btn btn-xs btn-secondary" data-resume="${i}">继续转写</button>
+              <button type="button" class="btn btn-xs btn-ghost" data-drop="${i}">放弃进度</button></div>`).join("")}
+            <label>本机录音
+              <input name="recording" type="file" accept=".wav,.mp3,.m4a,audio/wav,audio/mpeg,audio/mp4" />
+              <small data-file-name>MP3、M4A 或 WAV，最多 4 小时和 512 MB</small>
+            </label>
+            <div class="asr-grid">
+              <label>转写方式<select name="mode" ${prior?"disabled":""}>
+                <option value="dialect">保留方言原话</option>
+                <option value="speakers">区分说话人</option></select></label>
+              <label>访谈稿保存到<select name="folder" ${prior?"disabled":""}>
+                ${folders.map(p=>`<option value="${esc(p)}">${esc(formatSubKbName(p))}${paths.includes(p)?"":"（新建）"}</option>`).join("")}
+              </select></label>
+            </div>
+            <small data-mode></small>
+            <label>千问业务空间 ID（华北 2 · 北京）
+              <input name="workspace" required maxlength="63" autocomplete="off" spellcheck="false"
+                placeholder="在千问 AI 平台查看业务空间 ID" value="${esc(workspace)}" />
+            </label>
+            <small>先在本机切片、估算费用。下一步确认后才会把录音发给千问。仅需本机回听可直接使用「关联录音」。</small>
+            <div class="modal-footer">${close}${prior?'<button type="button" class="btn btn-secondary" data-other>另选录音</button>':""}${start("核对范围与费用")}</div>`);
+          form.elements.folder.value=folder;
+          form.elements.mode.value=mode;
+          const hint=()=>find("[data-mode]").textContent=form.elements.mode.value==="dialect"
+            ? "优先保留方言表达，不自动标注说话人。"
+            : "选择此项时无法同时保留方言设置。说话人编号只在各片段内有效，请回听核实。";
+          hint();
+          form.elements.mode.onchange=hint;
+          form.querySelectorAll("[data-resume]").forEach(btn=>btn.onclick=()=>{
+            resume=pending[btn.dataset.resume].job;chosen=null;load();
+          });
+          form.querySelectorAll("[data-drop]").forEach(btn=>btn.onclick=async()=>{
+            const p=pending[btn.dataset.drop];
+            if(!await confirmAction("放弃这份转写进度",`将移除「${p.name}」已返回的 ${p.done} 片转写结果。录音和已保存的访谈稿不变，重新发送可能计费。`,"放弃进度"))return;
+            try{
+              await post("discard",{project,job:p.job,confirmed:true});
+              dismiss(project,p.job);
+              if(form.isConnected)load();
+            }catch(e){fieldIssue(form,e);}
+          });
+          if(prior)find("[data-other]").onclick=()=>{resume="";chosen=null;draft=null;load();};
+          const pick=form.elements.recording;
+          if(chosen)find("[data-file-name]").textContent="已保留选择 · "+chosen.name;
+          pick.onchange=()=>{
+            chosen=pick.files[0] || null;
+            find("[data-file-name]").textContent=chosen?formatBytes(chosen.size):"请重新选择本机录音。";
+          };
+          pick.focus();
+          form.onsubmit=async e=>{
+            e.preventDefault();
+            const submit=find('[type="submit"]');
+            if(submit.disabled)return;
+            if(!chosen)return fieldIssue(form,new StudioProblem("请先选择一份本机录音。"));
+            workspace=form.elements.workspace.value.trim();
+            draft={mode:form.elements.mode.value,folder:form.elements.folder.value};
+            const body=new FormData();
+            for(const [k,v] of Object.entries({project,workspace,resume,...draft,recording:chosen}))body.append(k,v);
+            const disabled=[...form.querySelectorAll("input:not(:disabled), select:not(:disabled),button:not([data-close])")];
+            disabled.forEach(el=>el.disabled=true);
+            submit.textContent="本机正在读取并切片…";
+            try{
+              plan=await api(base+"preview",{method:"POST",body});
+              if(!form.isConnected)return release();
+              confirmPlan(data.key_configured);
+            }catch(err){
+              disabled.forEach(el=>el.disabled=false);
+              submit.textContent="核对范围与费用";
+              fieldIssue(form,err);
+            }
+          };
+        }
+        function confirmPlan(configured){
+          const p=plan,count=p.total-p.done;
+          const span=clock(p.start_ms)+" – "+clock(p.duration_ms);
+          frame(`<strong>${esc(chosen.name)}</strong>
+            <div class="asr-summary">
+              <span>保存至</span><b>${esc(formatProjectName(project))} / ${esc(formatSubKbName(p.folder))}</b>
+              <span>转写方式</span><b>${label(p.mode)}</b>
+              <span>已保存进度</span><b>${p.done} / ${p.total} 片</b>
+              ${count?`<span>本次发送</span><b>${span} · ${count} 次请求</b>
+              <span>预估费用</span><b>约 ¥${p.estimate.map(n=>n===0?"<0.00001":n.toFixed(5)).join(" – ¥")}</b>`:""}
+            </div>
+            ${count?`<div class="rv-callout">将把${p.done?"剩余片段":"所选整份录音"}分片发送至千问（北京）· ${esc(p.model)}。不发送文件名、项目资料和词表。请确认有权外发。${resume || p.done?"未收到完整答复的请求可能已计费。":""}</div>
+              ${p.repeated?"<strong>最近已转写过同一份录音。再次发送会另存新稿，可能重复计费。</strong>":""}
+              <details><summary>服务地址与估算依据</summary>
+                <small>${esc(p.endpoint)}<br/>每百万输入、输出 Token 分别按 ¥0.8、¥2.7 估算，每秒假设输入 12–20、输出 2–10 Token。未扣除免费额度，实际费用可能超出估算范围，以服务账单为准。</small>
+              </details>
+              <label>千问 API Key
+                <input type="password" name="key" autocomplete="off" spellcheck="false" ${configured?"":"required"}
+                  placeholder="${configured?"留空使用后台已配置的密钥":"仅本次任务使用，不写入资料库"}" />
+              </label>`:"<p>所有片段已返回。这次只在本机保存访谈稿，无需重新发送。</p>"}
+            <div class="modal-footer">${close}<button type="button" class="btn btn-secondary" data-back>返回</button>
+              ${start(count?"确认发送并转写":"保存访谈稿")}</div>`);
+          find("[data-back]").onclick=()=>{release();load();};
+          (form.elements.key || find("[data-back]")).focus();
+          form.onsubmit=async e=>{
+            e.preventDefault();
+            if(sending || !plan)return;
+            sending=true;
+            const btn=find('[type="submit"]'),orig=btn.textContent;
+            btn.disabled=find("[data-back]").disabled=true;
+            btn.textContent="正在提交…";
+            try{
+              const response=await post("start",{token:p.token,project,key:form.elements.key?.value || "",confirmed:true});
+              files.set(response.task_id,{file:chosen,project});
+              while(files.size>12)files.delete(files.keys().next().value);
+              plan=null;
+              if(form.isConnected){closeModal();showNotificationCenter(true);}
+              await refreshTasksOnce();
+            }catch(err){
+              if(form.isConnected){
+                btn.textContent=orig;
+                btn.disabled=find("[data-back]").disabled=false;
+                fieldIssue(form,err);
+              }
+            }finally{sending=false;}
+          };
+        }
+        load();
+      },{onClose:()=>{
+        release();
+        (back?.isConnected && back.offsetWidth ? back : entry).focus();
+      }});
+  }
+  function dismiss(project,job){
+    for(const t of state.tasks.recent){
+      if(t.kind==="transcription" && t.meta.project===project && t.meta.job===job && !t.meta.path){
+        state.tasks.dismissed.add(t.task_id);
+        files.delete(t.task_id);
+      }
+    }
+    renderTaskDock();
+  }
+  function snapshot(active,recent){
+    const seen=new Set();
+    for(const t of [...active,...recent]){
+      if(t.kind!=="transcription")continue;
+      const tag=JSON.stringify([t.meta.project,t.meta.job]);
+      if(seen.has(tag) && !t.meta.path)state.tasks.dismissed.add(t.task_id);
+      seen.add(tag);
+      const record=files.get(t.task_id);
+      if(record && t.meta.path)Object.assign(record,{path:t.meta.path,digest:t.meta.digest});
+    }
+  }
+  function buttons(t){
+    const running=t.status==="running";
+    if(running && t.meta.stopping)return "";
+    return `<button type="button" data-transcription class="btn btn-xs btn-secondary">${running?"停止后续请求":t.meta.path?"打开访谈稿回听":"继续转写"}</button>`;
+  }
+  async function action(t,btn){
+    const {project,path,job}=t.meta;
+    btn.disabled=true;
+    try{
+      if(t.status==="running"){
+        await post("stop",{project,task_id:t.task_id});
+        return await refreshTasksOnce();
+      }
+      showNotificationCenter(false);
+      if(!path)return open(project,job);
+      await refreshOverview();
+      if(!state.overview.primary.projects.some(p=>p.project===project))return toast("项目已移走或改名，请在一手资料库重新选择。","error");
+      window.openReview(project,path);
+    }catch(error){toast(issueMessage(error),"error");}
+    finally{btn.disabled=false;}
+  }
+  entry.onclick=()=>open(state.selectedProject);
+  window.TranscriptionUI={buttons,action,snapshot,
+    takeFile(project,path,digest){
+      for(const [id,r] of files)if(r.project===project && r.path===path && digest && digest===r.digest){
+        files.delete(id);
+        return r.file;
+      }
+    },
+    forget(project){for(const [id,r] of files)if(r.project===project)files.delete(id);}
+  };
+})();

@@ -405,7 +405,7 @@ function renderTaskProgressHtml(task, { compact = false, showSteps = true, isQue
 
   const displayDetail = isErr
     ? task.error || task.detail
-    : isDone && task.kind === "summary_batch"
+    : isDone && (task.kind === "summary_batch" || task.kind === "transcription")
     ? task.detail
     : isDone && task.summary
     ? task.summary
@@ -592,6 +592,7 @@ function renderTaskDock() {
           return `<div class="task-card ${esc(t.status || "running")}" data-task-id="${esc(t.task_id)}">
             ${t.title && t.stage_label ? `<div class="tiny-meta" style="margin-bottom:3px;color:var(--ink-muted)">${esc(t.title)}</div>` : ""}
             ${renderTaskProgressHtml(t, { compact: true, showSteps: t.status === "running", isQueued: queued })}
+            ${t.kind === "transcription" ? window.TranscriptionUI?.buttons(t) || "" : ""}
             ${t.kind === "summary_batch" ? batchTaskActions(t) : ""}
             ${t.kind === "gap_analysis" ? `
               <button type="button" class="btn btn-xs btn-ghost gap-open">查看诊断</button>
@@ -609,6 +610,10 @@ function renderTaskDock() {
 
   dock.querySelectorAll?.(".task-card details").forEach(el => {
     el.open = expanded.has(el.closest(".task-card").dataset.taskId);
+  });
+  dock.querySelectorAll?.("[data-transcription]").forEach(btn => btn.onclick = () => {
+    const task = map.get(btn.closest(".task-card").dataset.taskId);
+    if (task) window.TranscriptionUI.action(task, btn);
   });
   dock.querySelectorAll?.(".batch-stop").forEach((btn) => btn.addEventListener("click", async () => {
     btn.disabled = true;
@@ -661,6 +666,7 @@ function applyTaskSnapshot(snap) {
   const active = Array.isArray(snap.active) ? snap.active : [];
   const recent = Array.isArray(snap.recent) ? snap.recent : [];
   // Active first, then newest results. A retry supersedes the old attempt, even on reload.
+  window.TranscriptionUI?.snapshot(active, recent);
   const seenReviews = new Set();
   for (const t of [...active, ...recent]) {
     if (t.kind !== "review" || !t.meta?.job_id) continue;
