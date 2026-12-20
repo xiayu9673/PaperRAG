@@ -95,7 +95,15 @@ def _agy_answer(client, raw):
                 not step.get("tool_name")
                 and not step.get("tool_call")
                 and step.get("step_type")
-                in ("user_input", "model_response", "planner_response", "thinking", "assistant", "model")
+                in (
+                    "user_input",
+                    "agent_response",
+                    "model_response",
+                    "planner_response",
+                    "thinking",
+                    "assistant",
+                    "model",
+                )
             )
         elif kind == "result":
             result = event["result"]
