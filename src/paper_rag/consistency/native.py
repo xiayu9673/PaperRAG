@@ -14,7 +14,7 @@ from paper_rag.model_cache import default_cache_status
 
 from .scope import comparable, end
 
-VERSION = "local-2"
+VERSION = "local-3"
 STOP = set(
     "这个 那个 不是 这里 我们 他们 时候 是在 还有 后来 时候 觉得 说的 但是 之后 还是 有的 怎么 一直 就是 可以 开始 需要 规定 每个 当时 只有 规定 应当 申请 办理 我家 去年 今年 明年 前年 去了 现在 他们 时候 所以 没有 一次 两次 一天".split()
 )
@@ -31,7 +31,8 @@ PHASES = (
     "申请|申报",
     "批准|获批|批复",
     "招标",
-    "试行|试点|试运行",
+    "试行|试点|试运行|试种|试用|试营业",
+    "推行|推广|普及|扩大实施",
     "正式运营|正式运行",
     "挂牌",
     "开闸",
@@ -140,7 +141,9 @@ DOUBLE_NEG = re.compile("没有.{0,4}漏|没一个|没有一个|一个.{0,5}都�
 EXCEPTION = re.compile(
     "未|没|漏|至少|只有|只做|另收|实际|仍|还在|上了?锁|过夜|留下|交.{0,4}费|收了|直到|一结|才|跑了|多收|少收|收费|花钱|收取|缴费"
 )
-QUANTITY = re.compile(r"([一二三四五六七八九两十\d]{1,3})(人|户|名|个|家|张|份|次|元|顿|件|笔|趟)")
+QUANTITY = re.compile(
+    r"([一二三四五六七八九两十\d]{1,3})(人|户|名|个|家|张|份|次|元|顿|件|笔|趟|公里|千米|公顷|亩|小时|天|日|吨|公斤)"
+)
 BATCH_TAG = re.compile(r"第?([一二三四五六七八九十\d甲乙丙丁]+)(期|批|组|队|排|轮|次)")
 
 
@@ -163,22 +166,70 @@ def _different_batch(a, b):
     return False
 
 
+# Compare the subject and the unit of a statement before suggesting a conflict.
+_LIFE_EVENT = re.compile("入职|出生|退休|上班|任职|就职|调任|毕业|到岗|入学|当选|去世")
+_JOBS = re.compile("工人|维修工|护林员|职员|会计|财会|教师|教书|医生|司机|秘书|主任|村长|厂长|书记|校长|队长")
+_PLACES = re.compile(r"([\u3400-\u9fff]{2})(村|镇|县|厂|乡|街道|社区)")
+_BOUND = re.compile(
+    r"(至少|不低于|不少于|不得少于|最多|不得多于|不超过|至多)[^\d一二三四五六七八九两十，。；、！？]{0,6}"
+    + QUANTITY.pattern
+)
+
+
+def _subject_mismatch(a, b):
+    if re.search("重名|同名|同姓同名|不是一个人|是两个人|两个同姓", a + " " + b):
+        return True
+    if not (_LIFE_EVENT.search(a) and _LIFE_EVENT.search(b)):
+        return False
+    roles = [set(_JOBS.findall(t)) for t in (a, b)]
+    places = [set(_PLACES.findall(t)) for t in (a, b)]
+    return any(x and y and x.isdisjoint(y) for x, y in (roles, places))
+
+
+def _policy_risk(policy, example):
+    # A difference in the numbers is compatible when the rule is only a bound.
+    for bound, n, unit in _BOUND.findall(policy):
+        if n.count("十") > 1:
+            continue
+        observed = [_number(q) for q, u in QUANTITY.findall(example) if u == unit and q.count("十") <= 1]
+        if len(observed) == 1:
+            low = bound in ("至少", "不低于", "不少于", "不得少于")
+            return observed[0] < _number(n) if low else observed[0] > _number(n)
+    if not re.search("规定|一律|不得|必须|须|应当|应|禁止|严禁|免费|不收费|限于|不可", policy):
+        return False
+    if re.search("一次性|一次付清", policy) and re.search(
+        "分期|陆续|分[了作成]?[^，。]{1,6}(次|月|年|批)|一次次", example
+    ):
+        return True
+    if (
+        re.search("严禁|不得|禁止", policy)
+        and re.search("留存|扣|押|保管", policy)
+        and re.search("压在|留下|押在|扣下|扣留|留了", example)
+    ):
+        return True
+    if re.search("点|时|小时|分钟", policy) and re.search("提前|晚了|没到|推迟|延后|早退", example):
+        return True
+    if re.search("免收|免费|不收费|不得收", policy) and re.search(
+        "没[有收交]*[钱费]|免费|不收[费钱]", example
+    ):
+        return False
+    return bool(EXCEPTION.search(example))
+
+
 def _suggest(a, b, sa, sb, shared, sounds, term, similarity):
     joined = a + " " + b
-    if re.search("重名|两个村|不同的|无关|不是同一|不同地方|和.{0,6}分开|跟.{0,12}不同", joined):
+    if re.search(
+        "两个村|不同的|无关|不是同一|不同地方|和.{0,6}分开|跟.{0,12}不同", joined
+    ) or _subject_mismatch(a, b):
         return []
     common = len(shared)
     lexical = common / max(1, min(len(_grams(a)), len(_grams(b))))
     related = lexical >= 0.08 or common >= 2 or similarity >= 0.76
     if not sa["group"] or not sb["group"]:
         policy, example = (a, b) if not sa["group"] else (b, a)
-        if (not related and similarity < 0.66) or re.search(
-            "旧规定|更新前|不得少于|没有超过|至少.{1,6}天", joined
-        ):
+        if (not related and similarity < 0.66) or re.search("旧规定|更新前|没有超过", joined):
             return []
-        if re.search("规定|一律|不得|必须|须|应当|应|禁止|严禁|免费|不收费", policy) and EXCEPTION.search(
-            example
-        ):
+        if _policy_risk(policy, example):
             return [("R", "有制度要求和执行线索。请先核对适用对象和时间，再对照实际做法。")]
         return []
     if term and not re.search("是两个人|不同的人", joined):
@@ -211,7 +262,9 @@ def _suggest(a, b, sa, sb, shared, sounds, term, similarity):
     personal = re.compile(
         "我(?:自己)?(?:没|没有|也|曾|不曾|有|还)?(?:参加|去过|去|见过|听过|到过|看过|办过|同意)"
     )
-    if personal.search(a) and personal.search(b) and not RANGE.search(joined):
+    if all(
+        (personal.search(t) or re.search(r"我.{0,7}(?:来过|去过|见过|参加过|听过)", t)) for t in (a, b)
+    ) and not RANGE.search(joined):
         return hints
 
     def negative(s):
@@ -233,7 +286,20 @@ def _suggest(a, b, sa, sb, shared, sounds, term, similarity):
             )
         )
     )
-    if numeric or exception or (negative(a) != negative(b) and (lexical >= 0.18 or similarity >= 0.79)):
+    competing = any(
+        re.search("全[都部]|一律|都交|都由|统[一归]", s) and re.search("自己|个人|自行|各自|另有", t)
+        for s, t in ((a, b), (b, a))
+    ) and (common >= 2 or similarity >= 0.76)
+    # Back-channel answers and questions cannot establish an incompatible account alone.
+    if any(len(t.strip(" ，。！？、…")) < 5 or t.endswith(("？", "?")) for t in (a, b)):
+        return hints
+    if (
+        numeric
+        or exception
+        or competing
+        or (negative(a) != negative(b) and (lexical >= 0.18 or similarity >= 0.79))
+        and common >= 2
+    ):
         hints.append(("C", "两段的数量、否定、范围或例外线索不同，需核对主体和口径。"))
     return hints
 

@@ -531,7 +531,7 @@
       ${doc.stale ? "" : shortBtn('id="review-confirm"',doc.confirmed && !doc.dirty?"退回原稿":"确认校对稿")}
       ${doc.confirmed && doc.dirty ? shortBtn('id="review-revert"',"退回原稿"):""}
     </div>
-    ${doc.stale ? `<div class="rv-callout">${doc.clock_repair?"旧版可能把口述时间当成录音位置。请重新解析，再核对修改。原记录会保留。":"原件已变更，以下是旧记录。请先导出修改记录，再根据新原件核对。"}
+    ${doc.stale ? `<div class="rv-callout">${doc.clock_repair?"旧版的发言人或时码识别有变化。请重新解析，再核对修改。原记录会保留。":"原件已变更，以下是旧记录。请先导出修改记录，再根据新原件核对。"}
       ${shortBtn('id="review-rebase"',doc.clock_repair?"重新解析时间":"重新核对旧建议")}</div>` : ""}
     <div class="rv-line">
       <span class="review-caption">已检查 ${doc.checked} / ${doc.total} 段${doc.stale?"":doc.dirty && doc.confirmed?" · 有新修改待确认":doc.confirmed?" · 已用于研究":" · 原稿用于研究"}</span>

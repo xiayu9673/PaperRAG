@@ -15,7 +15,7 @@ from paper_rag.feedback import InputProblem
 from paper_rag.review_policy import PolicyLibrary, citation
 from paper_rag.platform_utils import check_unlinked
 from paper_rag.review_rules import SPEAKER_KINDS, effective_terms, local_proposals, simple_format, terms_from_upload
-from paper_rag.review_text import TRANSCRIPT_FORMATS, mark_times, parse_turns
+from paper_rag.review_text import CLOCK_PARSER, TRANSCRIPT_FORMATS, mark_times, parse_turns
 from paper_rag.studio_db import WITHDRAWN_EDIT, _utc_now, is_policy_path, normalize_relative_path
 
 STALE = "原件已变化，旧记录已保留。请重新打开文稿，核对原件后再继续。"
@@ -202,7 +202,7 @@ class ReviewCore:
         self.db.execute(
             """INSERT INTO review_documents(project,relative_path,version,digest,segments_json,created_at,progress_json)
                VALUES(?,?,?,?,?,?,?)""",
-            (project, path, uuid.uuid4().hex, digest, _encode(turns), _utc_now(), _encode({"clock_parser": 2})),
+            (project, path, uuid.uuid4().hex, digest, _encode(turns), _utc_now(), _encode({"clock_parser": CLOCK_PARSER})),
         )
         return self._record(project, path)
 
@@ -262,7 +262,7 @@ class ReviewCore:
             _, path = self._resolve(project, self._project(project), rel_path)
             self._assert_source(row, path)
             if self._old_clock_parse(row, path):
-                raise InputProblem("旧版可能把口述时间当成录音位置，请在清洗工作台重新核对。")
+                raise InputProblem("旧版的发言人或时码识别有变化，请在清洗工作台重新解析后核对。")
             return {"version": row["published_id"], "source_version": row["version"],
                     "segments": json.loads(row["published_json"])}
 
@@ -564,7 +564,7 @@ class ReviewCore:
     def _old_clock_parse(self, row, target):
         # A version's original segments are immutable. Do not silently rewrite
         # approved transcripts or move annotations when upgrading the parser.
-        if json.loads(row["progress_json"]).get("clock_parser") == 2:
+        if json.loads(row["progress_json"]).get("clock_parser") == CLOCK_PARSER:
             return False
         version = row["version"]
         if version not in self._clock_checks:
@@ -597,7 +597,7 @@ class ReviewCore:
             by_line = {(s["location"], s["speaker"], s["original"]): s["id"] for s in segments}
             ids = {s["id"]: new for s in json.loads(row["segments_json"])
                    if (new := by_line.get((s["location"], s["speaker"], s["original"])))}
-            retained = {"clock_parser": 2,
+            retained = {"clock_parser": CLOCK_PARSER,
                         "checked": [ids[k] for k in progress.get("checked", []) if k in ids],
                         "times": {ids[k]: v for k, v in progress.get("times", {}).items() if k in ids}}
             self.db.execute("UPDATE review_documents SET progress_json=? WHERE id=?", (_encode(retained), fresh["id"]))

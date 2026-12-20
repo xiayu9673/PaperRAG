@@ -66,6 +66,10 @@ def catalog(core, project):
             continue
         try:
             _, path = core._resolve(project, core._project(project), rel)
+            if row and core._old_clock_parse(row, path):
+                f["clock_repair"] = True
+                f["stale"] = True
+                continue
             f["digest"] = compute_file_sha256(path)
             if version:
                 f["dirty"] = core._document(row, False)["dirty"]
@@ -112,8 +116,9 @@ def open_source(core, project, item, library=None):
         check(src.nature == "政策依据" and src.edition in ("text", "pdf", "scan"), CHANGED)
     else:
         check(edition in ("original", "confirmed") and not is_policy_path(path), CHANGED)
-        core._resolve(project, core._project(project), path)
+        _, target = core._resolve(project, core._project(project), path)
         row = core._record(project, path)
+        check(not row or not core._old_clock_parse(row, target), STALE)
         if edition == "original":
             check(not version and not (row and row["published_id"]), "已有确认稿，请重新选择当前确认版本。")
         else:

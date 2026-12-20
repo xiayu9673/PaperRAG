@@ -35,6 +35,10 @@ _LABEL = r"(?:%s|[\u4e00-\u9fffA-Za-z][\u4e00-\u9fffA-Za-z0-9_\-]{0,12})" % _SPE
 _WITHOUT = re.compile(rf"^({_LABEL})\s*[:：]\s*(.*)$", re.I)
 _BRACKET_SPEAKER = re.compile(rf"^[\[【（(]\s*({_LABEL})\s*[\]】）)]\s*[:：]?\s*(.+)$", re.I)
 _LABEL_ONLY = re.compile(rf"^{_SPEAKER}$", re.I)
+# A bare name with a short clock can be speech. Only treat it as a cue when
+# the same speaker has a sustained timeline across the one-hour boundary.
+CLOCK_PARSER = 3
+_TIMELINE_CUE = re.compile(rf"^({_LABEL})[ \t　]+(?:(\d{{1,3}})[:：])?([0-5]\d[:：][0-5]\d)$", re.I)
 _MARKUP = re.compile(r"^\s*(?:#{1,6}\s+)?(?:\*\*)?")
 _MS_ONLY_KEYS = frozenset({"bg", "ed", "start_ms", "end_ms", "begin_ms", "stop_ms"})
 _MS_PREFERRED_KEYS = frozenset({
@@ -68,6 +72,32 @@ def time_label(value: float | None) -> str:
     return f"{total // 3600:02}:{total // 60 % 60:02}:{total % 60:02}" + (
         f".{ms:03d}".rstrip("0") if ms else ""
     )
+
+
+def _short_cue_lines(lines):
+    timelines = {}
+    for i, (_, line) in enumerate(lines):
+        m = _TIMELINE_CUE.fullmatch(line.strip())
+        if m and not _LABEL_ONLY.fullmatch(m[1]):
+            clock = (m[2] + ":" if m[2] else "") + m[3]
+            timelines.setdefault(m[1], []).append((i, seconds(clock), bool(m[2]), m[3]))
+    cues = {}
+    for name, seq in timelines.items():
+        short = [s for s in seq if not s[2]]
+        long = [s for s in seq if s[2] and s[1] is not None and s[1] >= 3600]
+        if len({x[1] for x in short}) < 3 or len({x[1] for x in long}) < 2:
+            continue
+        if short[-1][0] >= long[0][0] or any(x[1] is None for x in seq):
+            continue
+        if any(a[1] > b[1] for a, b in zip(seq, seq[1:])):
+            continue
+        for i, _, _, clock in short:
+            if i + 1 == len(lines):
+                continue
+            following = lines[i + 1][1].strip()
+            if following and not _TIMELINE_CUE.fullmatch(following) and _header(following) is None:
+                cues[i] = name, clock, "", ""
+    return cues
 
 
 def _header(line: str) -> tuple[str, str, str, str] | None:
@@ -656,12 +686,14 @@ def parse_turns(path: Path) -> list[dict]:
         first = 0
         body = []
 
-    for pos, line in lines:
+    lines = list(lines)
+    short_cues = _short_cue_lines(lines)
+    for i, (pos, line) in enumerate(lines):
         if not line.strip():
             if body:
                 finish()
             continue
-        parsed = _header(line)
+        parsed = short_cues.get(i) or _header(line)
         if parsed:
             finish()
             speaker, clock, end_clock, tail = parsed

@@ -85,7 +85,7 @@
       }
       function file(f,i){
         const policy=f.edition==="policy";
-        const stateText=f.stale?"原件已变化，请先重新核对":f.confirmed?"确认稿"+(f.dirty?" · 有更新的草稿，本次不用":""):"仅原始转录 · 需手动选取";
+        const stateText=f.clock_repair?"时码识别已更新，请先在清洗页重新解析":f.stale?"原件已变化，请先重新核对":f.confirmed?"确认稿"+(f.dirty?" · 有更新的草稿，本次不用":""):"仅原始转录 · 需手动选取";
         return `<div class="cx-file" data-row="${i}"><div class="cx-file-line"><label class="cx-check">
           <input type="checkbox" data-source="${i}" ${f.stale?"disabled":""} ${f.confirmed&&from===f.rel_path?"checked":""}>
           <span>${esc(f.rel_path)}<small>${policy?"仅用指定片段或页面":stateText}</small>${f.similar?`<small>可能与「${esc(f.similar)}」同源，请核对来源组。</small>`:""}</span></label>

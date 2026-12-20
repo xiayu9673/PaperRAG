@@ -627,3 +627,91 @@ def test_no_results_replays_counts_without_disclosing_the_transcript(fixture):
     (path / docs[0]).unlink()
     with pytest.raises(InputProblem):
         ledger.handle("export", b)
+
+
+def test_new_timeline_parser_does_not_rewrite_or_reuse_old_confirmation(fixture, monkeypatch):
+    from paper_rag import review_text
+
+    ledger, c, ctx, files, refs = fixture
+    root = c._project("Alpha")
+    names = ("周岚", "AC")
+    lines = []
+    for clock in ("00:11", "23:17", "58:39", "01:01:13", "01:07:59"):
+        for name in names:
+            lines.extend([name + "  " + clock, "这段是测试发言。"])
+    path = root / "跨小时复访.txt"
+    raw = "\n".join(lines).encode()
+    path.write_bytes(raw)
+    # Simulate a version saved by the prior parser. An upgrade may never silently
+    # move a previously approved speaker, clock or quote to a new paragraph.
+    ctx2 = dict(project=ctx["project"], rel_path=path.name)
+    with monkeypatch.context() as m:
+        m.setattr(review_text, "_short_cue_lines", lambda lines: {})
+        doc = c.handle("open", ctx2)
+        ref = dict(ctx2, version=doc["version"])
+        pub = c.handle("confirm", ref)["published_id"]
+        old = c._record(ctx["project"], path.name)
+        progress = json.loads(old["progress_json"])
+        progress["clock_parser"] = 2
+        with c.db:
+            c.db.execute(
+                "UPDATE review_documents SET progress_json=? WHERE id=?", (json.dumps(progress), old["id"])
+            )
+    assert c.handle("open", ref)["clock_repair"]
+    item = next(r for r in ledger.open(ctx)["files"] if r["rel_path"] == path.name)
+    assert item["clock_repair"] and item["stale"]
+    with pytest.raises(InputProblem):
+        c.published(ctx["project"], path.name)
+    assert c._record(ctx["project"], path.name)["published_id"] == pub
+    c.handle("rebase", ref)
+    new = c.handle("open", ctx2)
+    assert not new["confirmed"] and new["version"] != doc["version"]
+    assert path.read_bytes() == raw
+    assert [z["speaker"] for z in new["segments"]] == list(names) * 5
+    assert all(z["original"] == "这段是测试发言。" for z in new["segments"])
+
+
+def test_mixed_short_and_full_docx_clocks_require_multiple_ordered_cues(tmp_path):
+    from docx import Document
+
+    from paper_rag.review_text import parse_turns
+
+    doc = Document()
+    for stamp in ("02:14", "07:28", "55:00", "01:02:12", "01:33:00"):
+        doc.add_paragraph("小戴  " + stamp)
+        doc.add_paragraph("几点上班？我说的是 8:30。")
+    for line in ("钟楼 08:30", "答：08:30", "小戴：11:10开始。", "小戴 12:10起床"):
+        doc.add_paragraph(line)
+    path = tmp_path / "a.docx"
+    doc.save(path)
+    rows = parse_turns(path)
+    assert [r["start"] for r in rows[:5]] == [134, 448, 3300, 3732, 5580]
+    assert [r["line_start"] for r in rows[:5]] == [1, 3, 5, 7, 9]
+    assert all("8:30" in r["original"] for r in rows[:5])
+    assert all(r["start"] is None for r in rows[5:])
+    assert rows[5]["original"] == "钟楼 08:30"
+    path = tmp_path / "counter.txt"
+    path.write_text(
+        "\n".join("用户甲 " + t + "\n内容" for t in ["01:20", "09:00", "00:05", "01:21:03", "01:24:01"]),
+        encoding="utf8",
+    )
+    assert parse_turns(path)[0]["original"] == "用户甲 01:20"
+
+
+def test_no_conflict_for_same_name_different_roles_and_satisfied_policy_bounds():
+    from paper_rag.consistency.native import _grams, _suggest
+
+    def tags(a, b, policy=False):
+        first = {"date": "", "group": "X"}
+        second = {"date": "", "group": "" if policy else "Y"}
+        return {k for k, _ in _suggest(a, b, first, second, _grams(a) & _grams(b), False, False, 0.91)}
+
+    assert not tags("桥头的会计梁冬是2001年入职。", "新镇的教师梁冬是2011年入职。")
+    assert not tags("北区的叶松同名，我说的叶松没出席。", "那位叶松出席了。")
+    assert "T" in tags("桥头的会计梁冬是2001年入职。", "桥头的会计梁冬是2011年入职。")
+    assert not tags("粮仓实际清点了四次。", "粮仓每周必须至少清点三次。", True)
+    assert "R" in tags("粮仓本周清点过两次。", "粮仓每周必须至少清点三次。", True)
+    assert not tags("保管费实际每人收取3元。", "保管费每人不得多于五元。", True)
+    assert "R" in tags("保管费实际每人收取8元。", "保管费每人不得多于五元。", True)
+    assert "C" in tags("小楠道全线长四公里。", "小楠道全线长五公里。")
+    assert "C" not in tags("小楠道全线长四公里。", "小楠道全线长4公里。")
