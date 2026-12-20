@@ -1207,3 +1207,192 @@ def test_crosscheck_independent_auth_scoped_assistant_and_ledger(review, monkeyp
         usage = client.post(BASE + "usage", json={"project": "甲"}).json()
         models = {m["model"] for m in usage["by_model"]}
         assert hunyuan.MODEL in models and "volc.seedasr.auc" in models
+
+
+def test_phase5_weak_network_filetrans_poll_recovery_and_zero_submit_retry(monkeypatch):
+    monkeypatch.setattr(filetrans, "POLL_INTERVAL", 0.01)
+    wav = recording(2)
+    rec = audio.prepare(io.BytesIO(wav), ".wav", long_form=True)
+    submits, polls = [], []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/v1/uploads":
+            return httpx.Response(200, json=_policy_payload())
+        if req.method == "POST" and "maas" not in req.url.host:
+            return httpx.Response(200, text="")
+        if req.url.path.endswith("/services/audio/asr/transcription"):
+            submits.append(1)
+            return httpx.Response(200, json={"output": {"task_id": "ft_weak_net"}})
+        if req.url.path.endswith("/tasks/ft_weak_net"):
+            polls.append(1)
+            if len(polls) == 1:
+                raise httpx.ReadTimeout("simulated weak network")
+            if len(polls) == 2:
+                return httpx.Response(503, text="gateway hiccup")
+            return httpx.Response(200, json={
+                "output": {
+                    "task_id": "ft_weak_net",
+                    "task_status": "SUCCEEDED",
+                    "results": [{"subtask_status": "SUCCEEDED", "transcription_url": "https://res.oss-cn-beijing.aliyuncs.com/wn.json"}],
+                },
+                "usage": {"total_tokens": 30, "input_tokens": 20, "output_tokens": 10},
+            })
+        if req.url.host == "res.oss-cn-beijing.aliyuncs.com":
+            return httpx.Response(200, json=_filetrans_result(duration_ms=2000))
+        raise AssertionError(req.url)
+
+    draft = service.Draft(
+        recording=rec, project="甲", folder="01_访谈转录", filename="弱网 · 转录稿.json",
+        mode="dialect", workspace="ws-1", root_id=("", 0, 0), job="5" * 64, previous="",
+        results=[], engine=service.ENGINE_FILETRANS,
+    )
+    async def noop():
+        return None
+    try:
+        res = asyncio.run(filetrans.run(
+            draft, "secret_weak_net", lambda *_: None, noop, lambda: None,
+            transport=httpx.MockTransport(handler),
+        ))
+        assert len(submits) == 1 and len(polls) == 3 and res["usage"]["total_tokens"] == 30
+    finally:
+        rec.pcm.close()
+
+
+def test_phase5_backup_excludes_pending_batch_ledger_and_audio_while_keeping_transcripts(review, monkeypatch, tmp_path):
+    from zipfile import ZipFile
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    root = review.engine.config.primary_dir / "甲"
+    wav = recording(2)
+
+    async def fake_flash(*args, **kwargs):
+        return dict(usage={"total_tokens": 20, "input_tokens": 14, "output_tokens": 6},
+                    text="备份校验原话。", turns=[
+                        dict(start_ms=50, end_ms=1000, text="备份校验原话。", timing="sentence", speaker="", clip=1),
+                    ])
+    monkeypatch.setattr(qwen, "recognize", fake_flash)
+    with session(review) as client:
+        p = preview(client, wav=wav).json()
+        done = wait(client, start(client, p["token"]).json()["task_id"])
+        assert done["status"] == "done"
+        saved_rel = done["meta"]["path"]
+
+    # Create hidden transcription artifacts and a stray original recording file under project
+    cache = root / service.CACHE
+    cache.mkdir(parents=True, exist_ok=True)
+    (cache / ("a" * 64 + ".pending")).write_text('{"id":"' + "a" * 64 + '","results":[]}', encoding="utf-8")
+    (cache / "batch-0123456789abcdef.batch").write_text('{"batch_id":"0123456789abcdef","items":[]}', encoding="utf-8")
+    assert (cache / ledger.LEDGER).is_file()
+    (root / "01_访谈转录" / "不应备份原录音.wav").write_bytes(wav)
+
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    created = backup.create(review.engine.config, backup_dir, lambda *_: None, light=False)
+    zip_path = backup_dir / created["name"]
+    with ZipFile(zip_path) as zf:
+        names = zf.namelist()
+        assert f"primary/甲/{saved_rel}" in names
+        assert not any(".paper-rag-transcription" in n for n in names)
+        assert not any(n.endswith((".pending", ".batch", ".ledger", ".wav", ".mp3", ".m4a")) for n in names)
+        for n in names:
+            if n.endswith(".json"):
+                text = zf.read(n).decode("utf-8", errors="ignore")
+                assert "test_key_no_log" not in text
+
+
+def test_phase5_revocation_readonly_mount_and_library_switch_isolation(review, monkeypatch, tmp_path):
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    monkeypatch.delenv("TENCENTCLOUD_SECRET_ID", raising=False)
+    monkeypatch.delenv("TENCENTCLOUD_SECRET_KEY", raising=False)
+    monkeypatch.delenv("VOLCENGINE_ASR_API_KEY", raising=False)
+
+    with session(review) as client:
+        # Read-only external mount rejected across all endpoints
+        assert client.post(BASE + "list", json={"project": "外部"}).is_error
+        assert client.post(BASE + "usage", json={"project": "外部"}).is_error
+        assert client.post(BASE + "folder-preview", json={
+            "project": "外部", "source_dir": str(tmp_path), "engine": "flash",
+            "mode": "dialect", "folder": "01_访谈转录", "workspace": "ws-1",
+        }).is_error
+        assert client.post(
+            BASE + "segment-preview",
+            data={"project": "外部", "rel_path": "a.json", "segment_id": "S000001",
+                  "start_ms": "0", "end_ms": "1000", "mode": "dialect", "workspace": "ws-1"},
+            files={"recording": ("a.wav", recording(2), "audio/wav")},
+        ).is_error
+        assert client.post(
+            BASE + "crosscheck-preview",
+            data={"project": "外部", "rel_path": "a.json", "segment_id": "S000001",
+                  "start_ms": "0", "end_ms": "1000", "providers": '["doubao"]'},
+            files={"recording": ("a.wav", recording(2), "audio/wav")},
+        ).is_error
+
+        # Configure credentials, open preview, then revoke -> preview invalidated immediately!
+        client.post(BASE + "configure", json={"provider": "qwen", "workspace": "ws-1", "key": "session_k1"})
+        client.post(BASE + "configure", json={"provider": "hunyuan", "secret_id": "AKID_REV_001", "secret_key": "HY_REV_KEY_01"})
+        client.post(BASE + "configure", json={"provider": "doubao", "api_key": "DB_REV_KEY_01"})
+        tok = preview(client).json()["token"]
+        cleared = client.post(BASE + "configure", json={"provider": "qwen", "clear": True}).json()
+        assert not cleared["key_configured"] and not cleared["session"]
+        assert start(client, tok, key="").is_error
+
+        # Clearing hunyuan & doubao revokes each independently
+        c2 = client.post(BASE + "configure", json={"provider": "hunyuan", "clear": True}).json()
+        assert not c2["hunyuan"]["configured"] and c2["doubao"]["configured"]
+        c3 = client.post(BASE + "configure", json={"provider": "doubao", "clear": True}).json()
+        assert not c3["doubao"]["configured"]
+
+    # Direct unit verification of Transcriptions.switch clearing all credentials & previews
+    svc = service.Transcriptions(review.engine, None, lambda x: x, lambda x: x, None)
+    svc.session_workspace, svc.session_key = "ws-1", "k1"
+    svc.session_hy_id, svc.session_hy_key = "AKID_SW_01", "HY_SW_01"
+    svc.session_db_key, svc.session_db_resource = "DB_SW_01", "volc.seedasr.auc"
+    svc.switch(review.engine)
+    assert not any((svc.session_workspace, svc.session_key, svc.session_hy_id,
+                    svc.session_hy_key, svc.session_db_key, svc.session_db_resource))
+
+
+def test_phase5_running_batch_blocks_project_rename_and_delete(review, monkeypatch, tmp_path):
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    folder = tmp_path / "锁定夹"
+    folder.mkdir()
+    (folder / "1.wav").write_bytes(recording(2))
+    entered = threading.Event()
+    gate = threading.Event()
+
+    async def slow_flash(*args, **kwargs):
+        entered.set()
+        await asyncio.to_thread(gate.wait, 5)
+        return dict(usage={}, text="原话。", turns=[dict(start_ms=50, end_ms=900, text="原话。", timing="sentence", speaker="", clip=1)])
+
+    monkeypatch.setattr(qwen, "recognize", slow_flash)
+    with session(review) as client:
+        fp = client.post(BASE + "folder-preview", json={
+            "project": "甲", "source_dir": str(folder), "engine": "flash",
+            "mode": "dialect", "folder": "01_访谈转录", "workspace": "ws-1",
+        }).json()
+        res = client.post(BASE + "batch-start", json={
+            "project": "甲", "token": fp["token"], "key": "test_lock_key", "confirmed": True,
+        }).json()
+        assert entered.wait(5)
+        assert client.post("/api/project/delete", json={"project": "甲"}).status_code == 409
+        assert client.post("/api/project/rename", json={"old_project": "甲", "new_project": "甲改名"}).status_code == 409
+        gate.set()
+        done = wait(client, res["task_id"])
+        assert done["status"] == "done"
+
+
+def test_phase5_temp_dir_cleanup_after_success_and_error():
+    import tempfile
+    from pathlib import Path
+    tmp_root = Path(tempfile.gettempdir())
+    before = {p.name for p in tmp_root.glob("pr-audio-*")}
+    wav = recording(2)
+    rec = audio.prepare(io.BytesIO(wav), ".wav", long_form=True)
+    rec.pcm.close()
+    with pytest.raises(InputProblem):
+        audio.prepare(io.BytesIO(b"not a wav"), ".wav", long_form=False)
+    audio.extract_clip(io.BytesIO(wav), ".wav", 100, 1100)
+    with pytest.raises(InputProblem):
+        audio.extract_clip(io.BytesIO(wav), ".wav", 5000, 6000)
+    after = {p.name for p in tmp_root.glob("pr-audio-*")}
+    assert after - before == set()

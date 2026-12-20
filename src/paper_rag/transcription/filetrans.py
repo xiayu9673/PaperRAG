@@ -18,6 +18,7 @@ MODEL = "qwen-audio-3.1-asr-flash-filetrans"
 POLICY = "https://dashscope.aliyuncs.com/api/v1/uploads"
 POLL_INTERVAL = 4
 MAX_POLL_SECONDS = 6 * 3600
+MAX_POLL_RETRIES = 3
 TEMP_TTL_HOURS = 48
 RESULT_TTL_HOURS = 24
 DIARIZATION_WARN_SECONDS = 2 * 3600
@@ -34,6 +35,10 @@ class Stopped(Exception):
 
 class _Rejected(InputProblem):
     """Definite refusal before a cloud job could be created (safe to revert ready)."""
+
+
+class _TransientError(InputProblem):
+    """Retryable transient 5xx/network hiccup during idempotent status polling."""
 
 
 def base(workspace: str) -> str:
@@ -77,6 +82,8 @@ async def _exchange(transport, request, *, maximum: int = 256 * 1024, json_body:
             raise _Rejected("千问暂时无法处理。请核对额度或稍后再试。")
         if response.status_code == 400:
             raise _Rejected("千问未接受本次参数或音频格式。请核对模型开通状态与录音设置。")
+        if response.status_code >= 500:
+            raise _TransientError("千问未完成此次操作。请检查服务状态与网络，稍后继续。")
         if response.status_code != 200:
             raise InputProblem("千问未完成此次操作。请检查服务状态与网络，稍后继续。")
         if not json_body:
@@ -266,11 +273,24 @@ async def run(draft, key: str, progress, checkpoint, current, *, transport=None)
             task = _task(state["task_id"])
             deadline = time.monotonic() + MAX_POLL_SECONDS
             progress("正在查询云端转写任务", 35)
+            poll_failures = 0
             while running():
-                status = await _exchange(
-                    wire,
-                    httpx.Request("GET", f"{base(draft.workspace)}/tasks/{task}", headers=auth_headers),
-                )
+                try:
+                    status = await _exchange(
+                        wire,
+                        httpx.Request("GET", f"{base(draft.workspace)}/tasks/{task}", headers=auth_headers),
+                    )
+                    poll_failures = 0
+                except (httpx.HTTPError, _TransientError):
+                    poll_failures += 1
+                    if poll_failures > MAX_POLL_RETRIES or not running():
+                        raise
+                    progress(f"网络波动，正在第 {poll_failures} 次重试查询原任务", 40)
+                    try:
+                        await asyncio.wait_for(draft.stop_event.wait(), timeout=POLL_INTERVAL)
+                    except TimeoutError:
+                        continue
+                    raise Stopped()
                 output = status.get("output")
                 if not isinstance(output, dict) or output.get("task_id") != task:
                     raise InputProblem(BAD)

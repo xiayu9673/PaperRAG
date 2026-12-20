@@ -1,4 +1,4 @@
-# PaperRAG v2.2.x · 录音转写第一至第四阶段
+# PaperRAG v2.2.x · 录音转写第一至第五阶段（离线加固版）
 
 2026 年 12 月 20 日 · 独立开发分支，尚未对外发布。沿用 v2.2.0 的程序版本号。[使用指南](../USAGE.md#录音转写) · [上一期工作日志](CHANGELOG_2026-12-20_v2.2.0.md)
 
@@ -33,15 +33,15 @@
 - **各厂商凭证与授权严格隔离**：千问、混元、豆包三套会话凭证与环境变量完全独立；多模型核验启动接口强校验 `authorized_providers` 与预览勾选集合一致，未获单独授权的服务绝不外发音频；切换资料库时同时清空全部三套会话凭证与核验会话。
 - **TC3 签名与零新增依赖**：混元 Hy ASR 3.0 采用 Python 标准库实现腾讯云 TC3-HMAC-SHA256 签名，豆包 2.0 采用直连 HTTP 传输，均禁用代理与重定向，不泄漏密钥与原始文件名。
 - **反多数投票与最小披露**：`crosscheck.py` 强制输出 `policy = "human_decision_required"` 且不计算多数票胜出稿；智能助手仅在显式二次确认后接收获准差异原句及可选前后 1 句上下文（单侧截断 ≤ 300 字），不修改磁盘上的任何访谈文件。
-- **防重复计费与内部文件隔离**：沿用 `.pending`、`.batch`、`usage.ledger` 非 `.json` 后缀隔离、整段 `uncertain` 锁定防重发与 `unlocated` 时间码保留策略。
+- **防重复计费、弱网容错与内部文件隔离**：沿用 `.pending`、`.batch`、`usage.ledger` 非 `.json` 后缀隔离、整段 `uncertain` 锁定防重发与 `unlocated` 时间码保留策略；Filetrans 幂等轮询 `GET /tasks/{task_id}` 新增最多 3 次瞬时网络/5xx 自动重试（提交接口仍严格禁止自动重发），提升田野弱网下的稳定性。
 
 ## 四、快速验收清单
 
-- [x] 第四阶段完成后于 macOS 重跑全量离线回归 **568 项通过、1 项跳过**（Windows 专用测试），其中转写专项扩充至 **39 项**全部通过。
-- [x] 第四阶段离线与模拟服务单测覆盖：混元 TC3-HMAC-SHA256 签名与 `CreateRecTask`/`DescribeTaskStatus` 轮询及 5 MB 拦截、豆包 Flash 接口与无标点未断句原话无损保留、多模型时间与发言人对齐、标点差异与实质分歧分类（含否定词与数字风险标记）、反多数投票约束、千问/混元/豆包凭证与授权严格隔离、智能助手差异预览最小范围校验与二次确认、以及多模型台账分模型统计。
-- [x] 在 macOS 的 Edge 运行扩展后的 `tests/browser_transcription_e2e.py` 全量通过：覆盖设置页、4 种视口、Flash 分片转写、Filetrans 整段暂停与免重传续查、局部重转带热词采纳建议、多模型交叉核验（混元实质分歧 + 否定词风险、豆包仅标点差异 + 无标点原话保留、助手差异预览、研究者人工填写确认并采纳为第 2 条待核对建议、密钥不写入 `localStorage`）、费用用量展开与多选批量成稿。
-- [x] `python3 .agents/skills/paper-rag-ui-design/scripts/audit_ui_css.py` 静态审计零问题通过；`./dist/试用录音转写.command --check` 隔离试用冒烟通过。
-- [x] 核对 13 条产品原则与文案同步：已同步更新工作台界面文案、[README.md](../README.md)、[USAGE.md](../USAGE.md#录音转写)、[安装与体验指南.md](../安装与体验指南.md)、[package_text.py](../scripts/package_text.py)、[check_package.py](../scripts/check_package.py)（纳入 `hunyuan.py`、`doubao.py`、`crosscheck.py`）和[发布说明模板](../.github/workflows/release.yml)，`test_release_copy.py` 与文档一致性检查全部通过。仅更新独立分支，未推送 GitHub，未对外发布。
+- [x] 第五阶段离线数据保护加固与 macOS 打包验收完成后，于 macOS 重跑全量离线回归 **573 项通过、1 项跳过**（Windows 专用测试），其中转写专项扩充至 **44 项**全部通过。
+- [x] 第五阶段离线加固专项覆盖：弱网下 Filetrans 幂等轮询瞬时超时/503 自动恢复且提交接口零重发、完整备份精确排除 `.paper-rag-transcription/`（`.pending`、`.batch`、`usage.ledger`）及散落原录音 `.wav` 同时完整保留已成稿转录 JSON、三厂商会话凭证撤销即作废预览、外部只读挂载全接口拒绝、切换资料库清空全部三套会话密钥、批量转写运行中阻止项目改名与移除（HTTP 409），以及正常与异常路径下 `pr-audio-*` 临时目录零残留。
+- [x] 本机临时目录构建并核验 macOS Lite（157 项、1.07 MB）与 macOS Full 离线模型版（169 项、830.47 MB）安装包：`check_package.py` 全模块一致性通过，隐私扫描确认不含 `.pending`/`.batch`/`usage.ledger`/`config.toml`/`.venv`/`.git`/本机绝对路径或个人密钥，校验后已清理临时目录，未上传安装包。
+- [x] 在 macOS 的 Edge 运行扩展后的 `tests/browser_transcription_e2e.py` 全量通过；`python3 .agents/skills/paper-rag-ui-design/scripts/audit_ui_css.py` 静态审计零问题通过；`./dist/试用录音转写.command --check` 隔离试用冒烟通过。
+- [x] 核对 13 条产品原则与文案同步：已同步更新工作台界面文案、[README.md](../README.md)、[USAGE.md](../USAGE.md#录音转写)、[安装与体验指南.md](../安装与体验指南.md)、[package_text.py](../scripts/package_text.py)、[check_package.py](../scripts/check_package.py)（纳入 `filetrans.py`、`ledger.py`、`hunyuan.py`、`doubao.py`、`crosscheck.py`）和[发布说明模板](../.github/workflows/release.yml)，`test_release_copy.py` 与文档一致性检查全部通过。仅更新独立分支，未推送 GitHub，未对外发布。
 
 ## 五、待后续更新内容（Roadmap）
 
@@ -49,7 +49,8 @@
 
 - [ ] **邓州访谈录音实测（暂缓）。** 另行确认范围与费用后，用同一段 10 分钟录音实测并对比 Flash、Filetrans（含同时启用保留方言与说话人分离、以及项目热词的实际效果）、混元 Hy ASR 3.0 与豆包录音文件识别 2.0，回听方言、发言边界、否定、改口、短答和跨片衔接，核对实际接口行为与账单用量。此项未执行。
 
-### 第五阶段 · 实录评测、双平台回归与数据保护
+### 第五阶段 · 剩余待授权实测与双平台发布项
 
+- [x] 本机离线数据保护加固回归（弱网轮询恢复、权限撤销、项目隔离、只读挂载、原件与备份排除、临时目录与密钥清理）与 macOS Lite / Full 临时安装包完整性及脱敏核验。
 - [ ] 使用另行授权的田野访谈覆盖不同口音、长录音、多人发言与噪声，分别评测转录误差、校对误差、耗时与费用。大规模双人标注仍等功能稳定后再做。
-- [ ] macOS 和 Windows 全量回归，检查弱网恢复、权限撤销、项目隔离、只读挂载、原件保护、密钥与临时文件清理、备份迁移、覆盖升级和安装包。发布另行安排。
+- [ ] Windows 真机全量回归与覆盖升级核验、日常分支集成与正式发布（另行安排）。
