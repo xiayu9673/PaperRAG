@@ -239,6 +239,7 @@
         ${r.judgment?`<h3>研究者判断</h3><p class="qc-note-text">${esc(r.judgment)}</p>`:""}
         <div class="qa-row qp-links">${isEvent?index.records.filter(c=>c.kind==="contest"&&!c.archived&&
           c.alternatives.some(a=>a.events.includes(r.id))).map(c=>`<button class="ev-go" data-contest="${c.id}">比较解释 · ${esc(c.title)}</button>`).join(""):""}
+          ${!isEvent&&!r.archived?btn("arg-contest","提出命题"):""}
           ${r.archived?"":btn("output-this","预览这项成果","secondary")}</div>`;
       main.scrollTop=0;
       linkClicks(main,env);
@@ -254,6 +255,8 @@
         await writable(scope,cat,"process-archive",{id:r.id,rev:r.rev,archived:!r.archived,confirmed:true});
         env.processFilters[mode]={};env.go(mode,r.archived?r.id:null);
       });
+      action(main,"arg-contest",()=>window.ArgumentUI.edit(env,null,{title:r.title,origin:{kind:"contest",id:r.id,rev:r.rev},
+        points:r.alternatives.map(a=>({text:a.title,scope:a.prediction,gap:a.gap,refs:a.evidence.map(x=>({id:x.id,role:"待核",reason:x.reason}))}))}));
       action(main,"output-this",()=>window.AnalysisFindings.configure(env,{process:[r.id]}));
     }
     ctrl(host,"q").oninput=show;

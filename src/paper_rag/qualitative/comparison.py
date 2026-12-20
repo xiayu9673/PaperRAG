@@ -15,6 +15,19 @@ from paper_rag.qualitative.research import RELATIONS, Research, ids
 STALE_MATRIX = "矩阵依据已变化。请刷新矩阵，核对明细后再保存概括。"
 
 
+RANGES = {
+    "item": "同一摘录",
+    "overlap": "选区重叠",
+    "segment": "同一发言段或正文块",
+    "source": "同一文档",
+    "case": "同一案例",
+}
+
+
+def required(f):
+    return ([f["intersect"]] if f["intersect"] else []) + f.get("also", [])
+
+
 def conditions(data):
     check(isinstance(data, dict))
     out = {}
@@ -30,6 +43,15 @@ def conditions(data):
         check(type(out[k]) is bool)
     for k in ("kind", "period", "topic", "intersect"):
         out[k] = string(data.get(k, ""), 100)
+    more = sorted(ids(data.get("also", [])))
+    span = data.get("range", "item")
+    check(
+        isinstance(span, str) and span in RANGES and out["intersect"] not in more,
+        "请检查交集范围和重复的编码。",
+    )
+    if more or (span != "item" and out["intersect"]):
+        check(out["intersect"], "请先选择交集编码。")
+        out.update(range=span, also=more)
     attrs = data.get("attributes", [])
     check(isinstance(attrs, list))
     out["attributes"] = []
@@ -97,7 +119,7 @@ class Matrix:
         ]
         check(
             set(self.columns) <= self.codes.keys()
-            and (not f["intersect"] or f["intersect"] in self.codes),
+            and set(required(f)) <= self.codes.keys(),
             STALE_MATRIX,
         )
         cases = [c for c in Research(rec).records("case") if not c["archived"]]
@@ -112,8 +134,8 @@ class Matrix:
             key=lambda c: key(c["name"]),
         )
         self.groups = {cid: set() for cid in self.columns}
-        if f["intersect"]:
-            self.groups.setdefault(f["intersect"], set())
+        for other in required(f):
+            self.groups.setdefault(other, set())
         for cid in self.codes:
             k = cid
             while k:
@@ -228,11 +250,84 @@ class Matrix:
             return (
                 "论点用途待复核" if k in self.pending_roles else "不符合论点或用途条件"
             )
-        if f["intersect"] and not self.groups[f["intersect"]].intersection(
-            self.marks[k]
+        if (
+            "range" not in f
+            and f["intersect"]
+            and not self.groups[f["intersect"]].intersection(self.marks[k])
         ):
             return "同一摘录未命中交集条件"
         return ""
+
+    def crossings(self, entries):
+        # Work inside one case. A broad match never authorizes counting a
+        # witness as another primary observation. Keep the other side visible.
+        f = self.filters
+        if "range" not in f:
+            return {}
+        span = f["range"]
+        buckets = defaultdict(list)
+        required_ids = required(f)
+        for k, _, reason in entries:
+            if reason:
+                continue
+            item = self.items[k]
+            source = (item["source_id"], item["edition"], item["source_rev"])
+            group = {
+                "item": k,
+                "case": None,
+                "source": source,
+                "segment": (*source, item["selector"]["unit"]),
+                "overlap": (*source, item["selector"]["unit"]),
+            }[span]
+            buckets[group].append(k)
+        matched = {}
+        for group in buckets.values():
+            hits = {
+                k: {
+                    cid: self.groups[cid].intersection(self.marks[k])
+                    for cid in required_ids
+                }
+                for k in group
+            }
+            if span != "overlap":
+                codes = {
+                    cid for row in hits.values() for cid, marks in row.items() if marks
+                }
+                if len(codes) != len(required_ids):
+                    continue
+                witnesses = {
+                    k: sorted(set.union(*row.values()))
+                    for k, row in hits.items()
+                    if any(row.values())
+                }
+                for k in group:
+                    matched[k] = witnesses
+                continue
+            # Half-open intervals. All labels must share a common non-empty
+            # interval, not just overlap a long primary passage independently.
+            edges = defaultdict(lambda: [[], []])
+            for k in group:
+                sel = self.items[k]["selector"]
+                edges[sel["start"]][1].append(k)
+                edges[sel["stop"]][0].append(k)
+            active = set()
+            seen = defaultdict(set)
+            for at in sorted(edges):
+                ended, opened = edges[at]
+                active.difference_update(ended)
+                active.update(opened)
+                if not opened:
+                    continue
+                codes = {cid for k in active for cid, marks in hits[k].items() if marks}
+                if len(codes) == len(required_ids):
+                    partners = {k for k in active if any(hits[k].values())}
+                    for k in active:
+                        seen[k].update(partners)
+            for k, others in seen.items():
+                matched[k] = {
+                    j: sorted(set.union(*hits[j].values())) for j in sorted(others)
+                }
+        return matched
 
     def build(self):
         whole = Counts()
@@ -248,8 +343,25 @@ class Matrix:
                 entries.append(
                     (k, link["relation"], self.skip_reason(k, link["relation"]))
                 )
+            crossings = self.crossings(entries)
+            if "range" in self.filters:
+                entries = [
+                    (
+                        k,
+                        rel,
+                        reason
+                        or (
+                            ""
+                            if k in crossings
+                            else RANGES[self.filters["range"]] + "未命中交集条件"
+                        ),
+                    )
+                    for k, rel, reason in entries
+                ]
             for col in self.columns:
                 count = Counts()
+                witnesses = {}
+                added = set()
                 evidence = []
                 blocked = []
                 signature = []
@@ -261,6 +373,9 @@ class Matrix:
                         if reason or pending:
                             blocked.append({"id": k, "reason": reason or "赋码待复核"})
                         continue
+                    if k in crossings and id(crossings[k]) not in added:
+                        witnesses.update(crossings[k])
+                        added.add(id(crossings[k]))
                     for counter in (count, line, totals[col], whole):
                         counter.add(item, codes)
                     evidence.append(
@@ -283,6 +398,22 @@ class Matrix:
                                 for cid in codes
                             ],
                             self.roles[k],
+                        ]
+                    )
+                if witnesses:
+                    signature.append(
+                        [
+                            [
+                                wid,
+                                proof_key(self.items[wid]),
+                                self.items[wid]["rev"],
+                                self.roles[wid],
+                                [
+                                    [cid, self.codes[cid]["rev"], self.marks[wid][cid]]
+                                    for cid in witnesses[wid]
+                                ],
+                            ]
+                            for wid in sorted(witnesses)
                         ]
                     )
                 ck = cell_key(case["id"], col, self.filters)
@@ -313,6 +444,9 @@ class Matrix:
                         "basis": basis,
                         "counts": count.numbers(),
                         "evidence": evidence,
+                        "witnesses": [
+                            {"id": i, "codes": witnesses[i]} for i in sorted(witnesses)
+                        ],
                         "blocked": blocked,
                         "empty": reason,
                         "summary": summary["id"] if summary else None,
@@ -367,6 +501,8 @@ def summary_basis(result, body):
                         "filters": result["filters"],
                         "case_id": row["case_id"],
                         "code_id": cell["code_id"],
-                        "ids": sorted(x["id"] for x in cell["evidence"]),
+                        "ids": sorted(
+                            {x["id"] for x in cell["evidence"] + cell["witnesses"]}
+                        ),
                     }
     check(False, STALE_MATRIX)

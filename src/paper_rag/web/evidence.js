@@ -516,7 +516,7 @@
     if(seq!==sequence||!active())return;
     const titles={use:"从此问题或论点移除？",item:"删除整条摘录？",topic:"删除问题或论点？",conflict:"解除矛盾标记？"};
     const note=body.kind==="item"?"原件保持不变。摘录和备忘将被删除。":"原文摘录将保留。";
-    if(!await confirmAction(titles[body.kind],`${note}涉及 ${r.uses} 条用途和 ${r.conflicts} 处分歧。${r.coding?"还会删除 "+r.coding+" 份赋码记录及其历史。":""}${r.cases||r.notes?"将解除 "+r.cases+" 个案例和 "+r.notes+" 篇研究备忘的原句关联，已写的备忘保留。":""}${r.process||r.snapshots?"另有 "+r.process+" 条事件或解释、"+r.snapshots+" 份快照使用这句话。历史判断保留，此句不能再回查或导出。":""}${r.tasks?"涉及 "+r.tasks+" 个 AI 分析任务。任务中已交回的建议和摘引仍保留，需要时请一并删除任务。":""}`,"确认"))return;
+    if(!await confirmAction(titles[body.kind],`${note}涉及 ${r.uses} 条用途和 ${r.conflicts} 处分歧。${r.coding?"还会删除 "+r.coding+" 份赋码记录及其历史。":""}${r.cases||r.notes?"将解除 "+r.cases+" 个案例和 "+r.notes+" 篇研究备忘的原句关联，已写的备忘保留。":""}${r.process||r.snapshots?"另有 "+r.process+" 条事件或解释、"+r.snapshots+" 份快照使用这句话。历史判断保留，此句不能再回查或导出。":""}${r.arguments?"另有 "+r.arguments+" 个研究命题引用该句，相关判断将标为待复核。":""}${r.tasks?"涉及 "+r.tasks+" 个 AI 分析任务。任务中已交回的建议和摘引仍保留，需要时请一并删除任务。":""}`,"确认"))return;
     await post("removal/confirm",{ticket:r.ticket});
     d?.close();
     if(body.kind==="topic"){filters.topic_id="";compare=[];}

@@ -52,6 +52,10 @@ def matrix_action(api, action, body):
 def handle(api, action, body):
     from paper_rag.qualitative.research import Research, references
 
+    if action.startswith("argument/"):
+        from paper_rag.qualitative import arguments
+
+        return arguments.handle(api, action[9:], body)
     if action.startswith("tidy/"):
         from paper_rag.qualitative import curation
 
@@ -99,7 +103,7 @@ def handle(api, action, body):
         if action == "book":
             from paper_rag.qualitative.curation import searchable
 
-            return searchable(rec,book.book())
+            return searchable(rec, book.book())
         if action == "history":
             return book.history(body.get("id"))
         if action == "create":

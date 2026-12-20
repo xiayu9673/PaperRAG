@@ -10,7 +10,12 @@ from paper_rag.qualitative.analysis_scope import Read
 from paper_rag.qualitative.codes import STALE, now
 from paper_rag.qualitative.research import Research
 
-GOALS = {"concept": "概念归纳", "compare": "跨案例解释", "counter": "反例发现"}
+GOALS = {
+    "concept": "概念归纳",
+    "compare": "跨案例解释",
+    "counter": "反例发现",
+    "verify": "命题核验",
+}
 BAD = "请按已授权的分析类型逐项提供判断、适用边界与证据，或明确说明材料不足。"
 INVALID = "依据不属于本轮已交回的材料，或原句无法唯一定位。请核对片段、案例和连续原话。"
 
@@ -23,8 +28,11 @@ def selection(body):
         and len(goals) == len(set(goals)),
         BAD,
     )
-    claim = string(body.get("claim", ""), 1000, required="counter" in goals)
-    check(not claim or "counter" in goals, BAD)
+    needs_claim = bool(set(goals) & {"counter", "verify"})
+    claim = string(
+        body.get("claim", ""), 1200 if "verify" in goals else 1000, required=needs_claim
+    )
+    check(not claim or needs_claim, BAD)
     return {"goals": goals, "claim": claim} if goals else {}
 
 
@@ -94,7 +102,11 @@ def _validate(plan, allowed, row, units):
         pos = (unit["source"], unit["index"], unit["start"] + a, unit["start"] + b)
         check(pos not in positions, "同一处引文出现多次，请去重后再提交。")
         positions.add(pos)
-        check(link["role"] in ("支持", "限定", "反例", "待核"), INVALID)
+        check(
+            link["role"] in ("支持", "限定", "反例", "待核")
+            or (kind == "verify" and link["role"] in ("可能反例", "可并存")),
+            INVALID,
+        )
         case = link["case"]
         check(
             isinstance(case, str)
@@ -115,6 +127,11 @@ def _validate(plan, allowed, row, units):
             len({x["case"] for x in refs}) >= 2
             and len({units[k]["group"] for k in seen}) >= 2,
             "请选择至少两个获准案例的不同摘录，不可将同一句重复算作两案。",
+        )
+    if kind == "verify" and "focus" in plan:
+        check(
+            any(units[x["unit"]]["group"] <= plan["focus"]["selected"] for x in refs),
+            "请引用获准复核的主句。只有补证时请说明材料不足。",
         )
     if kind == "counter":
         check(
@@ -245,7 +262,31 @@ def review(api, t, body, view=False):
         read, _ = inspect(api, t, item)
         item_ids = []
         cases = set()
-        for link in item["refs"]:
+        # Only the human can add a missing unit. Preserve the original advice
+        # verbatim and keep additions identifiable in the decision journal.
+        supplements = body.get("supplements", [])
+        check(
+            isinstance(supplements, list)
+            and len(supplements) <= 2
+            and all(isinstance(k, str) for k in supplements),
+            INVALID,
+        )
+        used = {x["unit"] for x in item["refs"]}
+        check(
+            len(set(supplements)) == len(supplements) and not set(supplements) & used,
+            INVALID,
+        )
+        added = []
+        for unit in supplements:
+            check(
+                unit in read.units and read.units[unit]["batch"] in t.receipts, INVALID
+            )
+            added.append(
+                dict(unit=unit, case="", **_part({"whole": True}, read.piece(unit)[0]))
+            )
+        if added:
+            details["supplements"] = supplements
+        for link in item["refs"] + added:
             data, nature = read.approval(link["unit"], link)
             saved = t.rec.save(data, {"nature": nature})
             current = t.rec.item(saved["id"])
@@ -339,5 +380,15 @@ def validate_archive(db, sid, task, plan, receipts):
                     (sid, data["note"]),
                 ).fetchone()
             )
+            if "supplements" in data:
+                extra = data["supplements"]
+                original = json.loads(rows[k - 1]["candidate"])["refs"]
+                check(
+                    0 < len(extra) <= 2
+                    and len(set(extra)) == len(extra)
+                    and set(extra) <= units.keys()
+                    and not set(extra) & {x["unit"] for x in original}
+                    and len(data["items"]) == len(original) + len(extra)
+                )
             linked.update(data["items"])
     return linked

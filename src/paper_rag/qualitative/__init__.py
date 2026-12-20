@@ -241,3 +241,23 @@ CREATE TABLE IF NOT EXISTS qa_reconciliations (
 );
 CREATE INDEX IF NOT EXISTS qa_recon_other ON qa_reconciliations(space_id,second_task);
 """
+
+# Project arguments are versioned separately from the AI proposals they may cite.
+CURATION_TABLES = TABLES
+ARGUMENT_TABLES = ("qa_arguments","qa_argument_items")
+TABLES = CURATION_TABLES + ARGUMENT_TABLES
+SCHEMA += """
+CREATE TABLE IF NOT EXISTS qa_arguments (
+    space_id TEXT NOT NULL REFERENCES evidence_spaces(id) ON DELETE CASCADE,
+    id TEXT NOT NULL, rev INTEGER NOT NULL CHECK(rev>0),
+    archived INTEGER NOT NULL CHECK(archived IN (0,1)), stamp TEXT NOT NULL,
+    record TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(space_id,id,rev)
+);
+CREATE TABLE IF NOT EXISTS qa_argument_items (
+    space_id TEXT NOT NULL, argument TEXT NOT NULL, rev INTEGER NOT NULL, item_id TEXT NOT NULL,
+    PRIMARY KEY(space_id,argument,item_id),
+    FOREIGN KEY(space_id,argument,rev) REFERENCES qa_arguments(space_id,id,rev) ON DELETE CASCADE,
+    FOREIGN KEY(space_id,item_id) REFERENCES evidence_items(space_id,id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS qa_argument_by_item ON qa_argument_items(space_id,item_id);
+"""

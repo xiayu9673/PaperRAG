@@ -316,6 +316,16 @@ def make_plan(api, rec, body):
 
 def verify_rules(rec, plan):
     check(plan["generation"] == rec.scope["generation"], STALE_SOURCE)
+    if plan.get("focus", {}).get("argument"):
+        f = plan["focus"]
+        current = rec.rows(
+            "SELECT rev,archived FROM qa_arguments WHERE space_id=? AND id=? ORDER BY rev DESC LIMIT 1",
+            f["argument"],
+        )
+        check(
+            current and current[0]["rev"] == f["rev"] and not current[0]["archived"],
+            STALE_SOURCE,
+        )
     frozen = plan["codes"]
     originals = [frozen[f"K{n + 1}"]["id"] for n in range(len(frozen))]
     check(codebook(rec, originals) == frozen, STALE_BOOK)

@@ -253,6 +253,7 @@
       main.innerHTML=`<div class="ev-between"><h2>${esc(r.name||r.title)}</h2>
           <div class="qa-row">${r.archived?"":cell?btn("cell-view","回到矩阵核对","secondary"):
             btn("record-edit",isCase?"编辑与关联":"编辑备忘","secondary")}
+          ${!isCase&&!cell&&!r.archived?btn("arg-note","提出命题"):""}
           ${btn("history","第 "+r.rev+" 版 ▾")}
           <details class="qc-tools"><summary aria-label="更多操作">•••</summary>
           ${btn("archive",r.archived?"恢复使用":"归档")}</details></div></div>
@@ -266,6 +267,7 @@
           '<p class="ev-note">尚未关联。可在编辑时勾选原句。</p>'}`;
       main.scrollTop=0;
       linkClicks(main,env);
+      action(main,"arg-note",()=>window.ArgumentUI.edit(env,null,{title:r.title,text:r.body,items:r.items,origin:{kind:"note",id:r.id,rev:r.rev}}));
       action(main,"record-edit",()=>edit(scope,cat,mode,r,id=>env.go(mode,id)));
       action(main,"attach-note",()=>edit(scope,cat,"note",null,id=>env.go("note",id),{cases:[r.id]}));
       action(main,"history",()=>history(env,r));
@@ -294,6 +296,7 @@
   }
 
   // Keep direct observation, mentions and comparative use distinct from argument roles.
+  const ranges={item:"同一摘录",overlap:"选区重叠",segment:"同一发言段或正文块",source:"同一文档",case:"同一案例"};
   function queryDialog(env){
     const {cat,query}=env;
     const f=query.filters||{},cases=caseChoices(cat);
@@ -309,8 +312,12 @@
       <small class="ev-note">默认展示顶层编码，包含子码。只统计已经人工赋码且无需复核的关系。</small>
       <div class="qa-row"><label class="qa-check"><input type="checkbox" name="direct" ${f.direct?"checked":""}>只看直接赋码</label>
         <label class="qa-check"><input type="checkbox" name="formal" ${f.formal?"checked":""}>只计正式码的赋码</label></div>
-      <div class="qc-pair"><label>同句还需具有<select name="intersect"><option value="">不限其他编码</option>
+      <div class="qc-pair"><label>还需具有<select name="intersect"><option value="">不限其他编码</option>
         ${cat.codes.map(c=>option(c.id,cat.paths.get(c.id),f.intersect)).join("")}</select></label>
+        <label>交集范围<select name="range">${Object.entries(ranges).map(([k,t])=>option(k,t,f.range||"item")).join("")}</select></label>
+        </div><details class="qv-more" ${f.also?.length?"open":""}><summary>再加其他必要编码</summary>
+        <div class="qa-row">${checks(cat.codes,"also",f.also||[],v=>cat.paths.get(v.id))}</div></details>
+        <small class="ev-note qv-explain"></small><div class="qc-pair">
         ${select("relation","与案例的关系",relationNames,"全部关系")}
         <label>研究问题或论点<select name="topic"><option value="">全部问题</option>${cat.topics.map(t=>
         option(t.id,(t.parent_id?(cat.topics.find(y=>y.id===t.parent_id)?.title||"")+" / ":"")+t.title,f.topic)).join("")}</select></label>
@@ -319,6 +326,16 @@
         ${option("prefer","同一资料优先采用有效的确认稿摘录",f.edition)}
         ${option("original","只用原始转录",f.edition)}${option("confirmed","只用已确认的校对稿",f.edition)}</select></label>`,
         btn("reset-query","重置条件")+btn("apply-query","应用条件","primary"),true);
+    const span=ctrl(d,"range"),extra=ctrl(d,"intersect");
+    function explain(){
+      span.disabled=!extra.value;
+      const controls=d.querySelector(".qv-more");
+      controls.hidden=!extra.value;
+      controls.querySelectorAll("input").forEach(x=>{x.disabled=x.value===extra.value;if(x.disabled)x.checked=false;});
+      d.querySelector(".qv-explain").textContent=!extra.value?"选择必要编码后可比较选区、段落、文档或案例。":
+        (span.value==="overlap"?"所有编码须共享一段文字，首尾相接不算重叠。":"")+ "仅计列编码命中的摘录，条件侧另列。共同出现不代表因果关系。";
+    }
+    span.onchange=extra.onchange=explain;explain();
     const attrs=cases.flatMap(c=>c.attributes),box=d.querySelector(".qc-conditions");
     function add(a={}){
       const row=document.createElement("div");
@@ -351,6 +368,7 @@
     one(d,"apply-query").onclick=()=>{
       const filters={};
       for(const k of ["kind","period","role","relation","topic","edition","intersect"])filters[k]=ctrl(d,k).value;
+      if(extra.value){filters.range=span.value;filters.also=checked(d,"also");}
       for(const k of ["direct","formal"])filters[k]=ctrl(d,k).checked;
       filters.attributes=[...box.children].map(row=>({name:ctrl(row,"attribute").value,
         period:ctrl(row,"attr-when").value,value:ctrl(row,"attr-is").value}));
@@ -364,7 +382,7 @@
     return [query.cases?.length?"已选 "+query.cases.length+" 个案例":"",f.kind,f.period,
       ...f.attributes.map(a=>a.name+(a.period?"（"+a.period+"）":"")+"为"+(a.value||"未知或未填")),
       f.relation,topic?.title,f.role,f.formal?"仅正式码":"",f.direct?"仅直接赋码":"含子码",
-      f.intersect?"同句还有“"+cat.paths.get(f.intersect)+"”":"",
+      f.intersect?ranges[f.range||"item"]+"还含“"+[f.intersect,...(f.also||[])].map(k=>cat.paths.get(k)).join("、")+"”":"",
       ({prefer:"确认稿优先",original:"原始转录",confirmed:"只用确认稿"})[f.edition]].filter(Boolean).join(" · ");
   }
 
@@ -418,6 +436,10 @@
             v.pending.length?v.pending.length+" 项待复核赋码未计入":""].filter(Boolean).join("　");
           return quote(cat.byItem.get(v.id),label);
         }).join("")}
+        ${cell.witnesses?.length?`<details><summary>交集依据 · ${cell.witnesses.length} 条</summary>
+          <small class="ev-note">共同出现的依据，未另加到列合计。</small>
+          ${cat.ordered(cell.witnesses).map(v=>quote(cat.byItem.get(v.id),v.codes.map(k=>cat.paths.get(k)).join("、"))).join("")}</details>`:""}
+        ${cell.evidence.length?btn("arg-cell-"+index,"从本格提出命题"):""}
         ${cell.blocked.length?`<details><summary>未计入 · ${cell.blocked.length} 条</summary>
           ${cat.ordered(cell.blocked).map(b=>quote(cat.byItem.get(b.id),b.reason)).join("")}</details>`:""}
       </article>`).join("")}</div>`;
@@ -425,6 +447,11 @@
     if(one(host,"compare"))one(host,"compare").onclick=()=>{
       env.pin=panels[0].ref;env.detail=[];matrixView(env);
     };
+    panels.forEach(({ref,cell,note},i)=>action(host,"arg-cell-"+i,()=>window.ArgumentUI.edit(env,null,{
+      title:cat.paths.get(ref.code_id),text:note&&!cell.outdated?note.body:"",
+      origin:{kind:"cell",...ref,basis:cell.basis,filters:env.matrix.filters},
+      items:unique([...cell.evidence,...cell.witnesses].map(x=>x.id))
+    })));
     panels.forEach(({ref,cell,note},i)=>action(host,"summarize-"+i,()=>writeSummary(env,ref,cell,note)));
     linkClicks(host,env);
     one(host,"to-grid").focus({preventScroll:true});
@@ -503,7 +530,7 @@
     tabs.className="qc-nav";tabs.setAttribute("aria-label","质性分析功能");
     host.className="qc-host";host.hidden=true;
     const labels={coding:"原句编码",case:"案例与属性",note:"研究备忘",matrix:"证据矩阵",
-      event:"事件时间线",contest:"竞争性解释",output:"快照与导出",ai:"AI 辅助分析"};
+      event:"事件时间线",contest:"竞争性解释",argument:"研究论证",output:"快照与导出",ai:"AI 辅助分析"};
     tabs.innerHTML=Object.entries(labels).map(([k,t])=>`<button data-panel="${k}" aria-pressed="${k==="coding"}">${t}</button>`).join("");
     create.insertAdjacentHTML("afterend",btn("new-record","＋ 新建案例","primary"));
     const add=one(header,"new-record");add.hidden=true;
@@ -529,7 +556,7 @@
       tabs.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.panel===mode)));
       codingView.hidden=mode!=="coding";create.hidden=codingView.hidden;
       host.hidden=!codingView.hidden;
-      const names={case:"＋ 新建案例",note:"＋ 新建备忘",event:"＋ 新建事件",contest:"＋ 比较解释",output:"预览成果",matrix:"快照与导出",ai:"＋ 新建任务"};
+      const names={case:"＋ 新建案例",note:"＋ 新建备忘",event:"＋ 新建事件",contest:"＋ 比较解释",argument:"＋ 新建命题",output:"预览成果",matrix:"快照与导出",ai:"＋ 新建任务"};
       add.hidden=!names[mode];add.textContent=names[mode]||"";
       refresh();
     }
@@ -561,13 +588,14 @@
           if(info.serial!==cat.serial)throw new StudioProblem("研究记录已变化，请重新读取。");
           add.disabled=false;
           env.closeAnalysis=window.QualitativeAI.mount(env,add,info);
-        }else if(["event","contest","output"].includes(mode)){
+        }else if(["event","contest","argument","output"].includes(mode)){
           const index=await post(scope,"process",{},controller.signal);
           if(!valid())return;
           if(index.serial!==cat.serial)throw new StudioProblem("研究记录已变化，请重新读取。");
           env.index=index;
           add.disabled=false;
           if(mode==="output")window.AnalysisFindings.mount(env,add);
+          else if(mode==="argument")window.ArgumentUI.mount(env,add,controller.signal);
           else window.AnalysisProcess.mount(env,add);
         }else if(mode==="matrix"){
           add.disabled=false;

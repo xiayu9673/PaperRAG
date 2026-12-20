@@ -126,6 +126,9 @@
         return rows.length?`<details open><summary>${k==="event"?"事件时间线":"竞争性解释"}</summary>
           <div class="qa-row">${checks(rows,k,spec.process,x=>x.title)}</div></details>`:"";
       }).join("")}
+      ${index.arguments?.some(x=>!x.archived)?`<details open><summary>研究论证</summary><div class="qa-row">
+        ${checks(index.arguments.filter(x=>!x.archived),"arguments",spec.arguments,x=>x.title)}</div>
+        <small class="ev-note">包含命题、适用条件、理由及缺口。请检查文字中的身份线索。</small></details>`:""}
       ${notes.length?`<details ${spec.notes?.length?"open":""}><summary>可选的私人研究备忘</summary>
         <div class="qa-row">${checks(notes,"notes",spec.notes,x=>x.title)}</div></details>`:""}
       <div class="qa-row">${tick("quotes","附上原句全文",spec.quotes)}${tick("names","显示案例名称",spec.names)}</div>
@@ -146,8 +149,8 @@
       const options={matrix:isOn("matrix"),layout:ctrl(d,"layout")?.value||"案例",
         unit:ctrl(d,"unit")?.value||"items",query,process:[...checked(d,"event"),...checked(d,"contest")],
         names:isOn("names"),quotes:isOn("quotes"),summaries:isOn("matrix")&&isOn("summaries"),
-        notes:checked(d,"notes")};
-      if(!options.matrix&&!options.process.length&&!options.notes.length)throw new StudioProblem("请勾选证据矩阵、事件、解释或备忘。");
+        arguments:checked(d,"arguments"),notes:checked(d,"notes")};
+      if(!options.matrix&&!options.process.length&&!options.notes.length&&!options.arguments.length)throw new StudioProblem("请勾选矩阵、事件、解释、研究论证或备忘。");
       const result=await writable(scope,cat,"results-preview",{title:ctrl(d,"title").value,settings:options});
       if(!d.open)return;
       d.close();preview(env,result,options);

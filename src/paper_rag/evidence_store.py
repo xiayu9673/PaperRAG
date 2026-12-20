@@ -393,11 +393,12 @@ class Records:
                 *(args if kind == "topic" else (*args, args[-1])),
             )["n"]
         coding = self.one("SELECT count(*) n FROM qa_marks WHERE space_id=? AND item_id=?", row["id"])["n"] if kind == "item" else 0
-        linked_cases = linked_notes = linked_process = linked_snapshots = linked_tasks = 0
+        linked_cases = linked_notes = linked_process = linked_snapshots = linked_tasks = linked_arguments = 0
         if kind=="item":
             linked_cases = self.one("SELECT count(*) n FROM qa_case_links WHERE space_id=? AND item_id=?", row["id"])["n"]
             linked_notes = self.one("SELECT count(*) n FROM qa_note_items WHERE space_id=? AND item_id=?", row["id"])["n"]
             linked_process = self.one("SELECT count(*) n FROM qa_process_items WHERE space_id=? AND item_id=?", row["id"])["n"]
+            linked_arguments = self.one("SELECT count(*) n FROM qa_argument_items WHERE space_id=? AND item_id=?",row["id"])["n"]
             linked_tasks = self.one("SELECT count(*) n FROM qa_task_links WHERE space_id=? AND item_id=?", row["id"])["n"]
             linked_snapshots = self.one("SELECT count(*) n FROM qa_snapshot_items WHERE space_id=? AND item_id=?", row["id"])["n"]
         if confirm:
@@ -409,7 +410,7 @@ class Records:
                     (self.sid, row["source_id"], self.sid, row["source_id"]),
                 )
         return dict(uses=uses, conflicts=conflicts, coding=coding, cases=linked_cases, notes=linked_notes,
-                    process=linked_process, snapshots=linked_snapshots, tasks=linked_tasks)
+                    process=linked_process, snapshots=linked_snapshots, tasks=linked_tasks, arguments=linked_arguments)
 
     def query(self, filters, *, offset=0, limit=50, ids=None, coding=False):
         sql = """ FROM evidence_items i JOIN evidence_sources s

@@ -4,15 +4,16 @@
   "use strict";
   const {action,btn,one,ctrl,post,stamp,locationLabel}=window.Qualitative.ui;
   const {newDialog,option}=window.ResearchComparison.ui;
-  const names={concept:"概念归纳",compare:"跨案例解释",counter:"反例发现"};
+  const names={concept:"概念归纳",compare:"跨案例解释",counter:"反例发现",verify:"命题核验"};
   const decisions={pending:"待核对",defer:"已暂缓",reject:"已退回",accept:"已存为备忘",revoke:"已撤回",checked:"已核对"};
   const last=x=>x.history[x.history.length-1];
   const state=x=>last(x)?.action||"pending";
   const isPending=x=>["pending","defer"].includes(state(x));
   const scopeText=t=>t.grants[t.grants.length-1].batches.length<t.coverage.batches?"本轮助手只收到部分批次，综合建议不代表整项任务。":"";
-  const claim=(t,x)=>x.kind==="counter"?t.claim:"";
+  const claim=(t,x)=>["counter","verify"].includes(x.kind)?t.claim:"";
   function inspect(env,t,x){
     const accepted=state(x)==="accept";
+    const extras=new Set();
     const canSave=!accepted&&!x.insufficient;
     const title=x.title;
     const omitted=t.manifest.filter(u=>!x.refs.some(link=>link.unit===u.unit));
@@ -26,6 +27,8 @@
       ${x.insufficient?'<p class="ev-note">材料不足。只记录核对状态，不能作为已经证实的解释。</p>':
         `<section class="qai-support" role="status">正在核对 ${x.refs.length} 条原句…</section>`}
       ${omitted.length?`<div class="qa-row">${btn("other-evidence","对照未引用的材料","secondary")}<small class="ev-note">请检查每个具体判断是否都有原文支持。</small></div>`:""}
+      <div class="ev-note qv-added" role="status">${accepted&&last(x).details.supplements?.length?"另有 "+last(x).details.supplements.length+" 条研究者补证，见已采纳备忘。":""}</div>
+      ${accepted?btn("arg-from-note",t.focus?.argument?"带回原判断复核":"从已采纳备忘提出命题","secondary"):""}
       ${x.history.length?`<details><summary>历次人工决定 · ${x.history.length}</summary>${x.history.map(h=>
         `<p>${esc(stamp(h.stamp))} · ${decisions[h.action]} ${esc(h.details.title||"")}</p>`).join("")}</details>`:""}
       ${canSave?`<details class="qai-note"><summary>编辑后保存（保留助手原建议）</summary>
@@ -55,15 +58,37 @@
         one(dest,"verify-insight").onclick=load;
       }
     }
+    action(d,"arg-from-note",async()=>{
+      const note=env.cat.byNote.get(last(x).details.note);
+      if(!note||note.archived)throw new StudioProblem("备忘已归档或变更，请在研究备忘中核对。");
+      if(t.focus?.argument){
+        const r=await post(env.scope,"argument/detail",{id:t.focus.argument,serial:env.cat.serial});
+        if(!d.open)return;
+        if(r.archived||r.rev!==t.focus.rev||r.upstream||Object.keys(r.issues).length)
+          throw new StudioProblem("原判断或依据已有变化。已保留备忘，请在研究论证中核对当前版本。");
+        const point=r.points[t.focus.point],prior=new Set(point.refs.map(ref=>ref.id));
+        point.decision="待核对";
+        for(const id of note.items)if(!prior.has(id))point.refs.push({id,role:"待核",reason:"来自已采纳的核验备忘"});
+        d.close();
+        window.ArgumentUI.edit(env,r,{review:note.body});
+        return;
+      }
+      d.close();
+      window.ArgumentUI.edit(env,null,{title:note.title,text:note.body,items:note.items,origin:{kind:"note",id:note.id,rev:note.rev}});
+    });
     if(dest)load();
-    if(omitted.length)one(d,"other-evidence").onclick=()=>reviewGaps(env,t,omitted,x);
+    if(omitted.length)one(d,"other-evidence").onclick=()=>reviewGaps(env,t,omitted,x,canSave?{
+      extras,update:()=>{d.querySelector(".qv-added").textContent=extras.size?
+        "研究者补证　"+[...extras].map(k=>"第 "+k.slice(1)+" 片").join("、")+"。采纳时一起保存，原建议保留。":"";}
+    }:null);
     for(const [key,decision] of [["accept-insight",canSave?"accept":"checked"],["later-insight","defer"],["reject-insight","reject"],["undo-insight","revoke"]]){
       action(d,key,async()=>{
         const args={task:t.id,ordinal:x.ordinal,decision_rev:x.history.length,decision,confirmed:true};
         if(decision==="accept"){
+          args.supplements=[...extras];
           args.title=ctrl(d,"draft-title").value.trim();args.body=ctrl(d,"draft-body").value.trim();
           if(!args.title||!args.body)throw new StudioProblem("请补齐备忘标题和内容。");
-          if(!await confirmAction("将这项判断保存为私人备忘？","同时保存或复用 "+x.refs.length+" 处原句。未选择的其他建议保持待核。","确认保存"))return;
+          if(!await confirmAction("将这项判断保存为私人备忘？","同时保存或复用 "+x.refs.length+" 处原句"+(extras.size?"和 "+extras.size+" 条人工补证":"")+"。未选择的其他建议保持待核。","确认保存"))return;
         }
         if(decision==="revoke"&&!await confirmAction("撤回这次采纳？","已保存的研究备忘会归档，原句与历次判断保留。","撤回"))return;
         if(!d.open)return;
@@ -72,7 +97,7 @@
       });
     }
   }
-  function reviewGaps(env,t,parts,item=null){
+  function reviewGaps(env,t,parts,item=null,selection=null){
     const d=newDialog("复查未引用片段",`<p>${esc(item?.title||t.claim)}</p>
       <small class="ev-note">${item?"以下材料没有列入这项建议的依据。可修订判断，或在研究备忘中另行关联。":"这些片段没有作为反例依据被引用，仍需核对否定、转述和自我修正。"}不额外调用助手。</small>
       <section class="qai-local" role="status"></section>`,
@@ -92,7 +117,16 @@
         const related=t.candidates.filter(c=>c.unit===unit&&c.proposal);
         root.innerHTML=`<small>${esc(data.title)} · ${esc(data.edition)} · ${esc(locationLabel(data.location))}</small>
           <blockquote>${esc(data.text)}</blockquote>
+          ${selection?btn("add-proof",selection.extras.has(unit)?"取消这条补证":"将本片作为补证","secondary"):""}
           ${related.length?"本片另有编码建议　"+related.map(c=>esc(c.proposal.new?.name||t.codes[c.proposal.code]?.name)).join("、"):""}`;
+        action(root,"add-proof",()=>{
+          if(selection.extras.has(unit))selection.extras.delete(unit);
+          else{
+            if(selection.extras.size>=2)throw new StudioProblem("已选择两条补证，请先取消一条。");
+            selection.extras.add(unit);
+          }
+          selection.update();show();
+        });
       }catch(e){
         if(d.open&&task===seq){
           root.innerHTML=esc(issueMessage(e))+btn("gap-retry","重试");

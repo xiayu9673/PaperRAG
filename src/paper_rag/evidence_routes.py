@@ -79,6 +79,9 @@ class Evidence:
                         counts[k] = db.execute(
                             f"SELECT count(*) FROM qa_{k} q JOIN evidence_spaces s ON q.space_id=s.id WHERE s.project=?",
                             (body.get("project"),)).fetchone()[0]
+                    counts["arguments"] = db.execute(
+                        """SELECT count(DISTINCT q.id) FROM qa_arguments q JOIN evidence_spaces s
+                           ON q.space_id=s.id WHERE s.project=?""", (body.get("project"),)).fetchone()[0]
                     counts["process"] = db.execute(
                         """SELECT count(DISTINCT q.id) FROM qa_process q JOIN evidence_spaces s
                            ON q.space_id=s.id WHERE s.project=?""", (body.get("project"),)).fetchone()[0]

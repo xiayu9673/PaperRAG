@@ -460,6 +460,7 @@ class Ledger:
 def validate_tasks(db):
     """Check the frozen frame, attempt provenance and decision history before switching libraries."""
     from paper_rag.evidence_resolver import LABELS, relative
+    from paper_rag.qualitative import focus
     from paper_rag.qualitative.analysis_scope import STAGES
 
     for row in db.execute("SELECT * FROM qa_tasks"):
@@ -490,13 +491,15 @@ def validate_tasks(db):
         for src in p["documents"].values():
             check(src["edition"] in LABELS and src["kb"] in ("primary", "theory"))
             relative(src["path"])
+        focus.validate(p)
         groups = set()
         batches = defaultdict(list)
         linked = set()
         for n, u in enumerate(p["units"], 1):
             check(u["unit"] == f"U{n}" and u["source"] in p["documents"])
             check(0 <= u["start"] < u["stop"] and u["index"] >= 0)
-            check((u["item"] is None) == (p["mode"] == "full"))
+            extra = "focus" in p and u["group"] > p["focus"]["selected"]
+            check((u["item"] is None) == (p["mode"] == "full" and not extra))
             if u["item"]:
                 linked.add(u["item"])
             doc = p["documents"][u["source"]]

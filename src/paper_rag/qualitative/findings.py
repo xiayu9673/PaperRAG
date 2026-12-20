@@ -12,8 +12,9 @@ from paper_rag.evidence_resolver import Resolver
 from paper_rag.evidence_store import Records, check, encode, fingerprint, string
 from paper_rag.indexer import source_stamp
 from paper_rag.platform_utils import check_unlinked
+from paper_rag.qualitative import arguments
 from paper_rag.qualitative.codes import STALE, now, proof_key, uid
-from paper_rag.qualitative.comparison import Matrix, conditions
+from paper_rag.qualitative.comparison import RANGES, Matrix, conditions, required
 from paper_rag.qualitative.process import MISSING, chronology, current, events, excerpts
 from paper_rag.qualitative.research import Research, ids
 
@@ -36,7 +37,12 @@ def settings(body):
         check(type(out[field]) is bool)
     out["process"] = sorted(ids(body.get("process", [])))
     out["notes"] = sorted(ids(body.get("notes", [])))
-    check(out["matrix"] or out["process"] or out["notes"], "请至少选择一种分析内容。")
+    if body.get("arguments"):
+        out["arguments"] = sorted(ids(body["arguments"]))
+    check(
+        out.get("arguments") or out["matrix"] or out["process"] or out["notes"],
+        "请至少选择一种分析内容。",
+    )
     query = body.get("query", {}) if out["matrix"] else {}
     check(isinstance(query, dict))
     out["query"] = {
@@ -85,7 +91,11 @@ def describe(m, paths, show_names):
     if f["topic"]:
         vals.append("论点 " + m.topics[f["topic"]]["title"])
     if f["intersect"]:
-        vals.append("同一摘录还含 " + paths[f["intersect"]])
+        vals.append(
+            RANGES[f.get("range", "item")]
+            + "还含 "
+            + "、".join(paths[k] for k in required(f))
+        )
     if show_names:
         vals.extend([f["kind"], f["period"]])
         vals.extend(
@@ -138,6 +148,14 @@ class Plan:
             queue.extend(events(record))
         for k in options["notes"]:
             selected.update(self.notes[k]["items"])
+        self.arguments = []
+        if options.get("arguments"):
+            records = arguments.current(rec)
+            for k in options["arguments"]:
+                check(k in records, MISSING)
+                r = records[k]
+                self.arguments.append((r, arguments.Origin(rec, r["origin"])))
+                selected.update(arguments.refs(r))
         self.items = {}
         if self.matrix:
             self.items.update(self.matrix.items)
@@ -265,6 +283,17 @@ class Plan:
                     code=paths[col],
                     counts=cell["counts"],
                 )
+                if cell["witnesses"]:
+                    others = cell["witnesses"]
+                    relevant.update(k for x in others for k in x["codes"])
+                    self.row(
+                        "交集依据",
+                        label + " · " + paths[col],
+                        "条件侧原句，不重复计入列合计。",
+                        [x["id"] for x in others],
+                        case=label,
+                        code=paths[col],
+                    )
                 for b in cell["blocked"]:
                     blocked.add((b["id"], b["reason"]))
                 for v in links:
@@ -473,11 +502,51 @@ class Plan:
                 role=n["kind"],
             )
 
+    def argument_rows(self, api):
+        for record, upstream in self.arguments:
+            reason = upstream.verify(api, self.project)
+            if upstream.matrix:
+                self.files.update(getattr(upstream.matrix, "files", {}))
+            if record["archived"] or reason:
+                self.skip(record["title"], reason or "研究论证已归档")
+                continue
+            self.versions["argument/" + record["id"]] = record["rev"]
+            for p in record["points"]:
+                linked = [x["id"] for x in p["refs"]]
+                if any(
+                    self.checked.get(k, {}).get("binding") != record["proofs"][k]
+                    for k in linked
+                ):
+                    self.skip(p["text"], "论证依据已失效，请重新核对")
+                    continue
+                title = record["title"] + " · " + p["text"]
+                content = [p["decision"]]
+                for field, caption in (
+                    ("scope", "适用范围"),
+                    ("why", "核验理由"),
+                    ("gap", "待补证据"),
+                ):
+                    if p[field]:
+                        content.append(caption + "　" + p[field])
+                self.row(
+                    "研究论证", title, "\n".join(content), linked, topic=record["title"]
+                )
+                for link in p["refs"]:
+                    self.row(
+                        "论证依据",
+                        p["text"],
+                        link["reason"],
+                        [link["id"]],
+                        role=link["role"],
+                        topic=record["title"],
+                    )
+
     def run(self, api):
         if self.matrix:
             self.matrix_rows(api)
         self.check_extra(api)
         self.process_rows()
+        self.argument_rows(api)
         cited = sorted({i for row in self.rows for i in row["refs"]})
         self.report.update(
             sources={k: self.checked[k] for k in cited}, versions=self.versions
@@ -691,7 +760,8 @@ def validate_findings(db):
             check(settings(opts) == opts and checksum(opts, report) == row["checksum"])
             check(row["title"] == report["title"] and row["stamp"] == report["stamp"])
             check(
-                set(opts["process"]) <= records.keys()
+                set(opts.get("arguments", [])) <= known("qa_arguments")
+                and set(opts["process"]) <= records.keys()
                 and set(opts["notes"]) <= known("qa_notes")
                 and set(opts["query"]["cases"]) <= cases
             )

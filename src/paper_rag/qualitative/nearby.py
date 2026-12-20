@@ -63,6 +63,17 @@ def signals(a, b):
         for tag, pattern in FLAGS
         if bool(re.search(pattern, first)) != bool(re.search(pattern, second))
     ]
+    # A shared event with opposite relative timing is a boundary signal,
+    # including short free-form event names that are absent from the lexicon.
+    for before, after in ((first, second), (second, first)):
+        if any(
+            event + suffix + "后" in after
+            for event in re.findall(r"(?=([\u3400-\u9fff]{2})(?:之|以)?前)", before)
+            for suffix in ("", "之", "以")
+        ):
+            if "时点" not in warnings:
+                warnings.append("时点")
+            break
     if set(re.findall(r"\d+", first)) != set(re.findall(r"\d+", second)):
         warnings.append("数字")
     if (
@@ -76,6 +87,29 @@ def signals(a, b):
     ):
         warnings.append("同名但定义不同")
     return warnings
+
+
+def relation(a, b, warnings, score):
+    """An ordering aid, deliberately separate from the evidence or any merge."""
+    first, second = wording(a["name"]), wording(b["name"])
+    opposite = {"否定或豁免", "自愿或强制", "强制要求", "时点", "持续时间"}
+    if opposite.intersection(warnings):
+        return "可能相反"
+    if "同名但定义不同" in warnings or any(w != "所属层级" for w in warnings):
+        return "相关待辨"
+    if (
+        a.get("parent_id") == b["id"]
+        or b.get("parent_id") == a["id"]
+        or (
+            first != second
+            and min(len(first), len(second)) >= 2
+            and (first in second or second in first)
+        )
+    ):
+        return "可能上下位"
+    if not warnings and (first == second or score >= 0.42):
+        return "可能同义"
+    return "相关待辨"
 
 
 def rank(rows, embedder=None, limit=80, ignored=()):
@@ -198,12 +232,30 @@ def rank(rows, embedder=None, limit=80, ignored=()):
                     )
 
     ranked = heapq.nlargest(limit + 1, pairs())
-    return [
-        {
-            "left": rows[-i]["id"],
-            "right": rows[-j]["id"],
-            "reasons": reasons,
-            "caution": signals(rows[-i], rows[-j]),
-        }
-        for _, i, j, reasons in ranked[:limit]
-    ], len(ranked) > limit
+    # Reorder within the same retrieval window. Keep boundary cases available
+    # for separate review instead of silently removing them from the list.
+    suggestions = []
+    for weight, i, j, reasons in ranked[:limit]:
+        a, b = rows[-i], rows[-j]
+        warnings = signals(a, b)
+        kind = relation(a, b, warnings, weight)
+        suggestions.append(
+            {
+                "left": a["id"],
+                "right": b["id"],
+                "reasons": reasons,
+                "caution": warnings,
+                "relation": kind,
+            }
+        )
+
+    def priority(row):
+        if row["relation"] == "可能同义":
+            return 0
+        if row["relation"] == "可能上下位":
+            return 2
+        if row["relation"] == "可能相反":
+            return 4
+        return 3 if row["caution"] else 1
+
+    return sorted(suggestions, key=priority), len(ranked) > limit

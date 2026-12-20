@@ -194,7 +194,7 @@
     action(ctx.tools,"new",()=>editor(ctx));
     columns(ctx,`<select aria-label="查找范围" name="pool">${tasks(ctx,picked[0],"项目码本")}</select>
       ${picked.length?`<select name="other" aria-label="同时查看另一轮">${tasks(ctx,picked[1],"仅看这次回交",picked[0])}</select>`:""}
-      ${search()}<div class="qa-row qt-tabs">${btn("pairs","相近组合")}${btn("all","自行挑选")}</div>
+      ${search()}<select name="relation" aria-label="按概念关系筛选">${option("","全部关系 · 同义优先")}${options(["可能同义","可能上下位","相关待辨","可能相反"])}</select><div class="qa-row qt-tabs">${btn("pairs","相近组合")}${btn("all","自行挑选")}</div>
       <small class="qt-total" role="status"></small>`);
     const {main,list}=ctx;
     const pick=ctrl(panel,"pool"),other=ctrl(panel,"other"),query=ctrl(panel,"search");
@@ -217,11 +217,11 @@
         if(!pair)s.custom=ids;
         const actions=ids.length?`<div class="qa-row">
           ${assistant?btn("map","对应到项目码","primary"):
-            (ids.length>1?btn("merge","预览合并","primary"):"")}
+            (ids.length>1?btn("merge","预览合并",pair&&pair.relation!=="可能同义"?"secondary":"primary"):"")}
           ${ids.length===2?btn("apart","保留区别"):""}
           ${!pair?btn("reset","重选"):""}</div>`:"";
         main.innerHTML=`<div class="qa-row qt-title"><h2>${pair?"对照名称和原句":"已选 "+ids.length+" 个名称"}</h2>${actions}</div>
-          ${pair?note(pair.reasons.join(" · ")+"。共用原句也可能是在描述不同侧面。"):""}
+          ${pair?note(pair.relation+"　"+pair.reasons.join(" · ")+"。仅供查找，合并前请核对主体、时间与用法。"):""}
           ${caution(pair?.caution)}
           ${assistant?note("只整理本项目的候选名称。相同名称和定义可预选同一个码，每处原句仍须单独采纳。"):""}
           <div class="qt-panes">${rows.map(x=>`<section><h3>${esc(title(x))}</h3>${definitions(x)||note("尚未填写定义")}
@@ -252,7 +252,8 @@
       function draw(){
         const needle=query.value.trim().toLocaleLowerCase();
         const hit=x=>(title(x)+" "+x.definition).toLocaleLowerCase().includes(needle);
-        const matches=pairs.filter(p=>hit(get(p.left))||hit(get(p.right)));
+        const rel=ctrl(panel,"relation");rel.hidden=manual;rel.onchange=draw;
+        const matches=pairs.filter(p=>(!rel.value||p.relation===rel.value)&&(hit(get(p.left))||hit(get(p.right))));
         message.textContent=(r.method==="semantic"?"本机语义与文字":"本机文字与原句")+" · "+r.rows.length+" 个名称"+
           (r.more?" · 仅列前 "+pairs.length+" 组":" · "+pairs.length+" 组")+(r.ignored?" · 已区分 "+r.ignored+" 组":"");
         one(panel,"pairs").setAttribute("aria-pressed",String(!manual));
@@ -269,7 +270,7 @@
         }else{
           if(!matches.some(x=>x.id===current))current=matches[0]?.id;
           list.innerHTML=matches.map(x=>entry(x.id,title(get(x.left))+" / "+title(get(x.right)),
-            x.caution.length?"需核实"+x.caution[0]:x.reasons.join(" · "),current)).join("")||noMatch();
+            x.relation+" · "+(x.caution.length?"需核实"+x.caution[0]:x.reasons.join(" · ")),current)).join("")||noMatch();
           activate(ctx,choose);choose(current);
         }
       }
