@@ -1,0 +1,51 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>访谈稿清洗 · 质量评测回放</title><style>
+body{background:#f7f5f0;color:#1c1917;font:15px/1.75 system-ui,sans-serif;margin:0}
+main{max-width:900px;margin:auto;padding:32px 5%;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+article,section{background:white;border:1px solid #e7e3da;padding:16px 22px;margin:16px 0;border-radius:12px}
+h1{font-size:24px;margin:0}h2{font-size:18px;margin:0 0 6px}small,footer{color:#57534e}
+b,summary{color:#115d58}summary{cursor:pointer}.pair{display:grid;grid-template-columns:1fr 1fr;margin:10px 0}
+.pair>div{padding:12px;background:#faf8f4;white-space:pre-wrap}.pair>div+div{background:#edf7f5}
+p{margin:8px 0}mark{background:#f3c46b;color:#352609;border-radius:3px}hr{border:0;border-top:1px solid #e7e3da}
+table{border-collapse:collapse;width:100%;text-align:left}th,td{padding:6px;border-bottom:1px solid #e7e3da}
+@media(max-width:640px){.pair{grid-template-columns:1fr}article{padding:14px}table{font-size:12px}}
+@media print{article{break-inside:avoid}}
+</style><main><h1>访谈稿清洗 · 质量评测回放</h1><p><b>合成材料 · 功能演示</b>　只提供原稿和候选稿 · 未附现场依据，不计分。</p>
+<p>Synthetic　/　demo.txt　·　忠实草稿</p>
+<b>4 处提示　高风险 2　判断分歧 2</b>
+<p>本机检查 2 段　主评 2 段　独立复核 2 段</p>
+<p>未使用独立人工参照。这里显示核查线索，不能据此计算精确率或召回率。</p>
+<small>位置从 0 起算，含起点、不含终点。∅ 表示此处为空。重叠的不同范围分别保留。</small>
+<article><small>第 1 段 · 正文　受访者 · L1</small><h2>过度纠错、原话保护　<small>高风险 · 判断有分歧</small></h2><div class="pair"><div><small>原稿　[0, 1)</small><br><mark>俺</mark>从新桥村回到新乔村。</div><div><small>忠实草稿　[0, 1)</small><br><mark>我</mark>从新桥村回到新乔村。</div></div>
+<p><b>本机规则 · 原话保护</b>　改动涉及可能影响原意的字词、数值或口语线索。 <small></small></p>
+<p><b>主评 · 过度纠错</b>　原稿的方言自称被改为普通话，缺乏转写错误依据，忠实稿应保留原有口语特征。 <small>gpt-6.3-astra · 2026-12-20T04:16:48.012+00:00</small></p>
+<p><b>独立复核 · 过度纠错</b>　草稿版应保留方言自称“俺”，把它改成“我”是无依据的规范化润色，建议恢复原字。 <small>claude-opus-5-5 · 2026-12-20T04:17:04.352+00:00</small></p>
+</article>
+<article><small>第 2 段 · 正文　受访者 · L2</small><h2>过度纠错、原话保护　<small>高风险 · 判断有分歧</small></h2><div class="pair"><div><small>原稿　[6, 6)</small><br>那还用我去吗<mark>∅</mark></div><div><small>忠实草稿　[6, 7)</small><br>那还用我去吗<mark>？</mark></div></div>
+<p><b>本机规则 · 原话保护</b>　问句、语气或引语边界发生变化。 <small></small></p>
+<p><b>独立复核 · 过度纠错</b>　原稿句末没有标点，候选新增问号。这句可能是反问，语气未经核实，草稿版不宜自行补标点定调，建议回听后再决定或保持原样。 <small>claude-opus-5-5 · 2026-12-20T04:17:04.352+00:00</small></p>
+<p><small>主评检查了此段，未在此处提出问题。</small></p>
+</article>
+<article><small>第 1 段 · 正文　受访者 · L1</small><h2>依据不足　<small>定位范围不同</small></h2><div class="pair"><div><small>原稿　[2, 10)</small><br>俺从<mark>新桥村回到新乔村</mark>。</div><div><small>忠实草稿　[2, 10)</small><br>我从<mark>新桥村回到新乔村</mark>。</div></div>
+<p><b>独立复核 · 依据不足</b>　同一句里“新桥村”和“新乔村”只差一字，可能是同名村被误转，也可能确实是两个村，文本无法判断，需回听核实村名。 <small>claude-opus-5-5 · 2026-12-20T04:17:04.352+00:00</small></p>
+<p><small>主评圈选了重叠范围　新乔村</small></p>
+</article>
+<article><small>第 1 段 · 正文　受访者 · L1</small><h2>依据不足　<small>定位范围不同</small></h2><div class="pair"><div><small>原稿　[7, 10)</small><br>俺从新桥村回到<mark>新乔村</mark>。</div><div><small>忠实草稿　[7, 10)</small><br>我从新桥村回到<mark>新乔村</mark>。</div></div>
+<p><b>主评 · 依据不足</b>　同句出现同音异写的“新桥村”和“新乔村”，无法确定是否为不同村名，需回听并结合地名资料核实，不宜直接统一。 <small>gpt-6.3-astra · 2026-12-20T04:16:48.012+00:00</small></p>
+<p><small>独立复核圈选了重叠范围　新桥村回到新乔村</small></p>
+</article>
+<details><summary>清洗建议与审批记录</summary>
+<p>第 1 段 · 俺</p>
+<p><small>2026-12-20T04:16:29.791880+00:00</small>　待核对　我</p>
+<p><small>2026-12-20T04:16:29.793857+00:00</small>　已接受　我</p>
+<p>第 2 段 · 吗</p>
+<p><small>2026-12-20T04:16:29.795249+00:00</small>　待核对　吗？</p>
+<p><small>2026-12-20T04:16:29.797314+00:00</small>　已接受　吗？</p>
+</details>
+<p>主评 · 请求模型 gpt-6.3-astra · 附现场依据 0 段</p>
+<p>主评　本轮评审完成，请在清洗页查看意见。</p>
+<p>独立复核 · 请求模型 claude-opus-5-5 · 附现场依据 0 段</p>
+<p>独立复核　本轮评审完成，请在清洗页查看意见。</p>
+<footer>快照 14e86631744fd562　·　2026-12-20T04:16:29.799+00:00　·　仅供本机核对</footer></main></html>

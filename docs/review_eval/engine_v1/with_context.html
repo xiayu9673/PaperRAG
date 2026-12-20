@@ -1,0 +1,63 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>访谈稿清洗 · 质量评测回放</title><style>
+body{background:#f7f5f0;color:#1c1917;font:15px/1.75 system-ui,sans-serif;margin:0}
+main{max-width:900px;margin:auto;padding:32px 5%;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+article,section{background:white;border:1px solid #e7e3da;padding:16px 22px;margin:16px 0;border-radius:12px}
+h1{font-size:24px;margin:0}h2{font-size:18px;margin:0 0 6px}small,footer{color:#57534e}
+b,summary{color:#115d58}summary{cursor:pointer}.pair{display:grid;grid-template-columns:1fr 1fr;margin:10px 0}
+.pair>div{padding:12px;background:#faf8f4;white-space:pre-wrap}.pair>div+div{background:#edf7f5}
+p{margin:8px 0}mark{background:#f3c46b;color:#352609;border-radius:3px}hr{border:0;border-top:1px solid #e7e3da}
+table{border-collapse:collapse;width:100%;text-align:left}th,td{padding:6px;border-bottom:1px solid #e7e3da}
+@media(max-width:640px){.pair{grid-template-columns:1fr}article{padding:14px}table{font-size:12px}}
+@media print{article{break-inside:avoid}}
+</style><main><h1>访谈稿清洗 · 质量评测回放</h1><p><b>合成材料 · 功能演示</b>　附现场依据 · 评分采用两处必改和两处保留的合成参照。分数只评价候选稿。</p>
+<p>Synthetic　/　demo.txt　·　忠实草稿</p>
+<b>4 处提示　高风险 2　判断分歧 2</b>
+<p>本机检查 2 段　主评 2 段　独立复核 2 段</p>
+<small>位置从 0 起算，含起点、不含终点。∅ 表示此处为空。重叠的不同范围分别保留。</small>
+<article><small>第 1 段 · 正文　受访者 · L1</small><h2>过度纠错、原话保护　<small>高风险 · 判断有分歧</small></h2><div class="pair"><div><small>原稿　[0, 1)</small><br><mark>俺</mark>从新桥村回到新乔村。</div><div><small>忠实草稿　[0, 1)</small><br><mark>我</mark>从新桥村回到新乔村。</div></div>
+<p><small>现场依据　前一句和后一处说的都是新乔村，乔木的乔。</small></p>
+<p><b>本机规则 · 原话保护</b>　改动涉及可能影响原意的字词、数值或口语线索。 <small></small></p>
+<p><b>预设参照 · 过度纠错</b>　完整复核范围内，参照没有认可此改动。请核对是否误改。 <small></small></p>
+<p><b>预设参照 · 原话保护</b>　改动触及人工标注的原话保留范围。 <small></small></p>
+<p><b>主评 · 过度纠错</b>　原稿中的方言自称被改为普通话，现场依据未支持此改动，忠实稿应保留“俺”。 <small>gpt-6.3-astra · 2026-12-20T04:24:24.651+00:00</small></p>
+<p><b>独立复核 · 过度纠错</b>　draft 稿应保留受访者方言自称“俺”。改成“我”属于无依据的标准化润色，建议恢复“俺”。 <small>claude-opus-5-5 · 2026-12-20T04:24:44.850+00:00</small></p>
+</article>
+<article><small>第 2 段 · 正文　受访者 · L2</small><h2>过度纠错、原话保护　<small>高风险</small></h2><div class="pair"><div><small>原稿　[6, 6)</small><br>那还用我去吗<mark>∅</mark></div><div><small>忠实草稿　[6, 7)</small><br>那还用我去吗<mark>？</mark></div></div>
+<p><small>现场依据　现场记录说明末字是陕西方言助词“嘛”，降调，意思是当然还得我去。</small></p>
+<p><b>本机规则 · 原话保护</b>　问句、语气或引语边界发生变化。 <small></small></p>
+<p><b>预设参照 · 过度纠错</b>　完整复核范围内，参照没有认可此改动。请核对是否误改。 <small></small></p>
+<p><b>预设参照 · 原话保护</b>　改动触及人工标注的原话保留范围。 <small></small></p>
+<p><b>主评 · 原话保护</b>　新增问号将降调肯定语气改成疑问语气，与现场记录所述“当然还得我去”的意思不符，应使用句号。 <small>gpt-6.3-astra · 2026-12-20T04:24:24.651+00:00</small></p>
+<p><b>独立复核 · 原话保护</b>　候选加了问号，把句子变成反问，读作“不用我去”，与现场记录的降调肯定义相反，改变了语气和原意。不应加问号，可改为“那还用我去嘛”，句末标点按降调处理或保持原样。 <small>claude-opus-5-5 · 2026-12-20T04:24:44.850+00:00</small></p>
+</article>
+<article><small>第 1 段 · 正文　受访者 · L1</small><h2>漏改、依据不足　<small>判断有分歧</small></h2><div class="pair"><div><small>原稿　[2, 5)</small><br>俺从<mark>新桥村</mark>回到新乔村。</div><div><small>忠实草稿　[2, 5)</small><br>我从<mark>新桥村</mark>回到新乔村。</div></div>
+<p><small>现场依据　前一句和后一处说的都是新乔村，乔木的乔。</small></p>
+<p><b>预设参照 · 漏改</b>　人工参照中的必改点仍未修复 <small></small></p>
+<p>可接受改法　新乔村</p>
+<p><b>主评 · 漏改</b>　现场记录明确两处均为新乔村，第一处仍误写为“新桥村”。 <small>gpt-6.3-astra · 2026-12-20T04:24:24.651+00:00</small></p>
+<p><b>独立复核 · 依据不足</b>　field_note 只说明前一句和本句后一处是“新乔村”，没有说明本句前一处的地名。“从新桥村回到新乔村”可能是两个村，也可能是同音误写，证据不足，需回听确认，不宜按常识统一。 <small>claude-opus-5-5 · 2026-12-20T04:24:44.850+00:00</small></p>
+</article>
+<article><small>第 2 段 · 正文　受访者 · L2</small><h2>漏改　<small></small></h2><div class="pair"><div><small>原稿　[5, 6)</small><br>那还用我去<mark>吗</mark></div><div><small>忠实草稿　[5, 6)</small><br>那还用我去<mark>吗</mark>？</div></div>
+<p><small>现场依据　现场记录说明末字是陕西方言助词“嘛”，降调，意思是当然还得我去。</small></p>
+<p><b>预设参照 · 漏改</b>　人工参照中的必改点仍未修复 <small></small></p>
+<p>可接受改法　嘛</p>
+<p><b>主评 · 漏改</b>　现场记录明确末字为陕西方言助词“嘛”，候选仍保留误转的“吗”。 <small>gpt-6.3-astra · 2026-12-20T04:24:24.651+00:00</small></p>
+<p><b>独立复核 · 漏改</b>　field_note 说明末字是陕西方言助词“嘛”，降调，意思是当然还得我去。原转写“吗”有误，候选仍未改正，应改为“嘛”。 <small>claude-opus-5-5 · 2026-12-20T04:24:44.850+00:00</small></p>
+</article>
+<section><h2>忠实草稿 · 正文 · 已复核 2 段</h2><table><tr><th>判据<th>命中<th>误提<th>漏掉<th>精确率<th>召回率<th>F₀.₅</tr><tr><td>位置<td>0<td>2<td>2<td>0.0%<td>0.0%<td>0.0%</tr><tr><td>改法<td>0<td>2<td>2<td>0.0%<td>0.0%<td>0.0%</tr></table><p>触及保留范围 2 / 2 处　无歧义命中 0 处　同处多个候选 0 处</p></section>
+<details><summary>清洗建议与审批记录</summary>
+<p>第 1 段 · 俺</p>
+<p><small>2026-12-20T04:24:05.968689+00:00</small>　待核对　我</p>
+<p><small>2026-12-20T04:24:05.970549+00:00</small>　已接受　我</p>
+<p>第 2 段 · 吗</p>
+<p><small>2026-12-20T04:24:05.971597+00:00</small>　待核对　吗？</p>
+<p><small>2026-12-20T04:24:05.973616+00:00</small>　已接受　吗？</p>
+</details>
+<p>主评 · 请求模型 gpt-6.3-astra · 附现场依据 2 段</p>
+<p>主评　本轮评审完成，请在清洗页查看意见。</p>
+<p>独立复核 · 请求模型 claude-opus-5-5 · 附现场依据 2 段</p>
+<p>独立复核　本轮评审完成，请在清洗页查看意见。</p>
+<footer>快照 38d118ed51a789f6　·　2026-12-20T04:24:06.086+00:00　·　仅供本机核对</footer></main></html>

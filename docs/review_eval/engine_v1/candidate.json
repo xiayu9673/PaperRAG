@@ -1,0 +1,45 @@
+{
+  "doc": "demo.txt",
+  "project": "Synthetic",
+  "segments": [
+    {
+      "candidate": "我从新桥村回到新乔村。",
+      "candidate_speaker": "受访者",
+      "folded": false,
+      "id": "S000001",
+      "location": "L1",
+      "original": "俺从新桥村回到新乔村。",
+      "patches": {
+        "body": [
+          [
+            0,
+            1,
+            "我"
+          ]
+        ]
+      },
+      "speaker": "受访者",
+      "time": ""
+    },
+    {
+      "candidate": "那还用我去吗？",
+      "candidate_speaker": "受访者",
+      "folded": false,
+      "id": "S000002",
+      "location": "L2",
+      "original": "那还用我去吗",
+      "patches": {
+        "body": [
+          [
+            5,
+            6,
+            "吗？"
+          ]
+        ]
+      },
+      "speaker": "受访者",
+      "time": ""
+    }
+  ],
+  "version": "338843496444ac9f34cf43f9939bc1bf3fcb77149fb5a54e3941bcdb367c209b"
+}
