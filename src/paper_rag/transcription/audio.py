@@ -20,6 +20,9 @@ from paper_rag.feedback import InputProblem
 RATE = 16_000
 MAX_BYTES = 512 * 1024**2
 MAX_SECONDS = 4 * 3600
+LONG_BYTES = 2_000_000_000
+LONG_SECONDS = 12 * 3600
+TEMP_LIMIT = 1_000_000_000
 # Keep each base64 request below 10 MB, including the WAV header and JSON.
 CLIP_SECONDS = 220
 UNREADABLE = "无法读取这份录音。请先确认能播放，或另存为标准 WAV（16 kHz 单声道）后再试。"
@@ -31,6 +34,9 @@ class Recording:
     sha256: str
     # Half-open sample ranges. No crossfade, padding, or duplicated words.
     boundaries: list[int]
+    # Filetrans streams a fully framed, metadata-free file from this same handle.
+    container: str = ""
+    byte_size: int = 0
 
     def clip(self, index: int) -> bytes:
         start, stop = self.boundaries[index:index + 2]
@@ -65,7 +71,12 @@ def _cuts(stream: BinaryIO, total: int) -> list[int]:
     return points + [total]
 
 
-def _convert(source: Path, target: Path) -> None:
+def _subproc_env() -> dict[str, str]:
+    return {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR")
+            if k in os.environ}
+
+
+def _convert(source: Path, target: Path, max_seconds: int) -> None:
     if sys.platform == "darwin":
         cmd = ["/usr/bin/afconvert", "-f", "WAVE", "-d", "LEI16@16000", "-c", "1",
                str(source), str(target)]
@@ -73,27 +84,50 @@ def _convert(source: Path, target: Path) -> None:
         fmt = {".wav": "wav", ".m4a": "mov", ".mp3": "mp3"}[source.suffix]
         cmd = [executable, "-nostdin", "-v", "error", "-protocol_whitelist", "file",
                "-f", fmt, "-i", str(source), "-vn", "-map", "0:a:0", "-c:a", "pcm_s16le",
-               "-ar", str(RATE), "-ac", "1", "-t", str(MAX_SECONDS + 1), str(target)]
+               "-ar", str(RATE), "-ac", "1", "-t", str(max_seconds + 1), str(target)]
     else:
         raise InputProblem("本机无法转换这种录音。可改选 16 kHz、16 位单声道 WAV，或安装 FFmpeg 后重启工作台。")
     try:
         subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, timeout=300,
-                       env={k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR")
-                            if k in os.environ}, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                       stderr=subprocess.DEVNULL, timeout=300, env=_subproc_env(),
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError):
         raise InputProblem(UNREADABLE) from None
 
 
-def prepare(stream: BinaryIO, suffix: str) -> Recording:
+def _compact_file(source: Path, dest: Path) -> None:
+    """Only recordings whose mono WAV exceeds the temporary upload limit need AAC encoding."""
+    if sys.platform == "darwin":
+        cmd = ["/usr/bin/afconvert", "-f", "m4af", "-d", "aac", "-b", "48000", str(source), str(dest)]
+    elif exe := shutil.which("ffmpeg"):
+        cmd = [exe, "-nostdin", "-v", "error", "-f", "wav", "-i", str(source), "-map_metadata",
+               "-1", "-c:a", "aac", "-b:a", "48k", str(dest)]
+    else:
+        raise InputProblem("整段转换后超过临时上传限制。请将录音分为较短的部分再转写。")
+    try:
+        subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=900, env=_subproc_env(),
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        raise InputProblem("长录音压缩未完成，请检查磁盘空间或改用较短录音。") from None
+    if not 0 < dest.stat().st_size <= TEMP_LIMIT:
+        raise InputProblem("转换后仍超过临时上传限制，请将录音分成较短的部分。")
+
+
+def prepare(stream: BinaryIO, suffix: str, long_form: bool = False) -> Recording:
     if suffix not in (".wav", ".mp3", ".m4a"):
         raise InputProblem("请选择 MP3、M4A 或 WAV 录音。")
+    max_bytes = LONG_BYTES if long_form else MAX_BYTES
+    max_seconds = LONG_SECONDS if long_form else MAX_SECONDS
     with tempfile.TemporaryDirectory(prefix="pr-audio-") as scratch:
-        source = Path(scratch) / ("input" + suffix)
+        scratch_dir = Path(scratch)
+        source = scratch_dir / ("input" + suffix)
         digest = hashlib.sha256()
         with source.open("wb") as out:
             while block := stream.read(1024 * 1024):
-                if out.tell() + len(block) > MAX_BYTES:
+                if out.tell() + len(block) > max_bytes:
+                    if long_form:
+                        raise InputProblem("整段转写单份录音最多 2 GB。请分开选择。")
                     raise InputProblem("录音超过 512 MB。请先在本机分段或压缩后再选择。")
                 digest.update(block)
                 out.write(block)
@@ -105,21 +139,59 @@ def prepare(stream: BinaryIO, suffix: str) -> Recording:
             except (wave.Error, EOFError):
                 pass
         if not native:
-            converted = Path(scratch) / "mono.wav"
-            _convert(source, converted)
+            converted = scratch_dir / "mono.wav"
+            _convert(source, converted, max_seconds)
+            source.unlink()
             source = converted
         pcm = tempfile.TemporaryFile()
         try:
             with wave.open(str(source)) as reader:
                 if reader.getparams()[:3] != (1, 2, RATE):
                     raise InputProblem(UNREADABLE)
-                if reader.getnframes() > MAX_SECONDS * RATE:
-                    raise InputProblem("单次最多转写 4 小时。请分开选择较短的录音。")
-                while samples := reader.readframes(RATE * 10):
-                    pcm.write(samples)
-                if not pcm.tell() or pcm.tell() != reader.getnframes() * 2:
+                frames = reader.getnframes()
+                if not frames:
                     raise InputProblem(UNREADABLE)
-                return Recording(pcm, digest.hexdigest(), _cuts(pcm, reader.getnframes()))
+                if frames > max_seconds * RATE:
+                    raise InputProblem("整段转写单次最多 12 小时。" if long_form else
+                                       "分片转写单次最多 4 小时。请改选整段转写。")
+                if long_form:
+                    wav_size = 44 + frames * 2
+                    compact = wav_size > TEMP_LIMIT
+                    if compact:
+                        # Validate the full PCM payload is readable before compacting directly
+                        # from source to avoid doubling multi-GB disk usage.
+                        read_bytes = 0
+                        while samples := reader.readframes(RATE * 10):
+                            read_bytes += len(samples)
+                        if read_bytes != frames * 2:
+                            raise InputProblem(UNREADABLE)
+                    else:
+                        with wave.open(pcm, "wb") as writer:
+                            writer.setparams((1, 2, RATE, frames, "NONE", "not compressed"))
+                            while samples := reader.readframes(RATE * 10):
+                                writer.writeframesraw(samples)
+                        if pcm.tell() != wav_size:
+                            raise InputProblem(UNREADABLE)
+                else:
+                    while samples := reader.readframes(RATE * 10):
+                        pcm.write(samples)
+                    if pcm.tell() != frames * 2:
+                        raise InputProblem(UNREADABLE)
+            if long_form:
+                if compact:
+                    dest = scratch_dir / "speech.m4a"
+                    _compact_file(source, dest)
+                    source.unlink()
+                    with dest.open("rb") as encoded:
+                        shutil.copyfileobj(encoded, pcm, 1024 * 1024)
+                    size = pcm.tell()
+                    pcm.seek(0)
+                    return Recording(pcm, digest.hexdigest(), [0, frames], "m4a", size)
+                source.unlink()
+                size = pcm.tell()
+                pcm.seek(0)
+                return Recording(pcm, digest.hexdigest(), [0, frames], "wav", size)
+            return Recording(pcm, digest.hexdigest(), _cuts(pcm, frames), "", frames * 2)
         except (wave.Error, EOFError):
             pcm.close()
             raise InputProblem(UNREADABLE) from None

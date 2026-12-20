@@ -2,7 +2,7 @@
 
 交接日期为 2026 年 12 月 20 日。适用于本机独立工作树 `codex/qwen-asr-v2.2.x`，功能代码截止 `54eb564`。程序版本号仍为 `2.2.0`。
 
-**暂停点**　第一阶段 Flash 分片转写与「扩展与设置 → 语音转录」已完成。第二阶段 Filetrans 的两份草稿已随交接文档提交到本地分支，尚未接通。用户要求加入设置入口后暂停。收到继续开发的指示后，从第 4 节开始。**邓州实录测试单独暂缓**，没有新的授权时只用合成录音和模拟服务。日常安装版尚未更新，未对外发布。
+**当前状态**　第一阶段 Flash 分片转写、「扩展与设置 → 语音转录」以及第二阶段 Filetrans 整段长录音转写（协议、状态机、防重复计费、压缩、界面与回听标注）均已接入本分支并通过离线/模拟服务全套回归。原 `dist/asr/phase2-draft/` 草稿已正式迁入 `src/paper_rag/transcription/` 并清理。**邓州实录测试仍按约定暂缓**，未调用真实千问接口，未更新日常安装版，未推送 GitHub 或对外发布。
 
 ## 1. 先找到正确的工作树
 
@@ -14,7 +14,7 @@ git status --short --branch
 git log -4 --oneline
 git worktree list
 git diff --stat 0fed105..54eb564
-git ls-files --stage -- dist/asr/phase2-draft/ dist/asr/trial.py dist/试用录音转写.command
+git ls-files --stage -- dist/asr/trial.py dist/试用录音转写.command
 ```
 
 | 提交 | 用途 |
@@ -43,7 +43,7 @@ git ls-files --stage -- dist/asr/phase2-draft/ dist/asr/trial.py dist/试用录�
 |---|---|
 | [后台服务](../src/paper_rag/transcription/service.py) | `Draft.preview/checkpoint/transcript` 与 `Transcriptions._prepare/_start/_run/_save`。核对项目、文件、草稿版本和单次确认。`_configure/_key/switch` 管理本次后台密钥。 |
 | [音频处理](../src/paper_rag/transcription/audio.py) | `prepare`、`_cuts`、`Recording.clip`。临时转换成 16 kHz 单声道 PCM，按采样区间切分，用绝对位置换算毫秒。 |
-| [千问 Flash](../src/paper_rag/transcription/qwen.py) | `recognize`、`_messages`、`_pieces`。处理普通和流式返回，累计文字不能重复拼接。固定词时间与原句不符时保留句级定位，只有整片位置则显式提示。 |
+| [千问 Flash](../src/paper_rag/transcription/qwen.py) · [千问 Filetrans](../src/paper_rag/transcription/filetrans.py) | Flash 处理普通/流式分片返回；Filetrans 处理 `getPolicy` 私有临时上传、异步提交、防重复计费状态转换、轮询、结果下载、时长/覆盖校验与缺失时间码标注（`unlocated`）。 |
 | [工作台路由](../src/paper_rag/web_server.py) | `POST /api/transcription/{action}` 复用当前资料库标识 `X-PaperRAG-Library`。保留本机请求限制、切库、项目占用、进程退出与任务清理处理。 |
 | [设置与转写](../src/paper_rag/web/transcription.js) · [样式](../src/paper_rag/web/transcription.css) · [界面](../src/paper_rag/web/index.html) · [通知中心](../src/paper_rag/web/app.js) | `settings`、`open`、`confirmPlan`、`snapshot`、`action`。任务结果按项目、路径和稿件摘要值匹配会话内原录音。 |
 | [原稿解析](../src/paper_rag/review_text.py) · [版本校验](../src/paper_rag/review_core.py) · [播放器](../src/paper_rag/web/review.js) | `parse_transcript_json`、`source_digest`、`restoreAudio`、`playTurn`、`followTurn`。沿用现有清洗记录、时间校准与原音播放器。 |
@@ -53,22 +53,14 @@ git ls-files --stage -- dist/asr/phase2-draft/ dist/asr/trial.py dist/试用录�
 
 未完成结果写在项目下 `.paper-rag-transcription/<任务标识>.pending`，含访谈文字，不随标准备份迁移。正式 JSON 含 `sentences`、毫秒时间、说话人、定位精度和 `source`。当前保存分片原文、用量等必要字段，没有完整保存厂商原始响应。原音由用户保管。不要将密钥、音频、带签名地址或调试响应写进普通日志、索引或安装包。
 
-## 4. 第二阶段从这里接手
+## 4. 第二阶段落地记录与后续接手点
 
-**草稿已随本地分支保存。** 下表中的两份草稿与第 2 节的两个启动文件均已由 Git 跟踪，沿用原路径。`dist/` 的其他文件仍由忽略规则保护。试用资料、配置、模型缓存、本地测试辅助脚本和报告没有提交。不要清空整个 `dist/` 或把它整体加入 Git。此分支尚未推送，单独从 GitHub 克隆无法取得本次交接。
+第二阶段 Filetrans 整段转写已正式落地至 [audio.py](../src/paper_rag/transcription/audio.py)、[filetrans.py](../src/paper_rag/transcription/filetrans.py)、[service.py](../src/paper_rag/transcription/service.py)、[review_text.py](../src/paper_rag/review_text.py)、[review.js](../src/paper_rag/web/review.js) 与 [transcription.js](../src/paper_rag/web/transcription.js)，原独立草稿目录 `dist/asr/phase2-draft/` 已移除。核心行为如下：
 
-| 独立草稿 | 进度和缺口 |
-|---|---|
-| [audio.py](../dist/asr/phase2-draft/audio.py) | 以第一阶段模块为底稿，尝试生成整段单声道 WAV，并在临时上传体积超限时转为 AAC。先用 `diff -u src/paper_rag/transcription/audio.py dist/asr/phase2-draft/audio.py` 审阅差异。长音频的磁盘峰值、时长漂移和跨平台转换尚未验收。 |
-| [filetrans.py](../dist/asr/phase2-draft/filetrans.py) | 草拟临时上传、提交、轮询、结果下载及解析。它依赖包内 `qwen` 和当前 `Draft` 尚未提供的 `remote`、`speaker_count`、`stop_event`。没有接入路由、按钮、保存流程或回归套件，不能直接运行。 |
-
-建议按下面顺序恢复。先用合成材料验证，保留现有 Flash 路径。
-
-1. **先定义任务如何恢复。** 扩展 `_identity`、`_prior`、`Draft.checkpoint`、`_list` 和预览检查，兼容旧 Flash 进度。把模型、业务空间、音频身份、项目、子库、方言偏好及说话人数纳入复核。现有 `_preview` 在解码前就检查 512 MB，新增模式需同时核对入口、解码和最终上传三处限制。
-2. **先测最容易重复计费的中断。** 提交前记录“正在提交”。收到任务编号先落盘再查询。断网或重启后只查询原任务。提交结果不明时禁止自动重发。区分停止上传、暂停本机查询、云端实际取消，停止查询后不能承诺云端停止或免单。查询成功还要核对文件子任务、音轨、原始时长和文字覆盖。
-3. **接通整段模型。** 候选为 `qwen-audio-3.1-asr-flash-filetrans`。对照[长录音接口](https://help.aliyun.com/zh/model-studio/qwen-audio-asr-filetrans-http-api)、[临时上传](https://help.aliyun.com/zh/model-studio/get-temporary-file-url/)、[音频规格](https://help.aliyun.com/zh/model-studio/non-realtime-speech-recognition-user-guide)与[北京地域价格](https://help.aliyun.com/zh/model-studio/model-pricing)复核当时规则。草稿按模型 12 小时、2 GB，临时上传 1 GB、有效 48 小时，结果下载地址有效 24 小时设计。这些是不同环节的限制。确认前说明临时存储与模型接收范围。上传和下载不得携带模型密钥。
-4. **再接界面和回听。** 整段说话人分离需单声道，超过两小时注意失败风险。验证保留方言与分离能否同时生效。复用时间码、原稿和原音回听，标明无法定位的部分。以同一录音对比两种模式，避免未经确认覆盖旧稿或重复计入研究资料。
-5. **真实对比继续暂缓。** 前次网页盲评仅 1 人评完 21 段中的前 6 段，允许多选，千问入选 5 次。它解释了选型，无法证明正式 API 的错误率。待用户另行授权后才用同一段 10 分钟邓州录音核对方言、短答、否定、自我修正、说话人、跨片衔接和费用。
+1. **任务身份与恢复**：`_identity` 纳入项目、录音指纹、边界、模式、模型、业务空间、预计说话人数与子库，向下兼容旧 Flash `.pending`。入口/解码/上传三处分别校验 `512 MB / 4 小时`（Flash）与 `2 GB / 12 小时 / 1 GB 临时上传`（Filetrans）；超 1 GB 整段 WAV 直接压缩为 48 kbps 单声道 AAC，避免双倍磁盘峰值。
+2. **防重复计费状态机**：提交前落盘 `uncertain`，明确拒收（`400/401/403`）退回 `ready`，网络/超时/5xx 等不明响应锁定 `uncertain` 禁止自动重发；收到 `task_id` 后落盘 `submitted`，断网或重启后可通过 `resume-preview` 免重传直接续查原任务；区分停止上传、暂停本机查询（不承诺云端停止或免单）与放弃进度。
+3. **时间码与同录音对比**：整段结果校验单文件子任务成功、单音轨、时长偏差 ≤ 1500 ms 与文字覆盖一致；个别缺失可靠时间码的句子保留原文并标为 `unlocated`，在回听页显式提示「未返回可靠时间码，请回听核对」。预览阶段扫描同项目已有转录稿的 `audio_sha256`，提示另存新稿不覆盖旧稿、避免重复计入研究资料。
+4. **待授权实测（暂缓）**：待用户另行授权后，才用同一段 10 分钟邓州录音实测验证千问正式接口（含 `getPolicy` 在子业务空间下的实际域名行为、同时启用 `keep_dialect` 与 `diarization_enabled` 的真实方言效果、说话人边界、短答/否定/改口及实际账单）。
 
 ## 5. 验收证据与复跑
 
@@ -78,7 +70,8 @@ git ls-files --stage -- dist/asr/phase2-draft/ dist/asr/trial.py dist/试用录�
 |---|---|
 | `eca947c` | macOS 全量 547 项通过，跳过 1 项 Windows 专用测试。含 18 项转写测试。另有 12 组 Edge 浏览器回归、Chrome 转写专项、原生 WKWebView 回听、16 项无 Node 前端复验和 macOS Lite / Full 临时打包检查。 |
 | `54eb564` | 设置入口追加验证。转写、日志和说明检查合计 27 项通过，Edge 测试覆盖设置直达、保存、带入、清除与四种窗口宽度。网页转写用模拟响应。没有在此提交上重跑全部 547 项。 |
-| 尚无结果 | Filetrans 整体流程、千问正式接口真实转写及账单、邓州录音新一轮实测、该分支 Windows 验收。 |
+| 第二阶段（当前工作区） | macOS 全量离线回归 560 项通过、1 项跳过（含 31 项转写专项），扩展后的 Edge 浏览器 E2E（覆盖设置、Flash、Filetrans 整段、同录音对比提醒、暂停与免重传续查、无时间码标注）、UI CSS 静态审计与隔离试用启动器 `--check` 全部通过。 |
+| 尚无结果 | 千问正式接口真实转写及账单、邓州录音新一轮实测、该分支 Windows 验收。 |
 
 当前 Mac 的本地证据在 `dist/asr/` 下，可核对 `all.log`、`settings-unit.log`、`browser-res`、`webkit.log`、`packages.log` 和 `settings-audit.log`。测试入口为[后台专项](../tests/test_transcription.py)和[浏览器专项](../tests/browser_transcription_e2e.py)。以下命令在本工作树根目录运行，使用现有虚拟环境、合成数据和模拟千问响应。
 

@@ -8,9 +8,9 @@ from unittest.mock import patch
 import httpx
 from playwright.sync_api import expect
 
-from paper_rag.transcription import audio, qwen
+from paper_rag.transcription import audio, filetrans, qwen
 from tests.browser_research_e2e import main
-from tests.test_transcription import recording, event
+from tests.test_transcription import recording, event, _policy_payload, _filetrans_result
 
 
 def exercise(page, engine, base, _requests):
@@ -141,6 +141,91 @@ def exercise(page, engine, base, _requests):
         assert len(list(engine.config.primary_dir.rglob("*转录稿.json"))) == 1
         if folder := os.environ.get("PAPER_REVIEW_SHOTS"):
             page.screenshot(path=str(Path(folder)/"asr-player.png"))
+
+        # Phase 2 Filetrans E2E on the same synthetic recording: cross-mode warning,
+        # pause polling, direct resume without re-upload, and unlocated turn rendering.
+        ft_uploads, ft_submits = [], []
+        ft_entered_poll = threading.Event()
+        ft_allow_done = threading.Event()
+
+        def ft_handler(req):
+            if req.url.path == "/api/v1/uploads":
+                ft_uploads.append(1)
+                return httpx.Response(200, json=_policy_payload())
+            if req.method == "POST" and "maas" not in req.url.host:
+                return httpx.Response(200, text="")
+            if req.url.path.endswith("/services/audio/asr/transcription"):
+                ft_submits.append(1)
+                return httpx.Response(200, json={"output": {"task_id": "ft_e2e_01"}})
+            if req.url.path.endswith("/tasks/ft_e2e_01"):
+                ft_entered_poll.set()
+                if not ft_allow_done.is_set():
+                    return httpx.Response(200, json={"output": {"task_id": "ft_e2e_01", "task_status": "RUNNING"}})
+                return httpx.Response(200, json={
+                    "output": {
+                        "task_id": "ft_e2e_01",
+                        "task_status": "SUCCEEDED",
+                        "results": [{"subtask_status": "SUCCEEDED", "transcription_url": "https://res.oss-cn-beijing.aliyuncs.com/e2e.json"}],
+                    },
+                    "usage": {"total_tokens": 64, "input_tokens": 44, "output_tokens": 20},
+                })
+            if req.url.host == "res.oss-cn-beijing.aliyuncs.com":
+                return httpx.Response(200, json=_filetrans_result(
+                    duration_ms=8000,
+                    sentences=[
+                        dict(text="整段方言第一句。", begin_time=100, end_time=2200, speaker_id=0),
+                        dict(text="整段缺少时间码一句。", speaker_id=1),
+                    ],
+                ))
+            raise AssertionError(str(req.url))
+
+        real_ft = filetrans.run
+        async def ft_stub(*args, **kwargs):
+            return await real_ft(*args, transport=httpx.MockTransport(ft_handler))
+
+        with patch.object(filetrans, "run", ft_stub), patch.object(filetrans, "POLL_INTERVAL", 0.05):
+            for width, height in [(850, 760), (1360, 900)]:
+                page.set_viewport_size(dict(width=width, height=height))
+                entry.click()
+                expect(form.locator("[name=engine]")).to_be_visible()
+                form.locator("[name=engine]").select_option("filetrans")
+                form.locator("[name=mode]").select_option("both")
+                expect(form.locator("[name=speaker_count]")).to_be_visible()
+                form.locator("[name=speaker_count]").fill("2")
+                assert form.evaluate("f=>f.scrollWidth<=f.clientWidth+1")
+                if width == 850:
+                    page.keyboard.press("Escape")
+            form.locator("[name=workspace]").fill("ws-synthetic")
+            picker.set_input_files(media)
+            submit.click()
+            expect(form).to_contain_text("本项目已有同一录音的转录稿")
+            expect(form).to_contain_text(filetrans.MODEL)
+            expect(form).to_contain_text("48 小时")
+            expect(form).to_contain_text("预估费用")
+            assert not ft_uploads and not ft_submits
+            form.locator("[name=key]").fill("secret_ft_test")
+            submit.click()
+            ft_btn = loc("#task-dock [data-transcription]").first
+            expect(ft_btn).to_have_text("暂停查询")
+            assert ft_entered_poll.wait(10)
+            ft_btn.click()
+            expect(loc("#task-dock")).to_contain_text("可能继续运行并计费")
+            expect(ft_btn).to_have_text("继续查询结果")
+            ft_allow_done.set()
+            ft_btn.click()
+            expect(form).to_contain_text("不重新上传录音")
+            expect(form.locator("[name=recording]")).to_have_count(0)
+            form.locator("[name=key]").fill("secret_ft_test")
+            submit.click()
+            expect(ft_btn).to_have_text("打开访谈稿回听")
+            assert len(ft_uploads) == 1 and len(ft_submits) == 1
+            ft_btn.click()
+            expect(loc("#review-playback")).to_be_visible()
+            expect(loc("#review-segments")).to_contain_text("整段方言第一句")
+            expect(loc("#review-segments")).to_contain_text("说话人 0")
+            expect(loc("#review-segments")).to_contain_text("未返回可靠时间码，请回听核对")
+            assert len(list(engine.config.primary_dir.rglob("*转录稿*.json"))) == 2
+            assert not page.evaluate("Object.values(localStorage).join('').includes('secret_ft_test')")
 
 
 if __name__=="__main__":

@@ -15,7 +15,7 @@ from starlette.testclient import TestClient
 
 from paper_rag import backup
 from paper_rag.feedback import InputProblem
-from paper_rag.transcription import audio, qwen
+from paper_rag.transcription import audio, filetrans, qwen, service
 from paper_rag.web_server import create_app
 from tests.test_review_core import review  # noqa: F401
 
@@ -322,3 +322,453 @@ def test_vendor_redirect_rejected_without_forwarding_authorization():
         asyncio.run(qwen.recognize(b"a","ws-1","secret_test","dialect",1,0,1000,
                                    transport=httpx.MockTransport(redirect)))
     assert urls == ["ws-1.cn-beijing.maas.aliyuncs.com"]
+
+
+def _filetrans_result(duration_ms=5000, sentences=None, full_text=None):
+    if sentences is None:
+        sentences = [
+            dict(
+                text="问：方言原话？",
+                begin_time=100,
+                end_time=1800,
+                speaker_id=0,
+                words=[
+                    dict(begin_time=100, end_time=1800, text="问：方言原话", punctuation="？", fixed=True),
+                ],
+            ),
+            dict(
+                text="答：没问题。",
+                begin_time=2100,
+                end_time=4200,
+                speaker_id=1,
+            ),
+        ]
+    text = full_text if full_text is not None else "".join(s["text"] for s in sentences)
+    return {
+        "properties": {"original_duration_in_milliseconds": duration_ms},
+        "transcripts": [{"channel_id": 0, "text": text, "sentences": sentences}],
+    }
+
+
+def _policy_payload(acl="private", host="https://dashscope-file-mgr.oss-cn-beijing.aliyuncs.com", upload_dir="temp/abc"):
+    return {
+        "data": {
+            "upload_host": host,
+            "upload_dir": upload_dir,
+            "oss_access_key_id": "oss_id",
+            "signature": "sig",
+            "policy": "pol",
+            "x_oss_object_acl": acl,
+            "x_oss_forbid_overwrite": "true",
+        }
+    }
+
+
+def test_long_form_audio_wav_and_aac_compaction(monkeypatch):
+    wav = recording(3)
+    rec = audio.prepare(io.BytesIO(wav), ".wav", long_form=True)
+    try:
+        assert rec.container == "wav"
+        assert rec.boundaries == [0, 3 * audio.RATE]
+        assert rec.byte_size == 44 + 3 * audio.RATE * 2
+        with wave.open(rec.pcm, "rb") as reader:
+            assert reader.getparams()[:3] == (1, 2, audio.RATE)
+            assert reader.getnframes() == 3 * audio.RATE
+    finally:
+        rec.pcm.close()
+
+    if sys.platform == "darwin":
+        monkeypatch.setattr(audio, "TEMP_LIMIT", 50_000)
+        compact = audio.prepare(io.BytesIO(wav), ".wav", long_form=True)
+        try:
+            assert compact.container == "m4a"
+            assert 0 < compact.byte_size <= 50_000
+            assert compact.boundaries == [0, 3 * audio.RATE]
+            compact.pcm.seek(0)
+            decoded = audio.prepare(compact.pcm, ".m4a", long_form=True)
+            try:
+                assert abs(decoded.boundaries[-1] - 3 * audio.RATE) < int(0.1 * audio.RATE)
+            finally:
+                decoded.pcm.close()
+        finally:
+            compact.pcm.close()
+
+
+@pytest.mark.parametrize("bad_url", [
+    "http://bucket.oss-cn-beijing.aliyuncs.com/a",
+    "https://example.com/a",
+    "https://oss-cn-beijing.aliyuncs.com.evil.com/a",
+    "https://bucket.oss-cn-beijing.aliyuncs.com/a#frag",
+    "https://bucket.oss-cn-beijing.aliyuncs.com/a?x=1",
+    "https://bucket.oss-cn-beijing.aliyuncs.com\\a",
+])
+def test_filetrans_oss_url_validation(bad_url):
+    with pytest.raises(InputProblem):
+        filetrans._oss_url(bad_url, upload=True)
+
+
+def test_filetrans_decode_unlocated_preserved_and_mismatch_rejected():
+    payload = _filetrans_result(
+        duration_ms=5000,
+        sentences=[
+            dict(text="有时间。", begin_time=100, end_time=1500, speaker_id=0),
+            dict(text="无时间。", speaker_id=1),
+        ],
+    )
+    decoded = filetrans._decode(payload, 5000, speakers=True, usage={"total_tokens": 88, "input_tokens": 60, "output_tokens": 28})
+    assert decoded["usage"]["total_tokens"] == 88
+    assert [(t["speaker"], t["timing"], t["start_ms"]) for t in decoded["turns"]] == [
+        ("说话人 0", "sentence", 100),
+        ("说话人 1", "unlocated", None),
+    ]
+    # Duration drift beyond 1500 ms rejected
+    with pytest.raises(InputProblem):
+        filetrans._decode(_filetrans_result(duration_ms=8000), 5000, speakers=False, usage={})
+    # Missing sentence text coverage rejected
+    with pytest.raises(InputProblem):
+        filetrans._decode(_filetrans_result(full_text="有时间。漏掉了一整段内容。"), 5000, speakers=False, usage={})
+    # Non-zero channel rejected
+    bad_ch = _filetrans_result()
+    bad_ch["transcripts"][0]["channel_id"] = 1
+    with pytest.raises(InputProblem):
+        filetrans._decode(bad_ch, 5000, speakers=False, usage={})
+
+
+def test_filetrans_protocol_no_key_leak_and_private_acl_enforced():
+    wav = recording(2)
+    rec = audio.prepare(io.BytesIO(wav), ".wav", long_form=True)
+    seen = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append((req.method, str(req.url), req.headers.get("authorization", "")))
+        if req.url.path == "/api/v1/uploads":
+            assert req.headers["authorization"] == "Bearer secret_ft_key"
+            return httpx.Response(200, json=_policy_payload())
+        if req.url.host.endswith("aliyuncs.com") and req.method == "POST" and "maas" not in req.url.host:
+            assert "authorization" not in req.headers
+            body = req.read()
+            assert "私密".encode() not in body and b"secret_ft_key" not in body
+            return httpx.Response(200, text="")
+        if req.url.path.endswith("/services/audio/asr/transcription"):
+            assert req.headers["x-dashscope-async"] == "enable"
+            assert req.headers["x-dashscope-ossresourceresolve"] == "enable"
+            payload = json.loads(req.content)
+            assert payload["model"] == filetrans.MODEL
+            assert payload["parameters"] == {
+                "channel_id": [0],
+                "diarization_enabled": True,
+                "keep_dialect": True,
+                "speaker_count": 3,
+            }
+            return httpx.Response(200, json={"output": {"task_id": "task_ok_123"}})
+        if req.url.path.endswith("/tasks/task_ok_123"):
+            assert req.headers["authorization"] == "Bearer secret_ft_key"
+            return httpx.Response(200, json={
+                "output": {
+                    "task_id": "task_ok_123",
+                    "task_status": "SUCCEEDED",
+                    "results": [{"subtask_status": "SUCCEEDED", "transcription_url": "https://res.oss-cn-beijing.aliyuncs.com/r.json?Expires=1&Signature=abc"}],
+                },
+                "usage": {"total_tokens": 42, "input_tokens": 30, "output_tokens": 12},
+            })
+        if req.url.host == "res.oss-cn-beijing.aliyuncs.com":
+            assert "authorization" not in req.headers
+            return httpx.Response(200, json=_filetrans_result(duration_ms=2000))
+        raise AssertionError(f"Unexpected request {req.url}")
+
+    draft = service.Draft(
+        recording=rec, project="甲", folder="01_访谈转录", filename="试 · 转录稿.json",
+        mode="both", workspace="ws-1", root_id=("", 0, 0), job="0" * 64, previous="",
+        results=[], engine=service.ENGINE_FILETRANS, speaker_count=3,
+    )
+    checkpoints = []
+
+    async def cp():
+        checkpoints.append(dict(draft.remote))
+
+    try:
+        res = asyncio.run(filetrans.run(
+            draft, "secret_ft_key", lambda *_: None, cp, lambda: None,
+            transport=httpx.MockTransport(handler),
+        ))
+        assert [c["phase"] for c in checkpoints] == ["uncertain", "submitted"]
+        assert checkpoints[-1]["task_id"] == "task_ok_123"
+        assert res["usage"]["total_tokens"] == 42
+        assert [t["speaker"] for t in res["turns"]] == ["说话人 0", "说话人 1"]
+    finally:
+        rec.pcm.close()
+
+    # Non-private ACL rejected before upload
+    rec2 = audio.prepare(io.BytesIO(wav), ".wav", long_form=True)
+    draft2 = service.Draft(
+        recording=rec2, project="甲", folder="01_访谈转录", filename="试 · 转录稿.json",
+        mode="dialect", workspace="ws-1", root_id=("", 0, 0), job="1" * 64, previous="",
+        results=[], engine=service.ENGINE_FILETRANS,
+    )
+    try:
+        with pytest.raises(InputProblem, match="私有临时上传"):
+            asyncio.run(filetrans.run(
+                draft2, "secret_ft_key", lambda *_: None, cp, lambda: None,
+                transport=httpx.MockTransport(lambda _: httpx.Response(200, json=_policy_payload(acl="public-read"))),
+            ))
+    finally:
+        rec2.pcm.close()
+
+
+def test_filetrans_uncertain_blocks_resubmit_and_401_reverts_ready(review, monkeypatch):
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    submit_status = [401]
+    submits = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/v1/uploads":
+            return httpx.Response(200, json=_policy_payload())
+        if req.method == "POST" and "maas" not in req.url.host:
+            return httpx.Response(200, text="")
+        if req.url.path.endswith("/services/audio/asr/transcription"):
+            submits.append(submit_status[0])
+            code = submit_status[0]
+            if code == 401:
+                return httpx.Response(401, text="bad_key")
+            return httpx.Response(503, text="ambiguous_gateway_timeout")
+        raise AssertionError(req.url)
+
+    real_run = filetrans.run
+    async def patched_run(*args, **kwargs):
+        return await real_run(*args, transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(filetrans, "run", patched_run)
+
+    with session(review) as client:
+        # Invalid speaker_count rejected
+        assert preview(client, engine="filetrans", mode="both", speaker_count="1").is_error
+        assert preview(client, engine="filetrans", mode="both", speaker_count="101").is_error
+
+        p1 = preview(client, engine="filetrans", mode="both", speaker_count="2").json()
+        assert p1["engine"] == "filetrans" and p1["remote_phase"] == "ready" and p1["can_start"]
+        t1 = wait(client, start(client, p1["token"]).json()["task_id"])
+        assert t1["status"] == "error" and "访问授权无效" in t1["error"]
+        pending = client.post(BASE + "list", json={"project": "甲"}).json()["pending"]
+        assert pending[0]["remote_phase"] == "ready" and not pending[0]["direct_resume"]
+
+        # Now trigger ambiguous 503 during submit -> locks to uncertain!
+        submit_status[0] = 503
+        p2 = preview(client, engine="filetrans", mode="both", speaker_count="2", resume=pending[0]["job"]).json()
+        t2 = wait(client, start(client, p2["token"]).json()["task_id"])
+        assert t2["status"] == "error" and "避免重复计费" in t2["error"]
+        pending2 = client.post(BASE + "list", json={"project": "甲"}).json()["pending"]
+        assert pending2[0]["remote_phase"] == "uncertain" and pending2[0]["direct_resume"]
+
+        # Direct resume-preview shows blocked state and backend refuses start
+        rp = client.post(BASE + "resume-preview", json={"project": "甲", "job": pending2[0]["job"]}).json()
+        assert not rp["can_start"] and rp["remote_phase"] == "uncertain"
+        assert start(client, rp["token"]).is_error
+        assert len(submits) == 2
+
+        # Discard clears uncertain job
+        assert client.post(BASE + "discard", json={"project": "甲", "job": pending2[0]["job"], "confirmed": True}).is_success
+        assert not client.post(BASE + "list", json={"project": "甲"}).json()["pending"]
+
+
+def test_filetrans_pause_poll_direct_resume_across_restart_and_cross_mode_comparison(review, monkeypatch):
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    monkeypatch.setattr(filetrans, "POLL_INTERVAL", 0.05)
+    root = review.engine.config.primary_dir / "甲"
+    wav = recording(4)
+
+    # First create a Flash transcript for the same audio
+    async def fake_flash(*args):
+        return dict(usage={"total_tokens": 10}, text="分片原话。", turns=[
+            dict(start_ms=100, end_ms=900, text="分片原话。", timing="sentence", speaker="", clip=1),
+        ])
+    monkeypatch.setattr(qwen, "recognize", fake_flash)
+    with session(review) as client:
+        pf = preview(client, wav=wav).json()
+        tf = wait(client, start(client, pf["token"]).json()["task_id"])
+        assert tf["status"] == "done"
+        flash_path = tf["meta"]["path"]
+
+    # Now run Filetrans on the exact same recording: upload -> submit -> poll RUNNING -> pause -> restart -> direct resume -> SUCCEEDED
+    uploads = []
+    submits = []
+    polls = []
+    entered_poll = threading.Event()
+    allow_succeed = threading.Event()
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/v1/uploads":
+            uploads.append(1)
+            return httpx.Response(200, json=_policy_payload())
+        if req.method == "POST" and "maas" not in req.url.host:
+            return httpx.Response(200, text="")
+        if req.url.path.endswith("/services/audio/asr/transcription"):
+            submits.append(1)
+            return httpx.Response(200, json={"output": {"task_id": "ft_resume_99"}})
+        if req.url.path.endswith("/tasks/ft_resume_99"):
+            polls.append(1)
+            entered_poll.set()
+            if not allow_succeed.is_set():
+                return httpx.Response(200, json={"output": {"task_id": "ft_resume_99", "task_status": "RUNNING"}})
+            return httpx.Response(200, json={
+                "output": {
+                    "task_id": "ft_resume_99",
+                    "task_status": "SUCCEEDED",
+                    "results": [{"subtask_status": "SUCCEEDED", "transcription_url": "https://res.oss-cn-beijing.aliyuncs.com/out.json"}],
+                },
+                "usage": {"total_tokens": 55, "input_tokens": 40, "output_tokens": 15},
+            })
+        if req.url.host == "res.oss-cn-beijing.aliyuncs.com":
+            return httpx.Response(200, json=_filetrans_result(
+                duration_ms=4000,
+                sentences=[
+                    dict(text="第一句原话。", begin_time=200, end_time=1400, speaker_id=0),
+                    dict(text="第二句无码。", speaker_id=1),
+                ],
+            ))
+        raise AssertionError(req.url)
+
+    real_run = filetrans.run
+    async def patched_run(*args, **kwargs):
+        return await real_run(*args, transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(filetrans, "run", patched_run)
+
+    with session(review) as client:
+        pl = preview(client, engine="filetrans", mode="both", speaker_count="2", wav=wav).json()
+        assert pl["repeated"] and len(pl["existing"]) == 1 and pl["existing"][0]["path"] == flash_path
+        started = start(client, pl["token"]).json()
+        assert entered_poll.wait(5)
+        assert client.post(BASE + "stop", json={"project": "甲", "task_id": started["task_id"]}).is_success
+        stopped = wait(client, started["task_id"])
+        assert stopped["status"] == "stopped" and "暂停本机查询" in stopped["summary"]
+        assert "可能继续运行并计费" in stopped["detail"]
+        job_id = started["job"]
+
+    # Simulate backend restart: direct resume without re-uploading audio
+    allow_succeed.set()
+    with session(review) as client:
+        listed = client.post(BASE + "list", json={"project": "甲"}).json()["pending"]
+        assert len(listed) == 1 and listed[0]["job"] == job_id and listed[0]["direct_resume"]
+        rp = client.post(BASE + "resume-preview", json={"project": "甲", "job": job_id}).json()
+        assert rp["estimate"] == [0, 0] and rp["remote_phase"] == "submitted" and rp["can_start"]
+        done = wait(client, start(client, rp["token"]).json()["task_id"])
+        assert done["status"] == "done" and done["meta"]["searchable"]
+        assert len(uploads) == 1 and len(submits) == 1 and len(polls) >= 2
+        assert done["meta"]["path"] != flash_path
+        assert len(list(root.rglob("*.json"))) == 2
+        assert "1 句缺少可靠时间码" in done["detail"]
+        doc = review.handle("open", dict(project="甲", rel_path=done["meta"]["path"]))
+        assert [(s["speaker"], s["original"], s.get("source_timing"), s["start"]) for s in doc["segments"]] == [
+            ("说话人 0", "第一句原话。", "sentence", 0.2),
+            ("说话人 1", "第二句无码。", "unlocated", None),
+        ]
+
+
+def test_filetrans_stop_upload_and_legacy_flash_pending_compat(review, monkeypatch):
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    root = review.engine.config.primary_dir / "甲"
+    # 1. Stop during upload before submit -> zero submits, phase stays ready
+    entered_upload = threading.Event()
+    release_upload = threading.Event()
+    submits = []
+
+    def upload_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/v1/uploads":
+            return httpx.Response(200, json=_policy_payload())
+        if req.method == "POST" and "maas" not in req.url.host:
+            entered_upload.set()
+            release_upload.wait(5)
+            for _ in req.stream:
+                pass
+            return httpx.Response(200, text="")
+        submits.append(1)
+        return httpx.Response(200, json={"output": {"task_id": "should_not_happen"}})
+
+    real_run = filetrans.run
+    async def patched_run(*args, **kwargs):
+        return await real_run(*args, transport=httpx.MockTransport(upload_handler))
+    monkeypatch.setattr(filetrans, "run", patched_run)
+
+    with session(review) as client:
+        p = preview(client, engine="filetrans", mode="dialect").json()
+        res = start(client, p["token"]).json()
+        assert entered_upload.wait(5)
+        assert client.post(BASE + "stop", json={"project": "甲", "task_id": res["task_id"]}).is_success
+        release_upload.set()
+        stopped = wait(client, res["task_id"])
+        assert stopped["status"] == "stopped" and "停止上传" in stopped["summary"] and not submits
+        assert client.post(BASE + "discard", json={"project": "甲", "job": res["job"], "confirmed": True}).is_success
+
+    # 2. Legacy Phase 1 Flash pending file resumes cleanly
+    wav = recording(4)
+    monkeypatch.setattr(audio, "CLIP_SECONDS", 2)
+    rec = audio.prepare(io.BytesIO(wav), ".wav", long_form=False)
+    legacy_job = service._legacy_identity(rec.sha256, rec.boundaries, "dialect", "01_访谈转录")
+    expected_total = len(rec.boundaries) - 1
+    rec.pcm.close()
+    cache = root / service.CACHE
+    cache.mkdir(parents=True, exist_ok=True)
+    (cache / f"{legacy_job}.pending").write_text(json.dumps({
+        "id": legacy_job,
+        "name": "私密 · 转录稿.json",
+        "mode": "dialect",
+        "folder": "01_访谈转录",
+        "total": expected_total,
+        "results": [dict(offset_ms=0, duration_ms=2000, usage={}, text="旧片1。", turns=[
+            dict(start_ms=50, end_ms=800, text="旧片1。", timing="sentence", speaker="", clip=1),
+        ])],
+    }, ensure_ascii=False), encoding="utf-8")
+
+    async def fake_flash(*args):
+        return dict(usage={}, text=f"新片{args[4]}。", turns=[
+            dict(start_ms=args[5] + 50, end_ms=args[5] + 800, text=f"新片{args[4]}。", timing="sentence", speaker="", clip=args[4]),
+        ])
+    monkeypatch.setattr(qwen, "recognize", fake_flash)
+    with session(review) as client:
+        listed = client.post(BASE + "list", json={"project": "甲"}).json()["pending"]
+        assert len(listed) == 1 and listed[0]["job"] == legacy_job and listed[0]["engine"] == "flash"
+        pr = preview(client, resume=legacy_job, wav=wav).json()
+        assert pr["done"] == 1 and pr["total"] == expected_total
+        done = wait(client, start(client, pr["token"]).json()["task_id"])
+        assert done["status"] == "done"
+        doc = review.handle("open", dict(project="甲", rel_path=done["meta"]["path"]))
+        assert doc["segments"][0]["original"] == "旧片1。"
+        assert len(doc["segments"]) == expected_total
+
+
+def test_filetrans_subtask_failure_and_long_diarization_warning(review, monkeypatch):
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    monkeypatch.setattr(filetrans, "DIARIZATION_WARN_SECONDS", 2)
+
+    def fail_subtask(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/v1/uploads":
+            return httpx.Response(200, json=_policy_payload())
+        if req.method == "POST" and "maas" not in req.url.host:
+            return httpx.Response(200, text="")
+        if req.url.path.endswith("/services/audio/asr/transcription"):
+            return httpx.Response(200, json={"output": {"task_id": "ft_fail_sub"}})
+        if req.url.path.endswith("/tasks/ft_fail_sub"):
+            return httpx.Response(200, json={
+                "output": {
+                    "task_id": "ft_fail_sub",
+                    "task_status": "SUCCEEDED",
+                    "results": [{"subtask_status": "FAILED"}],
+                }
+            })
+        raise AssertionError(req.url)
+
+    real_run = filetrans.run
+    async def patched_run(*args, **kwargs):
+        return await real_run(*args, transport=httpx.MockTransport(fail_subtask))
+    monkeypatch.setattr(filetrans, "run", patched_run)
+
+    with session(review) as client:
+        p = preview(client, engine="filetrans", mode="speakers", wav=recording(3)).json()
+        assert p["diarization_long_warning"] is True
+        p_dialect = preview(client, engine="filetrans", mode="dialect", wav=recording(3)).json()
+        assert p_dialect["diarization_long_warning"] is False
+        client.post(BASE + "cancel-preview", json={"token": p_dialect["token"]})
+        t = wait(client, start(client, p["token"]).json()["task_id"])
+        assert t["status"] == "error" and "云端整段转写未成功" in t["error"]
+        pending = client.post(BASE + "list", json={"project": "甲"}).json()["pending"]
+        assert pending[0]["remote_phase"] == "failed" and pending[0]["direct_resume"]
+        rp = client.post(BASE + "resume-preview", json={"project": "甲", "job": pending[0]["job"]}).json()
+        assert not rp["can_start"] and start(client, rp["token"]).is_error

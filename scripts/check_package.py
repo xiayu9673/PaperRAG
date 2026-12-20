@@ -14,7 +14,7 @@ def check_review_files(archive: ZipFile, root: str, platform: str) -> None:
     src = Path("src/paper_rag")
     files = {src / (name + ".py") for name in _MODULES}
     files.update(src.glob("review_*.py"))
-    files.update(src / "transcription" / name for name in ("__init__.py", "audio.py", "qwen.py", "service.py"))
+    files.update(src / "transcription" / name for name in ("__init__.py", "audio.py", "filetrans.py", "qwen.py", "service.py"))
     files.update(src / "web" / name for name in ("transcription.js", "transcription.css"))
     files.update((src / "review_eval").glob("*.py"))
     files.update((src / "privacy").glob("*.py"))

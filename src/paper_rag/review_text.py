@@ -572,7 +572,7 @@ def parse_transcript_json(text: str) -> list[dict]:
             "speaker_field": any(_format_speaker(item.get(k)) for k in _SPEAKER_KEYS),
         })
 
-    if not any(r["speaker_field"] or r["start"] is not None for r in raw_records):
+    if not generated and not any(r["speaker_field"] or r["start"] is not None for r in raw_records):
         raise InputProblem(
             "这份 JSON 里没有读到有效的转录文字（支持 Whisper、通义听悟、飞书妙记、讯飞听见及标准分段 JSON）。"
         )
@@ -582,7 +582,7 @@ def parse_transcript_json(text: str) -> list[dict]:
         start_sec, end_sec = rec["start"], rec["end"]
         turns.append({
             "id": f"S{idx:06d}",
-            **({"source_timing": rec["timing"]} if rec["timing"] in ("clip", "word", "sentence") else {}),
+            **({"source_timing": rec["timing"]} if rec["timing"] in ("clip", "word", "sentence", "unlocated") else {}),
             "speaker": rec["speaker"],
             "start": start_sec,
             "original": rec["original"],

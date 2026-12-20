@@ -651,6 +651,7 @@
           <span class="rv-speaker">${esc(speaker)}</span>
           ${playBtn}
           ${s.source_timing==="clip" && !s.calibrated ? "<span>仅定位到片段开头，请回听校准</span>" : ""}
+          ${s.source_timing==="unlocated" && !s.calibrated ? "<span>未返回可靠时间码，请回听核对</span>" : ""}
           <span>${esc(s.location)}</span>
           ${s.checked?'<span class="rv-verified">已检查</span>':""}
         </div>
@@ -1354,7 +1355,7 @@
     notice("");
     recomputeEstimates();
     if(doc && !doc.stale) renderDocument(false);
-    hide("review-follow", !doc?.segments.some(s=>s.source_timing));
+    hide("review-follow", !doc?.segments.some(s=>s.source_timing && s.start!=null));
     if (pendingTurn) {
       const s=pendingTurn;
       pendingTurn=null;
