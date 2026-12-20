@@ -155,6 +155,7 @@ class Research:
                     "id": c["id"],
                     "name": c["name"],
                     "state": c["state"],
+                    "rev": c["rev"],
                     "parent_id": c["parent_id"],
                 }
                 for c, _ in Book(self.rec).ordered()

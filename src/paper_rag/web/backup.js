@@ -19,7 +19,7 @@ function backupSettings(root) {
         <button id="backup-audio" class="btn btn-xs btn-secondary">选择录音文件夹…</button>
         <span id="backup-audio-path"></span>
       </details>
-      <p class="settings-note">两种备份都含可能敏感的校对原话、标注、词表、缺口、报告与核实引文。${window.EvidenceUI?"也含研究摘录、用途、码本、赋码历史、案例属性和私人研究备忘。也会保存事件、竞争性解释与分析快照，需用支持相应功能的版本恢复。":""}备份未加密，请保存在私密位置。模型、接口密钥和定位缓存不随包迁移。</p>
+      <p class="settings-note">两种备份都含可能敏感的校对原话、标注、词表、缺口、报告与核实引文。${window.EvidenceUI?"也含研究摘录、用途、码本、赋码历史、案例属性和私人研究备忘。还包含事件、竞争性解释、快照和 AI 分析记录。恢复后须重新授权助手。":""}备份未加密，请保存在私密位置。模型、接口密钥和定位缓存不随包迁移。</p>
       <div class="settings-action-row">
         <button class="btn btn-sm btn-primary" id="backup-create">一键备份</button>
         <button class="btn btn-sm btn-ghost" id="backup-reveal">打开文件夹</button>
@@ -167,6 +167,7 @@ function backupSettings(root) {
       ${c.qa_codes!=null?'<p class="settings-note">项目码本共 '+esc(c.qa_codes)+' 个编码 · '+esc(c.qa_changes)+' 次赋码操作。</p>':""}
       ${c.qa_cases!=null?'<p class="settings-note">含 '+esc(c.qa_cases)+' 个案例和 '+esc(c.qa_notes)+' 篇研究备忘及格内概括，包括归档。恢复时需支持证据矩阵。</p>':""}
       ${c.qa_process!=null?'<p class="settings-note">含事件及解释版本 '+esc(c.qa_process)+' 条，分析快照 '+esc(c.qa_snapshots)+' 份。请使用支持快照与导出的版本恢复。</p>':""}
+      ${c.qa_tasks!=null?'<p class="settings-note">AI 分析任务 '+esc(c.qa_tasks)+' 个 · 已核收 '+esc(c.qa_receipts)+' 批 · 人工决定 '+esc(c.qa_decisions)+' 次。不会恢复助手的访问权限。</p>':""}
       <div class="backup-folders"></div>
       <p class="settings-note">保留本机模型与接口设置。恢复后请同步双库并重新连接助手。</p>
       <button class="btn btn-sm btn-secondary" id="backup-restore">恢复到新副本</button>`;

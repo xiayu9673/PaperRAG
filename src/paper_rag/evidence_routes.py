@@ -36,6 +36,8 @@ class Evidence:
         self.tickets = {}
         self.pending = {}
         self.grants = {}
+        from paper_rag.qualitative.analysis import Analysis
+        self.analysis = Analysis(self)
 
     def remember(self, purpose, records, data):
         while len(self.tickets) >= 256:
@@ -55,6 +57,10 @@ class Evidence:
     def handle(self, action, body):
         with self.lock:
             self.engine.reload_config_if_changed()
+            if action == "analysis-bridge":
+                return self.analysis.bridge(body)
+            if action.startswith("qa/ai/"):
+                return self.analysis.studio(action[6:], body)
             if action.startswith("qa/"):
                 return coding_service.handle(self, action[3:], body)
             if action == "bridge":
@@ -69,7 +75,7 @@ class Evidence:
                             JOIN evidence_spaces s ON s.id=e.space_id WHERE s.project=?""",
                             (body.get("project"),),
                         ).fetchone()[0]
-                    for k in ("codes", "marks", "cases", "notes", "snapshots"):
+                    for k in ("codes", "marks", "cases", "notes", "snapshots", "tasks"):
                         counts[k] = db.execute(
                             f"SELECT count(*) FROM qa_{k} q JOIN evidence_spaces s ON q.space_id=s.id WHERE s.project=?",
                             (body.get("project"),)).fetchone()[0]

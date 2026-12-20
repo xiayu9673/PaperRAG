@@ -139,7 +139,7 @@ jobs:
           for suite in browser_research_e2e browser_feedback_e2e browser_clipper_e2e browser_review_e2e browser_review_more_e2e browser_review_eval_e2e browser_pilot_e2e browser_v21_e2e browser_evidence_e2e; do
             uv run --with playwright==1.56.0 python -m "tests.$suite" || failed=1
           done
-          for suite in browser_qualitative_e2e browser_comparison_e2e browser_findings_e2e; do
+          for suite in browser_qualitative_e2e browser_comparison_e2e browser_findings_e2e browser_analysis_e2e; do
             uv run --with playwright==1.56.0 python -m "tests.$suite" || failed=1
           done
           exit "$failed"

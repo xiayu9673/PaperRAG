@@ -81,6 +81,35 @@ const alts=document.querySelectorAll('.qp-alt input[name="alt-title"]');
 alts[0].value='代办'; alts[1].value='流程简化';
 (await wait('[data-qa="save-process"]')).click();
 await wait('.qp-contrast','流程简化');
+(await wait('[data-panel="ai"]')).click();
+await wait('.qai-layout');
+const bridge=async(tool,fields={})=>{
+   const response=await fetch('/api/evidence/analysis-bridge',{method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({session:'a'.repeat(64),tool,...fields})});
+   if(!response.ok)throw new Error('Bridge step failed '+tool);
+   return response.json();
+};
+const pending=await bridge('claim_analysis_task');
+(await wait('[data-qa="new-record"]','新建任务')).click();
+(await wait('input[name="recipient"]')).value='本机合成测试';
+(await wait('textarea[name="question"]')).value='谁代送？';
+(await wait('[data-qa="select-items"]')).click();
+(await wait('[data-qa="preview-task"]')).click();
+(await wait('input[name="connection"]')).value=pending.connection_code;
+(await wait('[data-qa="grant"]')).click();
+await wait('.qai-coverage');
+const {task}=await bridge('claim_analysis_task');
+const {batch,attempt,units,codebook_revision}=await bridge('get_analysis_batch',{task});
+const {unit,source_revision}=units[0];
+await bridge('submit_analysis_batch',{task,batch,attempt,request_id:'native1',codebook_revision,
+   units:[{unit,source_revision,outcome:'suggest',proposals:[{start:2,stop:6,quote:'有人代送',
+     reason:'原句明确提到代送',new:{name:'原生候选',definition:'由他人代送'}}]}]});
+await bridge('finish_analysis_task',{task});
+(await wait('[data-qa="refresh-task"]')).click();
+(await wait('[data-review]','原生候选')).click();
+await wait('.qai-local mark','有人代送');
+(await wait('[data-qa="reject"]')).click();
+await wait('[data-review]','已退回');
 (await wait('[data-panel="output"]')).click();
 (await wait('[data-qa="new-record"]','预览成果')).click();
 (await wait('.qc-dialog input[name="event"]')).click();

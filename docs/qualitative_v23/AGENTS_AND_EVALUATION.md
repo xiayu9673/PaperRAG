@@ -2,6 +2,22 @@
 
 [开发方案](README.md) · [方法与产品依据](RESEARCH.md) · [数据设计与实验](ENGINEERING.md) · [13 问检查](WORKLOG.md)
 
+## 第四阶段实现说明
+
+截至 2026 年 12 月 20 日，工作台已接入手工编码和 `paper-rag-qualitative` 专用 MCP。[研究者操作说明](../../USAGE.md#ai-辅助分析) · [服务入口](../../src/paper_rag/qualitative_mcp.py) · [真实连接与合成回交测试](../../tests/test_qualitative_ai.py)。以下调研中的外部 API、自动拉起客户端、跨任务概念归纳、自然语言检索、独立评审增益实验仍属后续工作。
+
+### 已实施的 10 个工具
+
+1. 首次调用 `claim_analysis_task` 得到五分钟内有效的连接码。等待研究者手动批准后，在同一进程再次调用，取得 task、stage、codebook_revision 和未完成批次。一个进程同时只允许一项活动授权。码用于绑定连接，不写入任务或备份。
+2. `get_analysis_plan` 返回研究问题与剩余批次。`propose_analysis_plan` 只记录简短工作安排。`get_codebook` 只给本次勾选的编码与规则。`preview_analysis_query` 仅核对本次范围或指定案例代号的组数、片数和字数，不开放任意查询。
+3. `get_analysis_batch` 可按编号领取，也可选择下一批。明确指定已领取但尚未交回的批次可在同一轮重读，记录交付次数。`get_analysis_context` 仅限额外授权且已领取、尚未交回的片段。每侧最多 100 个字符，不可作为候选的引文位置。
+4. `submit_analysis_batch` 使用本轮的 task、batch、attempt、codebook_revision、自定的 request_id 和 units，可选回报实际 model。每片携带 unit、source_revision、outcome、proposals。存疑和缺上下文须附简短 reason。无候选交空数组。建议要有 start、stop、quote、reason 和已获准 code，或在开放阶段提供 new（name 与 definition），可附 countercheck。偏移按该片 Unicode 码点从零计算，结束位置不包含在内。完整核收之前不落下半批结果。
+5. `get_analysis_progress` 核对实际覆盖与剩余批次，交齐后 `finish_analysis_task` 才能结束授权。回交不代表人审。改动范围或换助手需要重新确认，接续仅处理剩余批次，不提供前一轮的建议或人工参照。
+
+### 当前验收范围
+
+已测试本机 stdio 客户端、两次连接交接、浏览器和原生窗口。对话中的实际模型、上下文处理质量、额度和计费无法由 MCP 握手判定，未测过的客户端不标为已实机通过。独立复核需使用独立对话，避免既有对话内容影响判断。智能助手原有的其他工具权限仍需由其客户端管理。
+
 ## 一、三条路径怎么选
 
 **判断准则。** 需要随时复算、控制资料范围、变更研究记录的动作由本机负责。需要理解情境、尝试不同解释和规划多步调查的动作交给模型提出候选。凡会改变研究判断、对外发送资料或形成可引用成果的地方，由研究者作最后决定。
@@ -62,11 +78,11 @@ P0 表示先交付的数据保护与核心分析能力。P1 表示本版计划�
 | WorkBuddy 及其他客户端 | [WorkBuddy 的 MCP 配置](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/MCP-Guide) | 首选复制获准任务指令。支持 MCP 不自动等于能无人值守启动、独立隔离、精确报出实际模型或用量。 |
 | 外部 API | 沿用当前服务配置。《[结构化输出](https://developers.openai.com/api/docs/guides/structured-outputs)》说明仍要处理拒绝、不完整和业务校验。 | 服务端逐批验证返回。支持 JSON 模式时仍须检查真实编号、位置、版本和覆盖。无可靠价格时沿用既有计价规则，不能估成零元。 |
 
-每个客户端先用无敏感内容的合成任务验证工具范围、禁止访问的能力、返回格式、实际回报模型和停止行为。把“可手动接入”“可隔离启动”“本版本实测通过”分开显示。新增质性工作流尚未做客户端联调。
+每个客户端先用无敏感内容的合成任务验证工具范围、禁止访问的能力、返回格式、实际回报模型和停止行为。把“可手动接入”“可隔离启动”“本版本实测通过”分开显示。第四阶段已完成专用连接的技术联调，品牌客户端与真实模型的独立评测仍待开展。
 
 ## 四、服务端可核对的执行协议
 
-拟建独立 `paper-rag-qualitative`。不修改现有三个连接的授权。参考 [MCP 工具规范](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)的输入与输出校验、人机交互和[检查点恢复](https://docs.langchain.com/oss/python/langgraph/persistence)。以下为接口建议，示例输入完全虚构。
+已建立独立 `paper-rag-qualitative`。不修改现有三个连接的授权。参考 [MCP 工具规范](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)的输入与输出校验、人机交互和[检查点恢复](https://docs.langchain.com/oss/python/langgraph/persistence)。以下为接口建议，示例输入完全虚构。
 
 | 工具 | 可做的事 | 不能做的事 |
 |---|---|---|

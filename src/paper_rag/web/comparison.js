@@ -503,7 +503,7 @@
     tabs.className="qc-nav";tabs.setAttribute("aria-label","质性分析功能");
     host.className="qc-host";host.hidden=true;
     const labels={coding:"原句编码",case:"案例与属性",note:"研究备忘",matrix:"证据矩阵",
-      event:"事件时间线",contest:"竞争性解释",output:"快照与导出"};
+      event:"事件时间线",contest:"竞争性解释",output:"快照与导出",ai:"AI 辅助分析"};
     tabs.innerHTML=Object.entries(labels).map(([k,t])=>`<button data-panel="${k}" aria-pressed="${k==="coding"}">${t}</button>`).join("");
     create.insertAdjacentHTML("afterend",btn("new-record","＋ 新建案例","primary"));
     const add=one(header,"new-record");add.hidden=true;
@@ -522,7 +522,7 @@
       tabs.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.panel===mode)));
       codingView.hidden=mode!=="coding";create.hidden=codingView.hidden;
       host.hidden=!codingView.hidden;
-      const names={case:"＋ 新建案例",note:"＋ 新建备忘",event:"＋ 新建事件",contest:"＋ 比较解释",output:"预览成果",matrix:"快照与导出"};
+      const names={case:"＋ 新建案例",note:"＋ 新建备忘",event:"＋ 新建事件",contest:"＋ 比较解释",output:"预览成果",matrix:"快照与导出",ai:"＋ 新建任务"};
       add.hidden=!names[mode];add.textContent=names[mode]||"";
       refresh();
     }
@@ -532,6 +532,7 @@
     });
     async function refresh(){
       controller?.abort();
+      env.closeAnalysis?.();env.closeAnalysis=null;
       const task=++seq,mode=env.mode;
       if(mode==="coding")return coding.refresh();
       controller=new AbortController();
@@ -542,7 +543,13 @@
         const cat=catalogMaps(await post(scope,"catalog",{},controller.signal));
         if(!valid())return;
         env.cat=cat;
-        if(["event","contest","output"].includes(mode)){
+        if(mode==="ai"){
+          const info=await post(scope,"ai/list",{},controller.signal);
+          if(!valid())return;
+          if(info.serial!==cat.serial)throw new StudioProblem("研究记录已变化，请重新读取。");
+          add.disabled=false;
+          env.closeAnalysis=window.QualitativeAI.mount(env,add,info);
+        }else if(["event","contest","output"].includes(mode)){
           const index=await post(scope,"process",{},controller.signal);
           if(!valid())return;
           if(index.serial!==cat.serial)throw new StudioProblem("研究记录已变化，请重新读取。");
@@ -585,7 +592,7 @@
     observer.observe(host);
     return {refresh,resume:()=>env.mode==="coding"?coding.resume():refresh(),
       returnLabel:()=>env.mode==="coding"?null:env.mode==="matrix"&&env.detail.length?"← 返回矩阵明细":"← 返回"+labels[env.mode],
-      destroy(){observer.disconnect();controller?.abort();seq++;}};
+      destroy(){env.closeAnalysis?.();observer.disconnect();controller?.abort();seq++;}};
   }
   window.ResearchComparison={mount,itemActions,connectItem,
     ui:{newDialog,option,options,checks,checked,pickItems,quote,linkClicks,recordLink,writable,counts,units,describeQuery}};

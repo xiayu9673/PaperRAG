@@ -1,0 +1,31 @@
+/* Task state stays inside the project workspace. */
+.qai-layout .qc-index,.qai-layout .qc-main {font-variant-numeric:tabular-nums}
+.qai-layout .qc-main h3 {margin:0}
+.qai-layout .qc-index .qa-entry b,.qai-reply .ev-note {
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;
+}
+.qai-layout .qc-main p,.qai-layout .qc-index .qa-entry,.qai-local,.qai-preview {overflow-wrap:anywhere}
+.qai-next {margin:12px 0;color:var(--cleaning-strong)}
+.qai-coverage {display:grid;gap:8px;padding:14px 0;font-size:13px;border-block:1px solid var(--border-hairline);margin:12px 0}
+.qai-coverage progress {width:100%;height:10px;accent-color:var(--cleaning)}
+.qai-review {margin-top:20px}
+.qai-reply {border-bottom:1px solid var(--border-hairline)}
+.qai-reply .qa-entry {border:0;padding:12px 6px}
+.qai-reply .qa-entry>.ev-note,.qai-manifest .qa-entry>.ev-note {font-size:12px;color:var(--ink-secondary)}
+.qai-reply .ev-go {padding-left:6px}
+.qai-preview,.qai-local {font-size:13px;background:var(--bg-surface-warm);padding:12px;border-radius:var(--radius-sm)}
+.qc-dialog input.qai-index:not([type="checkbox"]) {width:72px;text-align:center}
+.qai-preview .qa-row {flex-wrap:wrap}
+.qai-local mark {background:var(--mark-bg);color:var(--mark-ink)}
+.qai-new-code,.qai-target {display:grid;gap:8px}
+.qai-target[hidden],.qai-new-code[hidden],.qai-excerpts[hidden],.qai-documents[hidden] {display:none}
+.qai-preview blockquote,.qai-local blockquote {max-height:32vh;overflow:auto;margin:8px 0;padding:4px 0}
+.qai-context,.qai-local small {color:var(--ink-secondary)}
+.qai-manifest .qa-entry {font-size:13px}
+.qai-layout button:focus-visible {outline:2px solid var(--cleaning);outline-offset:-2px}
+.qai-layout [aria-busy="true"] {cursor:progress}
+@container (max-width:720px) {
+  .qai-layout .qc-index h2 {font-size:14px}
+  .qai-layout .qc-index .btn {padding:5px 6px}
+  .qai-layout .qc-main {padding:12px}
+}

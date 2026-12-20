@@ -835,7 +835,7 @@ def create_app(
         research_assets = ['<link rel="stylesheet" href="/assets/evidence.css">',
                            '<script src="/assets/evidence.js"></script>']
         for name in ("qualitative.css", "qualitative.js", "comparison.css", "comparison.js",
-                     "findings.css", "process.js", "findings.js"):
+                     "findings.css", "process.js", "findings.js", "analysis.css", "analysis.js"):
             file = WEB_ASSETS_DIR / name
             if file.is_file():
                 url = f"/assets/{name}?v={file.stat().st_mtime_ns}"
@@ -1323,7 +1323,7 @@ def create_app(
 
     async def api_evidence(request):
         action = request.path_params["action"]
-        if action != "bridge" and request.headers.get("x-paperrag-library") != library["id"]:
+        if action not in ("bridge", "analysis-bridge") and request.headers.get("x-paperrag-library") != library["id"]:
             return _err(evidence_store.SCOPE, 409)
         body, err = await _read_json_dict(request)
         if err is not None:
@@ -1336,6 +1336,9 @@ def create_app(
         except sqlite3.IntegrityError:
             return _err("关联已存在或已失效，请刷新后核对。", 409)
         except Exception as exc:
+            if action == "analysis-bridge":
+                message = str(exc) if isinstance(exc, InputProblem) else "本次操作未完成。请核对授权、原句版本及回交格式。"
+                return JSONResponse({"error": message}, status_code=409)
             if action == "bridge":
                 return _err("授权或记录已变化，请在研究证据中重新核对。", 403)
             return _err(exc, 409 if isinstance(exc, InputProblem) else 400, action="file")

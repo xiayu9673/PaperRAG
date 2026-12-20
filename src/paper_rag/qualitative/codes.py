@@ -203,7 +203,7 @@ class Book:
             (*values[:4], code["rev"], action, op, now(), *values[4:]),
         )
 
-    def assign(self, item, payload, op=None):
+    def assign(self, item, payload, op=None, *, action="赋码"):
         check(isinstance(payload, dict))
         selected = payload.get("codes", [])
         new = payload.get("new")
@@ -225,7 +225,7 @@ class Book:
             self.record(
                 item["id"],
                 code,
-                "赋码",
+                action,
                 active=True,
                 rule=code["rule_rev"],
                 proof=proof_key(item),

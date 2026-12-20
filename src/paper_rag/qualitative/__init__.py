@@ -137,3 +137,55 @@ CREATE TABLE IF NOT EXISTS qa_snapshot_items (
 );
 CREATE INDEX IF NOT EXISTS qa_snapshot_item ON qa_snapshot_items(space_id,item_id);
 """
+
+# Deliberately no session IDs, bearer credentials or connection codes in these tables.
+RESULT_TABLES = TABLES
+TASK_TABLES = (
+    "qa_tasks", "qa_grants", "qa_deliveries", "qa_receipts", "qa_decisions", "qa_task_links", "qa_audit"
+)
+TABLES = RESULT_TABLES + TASK_TABLES
+SCHEMA += """
+CREATE TABLE IF NOT EXISTS qa_tasks (
+    space_id TEXT NOT NULL REFERENCES evidence_spaces(id) ON DELETE CASCADE,
+    id TEXT NOT NULL, plan TEXT NOT NULL, digest TEXT NOT NULL, stamp TEXT NOT NULL,
+    rev INTEGER NOT NULL DEFAULT 1 CHECK (rev>0), finished INTEGER NOT NULL DEFAULT 0 CHECK(finished IN (0,1)),
+    PRIMARY KEY(space_id,id)
+);
+CREATE TABLE IF NOT EXISTS qa_grants (
+    space_id TEXT NOT NULL, task TEXT NOT NULL, turn INTEGER NOT NULL,
+    recipient TEXT NOT NULL, batches TEXT NOT NULL, stamp TEXT NOT NULL,
+    PRIMARY KEY(space_id,task,turn),
+    FOREIGN KEY(space_id,task) REFERENCES qa_tasks(space_id,id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS qa_deliveries (
+    space_id TEXT NOT NULL, task TEXT NOT NULL, batch TEXT NOT NULL, turn INTEGER NOT NULL,
+    attempt TEXT NOT NULL, stamp TEXT NOT NULL,
+    PRIMARY KEY(space_id,task,batch,turn),
+    UNIQUE(space_id,task,attempt),
+    FOREIGN KEY(space_id,task,turn) REFERENCES qa_grants(space_id,task,turn) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS qa_receipts (
+    space_id TEXT NOT NULL, task TEXT NOT NULL, batch TEXT NOT NULL, turn INTEGER NOT NULL,
+    request TEXT NOT NULL, digest TEXT NOT NULL, result TEXT NOT NULL, stamp TEXT NOT NULL,
+    PRIMARY KEY(space_id,task,batch), UNIQUE(space_id,task,request),
+    FOREIGN KEY(space_id,task,batch,turn) REFERENCES qa_deliveries(space_id,task,batch,turn) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS qa_decisions (
+    space_id TEXT NOT NULL, task TEXT NOT NULL, batch TEXT NOT NULL, candidate TEXT NOT NULL,
+    rev INTEGER NOT NULL, decision TEXT NOT NULL, details TEXT NOT NULL, stamp TEXT NOT NULL,
+    PRIMARY KEY(space_id,task,candidate,rev),
+    FOREIGN KEY(space_id,task,batch) REFERENCES qa_receipts(space_id,task,batch) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS qa_task_links (
+    space_id TEXT NOT NULL, task TEXT NOT NULL, item_id TEXT NOT NULL,
+    PRIMARY KEY(space_id,task,item_id),
+    FOREIGN KEY(space_id,task) REFERENCES qa_tasks(space_id,id) ON DELETE CASCADE,
+    FOREIGN KEY(space_id,item_id) REFERENCES evidence_items(space_id,id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS qa_tasks_by_item ON qa_task_links(space_id,item_id);
+CREATE TABLE IF NOT EXISTS qa_audit (
+    space_id TEXT NOT NULL, task TEXT NOT NULL, turn INTEGER NOT NULL, event TEXT NOT NULL,
+    details TEXT NOT NULL, stamp TEXT NOT NULL,
+    FOREIGN KEY(space_id,task,turn) REFERENCES qa_grants(space_id,task,turn) ON DELETE CASCADE
+);
+"""
