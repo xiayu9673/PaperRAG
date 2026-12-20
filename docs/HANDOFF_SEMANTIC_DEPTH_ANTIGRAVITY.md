@@ -2,7 +2,7 @@
 
 2026-12-20　｜　[操作说明](../USAGE.md#逐项事实与语义复核独立开发分支) · [本侧栏方案](CROSS_INTERVIEW_SEMANTIC_DEPTH.md) · [前期实验](interview_semantic_depth/README.md) · [开发题逐项结果](interview_semantic_depth/implementation.json)
 
-**请在 Antigravity 打开 `/Users/summer/.codex/worktrees/paperrag-semantic-depth/PaperRAG`，分支 `codex/semantic-depth-7`。** 这里已有可运行代码。主目录、语音转录工作树、公开仓库均不是这份交接的工作目录。重新克隆拿不到本地提交。
+**请在 Antigravity 打开 `<PaperRAG-semantic-depth>`，分支 `codex/semantic-depth-7`。** 这里已有可运行代码。主目录、语音转录工作树、公开仓库均不是这份交接的工作目录。重新克隆拿不到本地提交。
 
 ## 给反重力的开工指令
 
@@ -19,7 +19,7 @@
 在侧栏工作树执行以下只读检查。已有较新代码时先比较，不要重置。
 
 ```sh
-cd /Users/summer/.codex/worktrees/paperrag-semantic-depth/PaperRAG
+cd <PaperRAG-semantic-depth>
 git status --short --branch
 git log -8 --oneline
 git show --stat 6a76d9d
@@ -74,7 +74,7 @@ git show c59d30e:docs/CROSS_INTERVIEW_DECISION.md
 这棵工作树有独立虚拟环境。安装时需安装项目本身，MCP 子进程不能只依赖调用者的 PYTHONPATH。运行以下命令只触及合成测试和隔离环境，选用本机已有模型缓存。若没有本机 Qwen3 与 BGE 权重，两项模型测试会跳过。
 
 ```sh
-cd /Users/summer/.codex/worktrees/paperrag-semantic-depth/PaperRAG
+cd <PaperRAG-semantic-depth>
 uv sync --offline --frozen --python 3.12
 export HF_HUB_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1
 .venv/bin/python -m pytest -q --tb=short tests/test_consistency*.py tests/test_release_copy.py
@@ -93,7 +93,7 @@ node --check src/paper_rag/web/consistency.js
 在本工作树的临时目录只提取 `9f73815` 的合成实验记录，运行时加载当前侧栏的 Python 代码。原有八组离线回放逐组通过。这说明旧回放行为保持，不能据此认为主线 D0 至 D4 的全部要求已完成。
 
 ```sh
-cd /Users/summer/.codex/worktrees/paperrag-semantic-depth/PaperRAG
+cd <PaperRAG-semantic-depth>
 (
   set -e
   lab="$PWD"

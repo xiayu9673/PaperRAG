@@ -55,7 +55,7 @@
 ## 4. 复现命令
 
 ```sh
-cd /Users/summer/.codex/worktrees/paperrag-semantic-depth/PaperRAG
+cd <PaperRAG-semantic-depth>
 export PYTHONDONTWRITEBYTECODE=1
 .venv/bin/python -m docs.interview_semantic_depth.blind_v2.evaluate --verify
 ```

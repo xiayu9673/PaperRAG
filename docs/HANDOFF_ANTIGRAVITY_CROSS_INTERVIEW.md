@@ -4,7 +4,7 @@
 
 ## 给反重力的开工指令
 
-> 在本机打开 `/Users/summer/PaperRAG`，阅读 `docs/HANDOFF_ANTIGRAVITY_CROSS_INTERVIEW.md` 和 `docs/CROSS_INTERVIEW_DECISION.md`，在现有 `codex/local-studio-v2.0.0` 分支继续开发。先核对工作树并复算基线，直接实现 D0、D1。先把末步判别从写账本中分离出来，保留原始意见、逐条件依据和改判原因，再依次解决人物身份、独立任次与调任、事件阶段、政策范围和例外。用冻结回执和虚构材料做新旧对照。保留现有授权、出处、版本失效、撤回、人工判断和历史回放。分阶段汇报改动、实测和未解决问题，更新本分支工作日志。不要覆盖并行改动、读取或外发真实研究材料、启动收费虚拟机、重启日常服务、推送或发布。
+> 在本机打开 `<PaperRAG>`，阅读 `docs/HANDOFF_ANTIGRAVITY_CROSS_INTERVIEW.md` 和 `docs/CROSS_INTERVIEW_DECISION.md`，在现有 `codex/local-studio-v2.0.0` 分支继续开发。先核对工作树并复算基线，直接实现 D0、D1。先把末步判别从写账本中分离出来，保留原始意见、逐条件依据和改判原因，再依次解决人物身份、独立任次与调任、事件阶段、政策范围和例外。用冻结回执和虚构材料做新旧对照。保留现有授权、出处、版本失效、撤回、人工判断和历史回放。分阶段汇报改动、实测和未解决问题，更新本分支工作日志。不要覆盖并行改动、读取或外发真实研究材料、启动收费虚拟机、重启日常服务、推送或发布。
 
 ## 从哪里接手
 
@@ -18,7 +18,7 @@
 先执行以下只读检查。若已有后续提交，核对差异后继续，保留当前进度。只暂存自己的改动。工作日志有并行编辑时按块暂存，不批量提交、回退或清理别人的文件。
 
 ```sh
-cd /Users/summer/PaperRAG
+cd <PaperRAG>
 git status --short --branch
 git log -6 --oneline
 git diff --stat c59d30e -- src tests scripts pyproject.toml uv.lock
@@ -68,7 +68,7 @@ git diff -- docs/CHANGELOG_2026-12-20_v2.2.0.md
 在改代码前运行以下命令。使用归档回执和临时库，无需登录模型。交接时第一组 90 项通过，第二组全部离线复算通过。
 
 ```sh
-cd /Users/summer/PaperRAG
+cd <PaperRAG>
 (
 set -e
 export PYTHONDONTWRITEBYTECODE=1 HF_HUB_OFFLINE=1
