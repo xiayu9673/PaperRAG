@@ -17,6 +17,7 @@ from paper_rag import backup
 from paper_rag.config import add_mounted_primary_project, load_config
 from paper_rag.review_eval.offline import restore as replay_evaluation
 from paper_rag.web_server import create_app
+from tests import portable_consistency
 from tests.test_backup import pick, restore, run
 from tests.test_evidence_workbench import Studio
 from tests.test_rag_pipeline import _write_test_config
@@ -97,6 +98,7 @@ def produce(home, outgoing):
     add_mounted_primary_project(config, MOUNT, external(home / "本地挂载"))
     with session(config) as (engine, client):
         cfg = engine.config
+        portable_consistency.seed(cfg)
         folder = cfg.primary_dir / "Alpha"
         folder.mkdir()
         (folder / "空目录").mkdir()
@@ -117,6 +119,7 @@ def produce(home, outgoing):
         approved = approve(client)
         version = post(client, "confirm", approved)["published_id"]
         portable_evaluation(client, cfg, approved, version, outgoing)
+        portable_consistency.produce(client, cfg, outgoing)
         scope, items = citation(client)
         assert not items
         assert client.post(API, json=dict(scope, action="confirm", quote="柳堤水闸。",
@@ -140,8 +143,10 @@ def produce(home, outgoing):
             assert z.testzip() is None and not any(n.startswith("external/") for n in z.namelist())
             assert not any(str(home).encode() in z.read(n) for n in z.namelist())
             assert not any("仅在独立回放包中".encode() in z.read(n) for n in z.namelist())
+        portable_consistency.check_backup(path)
         shutil.copyfile(path, outgoing / path.name)
         light = run(client, "create", light=True)
+        portable_consistency.check_backup(Path(light["directory"]) / light["name"])
         shutil.copyfile(Path(light["directory"]) / light["name"], outgoing / light["name"])
     print("PASS: synthetic full backup with relative paths, confirmed edition, recording and page 12")
 
@@ -192,8 +197,10 @@ def consume(home, incoming):
         assert not client.post("/api/file/trash", json=dict(kb="primary", project=MOUNT, rel_path=REF)).is_success
         assert before == (original / REF).read_bytes()
         if not legacy:
-            read_evaluation(client,cfg,incoming)
+            read_evaluation(client, cfg, incoming)
             identities = verify_records(client, cfg)
+            if (incoming / portable_consistency.OUT).exists():
+                portable_consistency.consume(client, cfg, incoming)
             light = packages[True]
             shutil.copyfile(light, library / light.name)
             result = restore(client, {"name": light.name}, mounts={MOUNT: pick(client, original)})
@@ -205,13 +212,17 @@ def consume(home, incoming):
     with session(config) as (engine, client):
         assert not engine.sync_theory().errors and not engine.sync_primary().errors
         assert verify_records(client, engine.config) == identities
-        read_evaluation(client,engine.config,incoming)
+        read_evaluation(client, engine.config, incoming)
+        if (incoming / portable_consistency.OUT).exists():
+            portable_consistency.consume(client, engine.config, incoming, mutate=True)
         verify_withdrawals(client, engine.config)
         run(client, "previous", confirmed=True)
         assert load_config(config).index_dir == cfg.index_dir
         assert before == (original / REF).read_bytes()
     with session(config) as (engine, client):
         assert verify_records(client, engine.config) == identities
+        if (incoming / portable_consistency.OUT).exists():
+            portable_consistency.rollback(client, engine.config)
     print("PASS: full + lightweight migration, stable IDs, read-only remap and clean rollback")
 
 

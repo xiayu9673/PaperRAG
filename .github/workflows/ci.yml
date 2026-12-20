@@ -270,6 +270,8 @@ jobs:
           path: |
             ${{ runner.temp }}/synthetic-out/PaperRAG-*.zip
             ${{ runner.temp }}/synthetic-out/synthetic-evaluation.json
+            ${{ runner.temp }}/synthetic-out/synthetic-consistency.json
+            ${{ runner.temp }}/synthetic-out/synthetic-consistency.html
           retention-days: 1
           if-no-files-found: error
           overwrite: true
