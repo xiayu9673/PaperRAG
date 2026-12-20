@@ -67,7 +67,7 @@ git show c59d30e:docs/CROSS_INTERVIEW_DECISION.md
 2. **X16.1 季节批次与 X16.2 相对时间锚点**：在 `measures.py` 接入共享季节批次核验与冲突季节拦截（X16.1、Ba/B1 判 N；无共享批次或跨季保持 U），并接入访谈日期锚定检查（X16.2 无访谈日期时保持 U 并精确指向缺日期端；同年度锚定时判 C；跨年度锚定时拦截误判 C）。
 3. **主线方案协调（纯末步判别与四态区分）**：新增无写库副作用的 [decision.py](../src/paper_rag/consistency/decision.py)，从 `focused.bind` 与 `service.bind` 拆出末步判别。在 [test_consistency_decision.py](../tests/test_consistency_decision.py) 用 M1a、J1c、E1a、P1a 固定旧路径误退与 `facts-1` 放行/反证边界，用 J20a、E20a、E1c、M20a、P20a、P21b 固定缺证不放行边界。同步修复 `E1c` 无答间接问句误判 N 的缺口，前端「判断回放」与离线 HTML 分别展示明确反证、规则未识别和真实缺证。主线 `9f73815` 八组离线回放全部通过，D1 对应四套合成题（96 题）达 `main 48/48`、`silent 16/16`、`reserve 14/16`、`challenge 13/16`（0 误放、0 错判、0 缺证落入未识别）。
 
-**后续待协调项**：主线 D2 的 `focus-3` 协议与争议复核策略待与主分支协商；独立盲题集、真实客户端有效回执率、Windows、跨机迁移、真实长稿与人工双标仍待后续验收。
+**后续待协调项**：见[主线协议对齐与集成方案](CROSS_INTERVIEW_INTEGRATION.md)与[84 组 / 252 版本盲题评测报告](interview_semantic_depth/blind_v2/REPORT.md)。产品提交 `6a76d9d`、`b6d732f`、`f2bb465`、`76fc4a2` 已在临时目录干跑验证可零冲突合入主线 `9f73815` 并通过 184 项测试与 8 组主线离线回放；`blind_v2` 已完成首轮盲评并修复其暴露的 4 处安全边界（现转为已拆封回归集），正式启用前仍须新冻结 `blind_v3` 并另行获准后开展真实客户端、Windows、跨机迁移、真实长稿与人工双标验收。
 
 ## 复验与交付
 
