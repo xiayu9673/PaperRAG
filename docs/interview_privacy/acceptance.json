@@ -1,0 +1,151 @@
+{
+  "scope": "Local technical P3. Aggregate proxy flags only. No adjudicated ground truth for real interviews.",
+  "first": {
+    "commit": "4399db147650c1196db0c5a35ca87393fb0fc2dc",
+    "package": "3005378ae6f0265a7ae4fbee09316b367ea33bb8927f9fe4c177ddb509d4524e",
+    "files": 124,
+    "ms_os": "Microsoft Windows NT 10.0.20348.0",
+    "mac_passed": 114,
+    "win_passed": 114,
+    "steps": [
+      "deps=0",
+      "producer=0",
+      "consumer=0",
+      "suite=0",
+      "pw=0",
+      "chromium=0",
+      "browser=0"
+    ],
+    "time_to_stopped_s": 426,
+    "verified_migration": [
+      "mac-to-win",
+      "win-to-mac"
+    ],
+    "outputs": [
+      "txt",
+      "docx"
+    ],
+    "backups": [
+      "full",
+      "light"
+    ],
+    "temporary_resources_removed": true
+  },
+  "final": {
+    "commit": "000289d0f666b348b9d91c079b4eb91122b970c9",
+    "package": "de75881c549380216967d116cf388126fbbbf943029e0817ad6331dc0c987cb2",
+    "files": 124,
+    "ms_os": "Microsoft Windows NT 10.0.20348.0",
+    "mac_passed": 115,
+    "win_passed": 115,
+    "steps": [
+      "deps=0",
+      "producer=0",
+      "consumer=0",
+      "suite=0",
+      "pw=0",
+      "chromium=0",
+      "browser=0"
+    ],
+    "time_to_stopped_s": 380,
+    "verified_migration": [
+      "mac-to-win",
+      "win-to-mac"
+    ],
+    "outputs": [
+      "txt",
+      "docx"
+    ],
+    "backups": [
+      "full",
+      "light"
+    ],
+    "temporary_resources_removed": true
+  },
+  "mac_regression": {
+    "passed": 529,
+    "windows_only_skipped": 1
+  },
+  "measures": {
+    "rules": {
+      "turns": 7683,
+      "characters": 163815,
+      "speaker_labels": 4552,
+      "marks": 13,
+      "risk_probes": 91,
+      "full": 0,
+      "partial": 0,
+      "unmatched": 91,
+      "fact_probes": 670,
+      "fact_intersections": 1,
+      "repeated_forms": 1,
+      "mentions": 3,
+      "shared_before_approval": 0,
+      "blocked_unreviewed": 6
+    },
+    "dual": {
+      "turns": 7683,
+      "characters": 163815,
+      "speaker_labels": 4552,
+      "marks": 3162,
+      "risk_probes": 91,
+      "full": 61,
+      "partial": 12,
+      "unmatched": 18,
+      "fact_probes": 670,
+      "fact_intersections": 1,
+      "repeated_forms": 11,
+      "mentions": 145,
+      "shared_before_approval": 0,
+      "blocked_unreviewed": 6
+    },
+    "original": {
+      "turns": 7683,
+      "characters": 163815,
+      "speaker_labels": 4552,
+      "marks": 6785,
+      "risk_probes": 91,
+      "full": 64,
+      "partial": 11,
+      "unmatched": 16,
+      "fact_probes": 670,
+      "fact_intersections": 124,
+      "repeated_forms": 65,
+      "mentions": 3144,
+      "shared_before_approval": 0,
+      "blocked_unreviewed": 6
+    },
+    "recheck": {
+      "turns": 7683,
+      "characters": 163815,
+      "speaker_labels": 4552,
+      "marks": 3998,
+      "risk_probes": 91,
+      "full": 64,
+      "partial": 11,
+      "unmatched": 16,
+      "fact_probes": 670,
+      "fact_intersections": 1,
+      "repeated_forms": 24,
+      "mentions": 892,
+      "shared_before_approval": 0,
+      "blocked_unreviewed": 6
+    }
+  },
+  "fictional_controls": {
+    "risks": 66,
+    "miss": 0,
+    "facts": 24,
+    "damaged": 0,
+    "positive": 91,
+    "eligible": 91,
+    "negative": 28,
+    "negative_ready": 28,
+    "separate_advice": 28,
+    "linked": 91,
+    "wrong": 0,
+    "visible_after": 0,
+    "kept_after": 24,
+    "blocked": 2
+  }
+}
