@@ -998,3 +998,43 @@ def test_d1_unseen_fresh_domain_generalization():
     assert p_cond["status"] == "supported" and p_cond["details"]["risk"] is True
     assert decision.adjudicate_focus2(snap, ends, refs, reported_kind="R", reported_reason="追溯适用差异")["kind"] == "R"
 
+
+def test_unified_extended_measure_custody_and_scope_conditions():
+    # 1. Unit/basis missing premise: holds premature C/N as U with measure priority gap, and redacts cleanly.
+    snap, ends, refs = make_inmemory_pair(
+        "春季发了3箱大米。",
+        "我家领到30袋大米。",
+    )
+    a = comparison.assess(snap, ends, refs)
+    m_cond = _cond(a, "measure")
+    assert m_cond["status"] == "missing" and a["status"] == "missing"
+    v_c = decision.adjudicate_focus2(snap, ends, refs, reported_kind="C", reported_reason="数量不同")
+    assert v_c["kind"] == "U" and v_c["adjudication"]["outcome"]["disposition"] == "held_missing"
+    redacted = decision.redact_adjudication(v_c["adjudication"], allowed_depends=set(), allowed_sources=set(snap["sources"]))
+    decision.validate_exported_adjudication(redacted, {"kind": "U", "reported_kind": "C"}, set(), snap)
+
+    # 2. Reconciled unit conversion (1箱=10袋, same per-household denominator): excludes C, confirms N.
+    snap, ends, refs = make_inmemory_pair(
+        "春季每户发3箱大米。",
+        "我家一户领到30袋大米。",
+        supplements=[("L", "measure", "每箱装10袋大米，都是同一次春季救济。")],
+    )
+    a = comparison.assess(snap, ends, refs)
+    assert _cond(a, "measure")["status"] == "excluded" and a["status"] == "excluded"
+    assert decision.adjudicate_focus2(snap, ends, refs, reported_kind="N", reported_reason="折算一致")["kind"] == "N"
+    assert decision.adjudicate_focus2(snap, ends, refs, reported_kind="C", reported_reason="错判矛盾")["kind"] == "U"
+
+    # 3. Verified unit mismatch on same batch & denominator (3箱=30袋 != 20袋): confirms C, blocks false N.
+    snap, ends, refs = make_inmemory_pair(
+        "春季每户发3箱大米。",
+        "春季每户实发20袋大米。",
+        supplements=[("L", "measure", "每箱装10袋大米，都是同一次春季救济。")],
+    )
+    a = comparison.assess(snap, ends, refs)
+    m_cond = _cond(a, "measure")
+    assert m_cond["status"] == "supported" and m_cond["details"]["expected_kind"] == "C"
+    assert decision.adjudicate_focus2(snap, ends, refs, reported_kind="C", reported_reason="实发少于规定")["kind"] == "C"
+    v_n = decision.adjudicate_focus2(snap, ends, refs, reported_kind="N", reported_reason="误判并存")
+    assert v_n["kind"] == "U" and v_n["adjudication"]["outcome"]["trigger_rule"] == "extended_conflict:measure"
+
+

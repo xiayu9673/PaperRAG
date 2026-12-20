@@ -313,6 +313,26 @@ def _condition_focus2_decision(
             )
         if policy_c and policy_c["status"] == "supported" and not local["criteria"][2]["values"].get("risk"):
             return ("N", "kept", True, False, "policy_compliant_confirmed", "", None)
+        ext_conflict = next(
+            (
+                c
+                for c in local_summary["conditions"]
+                if c["key"] in ("measure", "custody", "scope")
+                and c["status"] == "supported"
+                and c.get("details", {}).get("expected_kind") in ("C", "R", "T")
+            ),
+            None,
+        )
+        if ext_conflict:
+            return (
+                "U",
+                "held_conflict",
+                True,
+                True,
+                f"extended_conflict:{ext_conflict['key']}",
+                f"本机逐项核对发现明确差异依据（{ext_conflict['name']}：{ext_conflict['reason']}），与并存建议存在分歧。",
+                None,
+            )
         # Local rules simply did not recognize a decisive condition, with no missing premise or counter-evidence.
         return (
             "N",

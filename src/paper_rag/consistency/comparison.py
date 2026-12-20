@@ -1690,6 +1690,143 @@ def rule(snap, ends, refs):
     return _assess_policy(snap, ends, refs, items)[0]
 
 
+_EXTENDED_NAMES = {
+    "measure": "量值与口径",
+    "custody": "保管与控制",
+    "scope": "适用范围与口径",
+}
+
+
+def _assess_extended(snap, ends, refs, core_conditions):
+    """Bridge extended semantic families (measure/unit/basis, custody, universal scope) into comparison-3."""
+    from . import facts
+
+    # Normalize minimal synthetic snapshots (which may omit rev/date/edition) and projected slices safely.
+    norm_sources = {
+        sid: dict(src, rev=src.get("rev", ""), edition=src.get("edition", "original"), date=src.get("date", ""))
+        for sid, src in snap.get("sources", {}).items()
+    }
+    norm_units = dict(snap.get("units", {}))
+    safe_ends = []
+    for idx, e in enumerate(ends):
+        uid = e["id"]
+        unit = norm_units.get(uid)
+        if not unit:
+            return []
+        if unit["text"][e["start"] : e["stop"]] != e["exact"]:
+            synth_uid = f"__ext_end_{idx}__{uid}"
+            norm_units[synth_uid] = dict(unit, id=synth_uid, text=e["exact"])
+            safe_ends.append(dict(e, id=synth_uid, start=0, stop=len(e["exact"])))
+        else:
+            safe_ends.append(e)
+    end_map = {orig["id"]: safe["id"] for orig, safe in zip(ends, safe_ends, strict=True)}
+    safe_refs = []
+    for idx, r in enumerate(refs):
+        a = r.get("anchor") or {}
+        uid = a.get("id")
+        unit = norm_units.get(uid) if uid else None
+        if not unit:
+            continue
+        target = end_map.get(r["target"], r["target"])
+        if unit["text"][a["start"] : a["stop"]] != a["exact"]:
+            synth_uid = f"__ext_ref_{idx}__{uid}"
+            norm_units[synth_uid] = dict(unit, id=synth_uid, text=a["exact"])
+            safe_refs.append(dict(r, target=target, anchor=dict(a, id=synth_uid, start=0, stop=len(a["exact"]))))
+        else:
+            safe_refs.append(dict(r, target=target))
+
+    norm_snap = dict(snap, sources=norm_sources, units=norm_units)
+    fa = facts.analyze(norm_snap, safe_ends, safe_refs, run="assess", pair="assess")
+    refs_by_id = {r["id"]: r for r in refs}
+    by_key = {}
+    rank = {"missing": 0, "supported": 1, "excluded": 2, "unrecognized": 3}
+
+    for chk in fa.get("checks", []):
+        purpose = chk.get("purpose")
+        state = chk.get("state")
+        if purpose not in _EXTENDED_NAMES or state == "unparsed":
+            continue
+        # Avoid duplicating core identity/policy exclusions already captured in core_conditions.
+        if purpose == "scope" and any(c["key"] in ("identity", "policy") and c["status"] != NA for c in core_conditions):
+            continue
+        kind = chk.get("kind", "U")
+        side = chk.get("side", "B")
+        formula = chk.get("formula", "")
+        reason = chk.get("reason", "")
+        full_reason = f"{reason}（{formula}）" if formula and formula not in reason else reason
+        ev = []
+        target_sides = ("L", "R") if side == "B" else (side,)
+        for s in target_sides:
+            e = ends[0 if s == "L" else 1]
+            ev.append(
+                {
+                    "side": s,
+                    "source_role": "main",
+                    "ref_id": None,
+                    "id": e["id"],
+                    "start": e["start"],
+                    "stop": e["stop"],
+                    "exact": e["exact"],
+                    "direction": "exclude" if kind == "N" else "support",
+                    "fact": full_reason[:80],
+                }
+            )
+        for dep_id in chk.get("depends", ()):
+            ref = refs_by_id.get(dep_id)
+            if not ref:
+                continue
+            rside = "L" if ref["target"] == ends[0]["id"] else "R"
+            a = ref["anchor"]
+            ev.append(
+                {
+                    "side": rside,
+                    "source_role": "support",
+                    "ref_id": ref["id"],
+                    "id": a["id"],
+                    "start": a["start"],
+                    "stop": a["stop"],
+                    "exact": a["exact"],
+                    "direction": "exclude" if kind == "N" else "support",
+                    "fact": full_reason[:80],
+                }
+            )
+
+        if kind == "N":
+            status, code, gap = EXCLUDED, f"{purpose}_excluded", None
+        elif kind in ("C", "R", "T"):
+            status, code, gap = MATCH, f"{purpose}_conflict", None
+        elif state == "unverified":
+            status, code, gap = UNRECOGNIZED, f"{purpose}_unverified", None
+        else:
+            status = UNKNOWN
+            code = f"{purpose}_missing"
+            gap = _make_gap(
+                involved="B" if side == "B" else side,
+                exposed=side,
+                priority=side,
+                purpose=purpose,
+                cause="insufficient",
+                detail=reason,
+            )
+
+        cond = {
+            "key": purpose,
+            "name": _EXTENDED_NAMES[purpose],
+            "status": status,
+            "code": code,
+            "reason": full_reason,
+            "evidence": ev,
+            "counter_evidence": [],
+            "gap": gap,
+            "details": {"expected_kind": kind, "formula": formula, "state": state},
+        }
+        prev = by_key.get(purpose)
+        if prev is None or rank.get(status, 9) < rank.get(prev["status"], 9):
+            by_key[purpose] = cond
+
+    return [by_key[k] for k in ("measure", "custody", "scope") if k in by_key]
+
+
 def assess(snap, ends, refs=()):
     items = _collect_items(snap, ends, refs)
     dates = [snap["sources"][snap["units"][e["id"]]["source"]]["date"] for e in ends]
@@ -1711,7 +1848,7 @@ def assess(snap, ends, refs=()):
     rows = [subject, timing, policy]
     conditions = [id_cond, appt_cond, stage_cond, pol_cond]
 
-    # Determine overall status with explicit precedence across the 4 conditions.
+    # Determine overall status with explicit precedence across the 4 core conditions.
     if pol_cond["status"] != NA:
         ordered = [pol_cond, id_cond]
     else:
@@ -1747,6 +1884,15 @@ def assess(snap, ends, refs=()):
             decisive = appt_cond
         elif id_cond["status"] == MATCH:
             decisive = id_cond
+
+    # Bridge extended 7-family conditions (measure/unit/basis, custody, universal scope) without altering core precedence.
+    ext_conditions = _assess_extended(snap, ends, refs, conditions)
+    conditions.extend(ext_conditions)
+    if decisive is None and ext_conditions:
+        for st in (UNKNOWN, EXCLUDED, MATCH):
+            decisive = next((c for c in ext_conditions if c["status"] == st), None)
+            if decisive:
+                break
 
     overall_status = NA
     overall_reason = "请先核对所指对象、事项和时间。"

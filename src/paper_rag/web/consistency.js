@@ -7,7 +7,7 @@
   const purposes={question:"提问与答句",identity:"身份与履历",event:"同一事项",stage:"动作与阶段",measure:"口径与单位",scope:"适用范围",date:"生效与时间",exception:"例外与附则",custody:"保管和控制"};
   const findings={...kinds,N:"可并存或已排除"};
   const states={supported:"有可比依据",missing:"尚缺证据",excluded:"可分别成立",contradicted:"证据有分歧",unrecognized:"本机未独立核实",na:"未见直接线索"};
-  const condNames={identity:"人物",appointment:"任次",stage:"事件阶段与时间",policy:"政策条款"};
+  const condNames={identity:"人物",appointment:"任次",stage:"事件阶段与时间",policy:"政策条款",measure:"量值与口径",custody:"保管与控制",scope:"适用范围与口径"};
   const activeRefs=p=>(p?.supports||[]).filter(r=>!r.withdrawn&&!r.stale);
   const opinionLabels=p=>[...new Set(p.opinions.filter(o=>!o.invalid).map(o=>findings[o.kind]))].join("、")||"历史意见";
   const roles=["待判","支持","反例","限定","背景"];
@@ -272,7 +272,7 @@
       const unknownIdentityNote=a.status==="excluded"&&idCond?.details?.person_relation==="unknown"
         ?'<small>人物身份尚未确定，当前仅按任次或事项分别成立，未合并人物。</small>':"";
       const conditionRows=conds
-        ?conds.map(c=>`<div class="cx-record"><b>${esc(condNames[c.key]||c.name)} · ${states[c.status]||c.status}</b>　${esc(c.reason)}${evidenceLinks(c.evidence,p)}</div>`).join("")
+        ?conds.map(c=>`<div class="cx-record"><b>${esc(condNames[c.key]||c.name)} · ${states[c.status]||c.status}</b>　${esc(c.reason)}${c.details?.formula?`<p class="cx-formula">${esc(c.details.formula)}</p>`:""}${evidenceLinks(c.evidence,p)}</div>`).join("")
         :a.criteria.map(c=>`<div class="cx-record"><b>${esc(c.name)} · ${states[c.status]||c.status}</b>　${esc(c.reason)}${values(c)}</div>`).join("");
       const conflictItems=[
         ...(conds?conds.filter(c=>c.status==="contradicted"||c.counter_evidence?.length):[]),
@@ -757,14 +757,14 @@
         }
       }
       const host=find("focus");
-      const v3Checked=Boolean(recheckOf||(previous?.protocol==="focus-3"));
+      const legacyFacts=Boolean(previous?.fact_protocol==="facts-1");
+      const v3Checked=Boolean(!legacyFacts&&(recheckOf||previous?.protocol==="focus-3"||hint));
       const v3Disabled=Boolean(recheckOf||previous);
-      const semChecked=Boolean(!v3Checked&&(previous?previous.fact_protocol:hint));
-      const semDisabled=Boolean(recheckOf||previous);
       host.innerHTML=`${recheckOf?'<p class="cx-note">本次为独立定向复核：使用新编号发送获准范围，不附带首次复核结论。仍有分歧或未返回时转交人工。</p>':""}
-        ${hasV3()?`<label class="cx-check"><input type="checkbox" id="cx-structured" ${v3Checked?"checked":""} ${v3Disabled?"disabled":""}>采用逐条件结构化复核（focus-3）</label>`:""}
-        ${withFacts()?`<label class="cx-check"><input type="checkbox" id="cx-semantic-review" ${semChecked?"checked":""} ${semDisabled?"disabled":""}>逐项语义复核</label>
-        <small>要求助手逐项标明条件和所用引文，保留判断分歧。只提交下方预览中的内容。</small>`:""}
+        ${legacyFacts
+          ?`<label class="cx-check"><input type="checkbox" id="cx-semantic-review" checked disabled>逐项语义复核（延续上轮）</label>`
+          :hasV3()?`<label class="cx-check"><input type="checkbox" id="cx-structured" ${v3Checked?"checked":""} ${v3Disabled?"disabled":""}>逐条件结构化复核</label>
+        <small>要求助手按人物、任次、阶段、政策及量值口径逐项引证，并支持有界独立复核。只提交下方预览中的内容。</small>`:""}
         ${hint?`<p>本次补查　${sides[hint.side]} · ${purposes[hint.purpose]}</p>`:""}
         <label class="cx-check"><input type="checkbox" id="cx-projected" ${previous?.projected||recheckOf?.projected?"checked":""} ${previous||recheckOf?"disabled":""}>仅提交已核准的代号稿</label>
         <div id="cx-unlock" hidden><p>使用已核准的访谈副本，不能混入原稿、未核准段落或政策档案。口令仅在本机解锁。</p>
@@ -778,11 +778,6 @@
         <p id="cx-entire" hidden>本次将交给接收方两端稿件在本轮选定的全部正文，包含主句上下文。未选段落、其他稿件和录音不发送。超过容量时请缩小范围。</p>`;
       const more=host.querySelector('[data-cross="deep-focus"]');
       if(more)more.onclick=()=>guard(()=>focused(previous,hint,true,recheckOf),"正在本机语义补查…");
-      const v3Box=find("structured"),semBox=find("semantic-review");
-      if(v3Box&&semBox){
-        v3Box.addEventListener("change",()=>{if(v3Box.checked)semBox.checked=false;});
-        semBox.addEventListener("change",()=>{if(semBox.checked)v3Box.checked=false;});
-      }
       refreshMode();
     }
     function refreshMode(){
