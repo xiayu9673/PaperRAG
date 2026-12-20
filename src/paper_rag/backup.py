@@ -20,7 +20,7 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from paper_rag import __version__, evidence_store
+from paper_rag import __version__, evidence_store, qualitative
 from paper_rag.config import (
     _CONFIG_WRITE_LOCK, _format_toml_key, _overlaps, _SECTION_HEADER_RE, _toml_key_pattern,
     _toml_section_pattern, _validate_and_write_toml, load_config, validate_project_name,
@@ -29,7 +29,16 @@ from paper_rag.feedback import InputProblem
 from paper_rag.indexer import DualKnowledgeEngine, source_stamp, compute_file_sha256
 from paper_rag.platform_utils import check_unlinked
 
-FORMAT = "PaperRAG/2"
+FORMAT = "PaperRAG/11"
+VISUAL_FORMAT = "PaperRAG/10"
+VERIFICATION_FORMAT = "PaperRAG/9"
+CURATION_FORMAT = "PaperRAG/8"
+SYNTHESIS_FORMAT = "PaperRAG/7"
+TASK_FORMAT = "PaperRAG/6"
+FINDING_FORMAT = "PaperRAG/5"
+FIELD_FORMAT = "PaperRAG/4"
+CODING_FORMAT = "PaperRAG/3"
+EVIDENCE_FORMAT = "PaperRAG/2"
 LEGACY = "PaperRAG/1"
 NAME = re.compile(r"PaperRAG-(?:Auto-)?\d{8}-\d{6}-[0-9a-f]{8}\.zip")
 BAD = "备份内容不完整、已损坏或格式不兼容。请重新复制，或选择另一份备份。"
@@ -41,10 +50,30 @@ MAX_MANIFEST = 64 * CHUNK
 MAX_ROW = 128 * CHUNK
 STUDIO_V1 = ("sub_kb_settings", "gap_items", "doc_annotations", "ai_reports", "cleaning_rules",
           "cleaning_proposals", "review_documents", "review_trash", "review_jobs", "scan_citations")
-STUDIO = STUDIO_V1 + evidence_store.TABLES
+STUDIO_V2 = STUDIO_V1 + evidence_store.TABLES
+STUDIO_V3 = STUDIO_V2 + qualitative.CODING_TABLES
+STUDIO_V4 = STUDIO_V2 + qualitative.FIELD_TABLES
+STUDIO_V5 = STUDIO_V2 + qualitative.RESULT_TABLES
+STUDIO_V6 = STUDIO_V2 + qualitative.RECEIPT_TABLES
+STUDIO_V7 = STUDIO_V2 + qualitative.SYNTHESIS_TABLES
+STUDIO_V8 = STUDIO_V2 + qualitative.CURATION_TABLES
+STUDIO_V9 = STUDIO_V2 + qualitative.VERIFICATION_TABLES
+STUDIO_V10 = STUDIO_V2 + qualitative.VISUAL_TABLES
+STUDIO = STUDIO_V2 + qualitative.TABLES
 INDEX = ("meta", "documents", "chunks", "chunks_fts")
 TABLES = {"studio": STUDIO, "theory": INDEX, "primary": INDEX}
 TABLES_V1 = {**TABLES, "studio": STUDIO_V1}
+TABLES_V2 = {**TABLES, "studio": STUDIO_V2}
+TABLES_V3 = {**TABLES, "studio": STUDIO_V3}
+TABLES_V4 = {**TABLES, "studio": STUDIO_V4}
+TABLES_V5 = {**TABLES, "studio": STUDIO_V5}
+TABLES_V6 = {**TABLES,"studio": STUDIO_V6}
+TABLES_V7 = {**TABLES,"studio": STUDIO_V7}
+TABLES_V8 = {**TABLES,"studio": STUDIO_V8}
+TABLES_V9 = {**TABLES,"studio": STUDIO_V9}
+TABLES_V10 = {**TABLES,"studio": STUDIO_V10}
+SCHEMAS = {LEGACY: TABLES_V1, EVIDENCE_FORMAT: TABLES_V2, CODING_FORMAT: TABLES_V3,
+           FIELD_FORMAT: TABLES_V4, FINDING_FORMAT: TABLES_V5, TASK_FORMAT: TABLES_V6, SYNTHESIS_FORMAT: TABLES_V7, CURATION_FORMAT: TABLES_V8, VERIFICATION_FORMAT: TABLES_V9, VISUAL_FORMAT: TABLES_V10, FORMAT: TABLES}
 PATHS = ("theory_dir", "primary_dir", "index_dir")
 
 
@@ -220,7 +249,7 @@ def _records(db, table, allowed, files, mounts, counts):
             continue
         if table == "evidence_spaces":
             record["binding"] = ""
-        if table in evidence_store.TABLES:
+        if table in evidence_store.TABLES + qualitative.TABLES:
             counts[table] += 1
         if table in ("documents", "scan_citations", "doc_annotations", "review_documents", "gap_items"):
             counts[table] += 1
@@ -286,6 +315,37 @@ def create(cfg, directory, progress, *, light=False, include=(), audio=None, aut
     tmp = Path(raw)
     try:
         with os.fdopen(fd, "wb") as stream, _snapshot(cfg) as stores:
+            # Use the oldest archive layout that preserves every local research record.
+            has_findings = stores["studio"].execute(
+                "SELECT 1 FROM qa_process UNION ALL SELECT 1 FROM qa_snapshots LIMIT 1").fetchone()
+            has_codes = stores["studio"].execute("SELECT 1 FROM qa_codes LIMIT 1").fetchone()
+            has_research = stores["studio"].execute(
+                "SELECT 1 FROM qa_cases UNION ALL SELECT 1 FROM qa_notes LIMIT 1").fetchone()
+            has_tasks = stores["studio"].execute("SELECT 1 FROM qa_tasks LIMIT 1").fetchone()
+            has_insights = stores["studio"].execute(
+                "SELECT 1 FROM qa_tasks WHERE json_array_length(plan,'$.goals')>0 LIMIT 1").fetchone()
+            has_curation=stores["studio"].execute(
+                "SELECT 1 FROM qa_arrangements UNION ALL SELECT 1 FROM qa_reconciliations LIMIT 1").fetchone()
+            advanced=stores["studio"].execute(
+                """SELECT 1 FROM qa_arguments
+                UNION ALL SELECT 1 FROM qa_tasks WHERE json_type(plan,'$.focus') IS NOT NULL
+                    OR EXISTS(SELECT 1 FROM json_each(plan,'$.goals') WHERE value='verify')
+                UNION ALL SELECT 1 FROM qa_notes WHERE json_type(cell,'$.filters.range') IS NOT NULL
+                UNION ALL SELECT 1 FROM qa_snapshots WHERE json_type(settings,'$.query.filters.range') IS NOT NULL
+                LIMIT 1""").fetchone()
+            exploration=stores["studio"].execute(
+                """SELECT 1 FROM qa_diagrams UNION ALL SELECT 1 FROM qa_readings UNION ALL SELECT 1 FROM qa_queries
+                UNION ALL SELECT 1 FROM qa_notes WHERE json_type(cell,'$.filters.search') IS NOT NULL
+                UNION ALL SELECT 1 FROM qa_snapshots WHERE json_type(settings,'$.query.filters.search') IS NOT NULL
+                    OR json_type(settings,'$.diagrams') IS NOT NULL
+                UNION ALL SELECT 1 FROM qa_audit WHERE json_type(details,'$.query') IS NOT NULL LIMIT 1""").fetchone()
+            exchange_records=stores["studio"].execute(
+                """SELECT 1 FROM qa_refi_codes UNION ALL SELECT 1 FROM qa_refi_imports
+                UNION ALL SELECT 1 FROM qa_panels LIMIT 1""").fetchone()
+            fmt = (FORMAT if exchange_records else VISUAL_FORMAT if exploration else VERIFICATION_FORMAT if advanced else CURATION_FORMAT if has_curation else SYNTHESIS_FORMAT if has_insights else
+                   TASK_FORMAT if has_tasks else FINDING_FORMAT if has_findings else FIELD_FORMAT if has_research else
+                   CODING_FORMAT if has_codes else EVIDENCE_FORMAT)
+            counts.update(dict.fromkeys(SCHEMAS[fmt]["studio"][len(STUDIO_V2):], 0))
             with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED, compresslevel=2) as z:
                 for i, (name, (path, is_dir, *_)) in enumerate(tree.items()):
                     if not is_dir:
@@ -298,7 +358,7 @@ def create(cfg, directory, progress, *, light=False, include=(), audio=None, aut
                             else:
                                 put(z, name, _blocks(f))
                     progress("整理资料", i+1, len(tree))
-                for key, tables in TABLES.items():
+                for key, tables in SCHEMAS[fmt].items():
                     progress("保存标注与检索记录", None, None)
                     allowed = set()
                     db = stores[key]
@@ -316,7 +376,7 @@ def create(cfg, directory, progress, *, light=False, include=(), audio=None, aut
                 for name in include:
                     mounts[name] = {}
                 projects = sorted(set(cfg.resolve_primary_projects()))
-                manifest = dict(format=FORMAT, version=__version__, created=stamp.isoformat(), hashes=files,
+                manifest = dict(format=fmt, version=__version__, created=stamp.isoformat(), hashes=files,
                                 light=light, originals=originals, projects=projects, included=list(include),
                                 original_bytes=sum(v[2] for v in tree.values() if not v[1]),
                                 directories=[k for k,v in tree.items() if v[1]], mounts=mounts, counts=counts)
@@ -337,7 +397,7 @@ def _manifest(z):
     _check(info.file_size <= MAX_MANIFEST)
     data = z.read(info)
     m = json.loads(data)
-    _check(m["format"] in (FORMAT, LEGACY) and isinstance(m["hashes"], dict) and isinstance(m["mounts"], dict))
+    _check(m["format"] in SCHEMAS and isinstance(m["hashes"], dict) and isinstance(m["mounts"], dict))
     _check(isinstance(m["directories"], list) and isinstance(m["counts"], dict))
     _check(len(z.infolist()) == len(m["hashes"])+1 and set(z.namelist()) == set(m["hashes"]) | {"manifest.json"})
     _check(type(m["original_bytes"]) is int and m["original_bytes"] >= 0)
@@ -345,7 +405,7 @@ def _manifest(z):
     _check(isinstance(m["light"], bool) and isinstance(m["originals"], dict) and isinstance(m["projects"], list))
     _check(isinstance(m["included"], list) and set(m["included"]) <= m["mounts"].keys())
     _check(m["light"] or not m["originals"])
-    schema = TABLES_V1 if m["format"] == LEGACY else TABLES
+    schema = SCHEMAS[m["format"]]
     records = {f"records/{db}/{t}" for db, tables in schema.items()
                if db == "studio" or not m["light"] for t in tables}
     _check(records <= m["hashes"].keys())
@@ -513,7 +573,7 @@ def populate(path, digest, engine, progress, *, rehearsal=False):
         m, current = _manifest(z)
         _check(current == digest)
         stores = (engine.studio_store, engine.theory_store, engine.primary_store)
-        schema = TABLES_V1 if m["format"] == LEGACY else TABLES
+        schema = SCHEMAS[m["format"]]
         for (key, tables), store in zip(schema.items(), stores, strict=True):
             if m["light"] and key != "studio":
                 skipped.append(key)
@@ -525,7 +585,7 @@ def populate(path, digest, engine, progress, *, rehearsal=False):
                     db.execute("DELETE FROM meta")
                 for table in tables:
                     _import_table(z, f"records/{key}/{table}", table, db, engine.config, m, skip, rehearsal)
-                    if table in evidence_store.TABLES or table in ("review_documents", "doc_annotations", "gap_items", "scan_citations"):
+                    if table in evidence_store.TABLES + qualitative.TABLES or table in ("review_documents", "doc_annotations", "gap_items", "scan_citations"):
                         _check(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == m["counts"][table])
                     if table == "meta":
                         _check(store.get_meta("kb_type") == key)
@@ -534,8 +594,36 @@ def populate(path, digest, engine, progress, *, rehearsal=False):
                             db.execute("DELETE FROM meta WHERE key IN ('embedding_model','embedding_dim')")
                             skip = True
                             skipped.append(key)
-                if key == "studio" and m["format"] == FORMAT:
+                if key == "studio" and m["format"] != LEGACY:
                     evidence_store.validate_restore(db, engine.config, m["projects"], rehearsal)
+                    if m["format"] in (CODING_FORMAT, FIELD_FORMAT, FINDING_FORMAT, TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT):
+                        from paper_rag.qualitative.service import validate_restore
+                        validate_restore(db)
+                    if m["format"] in (FIELD_FORMAT, FINDING_FORMAT, TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT):
+                        from paper_rag.qualitative.research import validate_research
+                        validate_research(db)
+                    if m["format"] in (FINDING_FORMAT, TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT):
+                        from paper_rag.qualitative.findings import validate_findings
+                        validate_findings(db)
+                    if m["format"] in (TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT):
+                        if m["format"] == TASK_FORMAT:
+                            _check(not db.execute("SELECT 1 FROM qa_tasks WHERE json_array_length(plan,'$.goals')>0").fetchone())
+                        from paper_rag.qualitative.analysis_ledger import validate_tasks
+                        validate_tasks(db)
+                    if m["format"] in (CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT):
+                        from paper_rag.qualitative.curation import validate_curation
+                        validate_curation(db)
+                    if m["format"] in (VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT):
+                        from paper_rag.qualitative import arguments
+                        arguments.validate(db)
+                    if m["format"] in (VISUAL_FORMAT, FORMAT):
+                        from paper_rag.qualitative import diagrams, explore
+                        explore.validate(db)
+                        diagrams.validate(db)
+                    if m["format"]==FORMAT:
+                        from paper_rag.qualitative import exchange, panel
+                        exchange.validate(db)
+                        panel.validate(db)
                 if key != "studio" and not skip:
                     _check(not db.execute("SELECT 1 FROM chunks WHERE length(embedding)<>? LIMIT 1",
                                           (4*int(store.get_meta("embedding_dim") or 0),)).fetchone())

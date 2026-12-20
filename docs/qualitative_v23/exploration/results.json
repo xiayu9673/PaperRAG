@@ -1,0 +1,490 @@
+[
+  {
+    "question": "用条形图对比甲村、乙村的干部代办或本人少跑",
+    "checks": {
+      "view": true,
+      "unit": true,
+      "filters": true,
+      "counts": true,
+      "cells": true,
+      "columns": true
+    },
+    "actual": {
+      "items": 3,
+      "sources": 2,
+      "marks": 4
+    },
+    "hits": [
+      "乙1",
+      "乙3",
+      "甲1"
+    ]
+  },
+  {
+    "question": "甲村、乙村本人少跑的资料数，画热力图",
+    "checks": {
+      "view": true,
+      "unit": true,
+      "filters": true,
+      "counts": true,
+      "cells": true,
+      "columns": true
+    },
+    "actual": {
+      "items": 2,
+      "sources": 2,
+      "marks": 2
+    },
+    "hits": [
+      "乙3",
+      "甲1"
+    ]
+  },
+  {
+    "question": "列出丙村中家庭负担的原话",
+    "checks": {
+      "view": true,
+      "unit": true,
+      "filters": true,
+      "counts": true,
+      "cells": true,
+      "columns": true
+    },
+    "actual": {
+      "items": 1,
+      "sources": 1,
+      "marks": 1
+    },
+    "hits": [
+      "丙2"
+    ]
+  },
+  {
+    "question": "按时间线查看甲村干部代办",
+    "checks": {
+      "view": true,
+      "unit": true,
+      "filters": true,
+      "counts": true,
+      "cells": true,
+      "columns": true
+    },
+    "actual": {
+      "items": 1,
+      "sources": 1,
+      "marks": 1
+    },
+    "hits": [
+      "甲1"
+    ]
+  },
+  {
+    "question": "干部代办和本人少跑的编码共现图",
+    "checks": {
+      "view": true,
+      "unit": true,
+      "filters": true,
+      "counts": true,
+      "cells": true,
+      "columns": true
+    },
+    "actual": {
+      "items": 6,
+      "sources": 4,
+      "marks": 8
+    },
+    "hits": [
+      "丁1",
+      "丁2",
+      "丙1",
+      "乙1",
+      "乙3",
+      "甲1"
+    ]
+  },
+  {
+    "question": "哪些村出现了需要补件",
+    "checks": {
+      "view": true,
+      "unit": true,
+      "filters": true,
+      "counts": true,
+      "cells": true,
+      "columns": true
+    },
+    "actual": {
+      "items": 3,
+      "sources": 3,
+      "marks": 3
+    },
+    "hits": [
+      "丁3",
+      "丙1",
+      "甲2"
+    ]
+  },
+  {
+    "question": "查找乙村本人少跑的赋码次数",
+    "checks": {
+      "view": true,
+      "unit": true,
+      "filters": true,
+      "counts": true,
+      "cells": true,
+      "columns": true
+    },
+    "actual": {
+      "items": 1,
+      "sources": 1,
+      "marks": 1
+    },
+    "hits": [
+      "乙3"
+    ]
+  },
+  {
+    "question": "比较甲村、丁村同句中同时出现干部代办与本人少跑的摘录数",
+    "checks": {
+      "view": true,
+      "unit": true,
+      "filters": true,
+      "counts": true,
+      "cells": true,
+      "columns": true
+    },
+    "actual": {
+      "items": 2,
+      "sources": 2,
+      "marks": 2
+    },
+    "hits": [
+      "丁1",
+      "甲1"
+    ]
+  },
+  {
+    "question": "同一发言段出现干部代办和本人少跑",
+    "checks": {
+      "view": true,
+      "unit": true,
+      "filters": true,
+      "counts": true,
+      "cells": true,
+      "columns": true
+    },
+    "actual": {
+      "items": 2,
+      "sources": 2,
+      "marks": 2
+    },
+    "hits": [
+      "丁1",
+      "甲1"
+    ]
+  },
+  {
+    "question": "同一文档出现干部代办和本人少跑，按文档统计",
+    "checks": {
+      "view": true,
+      "unit": true,
+      "filters": true,
+      "counts": true,
+      "cells": true,
+      "columns": true
+    },
+    "actual": {
+      "items": 3,
+      "sources": 3,
+      "marks": 3
+    },
+    "hits": [
+      "丁1",
+      "乙1",
+      "甲1"
+    ]
+  },
+  {
+    "question": "同一案例中同时出现干部代办、本人少跑和需要补件，画条形图",
+    "checks": {
+      "view": true,
+      "unit": true,
+      "filters": true,
+      "counts": true,
+      "cells": true,
+      "columns": true
+    },
+    "actual": {
+      "items": 2,
+      "sources": 2,
+      "marks": 2
+    },
+    "hits": [
+      "丁1",
+      "甲1"
+    ]
+  },
+  {
+    "question": "查看选区重叠的干部代办与本人少跑",
+    "checks": {
+      "view": true,
+      "unit": true,
+      "filters": true,
+      "counts": true,
+      "cells": true,
+      "columns": true
+    },
+    "actual": {
+      "items": 2,
+      "sources": 2,
+      "marks": 2
+    },
+    "hits": [
+      "丁1",
+      "甲1"
+    ]
+  },
+  {
+    "question": "只看正式码，比较甲村和乙村的办事负担",
+    "checks": {
+      "view": true,
+      "unit": true,
+      "filters": true,
+      "counts": true,
+      "cells": true,
+      "columns": true
+    },
+    "actual": {
+      "items": 1,
+      "sources": 1,
+      "marks": 1
+    },
+    "hits": [
+      "甲2"
+    ]
+  },
+  {
+    "question": "办事负担只看直接赋码，不含子码",
+    "checks": {
+      "view": true,
+      "unit": true,
+      "filters": true,
+      "counts": true,
+      "cells": true,
+      "columns": true
+    },
+    "actual": {
+      "items": 1,
+      "sources": 1,
+      "marks": 1
+    },
+    "hits": [
+      "丙3"
+    ]
+  },
+  {
+    "question": "列出原句包含「请假」的家庭负担",
+    "checks": {
+      "view": true,
+      "unit": true,
+      "filters": true,
+      "counts": true,
+      "cells": true,
+      "columns": true
+    },
+    "actual": {
+      "items": 3,
+      "sources": 3,
+      "marks": 3
+    },
+    "hits": [
+      "丁2",
+      "乙2",
+      "甲3"
+    ]
+  },
+  {
+    "question": "统计亲历的干部代办",
+    "checks": {
+      "view": true,
+      "unit": true,
+      "filters": true,
+      "counts": true,
+      "cells": true,
+      "columns": true
+    },
+    "actual": {
+      "items": 4,
+      "sources": 4,
+      "marks": 4
+    },
+    "hits": [
+      "丁1",
+      "丙1",
+      "乙1",
+      "甲1"
+    ]
+  },
+  {
+    "question": "查看区位为远的村庄，统计需要补件的资料数",
+    "checks": {
+      "view": true,
+      "unit": true,
+      "filters": true,
+      "counts": true,
+      "cells": true,
+      "columns": true
+    },
+    "actual": {
+      "items": 2,
+      "sources": 2,
+      "marks": 2
+    },
+    "hits": [
+      "丙1",
+      "甲2"
+    ]
+  },
+  {
+    "question": "设点后，区位为近的村庄，干部代办或家庭负担的热力图",
+    "checks": {
+      "view": true,
+      "unit": true,
+      "filters": true,
+      "counts": true,
+      "cells": true,
+      "columns": true
+    },
+    "actual": {
+      "items": 4,
+      "sources": 2,
+      "marks": 4
+    },
+    "hits": [
+      "丁1",
+      "丁2",
+      "乙1",
+      "乙2"
+    ]
+  },
+  {
+    "question": "列出甲村被提及的干部代办",
+    "checks": {
+      "view": true,
+      "unit": true,
+      "filters": true,
+      "counts": true,
+      "cells": true,
+      "columns": true
+    },
+    "actual": {
+      "items": 0,
+      "sources": 0,
+      "marks": 0
+    },
+    "hits": []
+  },
+  {
+    "question": "甲村原始转录中本人少跑的原话",
+    "checks": {
+      "view": true,
+      "unit": true,
+      "filters": true,
+      "counts": true,
+      "cells": true,
+      "columns": true
+    },
+    "actual": {
+      "items": 1,
+      "sources": 1,
+      "marks": 1
+    },
+    "hits": [
+      "甲1"
+    ]
+  },
+  {
+    "question": "列出甲村确认稿中本人少跑的材料",
+    "checks": {
+      "view": true,
+      "unit": true,
+      "filters": true,
+      "counts": true,
+      "cells": true,
+      "columns": true
+    },
+    "actual": {
+      "items": 1,
+      "sources": 1,
+      "marks": 1
+    },
+    "hits": [
+      "甲1"
+    ]
+  },
+  {
+    "question": "已经核对的家庭负担，按资料数做柱形图",
+    "checks": {
+      "view": true,
+      "unit": true,
+      "filters": true,
+      "counts": true,
+      "cells": true,
+      "columns": true
+    },
+    "actual": {
+      "items": 4,
+      "sources": 4,
+      "marks": 4
+    },
+    "hits": [
+      "丁2",
+      "丙2",
+      "乙2",
+      "甲3"
+    ]
+  },
+  {
+    "question": "查找甲村和丁村的全部编码",
+    "checks": {
+      "view": true,
+      "unit": true,
+      "filters": true,
+      "counts": true,
+      "cells": true,
+      "columns": true
+    },
+    "actual": {
+      "items": 6,
+      "sources": 2,
+      "marks": 9
+    },
+    "hits": [
+      "丁1",
+      "丁2",
+      "丁3",
+      "甲1",
+      "甲2",
+      "甲3"
+    ]
+  },
+  {
+    "question": "乙村和丙村是否有干部代办",
+    "checks": {
+      "view": true,
+      "unit": true,
+      "filters": true,
+      "counts": true,
+      "cells": true,
+      "columns": true
+    },
+    "actual": {
+      "items": 2,
+      "sources": 2,
+      "marks": 2
+    },
+    "hits": [
+      "丙1",
+      "乙1"
+    ]
+  }
+]

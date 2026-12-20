@@ -667,7 +667,7 @@
           ${shortBtn("data-evidence","查找依据",doc.stale)}
           ${shortBtn("data-check",s.checked?"撤销检查":"标记已检查",doc.stale)}
           ${window.EvidenceUI && (view==="original" || view==="corrected" && doc.confirmed && !doc.dirty)
-            ?shortBtn("data-excerpt","保存摘录",doc.stale):""}
+            ?shortBtn("data-excerpt","保存摘录",doc.stale)+(window.Qualitative?shortBtn("data-qualify","编码",doc.stale):""):""}
           ${shortBtn("data-copy","复制出处",doc.stale)}
         </div>
       </article>`;
@@ -905,6 +905,9 @@
     },true);
   }
 
+  turns.addEventListener("mousedown",event=>{
+    if(event.target.closest("[data-qualify],[data-excerpt]"))event.preventDefault();
+  });
   turns.addEventListener("click",async event=>{
     const node=event.target.closest("[data-segment]");
     const button=event.target.closest("button");
@@ -923,11 +926,12 @@
     if("markHere" in b) return markHere(s);
     if("evidence" in b) return findEvidence(s);
     if("check" in b) return mutate("check",{segment_id:s.id,checked:!s.checked},{target:s.id});
-    if("excerpt" in b) {
+    if("excerpt" in b || "qualify" in b) {
       const span=selectedSpan();
       return window.EvidenceUI.capture({kb:"primary",project,relative_path:rel,segment_id:s.id,
+        selected:span?.segment===s.id?{pos:span.pos,body:s[view]}:null,
         edition:view==="original"?"original":"confirmed",review_version:view==="original"?"":doc.published_id},
-        span?.segment===s.id?span.text:"");
+        span?.segment===s.id?span.text:"","","","qualify" in b);
     }
     if("copy" in b) {
       const attrs=[rel,s.location,s.start==null?"":timestamp(s.start),names[view]].filter(Boolean);
@@ -1000,6 +1004,14 @@
       const impact=await window.EvidenceUI?.impact(proj);
       host.innerHTML=`<p class="review-caption">本机另有 ${c.annotations} 条标注、${c.gaps} 条缺口、${c.reports} 份报告、${c.rules} 条词条及 ${c.proposals} 条校对记录。</p>
         ${impact?.total?'<p class="review-caption">另将清除 '+impact.total+' 条研究摘录、'+impact.topics+' 个问题或论点及 '+impact.uses+' 条用途。项目记录导出不含研究证据，需要保留时请先备份。</p>':""}
+        ${impact?.codes?'<p class="review-caption">还会清除本项目的 '+impact.codes+' 个编码和 '+impact.marks+' 份赋码记录及其历史。项目记录导出不包含这些内容，请先备份。</p>':""}
+        ${impact?.cases||impact?.notes?'<p class="review-caption">将清除 '+impact.cases+' 个案例及属性、'+impact.notes+' 篇研究备忘和格内概括，包括归档与历史。项目记录导出不包含这些内容，需保留时请先备份。</p>':""}
+        ${impact?.process||impact?.snapshots?'<p class="review-caption">另含 '+impact.process+' 条事件与解释记录及 '+impact.snapshots+' 份分析快照。归档和版本也将清除，请先备份整个知识库。</p>':""}
+        ${impact?.panels||impact?.refi_imports?'<p class="review-caption">还会清理 '+impact.panels+' 轮独立编码、'+impact.panel_votes+' 份回交及 '+impact.refi_imports+' 次导入记录。已下载的交换文件和离线编码页不会被删除。</p>':""}
+        ${impact?.diagrams||impact?.queries||impact?.readings?'<p class="review-caption">还会清理 '+impact.diagrams+' 张概念关系或机制图、'+impact.queries+' 个保存的查询和 '+impact.readings+' 项通读记录。请先备份。</p>':""}
+        ${impact?.arguments?'<p class="review-caption">本机的 '+impact.arguments+' 个研究命题、对应依据和判断历史也会删除，请先备份。</p>':""}
+        ${impact?.arrangements||impact?.reconciliations?'<p class="review-caption">还会删除 '+impact.arrangements+' 次码本整理、'+impact.aliases+' 条候选名称对应和 '+impact.reconciliations+' 次一致性复核。请先备份。</p>':""}
+        ${impact?.tasks?'<p class="review-caption">将停止本项目的 AI 分析授权并删除 '+impact.tasks+' 个分析任务及审批记录。请先备份。</p>':""}
         <button type="button" class="btn btn-secondary" id="review-project-export">先导出项目记录</button>`;
       const btn=query(host,"button");
       btn.onclick=()=>guarded(btn,async()=>{

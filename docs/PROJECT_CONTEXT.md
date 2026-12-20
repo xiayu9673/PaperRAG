@@ -8,6 +8,8 @@
 
 当前正式版为 [v2.1.1](https://github.com/xiayu9673/PaperRAG/releases/tag/v2.1.1)。[本版记录](CHANGELOG_2026-12-19_v2.1.1.md) · [安装与升级](../安装与体验指南.md) · [使用指南](../USAGE.md)
 
+> **[v2.3.0 测试分支](CHANGELOG_2026-12-20_v2.3.0.md)**　本机整合版沿用单稿评测、跨访谈核对和半自动脱敏，接入质性分析工作台十个阶段。见[矩阵性能、交互走查与合成研究验收](qualitative_v23/closing/REPORT.md)。工作台提供研究步骤、继续上次、连续编码、待审导航和可停止的矩阵核查。沿用原句和权限、手工编码及层级码本。接入案例与属性、研究备忘、跨案例证据矩阵、事件时间线、竞争性解释、分析快照与三格式导出。新增[AI 辅助分析](../USAGE.md#ai-辅助分析)，独立 MCP 按任务授权，分片回执与人工审批分存。新增概念归纳、跨案例解释和反例专查，[实测与限制](qualitative_v23/evaluation/REPORT.md)区分合成材料、真实模型和人工复核。已接入码本批量整理、近义名称与项目码对应和按原文位置的复核。码本整理记录用 PaperRAG/8 备份。研究论证、定向复核和扩展交集已在本分支接入，新增记录用 PaperRAG/9。详见[核验评测](qualitative_v23/verification/REPORT.md)。已接入[自然语言组合查询、图表、概念与机制图](../USAGE.md#组合查询图表与机制图)，新增记录按 PaperRAG/10 备份。已接入[QDC、QDPX 文本交换、多人独立编码与跨项目比较](../USAGE.md#交换与协作)。新增记录使用 PaperRAG/11，兼容范围见[验收报告](qualitative_v23/interchange/REPORT.md)。[回放评测](qualitative_v23/curation/REPORT.md)区分原始与归一计数。遵循最新 13 条产品原则，在独立工作树中开发，合并前对齐 v2.2.x 的资料版本、授权与备份清单。[操作](../USAGE.md#质性分析工作台) · [技术范围](qualitative_v23/ENGINEERING.md)
+
 - **项目根目录**：`<项目目录>`
 - **历史来源目录**：早期开发目录与迁移前目录均已迁出清理
 - **核心配置文件**：`config.toml`、`config.example.toml`、`pyproject.toml`、`uv.lock`、`.gitattributes`
@@ -84,6 +86,8 @@
 ---
 
 ## 四、当前归档基线与后续规划
+
+- **v2.3.0 本机整合**　沿用原始转录、确认稿和已有摘录，保留同一项目的原句位置和授权边界。脱敏副本单独处理，常规备份不迁移私有映射及两项评测回放。新一轮[跨访谈补证方案](CROSS_INTERVIEW_RETRIEVAL.md)待开发。Windows 留到发布前统一复验。
 
 - **跨访谈一致性检查（S0 至 S3 技术复验通过，已更新本机，真实质量待核，尚未发布）**　[调研](interview_consistency/RESEARCH.md) · [对照实验](interview_consistency/README.md) · [实施和回归](CROSS_INTERVIEW_PLAN.md) · [使用说明](../USAGE.md#跨访谈核对)。清洗页与研究证据共用同项目核对记录。本机选稿、两端定位、版本复验、离线回放可独立使用。Agent 取证和逐对复核另行授权，人工判断后还需单独确认才能转存研究证据。[P3 验收](CROSS_INTERVIEW_P3.md)已完成私有双平台与六份完整长稿技术检查。[语义判别实验](interview_semantics/README.md)已完成，[优化方案](CROSS_INTERVIEW_SEMANTICS.md)的 [S0 至 S3](CROSS_INTERVIEW_SUPPORT.md)已接入开发版，支持补证关联、独立失效、三类可比性、定向复核和摘录反查。v2 回放默认不含补证，v1 仍可只读核验。[五项偏差长稿复核](interview_semantics/long_review/README.md)只用虚构材料。人工双标与真实质量验收待两份独立终稿均交回后继续。不得沿用单稿评测的真实资料授权。
 

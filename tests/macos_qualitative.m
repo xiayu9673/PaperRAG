@@ -1,0 +1,60 @@
+// Run the same Studio page in an offscreen, ephemeral macOS WebKit view.
+#import <Cocoa/Cocoa.h>
+#import <WebKit/WebKit.h>
+
+@interface Probe : NSObject <WKNavigationDelegate, WKDownloadDelegate>
+@property(copy) NSString *script;
+@property(strong) NSURL *destination;
+@end
+
+@implementation Probe
+- (void)webView:(WKWebView *)web decidePolicyForNavigationAction:(WKNavigationAction *)action
+      decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
+    decide(action.shouldPerformDownload ? WKNavigationActionPolicyDownload : WKNavigationActionPolicyAllow);
+}
+- (void)webView:(WKWebView *)web navigationAction:(WKNavigationAction *)action didBecomeDownload:(WKDownload *)download {
+    download.delegate = self;
+}
+- (void)download:(WKDownload *)download decideDestinationUsingResponse:(NSURLResponse *)response
+ suggestedFilename:(NSString *)name completionHandler:(void (^)(NSURL *))finish {
+    finish(self.destination);
+}
+- (void)downloadDidFinish:(WKDownload *)download {
+    puts("PASS: manual coding in WKWebView");
+    exit(0);
+}
+- (void)download:(WKDownload *)download didFailWithError:(NSError *)error resumeData:(NSData *)resumeData {
+    NSLog(@"WebKit download failed: %@", error.localizedDescription);
+    exit(1);
+}
+- (void)webView:(WKWebView *)web didFinishNavigation:(WKNavigation *)navigation {
+    [web callAsyncJavaScript:self.script arguments:@{} inFrame:nil
+              inContentWorld:WKContentWorld.pageWorld
+           completionHandler:^(id value, NSError *error) {
+        if (error || ![value isEqual:@"passed"]) {
+            NSLog(@"Coding smoke check failed: %@ %@", error, value);
+            exit(1);
+        }
+        // Wait for the actual WebKit download delegate to finish writing.
+    }];
+}
+@end
+
+int main(int argc, const char *argv[]) {
+    @autoreleasepool {
+        if (argc != 4) return 2;
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+        WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
+        cfg.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+        WKWebView *view = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 940, 820) configuration:cfg];
+        __attribute__((objc_precise_lifetime)) Probe *probe = [Probe new];
+        probe.script = [NSString stringWithUTF8String:argv[2]];
+        probe.destination = [NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[3]]];
+        view.navigationDelegate = probe;
+        NSURL *url = [NSURL URLWithString:[NSString stringWithUTF8String:argv[1]]];
+        [view loadRequest:[NSURLRequest requestWithURL:url]];
+        [NSApp run];
+    }
+    return 3;
+}

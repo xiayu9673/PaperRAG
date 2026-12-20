@@ -78,6 +78,13 @@ function showCheckedQuotes(section, hit, record, open) {
         save.textContent="保存摘录";
         save.onclick=()=>window.EvidenceUI.capture(hit,item.quote,item.token);
         row.querySelector(".copy-quote").after(save);
+        if(window.Qualitative){
+          const code=save.cloneNode(false);
+          code.className="btn btn-xs btn-ghost code-quote";
+          code.textContent="编码";
+          code.onclick=()=>window.EvidenceUI.capture(hit,item.quote,item.token,"",true);
+          save.after(code);
+        }
       }
       row.querySelector(".copy-quote").onclick = async () => {
         try { await copyScanQuote(hit, record, item); }

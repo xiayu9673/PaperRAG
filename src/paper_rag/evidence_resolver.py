@@ -158,6 +158,12 @@ class Source:
             check(source_stamp(check_unlinked(path, self.root).stat()) == stamp, CHANGED)
 
     def _blocks(self):
+        # Managed exchange copies keep a single Unicode coordinate system,
+        # including CRLF, multiple paragraphs, combining marks and whitespace.
+        if self.edition=="text" and self.rel.endswith(".refi.txt"):
+            text=self.path.read_bytes().decode("utf-8")
+            self.units.append(dict(text=text,line=1,location="L1",exchange_hash=fingerprint(text)))
+            return
         body = self.edition != "snapshot"
         for b in parse_document(self.path).blocks:
             if not body:
@@ -234,7 +240,7 @@ class Source:
             page=block.get("page"),
             segment_id=block.get("segment_id", ""),
             review_version=self.review_version,
-            block_hash=fingerprint(text),
+            block_hash=block["exchange_hash"] if "exchange_hash" in block else fingerprint(text),
         )
         return dict(
             kb=self.kb,
@@ -307,7 +313,7 @@ class Source:
             self._lines = _read_text_with_fallback(self.path)[0].splitlines()
         return self._lines
 
-    def resolve(self, item, *, context=False):
+    def resolve(self, item, *, context=False, batch=False):
         check(item["source_rev"] == self.rev, CHANGED)
         sel = item["selector"]
         i, start, end = sel["unit"], sel["start"], sel["stop"]
@@ -342,7 +348,8 @@ class Source:
                 original_speaker=unit.get("original_speaker"),
                 corrected=unit["text"] if self.edition == "confirmed" else None,
             )
-        self.assert_current()
+        if not batch:
+            self.assert_current()
         return result
 
 
@@ -357,14 +364,14 @@ class Resolver:
             self.sources[key] = Source(self.engine, self.review, self.project, *key)
         return self.sources[key]
 
-    def resolve(self, item, context=False):
+    def resolve(self, item, context=False, *, batch=False):
         try:
             sel = item["selector"]
             rel = item["relative_path"]
             if sel["suffix"]:
                 rel = rel[:-4] + sel["suffix"]
             return self.read(item["kb"], rel, item["edition"], sel["review_version"]).resolve(
-                item, context=context
+                item, context=context, batch=batch
             )
         except (OSError, ValueError, KeyError, TypeError, RuntimeError, IndexError) as exc:
             return dict(valid=False, reason=str(exc) if isinstance(exc, InputProblem) else CHANGED)

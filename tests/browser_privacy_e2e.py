@@ -124,6 +124,24 @@ def run(page, base, root, received, channel):
     loc("#ev-privacy").click()
     expect(loc("#pr-secret")).to_be_visible()
     page.keyboard.press("Escape")
+    # The coding view must return to the same quotation, without inheriting a vault session.
+    loc("#ev-qa").click()
+    loc("#qa-list .qa-entry").filter(has_text="600元").click()
+    expect(loc(".qa-quote")).to_have_text("600元")
+    draft=loc('.qa-dialog [name="name"]')
+    draft.fill("金额口径待核")
+    review=loc('.qa-dialog [data-qa="privacy-here"]')
+    review.click()
+    loc("#pr-secret").fill(PASSWORD)
+    click("unlock")
+    assert loc("#pr-text").evaluate("e=>e.value.slice(e.selectionStart,e.selectionEnd)")=="600元"
+    expect(loc("#pr-copy")).not_to_contain_text("江墨兰")
+    page.keyboard.press("Escape")
+    expect(review).to_be_focused()
+    expect(draft).to_have_value("金额口径待核")
+    loc('.qa-dialog [data-qa="assign"]').click()
+    expect(loc("#qa-list")).to_contain_text("金额口径待核")
+    expect(loc("#qa-list .qa-entry")).to_have_count(1)
     assert "江墨兰" not in str(received) and len(received) == 2
 
 

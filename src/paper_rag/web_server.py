@@ -845,9 +845,20 @@ def create_app(
             return Response("工作台的界面文件不完整。请重新解压完整安装包，保留原有配置和知识库。", status_code=500, media_type="text/plain")
         html = index_html.read_text(encoding="utf-8")
         html = html.replace("__CURRENT_LIBRARY__", library["id"])
-        html = html.replace("<!-- evidence-assets -->",
-                            '<link rel="stylesheet" href="/assets/evidence.css">'
-                            '<script src="/assets/evidence.js"></script>')
+        research_assets = ['<link rel="stylesheet" href="/assets/evidence.css">',
+                           '<script src="/assets/evidence.js"></script>']
+        for name in ("qualitative.css", "qualitative.js", "comparison.css", "comparison.js",
+                     "findings.css", "process.js", "findings.js", "analysis.css", "insights.js", "analysis.js",
+                     "curation.css", "curation.js", "arguments.css", "arguments.js", "focus.js",
+                     "explore.css", "explore.js", "diagrams.js",
+                     "exchange.css", "exchange.js", "independent.js", "cross.js",
+                     "workflow.css", "workflow.js"):
+            file = WEB_ASSETS_DIR / name
+            if file.is_file():
+                url = f"/assets/{name}?v={file.stat().st_mtime_ns}"
+                research_assets.append(f'<link rel="stylesheet" href="{url}">' if name.endswith(".css")
+                                       else f'<script src="{url}"></script>')
+        html = html.replace("<!-- evidence-assets -->", "".join(research_assets))
         if active_engine.config.index_dir.parent.name.startswith("restored-"):
             html = html.replace('data-library="', f'data-recovered="{library["id"]}" data-library="', 1)
         html = html.replace("<!-- review-eval-assets -->",
@@ -1338,11 +1349,23 @@ def create_app(
 
     async def api_evidence(request):
         action = request.path_params["action"]
-        if action != "bridge" and request.headers.get("x-paperrag-library") != library["id"]:
+        if action not in ("bridge", "analysis-bridge") and request.headers.get("x-paperrag-library") != library["id"]:
             return _err(evidence_store.SCOPE, 409)
-        body, err = await _read_json_dict(request)
-        if err is not None:
-            return err
+        if action.startswith(("qa/exchange/", "qa/panel/")):
+            raw=bytearray()
+            async for chunk in request.stream():
+                if len(raw)+len(chunk)>34*1024*1024:
+                    return _err("文件过大，请缩小材料范围后再试。",413)
+                raw.extend(chunk)
+            try:
+                body=json.loads(raw)
+                if not isinstance(body,dict):raise ValueError
+            except (ValueError,RecursionError):
+                return _err("文件内容不完整，请重新选择。",400)
+        else:
+            body, err = await _read_json_dict(request)
+            if err is not None:
+                return err
         try:
             result = await anyio.to_thread.run_sync(evidence.handle, action, body)
             if isinstance(result, Response):
@@ -1351,6 +1374,9 @@ def create_app(
         except sqlite3.IntegrityError:
             return _err("关联已存在或已失效，请刷新后核对。", 409)
         except Exception as exc:
+            if action == "analysis-bridge":
+                message = str(exc) if isinstance(exc, InputProblem) else "本次操作未完成。请核对授权、原句版本及回交格式。"
+                return JSONResponse({"error": message}, status_code=409)
             if action == "bridge":
                 return _err("授权或记录已变化，请在研究证据中重新核对。", 403)
             return _err(exc, 409 if isinstance(exc, InputProblem) else 400, action="file")

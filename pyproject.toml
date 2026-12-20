@@ -1,6 +1,6 @@
 [project]
 name = "paper-rag"
-version = "2.2.0"
+version = "2.3.0"
 description = "Dual-KB local academic RAG system (Theory Literature + Project-Scoped Primary Sources) with shared MCP server for all MCP-compatible AI agents."
 license = "MIT"
 license-files = ["LICENSE"]
@@ -41,6 +41,7 @@ dev = [
 [project.scripts]
 paper-rag = "paper_rag.cli:main"
 paper-rag-evidence = "paper_rag.evidence_mcp:main"
+paper-rag-qualitative = "paper_rag.qualitative_mcp:main"
 paper-rag-review = "paper_rag.review_mcp:main"
 paper-rag-mcp = "paper_rag.mcp_server:main"
 paper-rag-studio = "paper_rag.web_server:main"

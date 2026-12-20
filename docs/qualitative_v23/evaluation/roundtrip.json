@@ -1,0 +1,74 @@
+[
+  {
+    "topic": "A",
+    "order": "mixed",
+    "returned": 60,
+    "proposals": 52,
+    "insights": 18,
+    "references": 51,
+    "automatic_approvals": 0
+  },
+  {
+    "topic": "A",
+    "order": "reverse",
+    "returned": 60,
+    "proposals": 51,
+    "insights": 16,
+    "references": 47,
+    "automatic_approvals": 0
+  },
+  {
+    "topic": "A",
+    "order": "by_case",
+    "returned": 60,
+    "proposals": 52,
+    "insights": 18,
+    "references": 53,
+    "automatic_approvals": 0
+  },
+  {
+    "topic": "A",
+    "order": "repeat",
+    "returned": 60,
+    "proposals": 52,
+    "insights": 16,
+    "references": 47,
+    "automatic_approvals": 0
+  },
+  {
+    "topic": "B",
+    "order": "mixed",
+    "returned": 60,
+    "proposals": 47,
+    "insights": 16,
+    "references": 48,
+    "automatic_approvals": 0
+  },
+  {
+    "topic": "B",
+    "order": "reverse",
+    "returned": 60,
+    "proposals": 41,
+    "insights": 18,
+    "references": 51,
+    "automatic_approvals": 0
+  },
+  {
+    "topic": "B",
+    "order": "by_case",
+    "returned": 60,
+    "proposals": 49,
+    "insights": 18,
+    "references": 51,
+    "automatic_approvals": 0
+  },
+  {
+    "topic": "B",
+    "order": "repeat",
+    "returned": 60,
+    "proposals": 49,
+    "insights": 16,
+    "references": 48,
+    "automatic_approvals": 0
+  }
+]

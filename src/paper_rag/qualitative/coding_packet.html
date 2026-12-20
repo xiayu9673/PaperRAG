@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>独立编码 · PaperRAG</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f7f5f0;color:#1c1917;font:16px/1.7 system-ui,sans-serif}
+main{max-width:980px;padding:24px;margin:auto}h1{font-size:23px;margin:0}h2{font-size:17px}
+header,nav,.row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+small,aside{color:#57534e;font-size:14px}section{padding:18px 22px;background:white;border:1px solid #ddd9d4;border-radius:10px}
+button,input,textarea,select{font:inherit;font-size:15px;padding:7px 12px;border:1px solid #89827b;border-radius:7px;color:inherit;background:white;max-width:100%}
+button{cursor:pointer}button:disabled{opacity:.55;cursor:default}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid #0f766e;outline-offset:3px}
+button.primary{color:white;background:#115d58}button:hover:not(:disabled){border-color:#115d58}
+#text{font:19px/1.9 "Songti SC",serif;white-space:pre-wrap;padding:14px 0;margin:0}
+#text::selection{background:#ffdc8b;color:#1c1917}#range{color:#115d58}section,.row,nav{margin-block:12px}
+textarea{width:100%;display:block}#links p{padding:8px 0;border-bottom:1px solid #ddd9d4;margin:4px 0}
+p,div,aside{overflow-wrap:anywhere}#status{color:#9f1239;min-height:24px}select{min-width:0;flex:1}#mark{margin-left:8px}
+footer{border-top:1px solid #ddd9d4;margin-top:24px;padding-top:10px}#load{width:230px}
+@media(max-width:620px){main{padding:12px}section{padding:12px}.row,nav,header{gap:6px}}
+</style>
+</head>
+<body>
+<main>
+<header><h1>独立编码</h1><b id="person"></b></header>
+<p id="question"></p>
+<aside>仅限受邀者离线使用。请独立判断，不与其他人交换答案。关闭前请下载草稿。所有条目处理后，将终稿文件交还研究者。</aside>
+<nav><button id="prev">上一条</button><b id="pos"></b><button id="next">下一条</button><button id="pending">下一条未完成</button></nav>
+<section>
+<small>原句</small><p id="text" tabindex="0"></p>
+<div class="row"><small id="range"></small><button id="whole">使用整条</button></div>
+<div class="row"><select id="code" aria-label="编码"></select><button id="add" class="primary">添加编码</button></div>
+<aside id="rule"></aside>
+<div id="links"></div>
+<div class="row"><button id="none">无适用码</button><button id="unsure">存疑</button><button id="clear">清空本条</button><b id="choice"></b></div>
+<label>判断依据（存疑时必填）<textarea id="reason" rows="2" maxlength="1500" placeholder="说明适用范围和疑问，避免填写个人身份信息。"></textarea></label>
+</section>
+<div role="status" id="status"></div>
+<footer><div class="row"><button id="save">下载草稿</button><label>继续草稿 <input id="load" type="file" accept=".json"></label><button class="primary" id="finish">下载终稿</button></div>
+<aside>不会自动联网、上传或保存。草稿和终稿只带本席位的选择、位置和理由。编码包本身含获准原句，均需妥善保管。</aside></footer>
+</main>
+<script id="packet" type="application/json">PACKET_DATA</script>
+<script>
+"use strict";
+const el=id=>document.getElementById(id),data=JSON.parse(el("packet").textContent);
+let index=0,answers={},start=0,stop=0,dirty=false;
+const item=()=>data.items[index],cur=()=>answers[item().key];
+const empty=()=>({state:"",marks:[],reason:""});
+const done=a=>a.state==="coded"?a.marks.length>0:a.state==="none"||a.state==="unsure"&&!!a.reason.trim();
+for(const x of data.items)answers[x.key]=empty();
+el("question").textContent=data.question;el("person").textContent=data.person;
+for(const [k,c] of Object.entries(data.codes))el("code").add(new Option(c.path,k));
+function guide(){
+ const c=data.codes[el("code").value];
+ el("rule").textContent=[c.definition,c.inclusion&&"纳入　"+c.inclusion,c.exclusion&&"排除　"+c.exclusion].filter(Boolean).join(" · ");
+}
+function update(){
+ const n=Object.values(answers).filter(done).length;
+ el("pos").textContent="第 "+(index+1)+" / "+data.items.length+" 条　已完成 "+n+" 条";
+ el("finish").disabled=n!==data.items.length;
+ el("choice").textContent=({"":"未处理",coded:"已赋码",none:"无适用码",unsure:"存疑"})[cur().state];
+}
+function selectAll(){
+ start=0;stop=Array.from(item().text).length;
+ el("range").textContent=item().whole?"核验过的影印引文仅可整条赋码":"默认使用整条。可先在原句内选中连续文字。";
+}
+function draw(){
+ el("status").textContent="";
+ el("text").textContent=item().text;
+ el("reason").value=cur().reason;
+ el("prev").disabled=!index;el("next").disabled=index===data.items.length-1;
+ selectAll();guide();update();
+ const box=el("links");box.replaceChildren();
+ cur().marks.forEach((m,i)=>{
+  const p=document.createElement("p"),b=document.createElement("button");
+  p.textContent=data.codes[m.code].path+"　「"+Array.from(item().text).slice(m.start,m.stop).join("")+"」";
+  b.textContent="移除";b.onclick=()=>{cur().marks.splice(i,1);if(!cur().marks.length)cur().state="";dirty=true;draw();};
+  p.append(b);box.append(p);
+ });
+}
+function selection(){
+ const s=window.getSelection();
+ if(!s.rangeCount||s.isCollapsed||item().whole)return;
+ const r=s.getRangeAt(0),text=el("text").firstChild;
+ if(r.startContainer!==text||r.endContainer!==text||!r.toString().trim())return;
+ start=Array.from(item().text.slice(0,r.startOffset)).length;
+ stop=Array.from(item().text.slice(0,r.endOffset)).length;
+ el("range").textContent="本次引用　"+r.toString();
+}
+document.addEventListener("selectionchange",selection);
+el("whole").onclick=()=>{window.getSelection().removeAllRanges();selectAll();};
+el("code").onchange=guide;
+el("reason").oninput=e=>{cur().reason=e.target.value;dirty=true;update();};
+el("add").onclick=()=>{
+ const a=cur(),code=el("code").value;
+ if(a.marks.some(m=>m.start===start&&m.stop===stop&&m.code===code)){el("status").textContent="这处已添加相同编码。";return;}
+ if(a.marks.length>=100){el("status").textContent="本条已达 100 处，请先核对。";return;}
+ a.marks.push({code,start,stop});a.state="coded";dirty=true;draw();
+};
+for(const k of ["none","unsure","clear"])el(k).onclick=()=>{
+ if(cur().marks.length&&!confirm("此操作会移除本条已有的赋码，是否继续？"))return;
+ cur().marks=[];cur().state=k==="clear"?"":k;dirty=true;draw();
+};
+el("prev").onclick=()=>{index--;draw();};el("next").onclick=()=>{index++;draw();};
+el("pending").onclick=()=>{
+ for(let n=1;n<=data.items.length;n++){const i=(index+n)%data.items.length;if(!done(answers[data.items[i].key])){index=i;draw();return;}}
+ el("status").textContent="所有原句已处理，可以下载终稿。";
+};
+function save(final){
+ if(final&&!Object.values(answers).every(done))return;
+ const {format,panel,binding,slot}=data,link=document.createElement("a");
+ const blob=new Blob([JSON.stringify({format,panel,binding,slot,final,answers})],{type:"application/json"});
+ link.download=(final?"终稿-":"草稿-")+data.person+"-"+panel.slice(0,8)+".json";
+ link.href=URL.createObjectURL(blob);document.body.append(link);link.click();link.remove();
+ setTimeout(()=>URL.revokeObjectURL(link.href),25000);dirty=false;
+ el("status").textContent="请核对下载文件。"+(final?"请将终稿交给研究者。":"可在本页面继续草稿。");
+}
+el("save").onclick=()=>save(false);el("finish").onclick=()=>save(true);
+el("load").onchange=async e=>{
+ const f=e.target.files[0];if(!f)return;
+ try{
+  if(f.size>8*1024*1024)throw Error();
+  const v=JSON.parse(await f.text());
+  if(v.slot!==data.slot||v.panel!==data.panel||v.binding!==data.binding||v.final!==false||v.format!==data.format||
+     Object.keys(v.answers).length!==data.items.length)throw Error();
+  for(const x of data.items){
+   const a=v.answers[x.key],len=Array.from(x.text).length;
+   if(!a||typeof a.reason!=="string"||a.reason.length>1500||!Array.isArray(a.marks)||a.marks.length>100||
+      (a.marks.length>0)!==(a.state==="coded")||!["","coded","none","unsure"].includes(a.state)||
+      a.marks.some(m=>!Object.hasOwn(data.codes,m.code)||!Number.isInteger(m.start)||!Number.isInteger(m.stop)||m.start<0||m.stop>len||m.start>=m.stop||x.whole&&(m.start!==0||m.stop!==len)))throw Error();
+  }
+  if(dirty&&!confirm("用草稿替换本页面尚未下载的修改？"))return;
+  answers=v.answers;index=0;dirty=false;draw();
+ }catch{el("status").textContent="无法继续这份草稿，请选择本席位同一轮的草稿文件。";}
+ finally{e.target.value="";}
+};
+window.addEventListener("beforeunload",e=>{if(dirty){e.preventDefault();e.returnValue="";}});
+draw();
+</script>
+</body></html>

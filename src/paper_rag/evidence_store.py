@@ -392,6 +392,18 @@ class Records:
                 "SELECT count(*) n FROM evidence_conflicts WHERE space_id=? AND " + b,
                 *(args if kind == "topic" else (*args, args[-1])),
             )["n"]
+        coding = self.one("SELECT count(*) n FROM qa_marks WHERE space_id=? AND item_id=?", row["id"])["n"] if kind == "item" else 0
+        linked_cases = linked_notes = linked_process = linked_snapshots = linked_tasks = linked_arguments = linked_diagrams = linked_panels = 0
+        if kind=="item":
+            linked_cases = self.one("SELECT count(*) n FROM qa_case_links WHERE space_id=? AND item_id=?", row["id"])["n"]
+            linked_notes = self.one("SELECT count(*) n FROM qa_note_items WHERE space_id=? AND item_id=?", row["id"])["n"]
+            linked_process = self.one("SELECT count(*) n FROM qa_process_items WHERE space_id=? AND item_id=?", row["id"])["n"]
+            linked_panels = self.one("""SELECT count(*) n FROM qa_panels p WHERE p.space_id=? AND EXISTS(
+                       SELECT 1 FROM json_each(p.manifest,'$.items') x WHERE json_extract(x.value,'$.id')=?)""",row["id"])["n"]
+            linked_diagrams = self.one("SELECT count(*) n FROM qa_diagram_items WHERE space_id=? AND item_id=?",row["id"])["n"]
+            linked_arguments = self.one("SELECT count(*) n FROM qa_argument_items WHERE space_id=? AND item_id=?",row["id"])["n"]
+            linked_tasks = self.one("SELECT count(*) n FROM qa_task_links WHERE space_id=? AND item_id=?", row["id"])["n"]
+            linked_snapshots = self.one("SELECT count(*) n FROM qa_snapshot_items WHERE space_id=? AND item_id=?", row["id"])["n"]
         if confirm:
             self.db.execute("DELETE FROM " + sql, (self.sid, *args))
             if kind == "item":
@@ -400,9 +412,10 @@ class Records:
                             (SELECT 1 FROM evidence_items WHERE space_id=? AND source_id=?)""",
                     (self.sid, row["source_id"], self.sid, row["source_id"]),
                 )
-        return dict(uses=uses, conflicts=conflicts)
+        return dict(uses=uses, conflicts=conflicts, coding=coding, cases=linked_cases, notes=linked_notes,
+                    process=linked_process, snapshots=linked_snapshots, tasks=linked_tasks, arguments=linked_arguments, diagrams=linked_diagrams, panels=linked_panels)
 
-    def query(self, filters, *, offset=0, limit=50, ids=None):
+    def query(self, filters, *, offset=0, limit=50, ids=None, coding=False):
         sql = """ FROM evidence_items i JOIN evidence_sources s
                    ON i.space_id=s.space_id AND i.source_id=s.id WHERE i.space_id=?"""
         args = [self.sid]
@@ -430,8 +443,15 @@ class Records:
         if filters.get("q"):
             sql += """ AND (instr(lower(i.exact||' '||i.memo||' '||i.title_snapshot||' '||i.themes_json),lower(?))
                 OR EXISTS (SELECT 1 FROM evidence_uses r WHERE r.space_id=i.space_id AND r.item_id=i.id
-                           AND instr(lower(r.reason),lower(?))))"""
+                           AND instr(lower(r.reason),lower(?)))"""
             args.extend([string(filters["q"], 256)] * 2)
+            if coding:
+                sql += """ OR EXISTS (SELECT 1 FROM qa_marks m JOIN qa_codes c ON
+                           m.space_id=c.space_id AND m.code_id=c.id WHERE m.space_id=i.space_id AND
+                           m.item_id=i.id AND m.active=1 AND c.state IN ('draft','active')
+                           AND instr(lower(m.memo),lower(?)))"""
+                args.append(filters["q"])
+            sql += ")"
         topic, role = filters.get("topic_id"), filters.get("role")
         if filters.get("unfiled"):
             sql += " AND NOT EXISTS (SELECT 1 FROM evidence_uses u WHERE u.space_id=i.space_id AND u.item_id=i.id)"
@@ -445,6 +465,11 @@ class Records:
                 sql += " AND u.role=?"
                 args.append(role)
             sql += ")"
+        if coding:
+            from paper_rag.qualitative.service import filter_sql
+            clause, params = filter_sql(self, filters)
+            sql += clause
+            args.extend(params)
         total, sources = self.db.execute("SELECT count(*),count(DISTINCT i.source_id)" + sql, args).fetchone()
         if limit is None:
             check(total <= 2000, "本次条目较多。请按问题或主题分批处理，每次最多 2000 条。")

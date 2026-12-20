@@ -1,0 +1,204 @@
+{
+  "exit": 0,
+  "elapsed": 47.56,
+  "requested": "gpt-6.3-astra",
+  "effort": "medium",
+  "usage": {
+    "input_tokens": 97885,
+    "output_tokens": 1196,
+    "cache_tokens": 88945
+  },
+  "reported": null,
+  "tools": [
+    "claim_analysis_task",
+    "claim_analysis_task",
+    "get_analysis_batch",
+    "submit_analysis_batch",
+    "finish_analysis_task"
+  ],
+  "events": [
+    "agent_message",
+    "tool_call",
+    "mcp_tool_call",
+    "mcp_tool_call",
+    "tool_call",
+    "tool_call",
+    "mcp_tool_call",
+    "tool_call",
+    "mcp_tool_call",
+    "tool_call",
+    "mcp_tool_call",
+    "tool_call",
+    "agent_message"
+  ],
+  "finished": true,
+  "coverage": {
+    "total": 4,
+    "delivered": 4,
+    "received": 4,
+    "partial": 0,
+    "pieces": 4,
+    "returned_pieces": 4,
+    "batches": 1,
+    "sent_batches": 1,
+    "received_batches": 1,
+    "unknown_batches": [],
+    "outcomes": {
+      "suggest": 4
+    },
+    "proposals": 4,
+    "decisions": {
+      "pending": 4
+    },
+    "pending": 4,
+    "processed": 0,
+    "remaining": []
+  },
+  "proposals": [
+    {
+      "new": {
+        "definition": "本人把表交给村干部代送，办理全程无需亲自进入镇大厅。",
+        "name": "交干部送表后免去镇厅行程"
+      },
+      "quote": "村里设了点，我把表给干部送，自己全程没进镇大厅。",
+      "reason": "当事人明确说全程没进镇大厅，可确认省去本人到厅行程，干部耗时未知。",
+      "start": 0,
+      "stop": 24
+    },
+    {
+      "new": {
+        "definition": "村级窗口仅收取材料，镇大厅要求本人补签，导致本人再跑一趟。",
+        "name": "村里收表后本人仍须赴镇补签"
+      },
+      "quote": "设点后第一次办补贴，村里只收表，镇大厅要求我本人补签，我又去了一回。",
+      "reason": "设点后首次办补贴仍因签字要求到镇，村级收表只能替代部分环节。",
+      "start": 0,
+      "stop": 34
+    },
+    {
+      "new": {
+        "definition": "申请人使用手机提交材料，当次办理无需离村。",
+        "name": "手机提交免去本人出村行程"
+      },
+      "quote": "可以在手机上提交，我这回办补贴连村口都没出。",
+      "reason": "当事人把手机提交与这回未出村联系起来，未交代线上操作时长。",
+      "start": 0,
+      "stop": 22
+    },
+    {
+      "new": {
+        "definition": "申请人需借手机办理，家属为协助填表请假，付出工作时间。",
+        "name": "借手机填表占用家属半天假"
+      },
+      "quote": "我办补贴得借手机，儿子请了半天假才帮我填好。",
+      "reason": "儿子为帮忙填表请了半天假，假期长度不能直接当作填表时长。",
+      "start": 0,
+      "stop": 22
+    }
+  ],
+  "insights": [
+    {
+      "insufficient": false,
+      "kind": "concept",
+      "limit": "仅有渠道可用或村里收表的记录不足以认定免跑。本人仍需到厅补签的办理排除在全程免赴镇之外。免跑也不能说明家庭总耗时减少。",
+      "refs": [
+        {
+          "case": "C1",
+          "quote": "村里设了点，我把表给干部送，自己全程没进镇大厅。",
+          "role": "支持",
+          "start": 0,
+          "stop": 24,
+          "unit": "U1"
+        },
+        {
+          "case": "C2",
+          "quote": "可以在手机上提交，我这回办补贴连村口都没出。",
+          "role": "支持",
+          "start": 0,
+          "stop": 22,
+          "unit": "U3"
+        },
+        {
+          "case": "C1",
+          "quote": "设点后第一次办补贴，村里只收表，镇大厅要求我本人补签，我又去了一回。",
+          "role": "限定",
+          "start": 0,
+          "stop": 34,
+          "unit": "U2"
+        }
+      ],
+      "statement": "以一次办理中本人实际免去的行程界定“本人免跑”。交干部送表可免进镇大厅，手机提交可免出村，两者记录的出行范围不同。",
+      "title": "本人免跑的范围",
+      "ordinal": 1,
+      "turn": 1,
+      "history": []
+    },
+    {
+      "insufficient": false,
+      "kind": "compare",
+      "limit": "差异也可能源于各次申请的签字要求和个人能否独立使用手机。各段未必描述同一次办理，不能据此判定哪种渠道更省家庭时间。",
+      "refs": [
+        {
+          "case": "C1",
+          "quote": "村里设了点，我把表给干部送，自己全程没进镇大厅。",
+          "role": "支持",
+          "start": 0,
+          "stop": 24,
+          "unit": "U1"
+        },
+        {
+          "case": "C1",
+          "quote": "设点后第一次办补贴，村里只收表，镇大厅要求我本人补签，我又去了一回。",
+          "role": "支持",
+          "start": 0,
+          "stop": 34,
+          "unit": "U2"
+        },
+        {
+          "case": "C2",
+          "quote": "可以在手机上提交，我这回办补贴连村口都没出。",
+          "role": "支持",
+          "start": 0,
+          "stop": 22,
+          "unit": "U3"
+        },
+        {
+          "case": "C2",
+          "quote": "我办补贴得借手机，儿子请了半天假才帮我填好。",
+          "role": "支持",
+          "start": 0,
+          "stop": 22,
+          "unit": "U4"
+        }
+      ],
+      "statement": "C1有过交表后免赴镇的经历，也曾因补签亲自赴镇。C2报告过手机提交未出村，也提到借手机填表时儿子请了半天假。两案分别显示本人出行和家属误工的时间负担。",
+      "title": "本人赴镇补签与家属请假帮填",
+      "ordinal": 2,
+      "turn": 1,
+      "history": []
+    },
+    {
+      "insufficient": false,
+      "kind": "counter",
+      "limit": "反例限于村里只收表且镇大厅要求本人补签的这次办理，无法推断此类要求的频率。",
+      "refs": [
+        {
+          "case": "C1",
+          "quote": "设点后第一次办补贴，村里只收表，镇大厅要求我本人补签，我又去了一回。",
+          "role": "反例",
+          "start": 0,
+          "stop": 34,
+          "unit": "U2"
+        }
+      ],
+      "statement": "C1设点后第一次办补贴时，村里只收表，镇大厅要求本人补签，当事人实际又去了一回。该次经历足以推翻设点后所有办补贴居民均免赴镇的命题。",
+      "title": "设点后本人仍赴镇补签",
+      "ordinal": 3,
+      "turn": 1,
+      "history": []
+    }
+  ],
+  "codes_written": 0,
+  "notes_written": 0,
+  "rejected": 0
+}

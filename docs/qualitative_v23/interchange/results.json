@@ -1,0 +1,18 @@
+{
+  "project": {
+    "codes": 5,
+    "sources": 4,
+    "cases": 5,
+    "selections": 12,
+    "assignments": 16
+  },
+  "matrix": {
+    "items": 12,
+    "sources": 4,
+    "marks": 16
+  },
+  "codebook_identity": true,
+  "original_quote_code_match": true,
+  "public_example_codes": 44,
+  "schema_checks": 4
+}

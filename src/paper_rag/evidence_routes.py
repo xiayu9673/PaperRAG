@@ -21,6 +21,8 @@ from paper_rag.evidence_resolver import (
 )
 from paper_rag.evidence_store import SCOPE, Records, check, fingerprint, string
 from paper_rag.feedback import InputProblem
+from paper_rag.qualitative import service as coding_service
+from paper_rag.qualitative.codes import Book, STALE, uid
 
 EXPIRED = "预览已变化或已过期。请重新打开核对。"
 DENIED = "当前没有这条记录的有效授权，请在研究证据中重新核对范围。"
@@ -34,6 +36,8 @@ class Evidence:
         self.tickets = {}
         self.pending = {}
         self.grants = {}
+        from paper_rag.qualitative.analysis import Analysis
+        self.analysis = Analysis(self)
 
     def remember(self, purpose, records, data):
         while len(self.tickets) >= 256:
@@ -53,6 +57,12 @@ class Evidence:
     def handle(self, action, body):
         with self.lock:
             self.engine.reload_config_if_changed()
+            if action == "analysis-bridge":
+                return self.analysis.bridge(body)
+            if action.startswith("qa/ai/"):
+                return self.analysis.studio(action[6:], body)
+            if action.startswith("qa/"):
+                return coding_service.handle(self, action[3:], body)
             if action == "bridge":
                 return self.bridge(body)
             db = self.store._conn
@@ -65,6 +75,19 @@ class Evidence:
                             JOIN evidence_spaces s ON s.id=e.space_id WHERE s.project=?""",
                             (body.get("project"),),
                         ).fetchone()[0]
+                    for k in ("codes", "marks", "cases", "notes", "snapshots", "tasks", "arrangements", "aliases", "reconciliations", "queries", "readings", "panels", "panel_votes", "refi_imports"):
+                        counts[k] = db.execute(
+                            f"SELECT count(*) FROM qa_{k} q JOIN evidence_spaces s ON q.space_id=s.id WHERE s.project=?",
+                            (body.get("project"),)).fetchone()[0]
+                    counts["diagrams"] = db.execute(
+                        """SELECT count(DISTINCT q.id) FROM qa_diagrams q JOIN evidence_spaces s
+                           ON q.space_id=s.id WHERE s.project=?""", (body.get("project"),)).fetchone()[0]
+                    counts["arguments"] = db.execute(
+                        """SELECT count(DISTINCT q.id) FROM qa_arguments q JOIN evidence_spaces s
+                           ON q.space_id=s.id WHERE s.project=?""", (body.get("project"),)).fetchone()[0]
+                    counts["process"] = db.execute(
+                        """SELECT count(DISTINCT q.id) FROM qa_process q JOIN evidence_spaces s
+                           ON q.space_id=s.id WHERE s.project=?""", (body.get("project"),)).fetchone()[0]
                     return counts
                 rec = Records(db, self.engine.config, body, create=action == "open")
                 if action == "open":
@@ -112,6 +135,12 @@ class Evidence:
                 check(new and new["token"] == body.get("proof") and body.get("confirmed") is True, UNVERIFIED)
                 with self.store._lock, db:
                     result = rec.bind_proof(item, {**item["selector"], "proof": new["token"]})
+                    # An updated scan proof must not silently reconfirm its coding.
+                    book = Book(rec)
+                    op = uid()
+                    for m in rec.rows("SELECT * FROM qa_marks WHERE space_id=? AND item_id=? AND active=1",item["id"]):
+                        book.record(item["id"], book.code(m["code_id"]), "出处变更", active=True,
+                                    rule=0, proof=m["proof_key"], memo=m["memo"], op=op)
                     rec.touch()
                     return result
             if action == "query":
@@ -186,15 +215,26 @@ class Evidence:
                 check(proof and proof["token"] == body["proof"], UNVERIFIED)
             if proof:
                 data["selector"]["proof"] = proof["token"]
+        coding = body.get("coding")
+        if coding is not None:
+            check(isinstance(coding, dict) and coding.get("serial") == rec.serial, STALE)
+            check(src.edition != "scan" or data["selector"].get("proof"), UNVERIFIED)
         src.assert_current()
         with self.store._lock, self.store._conn:
+            self.store._conn.execute("BEGIN IMMEDIATE")
             current = Records(self.store._conn, self.engine.config, rec.scope)
             result = current.save(data, {"nature": src.nature, **body})
-            if not result["reused"]:
+            if coding is not None:
+                check(rec.serial == current.serial, STALE)
+                item = current.item(result["id"])
+                check(item["exact"] == data["exact"] and item["selector"] == data["selector"],
+                      "该句已有旧版出处，请打开本篇摘录，重新核对后再编码。")
+                result["added"] = Book(current).assign(item, coding)
+            if not result["reused"] or result.get("added"):
                 current.touch()
             return result
 
-    def query(self, rec, resolver, body):
+    def query(self, rec, resolver, body, *, coding=False):
         filters = body.get("filters", {})
         check(isinstance(filters, dict))
         offset = 0
@@ -202,8 +242,11 @@ class Evidence:
             serial, key, offset = self.recall("page", rec, {"ticket": body["cursor"]})
             check(serial == rec.serial and key == fingerprint(filters), EXPIRED)
         with self.store._lock:
-            result = rec.query(filters, offset=offset)
-            result["topics"] = rec.topics()
+            result = rec.query(filters, offset=offset, coding=coding)
+            if coding:
+                Book(rec).describe(result["items"])
+            else:
+                result["topics"] = rec.topics()
         if offset + 50 < result["total"]:
             result["cursor"] = self.remember("page", rec, (rec.serial, fingerprint(filters), offset + 50))
         if body.get("verify"):

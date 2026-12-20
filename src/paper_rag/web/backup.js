@@ -19,7 +19,7 @@ function backupSettings(root) {
         <button id="backup-audio" class="btn btn-xs btn-secondary">选择录音文件夹…</button>
         <span id="backup-audio-path"></span>
       </details>
-      <p class="settings-note">两种备份都含可能敏感的校对原话、标注、词表、缺口、报告与核实引文。${window.EvidenceUI?"也含研究摘录、用途和备忘。旧程序无法读取此新版备份。":""}备份未加密，请保存在私密位置。模型、接口密钥和定位缓存不随包迁移。</p>
+      <p class="settings-note">两种备份都含可能敏感的校对原话、标注、词表、缺口、报告与核实引文。${window.EvidenceUI?"也含研究摘录、用途、码本、赋码历史、案例属性和私人研究备忘。还包含事件、竞争性解释、快照和 AI 分析记录。恢复后须重新授权助手。":""}备份未加密，请保存在私密位置。模型、接口密钥和定位缓存不随包迁移。单稿评测和跨访谈核对记录需另行导出回放。脱敏映射留在本机私有库。</p>
       <div class="settings-action-row">
         <button class="btn btn-sm btn-primary" id="backup-create">一键备份</button>
         <button class="btn btn-sm btn-ghost" id="backup-reveal">打开文件夹</button>
@@ -164,6 +164,15 @@ function backupSettings(root) {
       ${info.light ? '<p class="settings-note">默认从当前双库核对并复制原件。原件在别处可另选目录。</p>' : ""}
       ${info.included.length ? '<p class="settings-note">随包恢复为只读项目　'+esc(info.included.join("、"))+'</p>' : ""}
       ${info.audio ? '<p class="settings-note">另存 '+esc(info.audio)+' 份录音，需重新关联。</p>' : ""}
+      ${c.qa_codes!=null?'<p class="settings-note">项目码本共 '+esc(c.qa_codes)+' 个编码 · '+esc(c.qa_changes)+' 次赋码操作。</p>':""}
+      ${c.qa_cases!=null?'<p class="settings-note">含 '+esc(c.qa_cases)+' 个案例和 '+esc(c.qa_notes)+' 篇研究备忘及格内概括，包括归档。恢复时需支持证据矩阵。</p>':""}
+      ${c.qa_process!=null?'<p class="settings-note">含事件及解释版本 '+esc(c.qa_process)+' 条，分析快照 '+esc(c.qa_snapshots)+' 份。请使用支持快照与导出的版本恢复。</p>':""}
+      ${c.qa_tasks!=null?'<p class="settings-note">AI 分析任务 '+esc(c.qa_tasks)+' 个 · 已核收 '+esc(c.qa_receipts)+' 批 · 人工决定 '+esc(c.qa_decisions)+' 次。不会恢复助手的访问权限。</p>':""}
+      ${c.qa_panels!=null?'<p class="settings-note">独立编码 '+esc(c.qa_panels)+' 轮 · 回交 '+esc(c.qa_panel_votes)+' 份 · 文件导入 '+esc(c.qa_refi_imports)+' 次。含未揭盲答案和裁决理由，请妥善保管。跨项目授权不会恢复。</p>':""}
+      ${c.qa_diagrams!=null?'<p class="settings-note">关系图版本 '+esc(c.qa_diagrams)+' 条 · 保存的查询 '+esc(c.qa_queries)+' 个 · 通读记录 '+esc(c.qa_readings)+' 项。请使用支持组合查询和机制图的版本恢复。</p>':""}
+      ${c.qa_arguments!=null?'<p class="settings-note">研究论证版本 '+esc(c.qa_arguments)+' 条，含核验理由和待补材料。请使用支持研究论证和定向复核的版本恢复。</p>':""}
+      ${c.qa_arrangements!=null?'<p class="settings-note">码本整理 '+esc(c.qa_arrangements)+' 次 · 候选名称对应 '+esc(c.qa_aliases)+' 条 · 一致性复核 '+esc(c.qa_reconciliations)+' 次。请用支持码本整理的版本恢复。</p>':""}
+      ${c.qa_insights!=null?'<p class="settings-note">含 '+esc(c.qa_insights)+' 条综合回交和 '+esc(c.qa_insight_decisions)+' 次研究者决定。请用支持综合任务的新版恢复。</p>':""}
       <div class="backup-folders"></div>
       <p class="settings-note">保留本机模型与接口设置。恢复后请同步双库并重新连接助手。</p>
       <button class="btn btn-sm btn-secondary" id="backup-restore">恢复到新副本</button>`;

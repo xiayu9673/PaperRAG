@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from paper_rag import evidence_store
+from paper_rag import evidence_store, qualitative
 
 VALID_READ_STATUSES = ("unread", "reading", "read", "core", "counterexample")
 VALID_CLEAN_STATUSES = ("raw", "needs_review", "cleaned", "verified")
@@ -230,6 +230,7 @@ class StudioStore:
                 """
             )
             self._conn.executescript(evidence_store.SCHEMA)
+            self._conn.executescript(qualitative.SCHEMA)
             # Studio and MCP can open the same legacy database at the same time.
             self._conn.execute("BEGIN IMMEDIATE")
             try:

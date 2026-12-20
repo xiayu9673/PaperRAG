@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; connect-src 'none'; object-src 'none'">
+<title>质性分析工作台 · 村级代办研究</title>
+<style>
+:root{
+  --bg-canvas:#f7f5f0;--bg-surface:#fff;--bg-sidebar:#efece4;--bg-subtle:#f3f0e8;
+  --ink:#1c1917;--ink-secondary:#57534e;--ink-muted:#6b655f;
+  --theory:#3b668c;--theory-strong:#2f5475;--theory-soft:#edf3f8;
+  --primary-strong:#92400e;--primary-soft:#fef3c7;--cleaning:#0f766e;--cleaning-strong:#115d58;
+  --cleaning-soft:#edf7f5;--border:rgba(28,25,23,.14);--radius-sm:6px;--radius-md:10px;
+  --shadow:0 12px 40px rgba(28,25,23,.15);--font-sans:-apple-system,BlinkMacSystemFont,"Microsoft YaHei",sans-serif;
+  --font-serif:"Songti SC",STSong,"Noto Serif CJK SC",serif;
+  --xs:12px;--sm:13px;--body:14px;--sub:16px;--title:22px;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg-canvas);color:var(--ink);font:var(--body)/1.65 var(--font-sans);font-variant-numeric:tabular-nums}
+header,main,footer{max-width:1210px;margin:auto;padding:0 26px}
+header{display:flex;justify-content:space-between;align-items:center;gap:14px;padding-top:16px;color:var(--ink-secondary);font-size:var(--sm)}
+header strong{color:var(--ink)}
+h1,h2,h3,p,blockquote{margin:0}h1{font-size:var(--title);margin:18px 0 14px}h2{font-size:var(--sub)}h3{font-size:var(--body)}
+nav{display:flex;gap:18px;border-bottom:1px solid var(--border);margin-bottom:18px}
+button,select,textarea{color:inherit;font:inherit;border-radius:var(--radius-sm);border:1px solid var(--ink-muted);background:var(--bg-surface);padding:5px 10px;max-width:100%}
+button,select,summary{cursor:pointer}button{font-size:var(--sm);transition:background-color 155ms ease}
+button:hover,button[aria-pressed=true]{background:var(--theory-soft);color:var(--theory-strong)}
+nav button{padding:6px 1px 10px;border:0;border-bottom:3px solid transparent;background:transparent;border-radius:0;font-size:var(--body);color:var(--ink-secondary)}
+nav button[aria-current=page]{border-bottom-color:var(--cleaning);color:var(--cleaning-strong);font-weight:600}
+button.primary{color:var(--bg-surface);background:var(--cleaning);border-color:var(--cleaning)}
+button.primary:hover{background:var(--cleaning-strong)}
+button.link{border-color:transparent;background:transparent;color:var(--theory-strong);text-decoration:underline;text-underline-offset:3px;padding:4px 0}
+button:disabled{cursor:default;color:var(--ink-muted);background:var(--bg-subtle);border-color:var(--border)}
+:focus-visible{outline:2px solid var(--theory);outline-offset:3px}
+.grid{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(330px,1fr);gap:16px;align-items:start}
+article,aside{background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--radius-md);padding:18px;min-width:0}
+.row, .actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.row{justify-content:space-between} .actions{justify-content:flex-start}
+small,.hint,footer,label,details{font-size:var(--sm);color:var(--ink-secondary)}.hint{margin:9px 0}
+label select{margin-left:6px}
+form{display:grid;gap:10px}textarea{display:block;width:100%;resize:vertical;min-height:80px;margin:4px 0;font-size:var(--body)}
+table{width:100%;border-collapse:collapse;table-layout:fixed;margin:16px 0 10px}
+td,th{padding:10px 3px;border-bottom:1px solid var(--border);text-align:center;font-size:var(--sm)}
+th{text-align:left}thead th{color:var(--ink-secondary);text-align:center;background:var(--bg-canvas);font-weight:500}
+thead th:first-child{width:24%;text-align:left;padding-left:5px}
+td button{width:100%;padding:7px 2px;color:var(--theory-strong);border:1px solid transparent;background:var(--theory-soft);font-weight:600}
+td button[aria-pressed=true]{background:var(--theory-strong);color:var(--bg-surface)}
+td button.empty{font-weight:400;background:var(--bg-subtle);color:var(--ink-secondary)}
+td button.empty[aria-pressed=true]{border-color:var(--theory-strong)}
+.cellnote{padding:12px;background:var(--bg-canvas);border-radius:var(--radius-sm);margin:15px 0 6px}
+.cellnote strong{font-size:var(--sm);display:block;color:var(--ink-secondary);margin-bottom:4px}
+blockquote{font:var(--sub)/1.9 var(--font-serif);margin:9px 0;color:var(--ink)}
+.item{padding:15px 0;border-bottom:1px solid var(--border);overflow-wrap:anywhere}
+.item:last-child{padding-bottom:0;border-bottom:0}
+.badge{font-size:var(--xs);display:inline-block;padding:2px 7px;background:var(--cleaning-soft);color:var(--cleaning-strong);border-radius:var(--radius-sm);margin:2px 4px 2px 0}
+.pending{color:var(--primary-strong);background:var(--primary-soft)}
+.stack{display:grid;gap:8px;margin:10px 0}.stack button{text-align:left;white-space:normal}
+fieldset{border:0;padding:0;margin:8px 0}legend{font-weight:600;margin-bottom:6px}
+fieldset label{display:inline-block;padding:4px 10px 4px 0;color:var(--ink)}
+input{accent-color:var(--cleaning)}
+.dialog{width:min(520px,92vw);max-height:90vh;overflow:auto;padding:20px;color:var(--ink);border:1px solid var(--border);border-radius:var(--radius-md);box-shadow:var(--shadow)}
+.dialog::backdrop{background:rgba(28,25,23,.36)}
+.dialog .actions{justify-content:flex-end;margin-top:16px}
+.actions.end{justify-content:flex-end}
+progress{width:100%;height:13px;accent-color:var(--cleaning);margin:12px 0 0}
+ol{padding-left:18px}li{margin:9px 0}
+[role=status]:not(:empty){padding:10px 12px;margin-bottom:14px;background:var(--cleaning-soft);color:var(--cleaning-strong);border-left:3px solid var(--cleaning)}
+footer{padding-top:20px;padding-bottom:24px}
+@media(max-width:1010px){.grid{grid-template-columns:minmax(0,1.3fr) minmax(300px,1fr);gap:12px}article,aside{padding:14px}header,main,footer{padding-left:16px;padding-right:16px}}
+@media(max-width:800px){.grid{grid-template-columns:1fr}header{flex-wrap:wrap;gap:4px}nav{gap:11px;flex-wrap:wrap}nav button{font-size:var(--sm)}h1{font-size:20px}article,aside{padding:12px}td,th,td button{font-size:var(--xs)}}
+@media(prefers-reduced-motion:reduce){button{transition:none}}
+</style>
+</head>
+<body>
+<header><strong>PaperRAG　/　质性分析工作台</strong><span>村级代办研究　·　合成案例　·　离线演示</span></header>
+<main>
+<h1>代办点设立后，谁还要跑一趟？</h1>
+<nav aria-label="分析视图" id="tabs"></nav>
+<div id="notice" role="status"></div>
+<section id="view"></section>
+</main>
+<footer class="row"><span>仅演示操作逻辑。所有修改仅在本页有效，刷新后还原。不连接助手或个人知识库。</span><button class="link" id="reset">还原样例</button></footer>
+<dialog class="dialog" id="dialog" aria-labelledby="heading"></dialog>
+<script>
+const $=s=>document.querySelector(s);
+const esc=x=>String(x).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const labels=['案例比较','编码与备忘','事件时间线','助手任务'];
+const groups=['甲村','乙村','丙村'];
+const modes=['摘录数','资料数','赋码次数'];
+const codes=['服务负担','本人少跑','他人代送','补件往返'];
+const definitions=['包含下列三个子码，同句只算一条摘录。','要有本人减少行程的陈述。仅有办结承诺不算。','有人实际代交材料。不含仅口头指路。','因缺件、缺章等再次往返。排除主动咨询。'];
+const items=[
+ {v:0,source:'访谈甲',loc:'忠实校对稿 · 00:03:35',text:'我没再去镇里，后来是村干部替我送的。',codes:[1,2],before:'问　那次手续后来怎么交上去的？',after:'答　我家离镇上有一段路。',uses:['“村民本人少跑”得到支持。','“办理的总成本降低”受到限定，干部仍要出行。'],memo:'减少的是谁的时间？需另查代送台账。'},
+ {v:0,source:'访谈甲',loc:'忠实校对稿 · 00:05:12',text:'材料齐了，那趟我就省下了。',codes:[1],before:'问　第二次办的是同一件事吗？',after:'答　另办的一份。',memo:''},
+ {v:1,source:'访谈乙',loc:'原始转录 · 第 16 段',text:'第一回去说少了章，补齐以后我又跑了两趟。',codes:[3],before:'问　代办点开放以后，您还为同一件事去过镇里吗？',after:'答　都是我本人去的。',uses:['对“设点后所有人最多跑一次”构成反例。','尚不能说明平均往返次数是否下降。'],memo:''},
+ {v:1,source:'访谈乙',loc:'原始转录 · 第 21 段',text:'隔壁邻居替我交了表，我一次都没去。',codes:[],before:'问　后来另一项申请呢？',after:'答　那次他本来就去镇里。',memo:''}
+];
+let tab=0,mode=0,selected=0,code=0,index=0,stage=0,decision='',stale=false;
+let back=null, edited=false;
+const button=(key,text,css='')=>'<button class="'+css+'" data-op="'+key+'">'+text+'</button>';
+function facts(v,k){
+ const rows=items.filter(i=>i.v===v && i.codes.length && (!k||i.codes.includes(k)));
+ return {rows,counts:[rows.length,new Set(rows.map(i=>i.source)).size,rows.reduce((n,r)=>n+(k?1:r.codes.length),0)]};
+}
+function tags(x){
+ return x.codes.map(n=>'<span class="badge">'+codes[n]+'</span>').join('')||'<small>尚未赋码</small>';
+}
+function shown(v,k){
+ const n=facts(v,k).counts[mode];
+ return n||(v===2?'未访及':'未见');
+}
+function sourceRow(x){
+ const id=items.indexOf(x);
+ return '<div class="item"><small>'+x.source+' · '+x.loc+'</small><blockquote>'+x.text+'</blockquote>'+tags(x)+
+ (x.v===1 && stale?'<span class="badge pending">出处待复核</span>':'')+
+ '<div class="actions">'+button('read'+id,'看上下文','link')+button('code'+id,'编辑编码','link')+'</div></div>';
+}
+function matrix(){
+ const f=facts(selected,code);
+ const choices=modes.map((t,i)=>'<option value="'+i+'" '+(mode===i?'selected':'')+'>'+t+'</option>').join('');
+ const table='<table aria-label="案例和编码"><thead><tr><th>案例</th>'+codes.map(t=>'<th>'+t+'</th>').join('')+'</tr></thead><tbody>'+
+ groups.map((name,v)=>'<tr><th scope="row">'+name+'</th>'+codes.map((c,k)=>{
+  const val=shown(v,k);
+  return '<td><button class="'+(typeof val==='number'?'':'empty')+'" aria-label="'+name+' '+c+' '+modes[mode]+' '+val+'" aria-pressed="'+(selected===v&&code===k)+'" data-op="pick'+v+k+'">'+val+'</button></td>';
+ }).join('')+'</tr>').join('')+'</tbody></table>';
+ let detail=selected===2?'这次访谈尚未问到代办经历。不能推断没有补件或代送。':f.rows.length?'':'当前没有符合条件的已确认编码。不能据此推断事情没有发生。';
+ return '<div class="grid"><article><div class="row"><h2>案例 × 编码</h2><label>统计口径<select id="metric">'+choices+'</select></label></div>'+
+ table+'<p class="hint">点击格子核对依据。服务负担汇总三个子码。“未见”只指当前没有已确认的对应编码。</p>'+
+ '<div class="cellnote"><strong>'+groups[selected]+' · '+codes[code]+'</strong>'+f.counts[0]+' 条摘录　'+f.counts[1]+' 份资料　'+f.counts[2]+' 次赋码</div>'+
+ '<p class="hint">'+definitions[code]+'</p>'+
+ '<details><summary>为什么不能把子码相加？</summary>同一句可同时说明本人少跑和干部代送。父码按摘录去重。论点用途不参与赋码计数。这里统计已确认的历史关系，写作前另核出处。</details>'+
+ '<div class="item"><h3>研究备忘 · 初始样例</h3>'+((stale||edited||decision)?'<small>依据或判断有变化，请重新核对。</small>':'')+'<p class="hint">甲村的原话显示本人少跑的同时可能有人代送。乙村有补件往返的陈述。两村均缺少设点前后可比的完整次数。</p>'+
+ button('review','检查写作依据','link')+'</div></article><aside><h2>'+groups[selected]+' · '+codes[code]+'的依据</h2>'+
+ (detail?'<p class="hint">'+detail+'</p>':'')+f.rows.map(sourceRow).join('')+
+ (selected===1?'<div class="item">'+button('toggle',stale?'恢复原版本（模拟）':'模拟乙村原件发生变化')+'</div>':'')+'</aside></div>';
+}
+function editor(){
+ const item=items[index];
+ return '<div class="grid"><article><h2>选择原句</h2><div class="stack">'+items.map((x,i)=>'<button data-op="select'+i+'" aria-pressed="'+(index===i)+'">'+groups[x.v]+' · '+x.text+'</button>').join('')+'</div>'+
+ '<details><summary>码本 · 服务负担</summary>'+codes.slice(1).map((t,i)=>'<p class="hint"><strong>'+t+'</strong>　'+definitions[i+1]+'</p>').join('')+'</details>'+
+ '</article><aside><small>'+item.source+' · '+item.loc+'</small><blockquote>'+item.text+'</blockquote>'+button('read'+index,'看上下文','link')+
+ (stale&&item.v===1?'<p class="hint">原件有变。保留旧记录，待核对后再修改。</p>'+button('toggle','恢复原版本（模拟）'):
+ '<form id="edit"><fieldset><legend>为这条摘录赋码</legend>'+codes.slice(1).map((t,i)=>'<label><input type="checkbox" name="choice" value="'+(i+1)+'" '+(item.codes.includes(i+1)?'checked':'')+'> '+t+'</label>').join('')+
+ '</fieldset><label>研究备忘<textarea name="memo" maxlength="600">'+esc(item.memo)+'</textarea></label><div class="actions"><button class="primary" type="submit">保存并看矩阵</button>'+button('back','返回比较','link')+'</div></form>')+'</aside></div>';
+}
+function timeline(){
+ return '<div class="grid"><article><h2>乙村 · 补件过程</h2><p class="hint">只确定了相对先后，具体日期未知。以下是同一陈述的事件线索。</p>'+
+ '<div class="item"><strong>设点后 · 首次前往</strong><p>受访者说被告知缺章。</p>'+button('read2','查看所据原话','link')+'</div>'+
+ '<div class="item"><strong>补齐以后 · 再次往返</strong><p>受访者提到又去了两趟。</p>'+button('read2','查看所据原话','link')+'</div>'+
+ '<div class="item"><strong>另一事项 · 时间不详</strong><p>邻居代交了表格，不确定与前一事项的时间关系。</p>'+button('read3','查看所据原话','link')+'</div></article>'+
+ '<aside><h2>待查的解释</h2><p class="hint">补件可能源于材料准备不全、受理要求变化或窗口沟通。现有一人的说法无法区分。</p><p>可回查首次告知单、现场要求和办理台账。不同说法保留各自的时间和出处。</p>'+
+ (stale?'<p class="hint">乙村原件已变化，事件依据需要复核。</p>':'')+'<div class="item">'+button('back','返回案例比较')+'</div></aside></div>';
+}
+function assistant(){
+ const done=[0,2,4][stage],received=stage?4:0;
+ const title=['预览本轮范围','已中断 · 可以接续','已核收 · 等待人工判断'][stage];
+ let side='<p class="hint">本页只演示回执和审核。未调用真实模型。</p>';
+ if(stage===1) side+='<p>甲村两段已收到。乙村两段已领取，尚无有效回执。换助手后只重发这两段。</p>';
+ if(stage===2){
+  side+=sourceRow(items[3])+'<p class="hint">建议赋码“他人代送”。依据是邻居实际交了表。是否降低整体负担仍不确定。</p>';
+  side+=decision?'<strong>'+decision+'</strong>':stale?'<p>原件有变，旧建议暂不可用。</p>':items[3].codes.includes(2)?'<p>已有同一编码，无需重复添加。</p>':'<div class="actions">'+button('accept','接受建议','primary')+button('reject','保留原判')+'</div>';
+  side+='<div class="item">'+button('B','查看乙村矩阵','link')+'</div>';
+ }
+ return '<div class="grid"><article><h2>'+title+'</h2><p class="hint">已选甲、乙两村的 4 条摘录和 3 个子码。录音、身份信息、备忘和已有人工判断均排除。</p>'+
+ '<progress max="4" value="'+done+'" aria-label="模拟有效回执"></progress><p>已领取 '+received+'/4　有效回交 '+done+'/4　未完成 '+(4-done)+'</p>'+
+ '<p class="hint">领取和回交反映任务记录，不能证明理解程度。助手换人要再次核对范围。</p>'+
+ '<div class="actions">'+(stale?button('toggle','恢复乙村原版本（模拟）'):stage<2?button('run',stage?'换助手继续 2 段':'模拟运行后中断','primary'):'')+'</div>'+
+ '<ol>'+items.map((x,i)=>'<li>'+x.text+'<br><small>'+((stage===2||(stage===1&&i<2))?['已核收 · 有建议','已核收 · 无建议','已核收 · 需更多语境','已核收 · 有建议'][i]:stage?'尚未回交':'待授权')+'</small></li>').join('')+'</ol></article><aside><h2>建议示例</h2>'+side+'</aside></div>';
+}
+function render(msg='',target=''){
+ $('#notice').textContent=msg;
+ $('#tabs').innerHTML=labels.map((l,i)=>'<button data-op="tab'+i+'" '+(tab===i?'aria-current="page"':'')+'>'+l+'</button>').join('');
+ $('#view').innerHTML=[matrix,editor,timeline,assistant][tab]();
+ if(target) $('#view').querySelector(target)?.focus({preventScroll:true});
+}
+function modal(title,content,action=''){
+ back=document.activeElement;
+ const d=$('#dialog');
+ d.innerHTML='<h2 id="heading">'+title+'</h2>'+content+'<div class="actions">'+button('close','返回')+(action?button(action,'确认模拟','primary'):'')+'</div>';
+ d.showModal();
+}
+$('#dialog').onclose=()=>{if(back?.isConnected)back.focus()};
+$('#reset').onclick=()=>location.reload();
+document.addEventListener('change',e=>{if(e.target.id==='metric'){mode=Number(e.target.value);render('','#metric')}});
+document.addEventListener('submit',e=>{
+ if(e.target.id!=='edit')return;
+ e.preventDefault();
+ const data=new FormData(e.target),row=items[index];edited=true;
+ row.codes=data.getAll('choice').map(Number);row.memo=data.get('memo');selected=row.v;code=0;tab=0;
+ render('本页已保存，矩阵已重新计算。','[aria-pressed=true]');
+});
+document.addEventListener('click',ev=>{
+ const b=ev.target.closest('button[data-op]');
+ if(!b)return;
+ ev.preventDefault();
+ const op=b.dataset.op, n=Number(op.at(-1));
+ if(op==='close'){$('#dialog').close();return}
+ if(op.startsWith('tab')){tab=n;render();$('#tabs [aria-current]').focus();return}
+ if(op.startsWith('pick')){selected=Number(op.at(-2));code=n;render('','[aria-pressed=true]');if(innerWidth<=800)$('aside').scrollIntoView({block:'start'});return}
+ if(op.startsWith('read')){
+  const x=items[n];
+  modal(x.source+' · '+x.loc,(stale&&x.v===1?'<p class="hint">历史副本，当前不能引用。</p>':'')+'<p class="hint">'+x.before+'</p><blockquote>'+x.text+'</blockquote><p class="hint">'+x.after+'</p>'+tags(x)+
+  (x.uses||[]).map(t=>'<p class="hint">'+t+'</p>').join('')+(x.memo?'<p>研究备忘　'+esc(x.memo)+'</p>':''));return;
+ }
+ if(op.startsWith('code')||op.startsWith('select')){tab=1;index=n;render('','[aria-pressed=true]');return}
+ if(op==='toggle'){stale=!stale;render(stale?'乙村原件已变化。保留历史记录，写作时跳过这些原句。':'已恢复示例的原文件。','[data-op=toggle]');return}
+ if(op==='back'||op==='B'){if(op==='B'){selected=1;code=0}tab=0;render('','[aria-pressed=true]');return}
+ if(op==='run'){modal('核对模拟授权','<p class="hint">'+(stage?'助手乙将收到以下两条未完成材料，旧会话停止。前两条不再提供。':'助手甲将领取以下四段文字。')+'</p>'+items.slice(stage?2:0).map(x=>'<p>'+x.text+'</p>').join('')+'<p class="hint">仅在本页模拟，不外发，不消耗额度。</p>','go');return}
+ if(op==='go'){$('#dialog').close();stage++;render(stage===1?'已保留甲村 2 条回执，另 2 条待处理。':'全部回执已核收。未自动写入编码。',stage===1?'[data-op=run]':'[data-op=accept]');return}
+ if(op==='accept'||op==='reject'){
+  if(op==='accept'&&!items[3].codes.includes(2))items[3].codes.push(2);
+  decision=op==='accept'?'已接受，乙村增加一次“他人代送”赋码。':'已保留原判，矩阵不变。';
+  render('','[data-op=B]');return;
+ }
+ if(op==='review'){
+  const rows=items.filter(x=>x.codes.length),valid=rows.filter(x=>!(stale&&x.v===1));
+  modal('写作依据预览','<p class="hint">全项目已确认编码的摘录 '+rows.length+' 条，可引用 '+valid.length+' 条，出处待复核 '+(rows.length-valid.length)+' 条。未赋码摘录不在本次范围。</p>'+valid.map(x=>'<blockquote>'+x.text+'</blockquote><small>'+x.source+' · '+x.loc+'</small>').join(''));return
+ }
+});
+render();
+</script>
+</body>
+</html>

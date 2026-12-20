@@ -1,4 +1,4 @@
-/* Two entrances, one ephemeral, project-bound view. No storage or clipboard writes. */
+/* Cleaning, research evidence and coding share one project-bound view. No browser storage or clipboard writes. */
 (() => {
   "use strict";
   const kinds={person:"人物",contact:"联系方式",id:"个人标识",org:"单位",place:"地点",birth:"出生信息",rare:"特殊经历",other:"其他信息"};
