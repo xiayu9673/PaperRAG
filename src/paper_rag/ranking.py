@@ -6,7 +6,7 @@ import threading
 import time
 from collections import OrderedDict
 
-from paper_rag.store import tokenize_for_fts
+from paper_rag.reranker import DEFAULT_RERANKER_MODEL
 
 
 class SearchStopped(Exception):
@@ -45,69 +45,175 @@ def digest(text):
     return hashlib.sha256(text.encode("utf-8")).digest()
 
 
-def _passage(text, needles, words, width=320):
-    """Pick a window around the phrase or the densest cluster of search terms."""
-    if len(text) <= width:
-        return text
-    lower = text.lower()
-    for needle in needles:
-        pos = lower.find(needle)
-        if pos >= 0:
-            if len(needle) >= width:
-                return text
-            start = min(len(text)-width, max(0, pos - (width-len(needle))//2))
-            return text[start:start+width]
-    # Do not discard semantic evidence if there is no reliable lexical anchor.
-    if not words:
-        return text
-    positions = set()
-    for word in words:
-        pos = lower.find(word)
-        while pos >= 0 and len(positions) < 96:
-            positions.add(max(0, min(pos-width//2, len(text)-width)))
-            pos = lower.find(word, pos + len(word))
-    best, start = (0, 0), 0
-    for pos in sorted(positions):
-        window = lower[pos:pos+width]
-        # On equal coverage avoid cutting a sentence off immediately after
-        # the last matching term. Prefer terms near the middle of the passage.
-        centre = window[width//4:3*width//4]
-        score = (sum(len(w) for w in words if w in window),
-                 sum(len(w) for w in words if w in centre))
-        if score > best:
-            start, best = pos, score
-    return text[start:start+width] if best[0] >= 4 else text
+# Calibrated only for the bundled BGE model. Scores are not probabilities.
+WEAK_BEST = 0.80
+BATCH_SIZE = 8
 
 
-def choose(query, hits, top_k, exact_phrase=None, mode="hybrid"):
-    """Preserve the leading recall results, phrase hits and strong evidence from either KB."""
-    needles = [s.strip().lower() for s in (exact_phrase, query) if s and s.strip()]
-    words = list(dict.fromkeys(t for t in tokenize_for_fts(query).split() if len(t) >= 2))[:24]
+def recall_size(top_k, multiplier):
+    """Do not make a short result list a shallow search, especially in MCP and quick search."""
+    return min(50, max(30, top_k * multiplier))
+
+
+def by_library(hits):
+    # Preserve the within-library recall order and the production model's
+    # native batch boundaries. INT8 scores depend on the other texts in a batch.
     pools = {}
     for hit in hits:
         pools.setdefault(hit.kb, []).append(hit)
-    # The stores have independent lexical statistics. Avoid crowding out either one.
-    many = len(pools) > 1
-    strong = sum(any(n in h.content.lower() for n in needles) for h in hits[:top_k])
-    tight = strong >= max(1, top_k // 3)
-    budget = max(12, top_k + (top_k//2 if tight else top_k))
-    if many:
-        budget = max(budget, top_k * 2 + (0 if tight else 4))
-    budget = min(len(hits), budget, 100 if many else 50)
-    if budget == len(hits):
-        chosen = hits
+    return pools
+
+
+def batches(pool):
+    for i in range(0, len(pool), BATCH_SIZE):
+        yield pool[i:i + BATCH_SIZE]
+
+
+def batch_key(model_query, group):
+    return model_query, tuple(
+        (hit.kb, digest(hit.project), hit.source_revision, hit.review_version, digest(hit.content))
+        for hit in group
+    )
+
+
+def needs_more(model_name, mode, pool):
+    return (model_name == DEFAULT_RERANKER_MODEL and mode in {"hybrid", "semantic"} and bool(pool)
+            and max(hit.rerank_score for hit in pool) < WEAK_BEST)
+
+
+def admit_supplements(pools, additions):
+    """Protect the original top ten from marginally higher-scored tail passages.
+
+    At most two may compete, and only when they outrank the best initial
+    evidence or have a positive BGE logit. Ignore tiny scores even when the
+    entire first pool is weak. The cutoff is specific to the bundled model.
+    """
+    best = max(h.rerank_score for pool in pools.values() for h in pool)
+    threshold = max(0.10, min(0.50, best))
+    eligible = [h for extra in additions.values() for h in extra if h.rerank_score > threshold]
+    for hit in sorted(eligible, key=lambda h: -h.rerank_score)[:2]:
+        pools[hit.kb].append(hit)
+
+
+def combine(pools, top_k):
+    """Match the original per-library tie breaking before comparing the two sets."""
+    ranked = []
+    for kb in ("theory", "primary"):
+        pool = pools.get(kb, [])
+        pool.sort(key=lambda h: (-h.rerank_score, -h.score, h.doc_id, h.chunk_index))
+        ranked.extend(pool[:top_k])
+    ranked.sort(key=lambda h: -h.rerank_score)
+    return ranked[:top_k]
+
+
+# One additional native batch per library, only for weak results.
+FOCUS_LIMIT = BATCH_SIZE
+FOCUS_POOL = 50 + FOCUS_LIMIT
+MAX_TERM_HITS = 128
+FOCUS_CUTOFF = 0.50
+
+
+def query_parts(query):
+    """Return short alternative views, not generated answers or expanded keywords."""
+    import re
+    import jieba
+
+    plain = query.strip(" ?!。？！\n")
+    words = [w for w in jieba.lcut(plain) if len(w) > 1 and w.isalnum()]
+    terms = list(dict.fromkeys(words))[:12]
+    english = re.findall("[A-Za-z0-9]+", plain)
+    if len(english) >= 8 and not re.search("[\u4e00-\u9fff]", plain):
+        parts = [" ".join(english[:6]), " ".join(english[-6:])]
+    elif len(words) >= 5:
+        clauses = [s.strip() for s in re.split(r"[，。？！：、；,;?!\n:]+", plain) if len(s.strip()) >= 5]
+        parts = [" ".join(words[-3:]), clauses[-1] if len(clauses) > 1 else " ".join(words[:3])]
     else:
-        # Reserve lexical matches outside the head as well as the semantic leaders.
-        protected = {id(h) for pool in pools.values() for h in pool[:max(1, top_k//2)]}
-        protected.update(id(h) for h in hits[:top_k])
-        def priority(hit):
-            content = hit.content.lower()
-            literal = int(any(n in content for n in needles))
-            coverage = sum(len(w) for w in words if w in content)
-            return (id(hit) in protected, literal, min(coverage, 20) if mode != "semantic" else 0, hit.score)
-        selected = {id(h) for h in sorted(hits, key=priority, reverse=True)[:budget]}
-        chosen = [h for h in hits if id(h) in selected]
-    # Merging both stores already removes a larger fraction of candidates.
-    # Retain more cross-sentence context when comparing the two collections.
-    width = 560 if many else 320
-    return [(h, _passage(h.content, needles, words, width)) for h in chosen]
+        parts = []
+    return terms, list(dict.fromkeys(p for p in parts if p != plain and len(p) <= 160))
+
+
+def passage_key(hit):
+    # Raw and corrected indexes can reuse row IDs. The corrected index also
+    # contains overlapping chunks for a single turn.
+    return (hit.kb, hit.project, hit.relative_path, hit.review_version,
+            hit.segment_id if hit.review_version else hit.chunk_index)
+
+
+class Focus:
+    """Merge alternative views only after both stores apply the edition and scope filters."""
+
+    def __init__(self, terms, vectors):
+        self.terms = terms
+        self.vectors = vectors
+        self.groups = {}
+        self.counts = {}
+
+    def collect(self, key, count, entries):
+        self.counts[key] = self.counts.get(key, 0) + count
+        self.groups.setdefault(key, []).extend(entries)
+
+    def choose(self, previous):
+        seen = {passage_key(h) for h in previous}
+        result = []
+
+        def take(group):
+            for _, hit in sorted(self.groups.get(group, ()), key=lambda pair: -pair[0]):
+                key = passage_key(hit)
+                if key in seen:
+                    continue
+                seen.add(key)
+                result.append(hit)
+                break
+
+        # Give distinct, selective terms a chance. A term alone can never
+        # promote a result: all proposals still face the full original query.
+        for term in sorted(self.terms, key=lambda t: self.counts.get(t, 0)):
+            if 0 < self.counts.get(term, 0) <= MAX_TERM_HITS:
+                take(term)
+            if len(result) == FOCUS_LIMIT:
+                return result
+        while len(result) < FOCUS_LIMIT:
+            prior = len(result)
+            for i in range(len(self.vectors)):
+                take(i)
+                if len(result) == FOCUS_LIMIT:
+                    return result
+            if len(result) == prior:
+                break
+        return result
+
+
+def recall_focus(search, query, vector, mode, previous, encode, check, **filters):
+    """Run through the original scoped store. Never bypass ReviewIndex to fill the tail."""
+    if filters.get("exact_phrase") or mode not in ("hybrid", "semantic"):
+        return []
+    terms, parts = query_parts(query)
+    if mode != "hybrid":
+        terms = []
+    if not parts and len(terms) < 2:
+        return []
+    vectors = []
+    for part in parts:
+        check()
+        vectors.append(0.4 * vector + 0.6 * encode(part))
+    check()
+    focus = Focus(terms, vectors)
+    search(query=query, mode="semantic", query_vec=vector, focus=focus, **filters)
+    return focus.choose(previous)
+
+
+def finish_weak(ranked, focused, top_k, mode):
+    """Conservative promotion. Keep the original query's best evidence protected."""
+    if mode == "semantic" and ranked[0].rerank_score < 0.05:
+        # Near-zero cross-encoder scores are noisy. Preserve the original
+        # vector ranking as a prior instead of deciding by tiny score gaps.
+        ranked.sort(key=lambda h: -h.rerank_score * h.score)
+    if focused:
+        # A single promotion across both libraries. Require a clear lead
+        # over the cutoff, including when the base scores are almost zero.
+        best = max(focused, key=lambda h: h.rerank_score)
+        floor = ranked[top_k - 1].rerank_score if len(ranked) >= top_k else 0
+        if best.rerank_score > max(0.025, 2 * floor, 0.15 * ranked[0].rerank_score):
+            pos = next((i for i, h in enumerate(ranked) if h.rerank_score < best.rerank_score), len(ranked))
+            ranked.insert(pos, best)
+    return ranked[:top_k]

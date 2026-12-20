@@ -14,7 +14,7 @@ from paper_rag.feedback import InputProblem
 from paper_rag.indexer import compute_file_sha256, source_stamp
 from paper_rag.platform_utils import check_unlinked
 from paper_rag.reading import STALE
-from paper_rag.store import KnowledgeBaseStore, build_fts5_query, normalize_nfc
+from paper_rag.store import reserve_candidates, KnowledgeBaseStore, build_fts5_query, normalize_nfc
 
 
 def passage(seg, original=False):
@@ -32,7 +32,7 @@ def location(seg):
     return f"{seg['location']} · {h:02}:{m:02}:{s:02}"
 
 
-def _merge_candidates(hits, tokens, query, mode, config, top_k):
+def _merge_candidates(hits, tokens, query, mode, config, top_k, reserve=None):
     """Rank candidates in one space. Separate FTS databases have different IDF statistics."""
     dense = sorted((i for i, h in enumerate(hits) if h.vector_score is not None),
                    key=lambda i: -hits[i].vector_score)
@@ -66,9 +66,11 @@ def _merge_candidates(hits, tokens, query, mode, config, top_k):
         if hit.vector_score is not None:
             hit.vector_score = round(hit.vector_score, 4)
         result.append(hit)
-        if len(result) == top_k:
+        if len(result) == top_k and reserve is None:
             break
-    return result
+    if reserve is not None:
+        reserve.extend(reserve_candidates(result, top_k, lambda hit: hit.bm25_rank))
+    return result[:top_k]
 
 
 class ReviewIndex:
@@ -209,8 +211,11 @@ class ReviewIndex:
                 hit.segment_id = hit.section
                 hit.section = "忠实校对稿"
                 tokens.append(corrected_tokens.get(hit.chunk_id, ""))
+            if options.get("focus") is not None:
+                # The collector now sees the final segment and publication IDs.
+                return hits + corrected
             return _merge_candidates(hits + corrected, tokens, options["query"], options.get("mode","hybrid"),
-                                     self.engine.config.retrieval, options["top_k"])
+                                     self.engine.config.retrieval, options["top_k"], options.get("reserve"))
 
     def focus(self, project, rel, params):
         with self.lock:

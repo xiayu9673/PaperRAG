@@ -17,6 +17,7 @@
   - `parsers.py`、`chunker.py` 按页码标记切分 OCR 和 OXR 派生稿，保留原书页、PDF 页与行号。多页合并结果保留范围。默认长 PDF 从 50 页起分批，每批 30 页。
   - `pdf_tools.py` / `ris_importer.py`：整本地方志/专著目录读取与无损页码切分导入；Zotero/RIS 整夹批量导入与元数据自动写入
   - `oxr_client.py` / `local_ocr.py`：SoMark OXR 按需深度解析（<=8MB 自动切批、HTTP 413 拆批重试）、跨平台纯离线 OCR（macOS Apple Vision；Windows RapidOCR ONNX + WinRT OCR 兜底），以及扫描件批次范围的本机离线单页定位（`locate_batch_page` + `POST /api/file/locate-page`，按 5 页小批 150 DPI 识别 + 检索词与片段双字重合消歧 + 工作台按 PDF 指纹、页码和识别参数持久化最多 5000 页匹配文字，兼容只读挂载，无法命中时如实回退批次起始页）
+  - `backup.py`、`web/backup.js` 负责离线备份与迁移。工作台空闲时导出白名单数据表、原件清单和校验值，定期轻量备份默认关闭。恢复到新目录，目标机自建表结构并重写内部索引路径。只在校验完成后切换配置，保留上一个库。通用 MCP 旧连接需重连。详见[使用指南](../USAGE.md#数据备份与迁移)。
   - `platform_utils.py`：跨平台 OS 抽象层（资源管理器/Finder、回收站/废纸篓、原生文件夹选择器、Windows 文件锁重试、下载目录识别与 UTF-8 控制台）
   - `clipper.py`、`web_snapshot.py` 与 `browser_extension/` 支持知网、万方、维普、Google Scholar、PDF、学术元标签和可离线回看的静态网页。四个平台可逐篇编辑或批量采集，每批最多 20 篇。按安装目录核对插件来源，无需配对码。补齐公开图片需用户主动选择。
   - `llm_client.py` 支持 Gemini 和 Anthropic 原生接口、DeepSeek 与 OpenAI 兼容接口。`summary_batch.py` 处理选择范围、跳过策略、并发上限、取消与汇总。单篇及批量结果写入 `studio.db`，不改写原件。
@@ -81,7 +82,7 @@
 
 ## 四、当前归档基线与后续规划
 
-- **[v2.1.2 测试分支](CHANGELOG_2026-12-19_v2.1.2.md)**　ranking.py 管理初筛后的候选和上下文长度，复用短期问题向量和精排分数。scan_pages.py 管理影印页缓存和按原句保存的独立核验记录。核验记录需匹配两份源文件内容和原片段。
+- **[v2.1.2 测试分支](CHANGELOG_2026-12-19_v2.1.2.md)**　ranking.py 管理完整片段评分、问题分段与低频词补查。store.py 只在既定范围内提供候选，校对稿继续通过 ReviewIndex 过滤。短期复用问题向量和相同批次的精排分数。[本机检索评测](RETRIEVAL_EVALUATION.md)可复核证据排名。scan_pages.py 管理影印页缓存和按原句保存的独立核验记录。核验记录需匹配两份源文件内容和原片段。
 - **v2.1.1**　Windows 优先使用 WebView2 原生窗口，支持自动回退和 -CompatBrowser 手动选择。安装向导、桌面和开始菜单读取相同的模式选择。
 - **v2.1.0**　发布界面精修、字幕与转写 JSON、无时间码回听与打点校准、MCP 确认稿读取、助手接入与批次影印页定位。两平台测试覆盖工作台和浏览器采集，真实机构权限与付费账号另行验收。
 - **真实科研压测与跨平台复验**：在获准脱敏田野样本上实测 Claude Code / Codex / DeepSeek Harness 清洗效果与 Token 消耗；在论文写作流中联调通用 MCP `edition="confirmed"` 与原文对照；补充 Windows 10 / 11 真机安装、开机自启、RapidOCR 批次单页定位、校园 WebVPN、万方真实题录与验证码下载复验。

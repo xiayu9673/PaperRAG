@@ -19,7 +19,7 @@ from mcp.types import ToolAnnotations
 
 from paper_rag import __version__
 from paper_rag.config import load_config, validate_project_name
-from paper_rag.feedback import InputProblem, explain
+from paper_rag.feedback import InputProblem, explain, OperationProblem
 from paper_rag import scan_pages
 from paper_rag.indexer import DualKnowledgeEngine
 from paper_rag.review_core import ReviewCore
@@ -59,6 +59,12 @@ def get_engine() -> DualKnowledgeEngine:
     if _engine is None:
         cfg = load_config()
         _engine = DualKnowledgeEngine(cfg)
+    elif _engine.config.config_path.exists():
+        old = _engine.config
+        current = load_config(old.config_path)
+        if (old.index_dir, old.primary_dir, old.theory_dir) != (
+                current.index_dir, current.primary_dir, current.theory_dir):
+            raise OperationProblem("工作台已切换资料库，请重新连接知识库助手再操作。")
     return _engine
 
 

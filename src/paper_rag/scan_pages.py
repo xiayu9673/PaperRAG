@@ -53,6 +53,10 @@ class PageCache:
         with db._lock, db._conn:
             if db.scan_epoch != self.epoch:
                 return
+            # A newer request may have loaded a different version while OCR ran.
+            if db._conn.execute(f"SELECT 1 FROM scan_page_cache WHERE {SCOPE} AND fingerprint<>?",
+                                (*self.scope, self.version)).fetchone():
+                return
             now = time.time_ns()
             db._conn.executemany(
                 "INSERT OR REPLACE INTO scan_page_cache VALUES(?,?,?,?,?,?,?)",
@@ -72,7 +76,8 @@ class PageCache:
             pages, size = db._conn.execute(
                 "SELECT count(*), coalesce(sum(length(CAST(body AS BLOB))),0) FROM scan_page_cache"
             ).fetchone()
-            return {"pages": pages, "text_bytes": size, "limit": LIMIT}
+            count = db._conn.execute("SELECT count(*) FROM scan_citations").fetchone()[0]
+            return {"pages": pages, "text_bytes": size, "limit": LIMIT, "citations": count}
 
 
 def _source(engine, kb, project, rel, doc_id, chunk):

@@ -27,6 +27,7 @@ import numpy as np
 from paper_rag.chunker import TextChunk
 from paper_rag.config import RetrievalConfig
 from paper_rag.embedder import EmbedderProtocol
+from paper_rag.ranking import FOCUS_POOL, MAX_TERM_HITS, Focus
 
 # Silence jieba startup logging so MCP stdio stays clean
 jieba.setLogLevel(logging.ERROR)
@@ -128,6 +129,17 @@ class _VectorCache:
     rel_paths: list[str]
     titles: list[str]
     matrix: np.ndarray  # float32 (N, D)
+
+
+def reserve_candidates(ranked, top_k, lexical_rank):
+    """Keep the original prefix. Offer weak searches up to 20 more, still within 50 per KB."""
+    extra = max(0, min(20, 50 - top_k))
+    if not extra:
+        return []
+    # Give a second look to strong keyword hits displaced by the dense leg.
+    # Stable partition preserves the original order for semantic-only retrieval.
+    tail = ranked[top_k:]
+    return sorted(tail, key=lambda item: (lexical_rank(item) or float("inf")) > 20)[:extra]
 
 
 class KnowledgeBaseStore:
@@ -808,6 +820,8 @@ class KnowledgeBaseStore:
         mode: str = "hybrid",
         query_vec: np.ndarray | None = None,
         fusion_tokens: dict[int, str] | None = None,
+        reserve: list[SearchHit] | None = None,
+        focus: Focus | None = None,
     ) -> list[SearchHit]:
         """Run hybrid (Vector + BM25 RRF), semantic-only, or keyword-only search."""
         if mode not in {"hybrid", "semantic", "keyword"}:
@@ -913,6 +927,10 @@ class KnowledgeBaseStore:
 
                         if sub_mat.shape[0] > 0:
                             sims = sub_mat @ q_vec
+                            if focus is not None:
+                                if exact_phrase:
+                                    return []
+                                return self._collect_focus(focus, sub_ids, sub_mat, sims, where_sql, where_params)
                             k = min(candidate_k, sims.shape[0])
                             if k == sims.shape[0]:
                                 top_indices = np.argsort(-sims)
@@ -1028,51 +1046,97 @@ class KnowledgeBaseStore:
                     "SELECT rowid, tokenized_content FROM chunks_fts WHERE rowid IN "
                     "(SELECT value FROM json_each(?))", (json.dumps(ids),)))
             top_pairs = scored if fusion_tokens is not None else scored[:top_k]
-            top_ids = [cid for _, cid in top_pairs]
-
-            placeholders = ",".join("?" for _ in top_ids)
-            detail_rows = self._conn.execute(
-                f"""
-                SELECT c.chunk_id, c.doc_id, c.chunk_index, c.content, c.section, c.location,
-                       d.title, d.author, d.source_path, d.relative_path, d.topic, d.project, d.sub_kb, d.file_hash
-                FROM chunks c
-                JOIN documents d ON d.doc_id = c.doc_id
-                WHERE c.chunk_id IN ({placeholders})
-                """,
-                top_ids,
-            ).fetchall()
-            by_id = {int(r["chunk_id"]): r for r in detail_rows}
-
-            hits: list[SearchHit] = []
-            for rrf_score, cid in top_pairs:
-                row = by_id.get(cid)
-                if not row:
-                    continue
-                v_info = vector_ranks.get(cid)
-                hits.append(
-                    SearchHit(
-                        kb=self.kb_type,
-                        source_revision=str(row["file_hash"]),
-                        chunk_id=cid,
-                        doc_id=int(row["doc_id"]),
-                        chunk_index=int(row["chunk_index"]),
-                        title=str(row["title"]),
-                        author=str(row["author"]),
-                        source_path=str(row["source_path"]),
-                        relative_path=str(row["relative_path"]),
-                        topic=str(row["topic"]),
-                        project=str(row["project"]),
-                        sub_kb=str(row["sub_kb"]),
-                        section=str(row["section"]),
-                        location=str(row["location"]),
-                        content=str(row["content"]),
-                        score=round(rrf_score, 6),
-                        vector_score=(v_info[1] if fusion_tokens is not None else round(v_info[1], 4)) if v_info else None,
-                        vector_rank=v_info[0] if v_info else None,
-                        bm25_rank=bm25_ranks.get(cid),
-                    )
-                )
+            if reserve is not None and fusion_tokens is None:
+                top_pairs += reserve_candidates(scored, top_k, lambda pair: bm25_ranks.get(pair[1]))
+            hits = self._read_hits(top_pairs, vector_ranks, bm25_ranks, precise=fusion_tokens is not None)
+            if reserve is not None and fusion_tokens is None:
+                reserve.extend(hits[top_k:])
+                return hits[:top_k]
             return hits
+
+    def _read_hits(self, top_pairs, vector_ranks, bm25_ranks, *, precise=False):
+        if not top_pairs:
+            return []
+        top_ids = [cid for _, cid in top_pairs]
+
+        placeholders = ",".join("?" for _ in top_ids)
+        detail_rows = self._conn.execute(
+            f"""
+            SELECT c.chunk_id, c.doc_id, c.chunk_index, c.content, c.section, c.location,
+                   d.title, d.author, d.source_path, d.relative_path, d.topic, d.project, d.sub_kb, d.file_hash
+            FROM chunks c
+            JOIN documents d ON d.doc_id = c.doc_id
+            WHERE c.chunk_id IN ({placeholders})
+            """,
+            top_ids,
+        ).fetchall()
+        by_id = {int(r["chunk_id"]): r for r in detail_rows}
+
+        hits: list[SearchHit] = []
+        for rrf_score, cid in top_pairs:
+            row = by_id.get(cid)
+            if not row:
+                continue
+            v_info = vector_ranks.get(cid)
+            hits.append(
+                SearchHit(
+                    kb=self.kb_type,
+                    source_revision=str(row["file_hash"]),
+                    chunk_id=cid,
+                    doc_id=int(row["doc_id"]),
+                    chunk_index=int(row["chunk_index"]),
+                    title=str(row["title"]),
+                    author=str(row["author"]),
+                    source_path=str(row["source_path"]),
+                    relative_path=str(row["relative_path"]),
+                    topic=str(row["topic"]),
+                    project=str(row["project"]),
+                    sub_kb=str(row["sub_kb"]),
+                    section=str(row["section"]),
+                    location=str(row["location"]),
+                    content=str(row["content"]),
+                    score=round(rrf_score, 6),
+                    vector_score=(v_info[1] if precise else round(v_info[1], 4)) if v_info else None,
+                    vector_rank=v_info[0] if v_info else None,
+                    bm25_rank=bm25_ranks.get(cid),
+                )
+            )
+        return hits
+
+    def _collect_focus(self, focus, sub_ids, matrix, sims, where_sql, params):
+        # Every identifier must have passed the same document filters as the
+        # full query. Never use the first 150 dense neighbors as a hard limit.
+        groups = []
+        if focus.terms:
+            positions = {int(cid): i for i, cid in enumerate(sub_ids)}
+            for word in focus.terms:
+                rows = self._conn.execute(f'''
+                    SELECT c.chunk_id FROM chunks_fts JOIN chunks c ON c.chunk_id=chunks_fts.rowid
+                    JOIN documents d ON d.doc_id=c.doc_id
+                    WHERE chunks_fts MATCH ? AND {where_sql} LIMIT {MAX_TERM_HITS + 1}
+                ''', [f'"{word}"', *params]).fetchall()
+                entries = [(float(sims[positions[r[0]]]), r[0]) for r in rows if r[0] in positions]
+                groups.append((word, len(rows), sorted(entries, reverse=True)[:FOCUS_POOL] if len(rows) <= MAX_TERM_HITS else []))
+        for i, vector in enumerate(focus.vectors):
+            scores = matrix @ vector
+            indices = np.argsort(-scores, kind="stable")[:FOCUS_POOL]
+            groups.append((i, len(scores), [(float(scores[n]), int(sub_ids[n])) for n in indices]))
+        candidates = {cid for _, _, group in groups for _, cid in group}
+        # Scores are used only for ordering within each independent view.
+        if not candidates:
+            return []
+        # Keep the similarity to the original question for display. Don't
+        # present a fragment projection as a full-query match.
+        original = {int(sub_ids[i]): (rank, float(sims[i]))
+                    for rank, i in enumerate(np.argsort(-sims, kind="stable"), 1)
+                    if int(sub_ids[i]) in candidates}
+        cfg = self.retrieval_cfg
+        pairs = [(cfg.vector_weight / (cfg.rrf_k + original[cid][0]), cid) for cid in sorted(candidates)]
+        hits = self._read_hits(pairs, original, {})
+        by_id = {h.chunk_id: h for h in hits}
+        for key, count, group in groups:
+            focus.collect(key, count, [(score, by_id[cid]) for score, cid in group if cid in by_id])
+        return hits
 
     def get_chunk_context(self, doc_id: int, chunk_index: int, window: int = 2) -> dict[str, Any] | None:
         window = max(0, min(int(window), 10))

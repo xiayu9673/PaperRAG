@@ -353,6 +353,11 @@ class TaskTracker:
                     return copy.deepcopy(r)
             return None
 
+    def clear_recent(self) -> None:
+        """Completed messages can refer to files in a previous workspace."""
+        with self._lock:
+            self._recent.clear()
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             active_list: list[dict[str, Any]] = []

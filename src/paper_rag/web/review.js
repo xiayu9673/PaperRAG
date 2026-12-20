@@ -898,7 +898,7 @@
   async function exportReview(action,body,fallback) {
     let resp;
     try {
-      resp=await fetch("/api/review/"+action,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+      resp=await fetch("/api/review/"+action,{method:"POST",headers:{"Content-Type":"application/json","X-PaperRAG-Library":document.documentElement.dataset.library},body:JSON.stringify(body)});
     } catch { throw error(offlineMessage); }
     if (!resp.ok) throw requestError(await resp.json().catch(()=>null),"POST");
     const filename=/filename\*=UTF-8''([^;]+)/i.exec(resp.headers.get("Content-Disposition") || "");
@@ -1180,7 +1180,7 @@
     const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s));
     return Array.from(new Uint8Array(bytes)).map(n=>n.toString(16).padStart(2,"0")).join("");
   }
-  const storageKey=async key=>"paper-review-"+await digest(key);
+  const storageKey=async key=>"paper-review-"+await digest(key+librarySuffix);
   const audioHash=file=>digest(JSON.stringify([file.name,file.lastModified,file.size]));
   function clearLoop(){
     loop=null;

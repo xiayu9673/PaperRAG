@@ -11,7 +11,8 @@ from starlette.testclient import TestClient
 from paper_rag import mcp_server
 from paper_rag.config import add_mounted_primary_project, load_config
 from paper_rag.indexer import DualKnowledgeEngine
-from paper_rag.ranking import SearchStopped, choose
+from paper_rag.ranking import SearchStopped, recall_size
+from paper_rag.reranker import DEFAULT_RERANKER_MODEL
 from paper_rag.scan_pages import PageCache
 from paper_rag.store import SearchHit
 from paper_rag.web_server import create_app
@@ -72,18 +73,51 @@ def test_shared_vector_preview_fresh_recall_and_score_memo(engine, monkeypatch):
         assert not plain["reranked"]
 
 
-def test_budget_anchors_tail_full_semantics_and_cancellation(engine, monkeypatch):
+def _hits(count):
     base = SearchHit("theory", 1, 1, 0, "", "", "", "", "", "", "", "", "",
                      "资料" * 280, 1, None, None, None)
-    hits = [replace(base, doc_id=i, content=base.content+str(i), score=1/(i+1)) for i in range(30)]
-    hits[-1].content += "村集体垫付了工程款"
-    chosen = choose("村集体垫付了工程款", hits, 10)
-    assert 10 <= len(chosen) <= 20
-    assert any(h is hits[-1] and "工程款" in text and len(text) <= 320 for h, text in chosen)
-    assert len(hits[-1].content) > 500
-    assert all(text == h.content for h, text in choose("canal", hits, 6, mode="semantic"))
-    dual = hits + [replace(h, kb="primary", score=0.0001) for h in hits]
-    assert sum(h.kb == "primary" for h, _ in choose("工程款", dual, 10)) >= 5
+    return [replace(base, doc_id=i, content=base.content+str(i), score=1/(i+1)) for i in range(count)]
+
+
+@pytest.mark.parametrize("mode", ["semantic", "hybrid", "keyword"])
+def test_tail_evidence_not_pruned_or_cropped(engine, monkeypatch, mode):
+    hits = _hits(30)
+    for hit in hits:
+        hit.content = "水利工程，项目资金。" + hit.content
+    hits[25].content += "当年的钱是村里先出的。"
+    hits[-1].content += "财政补助未能及时拨付。"
+    seen = []
+
+    def score(q, texts):
+        seen.extend(texts)
+        return [0.95 if "先出的" in text else 0.9 if "拨付" in text else 0.1 for text in texts]
+
+    monkeypatch.setattr(engine.reranker, "score", score)
+    ranked = engine._apply_rerank("水利工程的项目资金", hits, 10, mode=mode)
+    assert [h.doc_id for h in ranked[:2]] == [25, 29]
+    assert seen == [h.content for h in hits]
+    assert recall_size(6, 3) >= 26 and recall_size(8, 3) >= 26 and recall_size(50, 3) == 50
+
+
+def test_batch_order_invalidates_context_dependent_scores(engine, monkeypatch):
+    hits = _hits(30)
+    calls = []
+
+    def score(q, texts):
+        calls.append(texts)
+        return [i/10 for i in range(len(texts))]
+
+    monkeypatch.setattr(engine.reranker, "score", score)
+    for order in (hits, hits, [hits[1], hits[0], *hits[2:]]):
+        engine._apply_rerank("资金", order, 10)
+    assert [len(c) for c in calls] == [8, 8, 8, 6, 8]
+    assert hits[0].rerank_score == 0.1 and hits[1].rerank_score == 0
+    stats = {}
+    engine._apply_rerank("资金", [replace(hits[0], review_version="new"), *hits[1:]], 10, stats=stats)
+    assert stats["cached_scores"] == 22
+
+
+def test_cancel_between_native_batches(engine, monkeypatch):
     cancelled, batches = Event(), []
 
     def score(q, texts):
@@ -93,11 +127,35 @@ def test_budget_anchors_tail_full_semantics_and_cancellation(engine, monkeypatch
 
     monkeypatch.setattr(engine.reranker, "score", score)
     with pytest.raises(SearchStopped):
-        engine._apply_rerank("工程款", hits, 10, cancelled=cancelled)
-    assert len(batches) == 1 and len(batches[0]) == 4
+        engine._apply_rerank("工程款", _hits(30), 10, cancelled=cancelled)
+    assert len(batches) == 1 and len(batches[0]) == 8
+
+
+def test_weak_matches_expand_only_within_authorized_scope(engine, monkeypatch):
+    for project in ("甲", "乙"):
+        directory = engine.config.primary_dir / project
+        directory.mkdir(exist_ok=True)
+        for i in range(54):
+            text = f"试验项目记录，水利工程材料 {project} 第{i}条"
+            (directory/f"{i}.txt").write_text(text, encoding="utf8")
+    assert not engine.sync_primary().errors
+    monkeypatch.setattr(engine.reranker, "model_name", DEFAULT_RERANKER_MODEL)
+    seen = []
+
+    def score(q, texts):
+        seen.extend(texts)
+        return [0.1] * (len(texts)-1) + [0.99 if len(seen) > 30 else 0.2]
+
+    monkeypatch.setattr(engine.reranker, "score", score)
     stats = {}
-    engine._apply_rerank("工程款", [replace(hits[0], review_version="new")], 1, stats=stats)
-    assert stats["cached_scores"] == 0
+    hits = engine.search_primary("试验项目", project="甲", top_k=10, rerank=True, timing_out=stats)
+    assert stats["expanded_candidates"] == 20 and stats["rerank_candidates"] == 50
+    assert len(set(seen)) == 50 and all("甲" in text and "乙" not in text for text in seen)
+    assert hits[0].content in seen[30:]
+    seen.clear()
+    monkeypatch.setattr(engine.reranker, "score", lambda q, texts: [0.99] * len(texts))
+    engine.search_primary("水利工程", top_k=10, rerank=True, timing_out=stats)
+    assert stats["rerank_candidates"] == 30 and stats["expanded_candidates"] == 0
 
 
 def _pdf(path, pages=3, revision="1"):

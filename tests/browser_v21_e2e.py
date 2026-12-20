@@ -25,7 +25,7 @@ def exercise(page, engine, base, requests):
     (root/"聊天.json").write_text(json.dumps([dict(role="user",content="不应显示")]),encoding="utf8")
     pdf = engine.config.theory_dir/"水库档案.pdf"
     with pymupdf.open() as doc:
-        for line in ("Water records page number one.", "Westbank dam archive in the field.", "Other records dated 1999."):
+        for line in ("Westbank dam on a map, page one.", "Westbank dam archive in the field.", "Other records dated 1999."):
             doc.new_page().insert_text((30,50),line)
         doc.save(pdf)
     pdf.with_suffix(".oxr.md").write_text(
@@ -122,7 +122,13 @@ def exercise(page, engine, base, requests):
     expect(loc(".pdf-frame")).to_have_attribute("src",re.compile("#page=2$"))
     expect(loc(".scan-controls")).to_contain_text("本机推荐")
     expect(loc(".scan-controls input[name=printed]")).to_have_value("")
+    expect(loc(".scan-pages")).to_be_visible()
     loc(".scan-controls textarea").fill("Westbank dam")
+    loc(".scan-rematch").click()
+    expect(loc(".scan-label")).to_contain_text("多页")
+    expect(loc(".scan-controls .reading-notice")).to_contain_text("复用缓存 3 页")
+    loc(".scan-pages").select_option("2")
+    expect(loc(".pdf-frame")).to_have_attribute("src",re.compile("#page=2$"))
     loc(".scan-controls input[name=printed]").fill("31")
     loc(".scan-confirm").click()
     expect(loc(".scan-proof img")).to_be_visible()
@@ -161,8 +167,52 @@ def exercise(page, engine, base, requests):
     expect(loc(".matched-passage mark").first).to_contain_text("Westbank")
     page.evaluate("closeDocDrawer()")
     exercise_live_search(page, engine)
+    exercise_backup(page, engine)
     assert not requests
     print("PASS: project and library switching, matching a single PDF page and returning to the original hit")
+
+
+def exercise_backup(page, engine):
+    # A dedicated temporary default even if the machine has personal backups.
+    from unittest.mock import patch
+    from paper_rag import backup
+    from paper_rag.config import load_config
+    loc = page.locator
+    home = engine.config.config_path.parent
+    with patch.object(backup, "default_folder", lambda: home / "backups"):
+        page.set_viewport_size({"width":850,"height":760})
+        loc("#btn-open-settings").click()
+        loc("[data-settings-tab=backup]").click()
+        expect(loc("#backup-files")).to_contain_text("此处还没有")
+        loc("#backup-create").click()
+        expect(loc("#backup-status")).to_contain_text("已保存并校验")
+        loc("#backup-inspect").click()
+        expect(loc("#backup-preview")).to_contain_text("完整备份")
+        assert loc("#modal-body").evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+        loc("#backup-restore").click()
+        loc(".action-dialog [value=cancel]").click()
+        expect(loc("#backup-preview")).to_be_visible()
+        loc("#backup-restore").click()
+        with page.expect_navigation(wait_until="domcontentloaded"):
+            loc(".action-dialog [value=ok]").click()
+        assert load_config(engine.config.config_path).primary_dir != engine.config.primary_dir
+        loc("#btn-open-settings").click()
+        loc("[data-settings-tab=backup]").click()
+        loc("#backup-previous").click()
+        with page.expect_navigation(wait_until="domcontentloaded"):
+            loc(".action-dialog [value=ok]").click()
+        assert load_config(engine.config.config_path).primary_dir == engine.config.primary_dir
+        loc("#btn-open-settings").click()
+        loc("[data-settings-tab=backup]").click()
+        loc("[name=backup-mode][value=light]").check()
+        expect(loc("#backup-extra")).to_be_hidden()
+        loc("#backup-create").click()
+        expect(loc("#backup-status")).to_contain_text("已保存并校验")
+        loc("#backup-inspect").click()
+        expect(loc("#backup-preview")).to_contain_text("轻量备份")
+        page.keyboard.press("Escape")
+        expect(loc("#btn-open-settings")).to_be_focused()
+    print("PASS: private backup, preview, cancel, restore, switch back and lightweight archive at 850 px")
 
 
 def exercise_live_search(page, engine):

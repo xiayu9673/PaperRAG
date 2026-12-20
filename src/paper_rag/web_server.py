@@ -40,7 +40,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from paper_rag import materials, scan_pages
+from paper_rag import backup, materials, scan_pages
 from paper_rag.clipper import import_clipped_item, unpacked_clipper_origin, validate_downloads_pdf_path
 from paper_rag.config import (
     MountConflict,
@@ -91,6 +91,7 @@ from paper_rag.platform_utils import (
     reveal_in_file_manager,
     safe_move,
 )
+from paper_rag.ranking import recall_size
 from paper_rag.reading import STALE, focused_reading
 from paper_rag.review_core import ReviewCore
 from paper_rag.review_index import ReviewIndex, passage
@@ -263,6 +264,40 @@ class _ClipperCorsMiddleware:
             await send(message)
 
         await self.app(scope, receive, _send_with_cors)
+
+
+class _LibraryGate:
+    """Serialize library transfers against API requests (including streamed responses)."""
+
+    def __init__(self, app, state):
+        self.app = app
+        self.state = state
+        state["busy"] = False
+        state["requests"] = 0
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "")
+        if (scope["type"] != "http" or not path.startswith("/api/") or
+                path in ("/api/health", "/api/tasks", "/api/tasks/stream", "/api/sync/progress")):
+            return await self.app(scope, receive, send)
+        exclusive = path == "/api/backup/run"
+        headers = dict(scope.get("headers", ()))
+        client = headers.get(b"x-paperrag-library")
+        msg = ""
+        if client and client != self.state["id"].encode():
+            msg = "已切换资料库。请刷新此窗口后再操作。"
+        elif self.state["busy"] or (exclusive and self.state["requests"]):
+            msg = backup.BUSY
+        if msg:
+            return await JSONResponse({"error":msg, "user_message":msg}, status_code=409)(scope, receive, send)
+        self.state["requests"] += 1
+        self.state["busy"] = exclusive
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            self.state["requests"] -= 1
+            if exclusive:
+                self.state["busy"] = False
 
 
 class _RequestFeedback:
@@ -526,6 +561,9 @@ def create_app(
     _sanitize_stale_ssl_env()
     owns_engine = engine is None
     active_engine = engine or DualKnowledgeEngine(config or load_config())
+    library = {"id": backup.workspace(active_engine.config)}
+    backup_dirs = set()
+    backup_ticket = None
     task_tracker = TaskTracker()
     review = ReviewCore(active_engine)
     review_index = ReviewIndex(active_engine, review)
@@ -782,7 +820,10 @@ def create_app(
         if not index_html.exists():
             return Response("工作台的界面文件不完整。请重新解压完整安装包，保留原有配置和知识库。", status_code=500, media_type="text/plain")
         html = index_html.read_text(encoding="utf-8")
-        for asset in ("review.css", "review.js", "citations.js"):
+        html = html.replace("__CURRENT_LIBRARY__", library["id"])
+        if active_engine.config.index_dir.parent.name.startswith("restored-"):
+            html = html.replace('data-library="', f'data-recovered="{library["id"]}" data-library="', 1)
+        for asset in ("review.css", "review.js", "citations.js", "backup.js"):
             file = WEB_ASSETS_DIR / asset
             if file.is_file():
                 html = html.replace(f"/assets/{asset}", f"/assets/{asset}?v={file.stat().st_mtime_ns}")
@@ -1108,6 +1149,153 @@ def create_app(
             return _err(exc, 403, action="file")
         except Exception as exc:
             return _err(exc, 400, action="file")
+
+    def _backup_folder(body):
+        folder = body.get("directory")
+        if folder and folder not in backup_dirs:
+            raise InputProblem("请重新点选备份文件夹。")
+        return folder or None
+
+    async def api_backup_list(request):
+        body, err = await _read_json_dict(request, allow_empty=True)
+        if err is not None:
+            return err
+        try:
+            cfg = active_engine.config
+            folder = _backup_folder(body)
+            if body.get("reveal"):
+                dest = (check_unlinked(cfg.index_dir.parent / "recordings") if body["reveal"] == "recordings"
+                        else backup.folder(cfg, folder))
+                if not dest.is_dir():
+                    return _err("还没有备份，请先创建。")
+                await anyio.to_thread.run_sync(lambda: reveal_in_file_manager(dest, mode="open"))
+            data = await anyio.to_thread.run_sync(backup.listing, cfg, folder)
+            return JSONResponse(data, headers={"Cache-Control":"no-store"})
+        except Exception as exc:
+            return _err(exc, action="open")
+
+    def _switch_library(path, digest, mounts, progress, sources=None):
+        nonlocal active_engine, owns_engine, review, review_index, review_jobs, batches, diagnoses
+        cfg = active_engine.config
+        if path is None:
+            target = backup.previous(cfg)
+            if (not target or not all(p.is_dir() for p in (target.theory_dir, target.primary_dir,
+                    *target.mounted_primary_projects.values())) or not all(p.is_file() for p in (
+                        target.studio_db_path, target.primary_db_path, target.theory_db_path))):
+                raise InputProblem("原资料库或挂载目录不可用。请先接好硬盘，再重试。")
+            target.resolve_primary_projects()
+        else:
+            target = backup.unpack(path, digest, cfg, mounts, progress, sources)
+        previous_engine, previous_index, close_previous = active_engine, review_index, owns_engine
+        try:
+            with contextlib.ExitStack() as cleanup:
+                # Tests and embedders supplied by an API host retain their own model lifetime.
+                injected = dict(embedder=engine.embedder, reranker=engine.reranker) if engine is not None else {}
+                new_engine = DualKnowledgeEngine(target, **injected)
+                cleanup.callback(new_engine.close)
+                core = ReviewCore(new_engine)
+                index = ReviewIndex(new_engine, core)
+                cleanup.callback(index.close)
+                jobs = ReviewJobs(new_engine, core, task_tracker, llm_transport_override)
+                new_gaps = GapJobs(new_engine, task_tracker, llm_transport_override)
+                new_batches = SummaryBatch(task_tracker)
+                sync = bool(path and backup.populate(path, digest, new_engine, progress))
+                backup.activate(cfg, target)
+                cleanup.pop_all()
+        except BaseException:
+            if path is not None:
+                shutil.rmtree(target.index_dir.parent, ignore_errors=True)
+            raise
+        active_engine, review, review_index, review_jobs = new_engine, core, index, jobs
+        batches, diagnoses, owns_engine = new_batches, new_gaps, True
+        library["id"] = backup.workspace(target)
+        task_tracker.clear_recent()
+        with contextlib.suppress(Exception):
+            previous_index.close()
+            if close_previous:
+                previous_engine.close()
+        return {"switched": True, "sync": sync}
+
+    async def api_backup_run(request):
+        nonlocal backup_ticket
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        action = body.get("action")
+        titles = {"schedule":"定期备份设置", "create":"备份资料库", "inspect":"检查备份", "restore":"恢复到新副本", "previous":"切回上一个资料库"}
+        if request.client and request.client.host not in ("testclient", "127.0.0.1", "::1"):
+            return _err("请从本机工作台操作备份。", 403)
+        if not isinstance(action, str) or action not in titles or (
+                action in ("restore", "previous") and body.get("confirmed") is not True):
+            return _err("请检查备份并确认要切换的资料库。")
+        if task_tracker.snapshot()["active"] or review_jobs.running or batches.running:
+            return _err(backup.BUSY, 409)
+        tid = task_tracker.start_task("backup", titles[action], steps=[]).task_id
+
+        def progress(stage, done, total):
+            task_tracker.update_task(tid, stage_label=stage, current=done or 0, total=total or 0,
+                detail=f"{done} / {total}" if total else "", indeterminate=not total,
+                percent=100*done/total if total else None)
+
+        def transfer():
+            nonlocal backup_ticket
+            active_engine.reload_config_if_changed()
+            cfg = active_engine.config
+            folder = _backup_folder(body)
+            if action == "create":
+                audio = body.get("audio")
+                if audio and audio not in backup_dirs:
+                    raise InputProblem("请重新选择录音文件夹。")
+                return backup.create(cfg, folder, progress, light=body.get("light") is True,
+                                     include=body.get("include", []), audio=audio)
+            if action == "schedule":
+                backup.configure(cfg, body.get("days"), body.get("keep"))
+                return {}
+            if action == "previous":
+                backup_ticket = None
+                return _switch_library(None, None, None, progress)
+            path = backup.selected(cfg, folder, body.get("name"))
+            if action == "inspect":
+                info = backup.inspect(path, progress)
+                ticket = secrets.token_hex(16)
+                backup_ticket = ticket, path, info["digest"], time.monotonic()
+                return dict(info, ticket=ticket)
+            if (not backup_ticket or backup_ticket[0] != body.get("ticket") or backup_ticket[1] != path
+                    or time.monotonic() - backup_ticket[3] > 900):
+                raise InputProblem("请先重新检查这份备份，再确认恢复。")
+            digest = backup_ticket[2]
+            mounts = body.get("mounts", {})
+            if not isinstance(mounts, dict) or any(v not in backup_dirs for v in mounts.values()):
+                raise InputProblem("请为只读项目重新点选资料目录。")
+            sources = body.get("sources", {})
+            if not isinstance(sources, dict) or any(v not in backup_dirs for v in sources.values()):
+                raise InputProblem("请重新点选原件目录。")
+            result = _switch_library(path, digest, mounts, progress, sources)
+            backup_ticket = None
+            return result
+        try:
+            with anyio.CancelScope(shield=True):
+                result = await anyio.to_thread.run_sync(transfer)
+            summary = {"schedule":"定期备份设置已保存", "create":"备份已保存并校验", "inspect":"备份检查通过",
+                       "restore":"已切换到恢复的副本，请刷新并同步双库", "previous":"已切回上一个资料库"}[action]
+            task_tracker.finish_task(tid, summary=summary, detail=result.get("name", ""))
+            return JSONResponse(result, headers={"Cache-Control":"no-store"})
+        except Exception as exc:
+            if isinstance(exc, (InputProblem, OSError)):
+                msg = explain(exc, "save")
+            elif action == "create":
+                msg = "备份未完成。请检查文件、剩余空间和写入权限后重试。"
+            else:
+                msg = backup.BAD
+            if action in ("restore", "previous"):
+                msg = "未切换资料库。" + msg
+            logger.warning("Library transfer %s (%s)", action, type(exc).__name__)
+            task_tracker.fail_task(tid, msg)
+            return _err(msg)
+
+    async def api_review(request):
+        return await review_endpoint(active_engine, review, review_index, review_jobs,
+                                     _read_json_dict, _err)(request)
 
     async def api_scan_citation(request: Request) -> JSONResponse:
         body, err = await _read_json_dict(request)
@@ -2033,6 +2221,8 @@ def create_app(
                     }
                 )
             resolved = Path(chosen).resolve()
+            if body.get("purpose") == "backup":
+                backup_dirs.add(str(resolved))
             return JSONResponse(
                 {
                     "ok": True,
@@ -2527,7 +2717,7 @@ def create_app(
                     tid,
                     "rerank",
                     detail=f"精排打分 {done}/{total}",
-                    stage_label=f"精排打分 {done}/{total}",
+                    stage_label="正在核对更多相关片段" if evt.get("expanded") else "正在核对相关片段",
                     percent=pct,
                     current=done,
                     total=total,
@@ -2546,7 +2736,9 @@ def create_app(
         def _do_search():
             t_start = time.perf_counter()
             if kb == "all":
-                fetch_k = min(50, max(top_k * active_engine.config.reranker.candidate_multiplier, 18)) if use_rr_expected else top_k
+                fetch_k = recall_size(top_k, active_engine.config.reranker.candidate_multiplier) if use_rr_expected else top_k
+                reserve = [] if use_rr_expected else None
+                followups = {} if use_rr_expected else None
                 t_th: dict[str, Any] = {}
                 t_pr: dict[str, Any] = {}
                 theory_hits = active_engine.search_theory(
@@ -2559,7 +2751,7 @@ def create_app(
                     exact_phrase=exact_phrase,
                     rerank=False,
                     progress_cb=_search_cb,
-                    timing_out=t_th,
+                    timing_out=t_th, reserve=reserve, followups=followups,
                 )
                 if cancelled.is_set():
                     return []
@@ -2576,7 +2768,7 @@ def create_app(
                     exact_phrase=exact_phrase,
                     rerank=False,
                     progress_cb=_search_cb,
-                    timing_out=t_pr,
+                    timing_out=t_pr, reserve=reserve, followups=followups,
                 )
                 merged = [*theory_hits, *primary_hits]
                 merged.sort(
@@ -2603,7 +2795,7 @@ def create_app(
                     return merged[:top_k]
                 rerank_start = time.perf_counter()
                 ranked = active_engine._apply_rerank(
-                    query, merged, top_k, _search_cb, exact_phrase=exact_phrase, mode=mode,
+                    query, merged, top_k, _search_cb, reserve=reserve, mode=mode, followups=followups,
                     preview=preview, cancelled=cancelled, stats=timing_info,
                 )
                 timing_info.update(
@@ -4235,6 +4427,8 @@ def create_app(
         Route("/api/overview", api_overview, methods=["GET"]),
         Route("/api/files", api_files, methods=["GET"]),
         Route("/api/file/preview", api_file_preview, methods=["GET"]),
+        Route("/api/backup/list", api_backup_list, methods=["POST"]),
+        Route("/api/backup/run", api_backup_run, methods=["POST"]),
         Route("/api/file/scan-citation", api_scan_citation, methods=["POST"]),
         Route("/api/settings/scan-cache", api_scan_cache, methods=["GET", "POST"]),
         Route("/api/file/locate-page", api_file_locate_page, methods=["POST"]),
@@ -4282,8 +4476,7 @@ def create_app(
         Route("/api/ai/analyze-gaps/{task_id:str}/cancel", api_cancel_diagnosis, methods=["POST"]),
         Route("/api/ai/analyze-gaps", api_ai_analyze_gaps, methods=["POST"]),
         Route("/api/ai/latest-report", api_ai_latest_report, methods=["GET"]),
-        Route("/api/review/{action:str}", review_endpoint(active_engine, review, review_index, review_jobs,
-                                                          _read_json_dict, _err), methods=["POST"]),
+        Route("/api/review/{action:str}", api_review, methods=["POST"]),
         Route("/api/cleaning/overview", api_cleaning_overview, methods=["GET"]),
         Route("/api/clipper/targets", api_clipper_targets, methods=["GET", "POST"]),
         Route("/api/clipper/import", api_clipper_import, methods=["POST"]),
@@ -4296,10 +4489,48 @@ def create_app(
             Mount("/assets", app=_NoCacheStaticFiles(directory=str(WEB_ASSETS_DIR)), name="assets")
         )
 
+    async def periodic_backup(stop):
+        delay = 30
+        while not stop.is_set():
+            with anyio.move_on_after(delay):
+                await stop.wait()
+            if stop.is_set():
+                return
+            delay = 60
+            if library["busy"] or library["requests"] or task_tracker.snapshot()["active"] or review_jobs.running:
+                continue
+            try:
+                if not backup.due(active_engine.config):
+                    continue
+            except Exception:
+                logger.warning("Automatic backup schedule unavailable")
+                delay = 3600
+                continue
+            library["busy"] = True
+            tid = task_tracker.start_task("backup", "定期轻量备份", steps=[]).task_id
+            def progress(stage, done, total):
+                task_tracker.update_task(tid, stage_label=stage, current=done or 0, total=total or 0,
+                                         percent=100*done/total if total else None, indeterminate=not total)
+            try:
+                active_engine.reload_config_if_changed()
+                name = await anyio.to_thread.run_sync(backup.automatic, active_engine.config, progress)
+                task_tracker.finish_task(tid, summary="定期备份已校验", detail=name)
+            except Exception:
+                task_tracker.fail_task(tid, "定期备份未完成，请检查磁盘和资料目录。将在一小时后重试。")
+                delay = 3600
+            finally:
+                library["busy"] = False
+
     @contextlib.asynccontextmanager
     async def lifespan(_app: Starlette):
+        stop = anyio.Event()
         try:
-            yield
+            async with anyio.create_task_group() as group:
+                group.start_soon(periodic_backup, stop)
+                try:
+                    yield
+                finally:
+                    stop.set()
         finally:
             await review_jobs.close()
             review_index.close()
@@ -4313,7 +4544,7 @@ def create_app(
             if owns_engine:
                 active_engine.close()
 
-    starlette_app = Starlette(routes=routes, lifespan=lifespan, middleware=[Middleware(_RequestFeedback)])
+    starlette_app = Starlette(routes=routes, lifespan=lifespan, middleware=[Middleware(_RequestFeedback), Middleware(_LibraryGate, state=library)])
     starlette_app.state.clipper_sync_executor = clipper_sync_executor
     starlette_app.state.task_tracker = task_tracker
     return _ClipperCorsMiddleware(starlette_app, _resolve_extension_dir())

@@ -77,7 +77,8 @@ def ranking(root):
             print(f"RANK {mode} dual={dual} n={len(hits)}->{stats['rerank_candidates']} "
                   f"seconds={base:.3f}->{new:.3f} repeat={cached:.4f} top5={old}->{first}")
             assert first == [h.doc_id for h in repeat[:5]]
-            assert stats["cached_scores"] == stats["rerank_candidates"] < len(hits)
+            assert stats["cached_scores"] == stats["rerank_candidates"] == len(hits)
+            assert first == old
             assert len(set(first) & set(answers)) >= 4
     finally:
         engine.close()

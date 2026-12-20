@@ -9,7 +9,9 @@ function scanRequest(hit, action, fields = {}) {
 
 async function copyScanQuote(hit, record, item) {
   const result = await scanRequest(hit, "copy", {revision: record.revision, token: item.token});
-  const source = [hit.title, result.source, result.citation.label].filter(Boolean).join(" · ");
+  const title = (hit.title || result.source).replace(/\.(?:oxr|ocr)\.md$|\.pdf$/i, "");
+  const book = /^《.*》$/.test(title) ? title : "《" + title + "》";
+  const source = [book, result.citation.label, result.source].join(" · ");
   await copyPlainText(result.citation.quote + "\n\n出处　" + source, "已复制核实引文及出处");
 }
 
@@ -89,19 +91,21 @@ function showCheckedQuotes(section, hit, record, open) {
   render();
 }
 
-function scanControls(pane, doc, page, {returnHit: hit, record, suggestion, editing}) {
+function scanControls(pane, doc, page, {returnHit: hit, record, suggestion, editing, locationResult}) {
   const box = document.createElement("form");
   box.className = "scan-controls";
   const range = record.first === record.last ? "识别稿标注页" : "仅有批次范围";
   const label = editing ? "人工已核实 · 正在核对所选引文" : suggestion ?
     "本机推荐第 " + suggestion + " 页，待核对" : range + "，待核对";
-  box.innerHTML = `<div class="reading-actions"><strong>${esc(label)}</strong>
+  box.innerHTML = `<div class="reading-actions"><strong class="scan-label">${esc(label)}</strong>
     <span>PDF 第 ${record.first}–${record.last} 页 · 翻页后请填实际页码</span></div>
     <textarea aria-label="待核验引文" rows="2" required></textarea>
     <div class="reading-actions">
+      <select class="scan-pages hidden" aria-label="比对候选页"></select>
       <label>PDF 页 <input name="page" type="number" min="${record.first}" max="${record.last}" value="${page}" required></label>
       <button class="btn btn-xs btn-ghost scan-jump" type="button">跳转</button>
       <label>原书页 <input name="printed" maxlength="16" placeholder="可留空"></label>
+      ${record.first !== record.last ? '<button type="button" class="btn btn-xs btn-secondary scan-rematch">按原句定位</button>' : ""}
       <button class="btn btn-sm btn-primary scan-confirm">确认此页为出处</button>
     </div>
     <div role="status" class="reading-notice"></div>`;
@@ -111,22 +115,98 @@ function scanControls(pane, doc, page, {returnHit: hit, record, suggestion, edit
   quote.title = "可删去前后文，只保留本页能够核实的连续原句";
   box.elements.printed.value = editing?.printed || "";
   const notice = box.querySelector(".reading-notice");
-  box.querySelector(".scan-jump").onclick = () => {
-    if (box.elements.page.reportValidity()) {
-      pane.querySelector(".pdf-frame").src = doc.raw_url.split("#")[0] + "#page=" + box.elements.page.value;
+  const candidates = box.querySelector(".scan-pages");
+  const caption = box.querySelector(".scan-label");
+  const rematch = box.querySelector(".scan-rematch");
+  let revision = 0, currentPage = page;
+  function changed() {
+    revision++;
+    notice.textContent = "";
+  }
+  function jumped() {
+    if (!box.elements.page.reportValidity()) return;
+    const number = box.elements.page.valueAsNumber;
+    if (currentPage !== number) box.elements.printed.value = "";
+    currentPage = number;
+    candidates.value = String(number);
+    pane.querySelector(".pdf-frame").src = doc.raw_url.split("#")[0] + "#page=" + number;
+  }
+  function present(res) {
+    if (!res) return;
+    const pages = res.candidate_pages || [];
+    candidates.replaceChildren(...pages.map(p => new Option("候选第 " + p + " 页", String(p))));
+    candidates.classList.toggle("hidden", pages.length < 2);
+    candidates.value = String(res.page);
+    caption.textContent = res.ambiguous ? "多页文字相同，请逐页核对" :
+      res.matched ? "本机推荐第 " + res.page + " 页，待核对" : "仅有批次范围，待核对";
+    const details = [];
+    if (res.reused) details.push("复用缓存 " + res.reused + " 页");
+    if (res.partial) details.push("部分页面未读到文字，请对照影印件");
+    if (!res.matched && !res.ambiguous) details.push("未能确定单页，请手动核对");
+    notice.textContent = details.join(" · ");
+  }
+  present(locationResult);
+  box.querySelector(".scan-jump").onclick = jumped;
+  candidates.onchange = () => {
+    revision++;
+    box.elements.page.value = candidates.value;
+    jumped();
+    caption.textContent = "正在比对候选页，待核对";
+  };
+  box.elements.page.oninput = () => {
+    changed();
+    if (currentPage !== box.elements.page.valueAsNumber) box.elements.printed.value = "";
+    caption.textContent = "手动选择页码，待核对";
+  };
+  quote.oninput = () => {
+    revision++;
+    candidates.classList.add("hidden");
+    caption.textContent = "引文已修改，待核对";
+    notice.textContent = "";
+  };
+  if (rematch) rematch.onclick = async () => {
+    const words = quote.value.trim();
+    if (!words || !record.text.includes(words)) {
+      notice.textContent = "请保留命中段落中的连续原句，再定位。";
+      return;
+    }
+    const request = ++revision;
+    rematch.disabled = true;
+    box.querySelector(".scan-confirm").disabled = true;
+    notice.textContent = "正在本机按这段文字重新定位…";
+    try {
+      const res = await api("/api/file/locate-page", {method:"POST",
+        headers:{"Content-Type":"application/json"}, body:JSON.stringify({
+          kb:doc.kb, project:doc.project, rel_path:hit.scan_pdf, page_start:record.first,
+          page_end:record.last, phrase:words, snippet:words
+        })});
+      if (!box.isConnected || request !== revision) return;
+      if (res.matched || res.ambiguous) {
+        box.elements.page.value = res.page;
+        jumped();
+      }
+      present(res);
+    } catch (err) {
+      if (request === revision) notice.textContent = issueMessage(err);
+    } finally {
+      rematch.disabled = false;
+      box.querySelector(".scan-confirm").disabled = false;
     }
   };
+  box.elements.printed.oninput = changed;
   box.onsubmit = async event => {
     event.preventDefault();
     const button = box.querySelector(".scan-confirm");
     if (button.disabled) return;
+    const request = ++revision;
+    if (rematch) rematch.disabled = true;
     const fields = {revision:record.revision, token:editing?.token, page:box.elements.page.valueAsNumber,
       printed:box.elements.printed.value.trim(), quote:quote.value.trim()};
     button.disabled = true;
     notice.textContent = "正在读取这张影印页…";
     try {
       const proof = await scanRequest(hit, "preview", fields);
-      if (state.drawerDoc !== doc || !box.isConnected) return;
+      if (state.drawerDoc !== doc || !box.isConnected || request !== revision) return;
       notice.textContent = "";
       if (!await showScanProof(proof.image, fields) || state.drawerDoc !== doc) return;
       await scanRequest(hit, "confirm", {...fields, confirmed:true});
@@ -135,6 +215,7 @@ function scanControls(pane, doc, page, {returnHit: hit, record, suggestion, edit
     } catch (err) {
       notice.textContent = issueMessage(err);
     } finally {
+      if (rematch) rematch.disabled = false;
       button.disabled = false;
     }
   };
@@ -149,7 +230,7 @@ function scanCacheSettings(root) {
     try {
       const info = await api("/api/settings/scan-cache", clear ? {method:"POST",
         headers:{"Content-Type":"application/json"}, body:JSON.stringify({clear:true})} : {});
-      label.textContent = `已缓存 ${info.pages} 页 · 识别文字 ${formatBytes(info.text_bytes)} · 最多 ${info.limit} 页`;
+      label.textContent = `已缓存 ${info.pages} 页 · 识别文字 ${formatBytes(info.text_bytes)} · 最多 ${info.limit} 页 · 核验记录 ${info.citations} 条`;
       btn.disabled = !info.pages;
     } catch (err) {
       label.textContent = issueMessage(err);
