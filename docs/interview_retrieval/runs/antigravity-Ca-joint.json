@@ -1,0 +1,20 @@
+{
+ "task": "Ca",
+ "arm": "joint",
+ "requested": "gemini-4-neon-high",
+ "client": "antigravity",
+ "sha": "754954f2912bee119a04d45b1c1a10a7155da4f22e282a8286720edc5d289d87",
+ "chars": 2113,
+ "attempts": [
+  {
+   "status": "transport",
+   "error": "TimeoutError",
+   "sec": 195.01
+  },
+  {
+   "status": "transport",
+   "error": "TimeoutError",
+   "sec": 195.01
+  }
+ ]
+}

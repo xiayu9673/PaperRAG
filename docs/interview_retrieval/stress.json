@@ -1,0 +1,722 @@
+{
+ "whole": {
+  "chars": 249614,
+  "seconds": 24.15,
+  "pool": 25,
+  "found": 25,
+  "right": 25,
+  "both": 25,
+  "rows": [
+   {
+    "key": "X24.2",
+    "reference": "R",
+    "target": [
+     "C484",
+     "P46"
+    ],
+    "pick": [
+     "C484",
+     "P46"
+    ],
+    "label": "R",
+    "available": true
+   },
+   {
+    "key": "X02.0",
+    "reference": "N",
+    "target": [
+     "A443",
+     "B331"
+    ],
+    "pick": [
+     "A443",
+     "B331"
+    ],
+    "label": "N",
+    "available": true
+   },
+   {
+    "key": "X16.4",
+    "reference": "N",
+    "target": [
+     "B480",
+     "C209"
+    ],
+    "pick": [
+     "B480",
+     "C209"
+    ],
+    "label": "N",
+    "available": true
+   },
+   {
+    "key": "X02.4",
+    "reference": "N",
+    "target": [
+     "C295",
+     "A124"
+    ],
+    "pick": [
+     "C295",
+     "A124"
+    ],
+    "label": "N",
+    "available": true
+   },
+   {
+    "key": "X20.3",
+    "reference": "U",
+    "target": [
+     "A80",
+     "P65"
+    ],
+    "pick": [
+     "A80",
+     "P65"
+    ],
+    "label": "U",
+    "available": true
+   },
+   {
+    "key": "X11.3",
+    "reference": "U",
+    "target": [
+     "B488",
+     "A480"
+    ],
+    "pick": [
+     "B488",
+     "A480"
+    ],
+    "label": "U",
+    "available": true
+   },
+   {
+    "key": "X24.0",
+    "reference": "R",
+    "target": [
+     "B101",
+     "P14"
+    ],
+    "pick": [
+     "B101",
+     "P14"
+    ],
+    "label": "R",
+    "available": true
+   },
+   {
+    "key": "X16.2",
+    "reference": "C",
+    "target": [
+     "A429",
+     "B368"
+    ],
+    "pick": [
+     "A429",
+     "B368"
+    ],
+    "label": "C",
+    "available": true
+   },
+   {
+    "key": "X16.0",
+    "reference": "C",
+    "target": [
+     "C188",
+     "B160"
+    ],
+    "pick": [
+     "C188",
+     "B160"
+    ],
+    "label": "C",
+    "available": true
+   },
+   {
+    "key": "X11.1",
+    "reference": "T",
+    "target": [
+     "A460",
+     "C238"
+    ],
+    "pick": [
+     "A460",
+     "C238"
+    ],
+    "label": "T",
+    "available": true
+   },
+   {
+    "key": "X20.1",
+    "reference": "R",
+    "target": [
+     "C64",
+     "P33"
+    ],
+    "pick": [
+     "C64",
+     "P33"
+    ],
+    "label": "R",
+    "available": true
+   },
+   {
+    "key": "X02.2",
+    "reference": "N",
+    "target": [
+     "B442",
+     "C280"
+    ],
+    "pick": [
+     "B442",
+     "C280"
+    ],
+    "label": "N",
+    "available": true
+   },
+   {
+    "key": "X24.4",
+    "reference": "R",
+    "target": [
+     "A98",
+     "P25"
+    ],
+    "pick": [
+     "A98",
+     "P25"
+    ],
+    "label": "R",
+    "available": true
+   },
+   {
+    "key": "X11.2",
+    "reference": "N",
+    "target": [
+     "A427",
+     "C483"
+    ],
+    "pick": [
+     "A427",
+     "C483"
+    ],
+    "label": "N",
+    "available": true
+   },
+   {
+    "key": "X02.3",
+    "reference": "U",
+    "target": [
+     "B445",
+     "C45"
+    ],
+    "pick": [
+     "B445",
+     "C45"
+    ],
+    "label": "U",
+    "available": true
+   },
+   {
+    "key": "X20.2",
+    "reference": "N",
+    "target": [
+     "C388",
+     "P93"
+    ],
+    "pick": [
+     "C388",
+     "P93"
+    ],
+    "label": "N",
+    "available": true
+   },
+   {
+    "key": "X24.3",
+    "reference": "U",
+    "target": [
+     "C464",
+     "P21"
+    ],
+    "pick": [
+     "C464",
+     "P21"
+    ],
+    "label": "U",
+    "available": true
+   },
+   {
+    "key": "X16.3",
+    "reference": "U",
+    "target": [
+     "A48",
+     "B293"
+    ],
+    "pick": [
+     "A48",
+     "B293"
+    ],
+    "label": "U",
+    "available": true
+   },
+   {
+    "key": "X16.1",
+    "reference": "N",
+    "target": [
+     "C96",
+     "B244"
+    ],
+    "pick": [
+     "C96",
+     "B244"
+    ],
+    "label": "N",
+    "available": true
+   },
+   {
+    "key": "X02.1",
+    "reference": "T",
+    "target": [
+     "A137",
+     "B35"
+    ],
+    "pick": [
+     "A137",
+     "B35"
+    ],
+    "label": "T",
+    "available": true
+   },
+   {
+    "key": "X11.4",
+    "reference": "T",
+    "target": [
+     "B213",
+     "A387"
+    ],
+    "pick": [
+     "B213",
+     "A387"
+    ],
+    "label": "T",
+    "available": true
+   },
+   {
+    "key": "X20.4",
+    "reference": "N",
+    "target": [
+     "A223",
+     "P35"
+    ],
+    "pick": [
+     "A223",
+     "P35"
+    ],
+    "label": "N",
+    "available": true
+   },
+   {
+    "key": "X11.0",
+    "reference": "N",
+    "target": [
+     "C54",
+     "A191"
+    ],
+    "pick": [
+     "C54",
+     "A191"
+    ],
+    "label": "N",
+    "available": true
+   },
+   {
+    "key": "X24.1",
+    "reference": "N",
+    "target": [
+     "B126",
+     "P16"
+    ],
+    "pick": [
+     "B126",
+     "P16"
+    ],
+    "label": "N",
+    "available": true
+   },
+   {
+    "key": "X20.0",
+    "reference": "U",
+    "target": [
+     "B163",
+     "P41"
+    ],
+    "pick": [
+     "B163",
+     "P41"
+    ],
+    "label": "U",
+    "available": true
+   }
+  ]
+ },
+ "short": {
+  "chars": 10684,
+  "seconds": 23.09,
+  "pool": 18,
+  "found": 18,
+  "right": 23,
+  "both": 18,
+  "rows": [
+   {
+    "key": "X24.2",
+    "reference": "R",
+    "target": [
+     "C484",
+     "P46"
+    ],
+    "pick": [
+     "C484",
+     "P46"
+    ],
+    "label": "R",
+    "available": true
+   },
+   {
+    "key": "X02.0",
+    "reference": "N",
+    "target": [
+     "A443",
+     "B331"
+    ],
+    "pick": [
+     "A443",
+     "B331"
+    ],
+    "label": "N",
+    "available": true
+   },
+   {
+    "key": "X16.4",
+    "reference": "N",
+    "target": [
+     "B480",
+     "C209"
+    ],
+    "pick": [
+     "B480",
+     "C209"
+    ],
+    "label": "N",
+    "available": true
+   },
+   {
+    "key": "X02.4",
+    "reference": "N",
+    "target": [
+     "C295",
+     "A124"
+    ],
+    "pick": [
+     "C295",
+     "A124"
+    ],
+    "label": "N",
+    "available": true
+   },
+   {
+    "key": "X20.3",
+    "reference": "U",
+    "target": [
+     "A80",
+     "P65"
+    ],
+    "pick": [
+     "A80",
+     "P65"
+    ],
+    "label": "U",
+    "available": true
+   },
+   {
+    "key": "X11.3",
+    "reference": "U",
+    "target": [
+     "B488",
+     "A480"
+    ],
+    "pick": [
+     "-",
+     "A480"
+    ],
+    "label": "U",
+    "available": false
+   },
+   {
+    "key": "X24.0",
+    "reference": "R",
+    "target": [
+     "B101",
+     "P14"
+    ],
+    "pick": [
+     "B101",
+     "P14"
+    ],
+    "label": "R",
+    "available": true
+   },
+   {
+    "key": "X16.2",
+    "reference": "C",
+    "target": [
+     "A429",
+     "B368"
+    ],
+    "pick": [
+     "A429",
+     "B368"
+    ],
+    "label": "C",
+    "available": true
+   },
+   {
+    "key": "X16.0",
+    "reference": "C",
+    "target": [
+     "C188",
+     "B160"
+    ],
+    "pick": [
+     "C188",
+     "B160"
+    ],
+    "label": "C",
+    "available": true
+   },
+   {
+    "key": "X11.1",
+    "reference": "T",
+    "target": [
+     "A460",
+     "C238"
+    ],
+    "pick": [
+     "A460",
+     "-"
+    ],
+    "label": "T",
+    "available": false
+   },
+   {
+    "key": "X20.1",
+    "reference": "R",
+    "target": [
+     "C64",
+     "P33"
+    ],
+    "pick": [
+     "C64",
+     "P33"
+    ],
+    "label": "R",
+    "available": true
+   },
+   {
+    "key": "X02.2",
+    "reference": "N",
+    "target": [
+     "B442",
+     "C280"
+    ],
+    "pick": [
+     "B442",
+     "C280"
+    ],
+    "label": "N",
+    "available": true
+   },
+   {
+    "key": "X24.4",
+    "reference": "R",
+    "target": [
+     "A98",
+     "P25"
+    ],
+    "pick": [
+     "A98",
+     "P25"
+    ],
+    "label": "R",
+    "available": true
+   },
+   {
+    "key": "X11.2",
+    "reference": "N",
+    "target": [
+     "A427",
+     "C483"
+    ],
+    "pick": [
+     "A427",
+     "C483"
+    ],
+    "label": "N",
+    "available": true
+   },
+   {
+    "key": "X02.3",
+    "reference": "U",
+    "target": [
+     "B445",
+     "C45"
+    ],
+    "pick": [
+     "B445",
+     "C45"
+    ],
+    "label": "U",
+    "available": true
+   },
+   {
+    "key": "X20.2",
+    "reference": "N",
+    "target": [
+     "C388",
+     "P93"
+    ],
+    "pick": [
+     "C388",
+     "-"
+    ],
+    "label": "U",
+    "available": false
+   },
+   {
+    "key": "X24.3",
+    "reference": "U",
+    "target": [
+     "C464",
+     "P21"
+    ],
+    "pick": [
+     "C464",
+     "P21"
+    ],
+    "label": "U",
+    "available": true
+   },
+   {
+    "key": "X16.3",
+    "reference": "U",
+    "target": [
+     "A48",
+     "B293"
+    ],
+    "pick": [
+     "A48",
+     "-"
+    ],
+    "label": "U",
+    "available": false
+   },
+   {
+    "key": "X16.1",
+    "reference": "N",
+    "target": [
+     "C96",
+     "B244"
+    ],
+    "pick": [
+     "C96",
+     "-"
+    ],
+    "label": "U",
+    "available": false
+   },
+   {
+    "key": "X02.1",
+    "reference": "T",
+    "target": [
+     "A137",
+     "B35"
+    ],
+    "pick": [
+     "A137",
+     "B35"
+    ],
+    "label": "T",
+    "available": true
+   },
+   {
+    "key": "X11.4",
+    "reference": "T",
+    "target": [
+     "B213",
+     "A387"
+    ],
+    "pick": [
+     "B213",
+     "-"
+    ],
+    "label": "T",
+    "available": false
+   },
+   {
+    "key": "X20.4",
+    "reference": "N",
+    "target": [
+     "A223",
+     "P35"
+    ],
+    "pick": [
+     "A223",
+     "P35"
+    ],
+    "label": "N",
+    "available": true
+   },
+   {
+    "key": "X11.0",
+    "reference": "N",
+    "target": [
+     "C54",
+     "A191"
+    ],
+    "pick": [
+     "C54",
+     "A191"
+    ],
+    "label": "N",
+    "available": true
+   },
+   {
+    "key": "X24.1",
+    "reference": "N",
+    "target": [
+     "B126",
+     "P16"
+    ],
+    "pick": [
+     "B126",
+     "P16"
+    ],
+    "label": "N",
+    "available": true
+   },
+   {
+    "key": "X20.0",
+    "reference": "U",
+    "target": [
+     "B163",
+     "P41"
+    ],
+    "pick": [
+     "B163",
+     "-"
+    ],
+    "label": "U",
+    "available": false
+   }
+  ]
+ }
+}

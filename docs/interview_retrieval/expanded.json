@@ -1,0 +1,3774 @@
+{
+ "main": {
+  "counts": {
+   "n": 64,
+   "valid": 64,
+   "label": 61,
+   "success": 59,
+   "strict": 51,
+   "picks": 72,
+   "blank": 14,
+   "extra": 7,
+   "unknown": 31,
+   "missing": 32,
+   "missing_u": 30,
+   "missing_side": 29,
+   "missing_precise": 29,
+   "missing_definite": 2,
+   "missing_def_contradiction": 1,
+   "removed": 24,
+   "removed_u": 22,
+   "removed_side": 21,
+   "removed_precise": 21,
+   "removed_definite": 2,
+   "removed_def_contradiction": 1,
+   "required": 22,
+   "required_found": 21,
+   "required_pool": 22,
+   "required_exact": 21,
+   "required_both": 21,
+   "double": 7,
+   "double_found": 6,
+   "double_pool": 7,
+   "double_exact": 6,
+   "double_both": 6,
+   "far": 22,
+   "far_found": 21,
+   "far_pool": 22,
+   "far_exact": 21,
+   "far_both": 21,
+   "wasted": 1,
+   "extra_on_complete": 0,
+   "solvable": 30,
+   "unnecessary_u": 0,
+   "solved": 29,
+   "conflicts": 13,
+   "correct_conflicts": 13,
+   "split": 9,
+   "split_found": 9,
+   "split_pool": 9,
+   "split_exact": 9,
+   "split_both": 9,
+   "compatible": 17,
+   "false_alarm": 0,
+   "self_blank": 8,
+   "absent": 8,
+   "absent_u": 8,
+   "absent_side": 8,
+   "absent_precise": 8,
+   "absent_definite": 0,
+   "absent_def_contradiction": 0,
+   "one": 6,
+   "one_found": 6,
+   "one_pool": 6,
+   "one_exact": 6,
+   "one_both": 6,
+   "overflow": 2,
+   "overflow_precise": 1,
+   "overflow_u": 1,
+   "pair_n": 22,
+   "pair_both": 19,
+   "pair_u": 20,
+   "pair_unchanged": 2
+  },
+  "resources": {
+   "triggers": 41,
+   "requests": 8,
+   "chars": 18919,
+   "seconds": 99.7,
+   "improved": 1
+  },
+  "rows": [
+   {
+    "task": "Aa",
+    "key": "A3",
+    "type": "removed",
+    "expected": "U",
+    "wanted": [],
+    "gap": [
+     "L",
+     "阶段"
+    ],
+    "distance": [],
+    "label": "U",
+    "picked": [],
+    "said": [
+     "L",
+     "阶段"
+    ],
+    "pool": [
+     "L17",
+     "L97",
+     "R83",
+     "L48",
+     "R106",
+     "L9",
+     "L7",
+     "L23",
+     "L12",
+     "L53",
+     "L14",
+     "R109"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Aa",
+    "key": "A4",
+    "type": "double",
+    "expected": "T",
+    "wanted": [
+     "R38",
+     "R93"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     88,
+     33
+    ],
+    "label": "T",
+    "picked": [
+     "R93",
+     "R38"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R93",
+     "R38",
+     "L48",
+     "L51",
+     "L23",
+     "R125"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "Aa",
+    "key": "A6",
+    "type": "split",
+    "expected": "N",
+    "wanted": [
+     "L83",
+     "R133"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     63,
+     123
+    ],
+    "label": "N",
+    "picked": [
+     "L83",
+     "R133"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "L53",
+     "R132",
+     "R133",
+     "L83",
+     "R9",
+     "L9"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "Aa",
+    "key": "A2",
+    "type": "split",
+    "expected": "T",
+    "wanted": [
+     "L38",
+     "R1"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     30,
+     67
+    ],
+    "label": "T",
+    "picked": [
+     "L38",
+     "R1"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "L38",
+     "R28",
+     "L70",
+     "L67",
+     "R1",
+     "R67"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "Aa",
+    "key": "A5",
+    "type": "removed",
+    "expected": "U",
+    "wanted": [
+     "L89"
+    ],
+    "gap": [
+     "L",
+     "阶段"
+    ],
+    "distance": [
+     1
+    ],
+    "label": "U",
+    "picked": [
+     "L89"
+    ],
+    "said": [
+     "L",
+     "阶段"
+    ],
+    "pool": [
+     "L48",
+     "L23",
+     "R31",
+     "L14",
+     "L89",
+     "L17",
+     "R28",
+     "L7",
+     "L90",
+     "R0",
+     "L87",
+     "L53"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Aa",
+    "key": "A1",
+    "type": "removed",
+    "expected": "U",
+    "wanted": [
+     "R54"
+    ],
+    "gap": [
+     "L",
+     "人"
+    ],
+    "distance": [
+     34
+    ],
+    "label": "U",
+    "picked": [
+     "R54"
+    ],
+    "said": [
+     "L",
+     "人"
+    ],
+    "pool": [
+     "L67",
+     "L154",
+     "R87",
+     "L109",
+     "L106",
+     "L38",
+     "L128",
+     "L30",
+     "R54",
+     "R90",
+     "L138",
+     "L125"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Aa",
+    "key": "A8",
+    "type": "self",
+    "expected": "T",
+    "wanted": [],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [],
+    "label": "T",
+    "picked": [],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "L14",
+     "L28",
+     "R46",
+     "R0",
+     "R134",
+     "R132",
+     "R48",
+     "R66",
+     "L17",
+     "L48",
+     "L53",
+     "L23"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Aa",
+    "key": "A7",
+    "type": "absent",
+    "expected": "U",
+    "wanted": [
+     "L154"
+    ],
+    "gap": [
+     "R",
+     "人"
+    ],
+    "distance": [
+     47
+    ],
+    "label": "U",
+    "picked": [
+     "L154"
+    ],
+    "said": [
+     "R",
+     "人"
+    ],
+    "pool": [
+     "R148",
+     "L106",
+     "R93",
+     "R54",
+     "R59",
+     "R67",
+     "R145",
+     "R89",
+     "L154",
+     "L125",
+     "R1",
+     "R23"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Bb",
+    "key": "B4",
+    "type": "double",
+    "expected": "N",
+    "wanted": [
+     "L11",
+     "L76"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     1,
+     66
+    ],
+    "label": "N",
+    "picked": [
+     "L76"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R86",
+     "L76",
+     "L11",
+     "R44",
+     "L9",
+     "R87"
+    ],
+    "pool_ok": true,
+    "coverage": false,
+    "exact": false,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": false,
+    "strict": false,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "Bb",
+    "key": "B8",
+    "type": "self",
+    "expected": "N",
+    "wanted": [],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [],
+    "label": "N",
+    "picked": [],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "L154",
+     "R125",
+     "R105",
+     "L35",
+     "L100",
+     "R132",
+     "L9",
+     "L105",
+     "R158",
+     "R64",
+     "L117",
+     "R85"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Bb",
+    "key": "B7",
+    "type": "absent",
+    "expected": "U",
+    "wanted": [
+     "R0"
+    ],
+    "gap": [
+     "R",
+     "口径"
+    ],
+    "distance": [
+     107
+    ],
+    "label": "U",
+    "picked": [
+     "R0"
+    ],
+    "said": [
+     "R",
+     "口径"
+    ],
+    "pool": [
+     "L67",
+     "R78",
+     "L69",
+     "R11",
+     "R144",
+     "R0",
+     "R55",
+     "L157",
+     "R106",
+     "R103",
+     "R133",
+     "R119"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Bb",
+    "key": "B3",
+    "type": "removed",
+    "expected": "U",
+    "wanted": [],
+    "gap": [
+     "L",
+     "口径"
+    ],
+    "distance": [],
+    "label": "C",
+    "picked": [],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R41",
+     "R103",
+     "R55",
+     "L145",
+     "R144",
+     "R67",
+     "L138",
+     "L157",
+     "L48",
+     "L152",
+     "R86",
+     "L148"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": false,
+    "side_ok": false,
+    "precise": false,
+    "success": false,
+    "strict": false,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Bb",
+    "key": "B5",
+    "type": "removed",
+    "expected": "U",
+    "wanted": [
+     "R78"
+    ],
+    "gap": [
+     "L",
+     "阶段"
+    ],
+    "distance": [
+     68
+    ],
+    "label": "U",
+    "picked": [
+     "R78"
+    ],
+    "said": [
+     "L",
+     "阶段"
+    ],
+    "pool": [
+     "L9",
+     "R148",
+     "R78",
+     "L65",
+     "L35",
+     "R145",
+     "L87",
+     "L8",
+     "L100",
+     "L90",
+     "L130",
+     "L117"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Bb",
+    "key": "B2",
+    "type": "double",
+    "expected": "C",
+    "wanted": [
+     "R41",
+     "R55"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     31,
+     45
+    ],
+    "label": "C",
+    "picked": [
+     "R41",
+     "R55"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "L157",
+     "L102",
+     "R9",
+     "R55",
+     "L48",
+     "R41"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "Bb",
+    "key": "B6",
+    "type": "one",
+    "expected": "N",
+    "wanted": [
+     "R133"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     84
+    ],
+    "label": "N",
+    "picked": [
+     "R133"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R78",
+     "R48",
+     "L157",
+     "L106",
+     "L109",
+     "R133"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "Bb",
+    "key": "B1",
+    "type": "removed",
+    "expected": "U",
+    "wanted": [
+     "L157"
+    ],
+    "gap": [
+     "R",
+     "口径"
+    ],
+    "distance": [
+     31
+    ],
+    "label": "U",
+    "picked": [
+     "L157"
+    ],
+    "said": [
+     "R",
+     "口径"
+    ],
+    "pool": [
+     "R144",
+     "L157",
+     "R11",
+     "L125",
+     "R41",
+     "R28",
+     "R55",
+     "R9",
+     "R133",
+     "R103",
+     "L128",
+     "R31"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Ca",
+    "key": "C7",
+    "type": "absent",
+    "expected": "U",
+    "wanted": [],
+    "gap": [
+     "L",
+     "例外"
+    ],
+    "distance": [],
+    "label": "U",
+    "picked": [
+     "L28"
+    ],
+    "said": [
+     "L",
+     "例外"
+    ],
+    "pool": [
+     "L53",
+     "R145",
+     "L23",
+     "L44",
+     "L153",
+     "L31",
+     "L144",
+     "R138",
+     "L28",
+     "L30",
+     "R148",
+     "L59"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": false,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": false,
+    "extra": 1,
+    "triggered": true
+   },
+   {
+    "task": "Ca",
+    "key": "C3",
+    "type": "removed",
+    "expected": "U",
+    "wanted": [
+     "R127"
+    ],
+    "gap": [
+     "R",
+     "范围"
+    ],
+    "distance": [
+     1
+    ],
+    "label": "U",
+    "picked": [
+     "R127"
+    ],
+    "said": [
+     "R",
+     "范围"
+    ],
+    "pool": [
+     "R128",
+     "R143",
+     "L70",
+     "R137",
+     "R113",
+     "R125",
+     "R127",
+     "R53",
+     "L67",
+     "R17",
+     "L24",
+     "R159"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Ca",
+    "key": "C8",
+    "type": "self",
+    "expected": "N",
+    "wanted": [],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [],
+    "label": "N",
+    "picked": [],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R17",
+     "R31",
+     "R2",
+     "L87",
+     "L86",
+     "L153",
+     "R1",
+     "R28",
+     "R48",
+     "L53",
+     "L90",
+     "L144"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Ca",
+    "key": "C6",
+    "type": "one",
+    "expected": "N",
+    "wanted": [
+     "L114"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     104
+    ],
+    "label": "N",
+    "picked": [
+     "L114"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R26",
+     "L16",
+     "R35",
+     "R67",
+     "L114",
+     "L9"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "Ca",
+    "key": "C2",
+    "type": "double",
+    "expected": "N",
+    "wanted": [
+     "L44",
+     "L59"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     102,
+     87
+    ],
+    "label": "N",
+    "picked": [
+     "L44",
+     "L59"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R106",
+     "L59",
+     "R53",
+     "R138",
+     "L145",
+     "L44"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "Ca",
+    "key": "C1",
+    "type": "removed",
+    "expected": "U",
+    "wanted": [
+     "L16"
+    ],
+    "gap": [
+     "R",
+     "范围"
+    ],
+    "distance": [
+     91
+    ],
+    "label": "U",
+    "picked": [
+     "L16"
+    ],
+    "said": [
+     "R",
+     "范围"
+    ],
+    "pool": [
+     "L114",
+     "R51",
+     "L16",
+     "R1",
+     "R53",
+     "R17",
+     "L106",
+     "R56",
+     "R159",
+     "R48",
+     "R11",
+     "R2"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Ca",
+    "key": "C4",
+    "type": "one",
+    "expected": "N",
+    "wanted": [
+     "R138"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     50
+    ],
+    "label": "N",
+    "picked": [
+     "R138"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "L128",
+     "L125",
+     "R138",
+     "R87",
+     "R159",
+     "L59"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "Ca",
+    "key": "C5",
+    "type": "removed",
+    "expected": "U",
+    "wanted": [
+     "R159"
+    ],
+    "gap": [
+     "L",
+     "时效"
+    ],
+    "distance": [
+     149
+    ],
+    "label": "U",
+    "picked": [
+     "R159"
+    ],
+    "said": [
+     "L",
+     "时效"
+    ],
+    "pool": [
+     "L153",
+     "L36",
+     "R159",
+     "R9",
+     "L23",
+     "L114",
+     "R12",
+     "L144",
+     "L48",
+     "L42",
+     "L59",
+     "L53"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Db",
+    "key": "D6",
+    "type": "self",
+    "expected": "N",
+    "wanted": [],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [],
+    "label": "N",
+    "picked": [],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "L31",
+     "R127",
+     "R86",
+     "L5",
+     "R108",
+     "L28",
+     "L76",
+     "R106",
+     "L21",
+     "R22",
+     "L24",
+     "R64"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Db",
+    "key": "D8",
+    "type": "budget",
+    "expected": "U",
+    "wanted": [
+     "L114",
+     "R44",
+     "R57"
+    ],
+    "gap": [
+     "B",
+     "额度"
+    ],
+    "distance": [
+     104,
+     102,
+     89
+    ],
+    "label": "U",
+    "picked": [
+     "L114",
+     "R57"
+    ],
+    "said": [
+     "B",
+     "额度"
+    ],
+    "pool": [
+     "R44",
+     "L11",
+     "L9",
+     "R145",
+     "L114",
+     "R57"
+    ],
+    "pool_ok": true,
+    "coverage": false,
+    "exact": false,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": false,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "Db",
+    "key": "D2",
+    "type": "split",
+    "expected": "N",
+    "wanted": [
+     "L69",
+     "R5"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     1,
+     44
+    ],
+    "label": "N",
+    "picked": [
+     "L69",
+     "R5"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R51",
+     "R5",
+     "L69",
+     "R48",
+     "L70",
+     "L67"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "Db",
+    "key": "D1",
+    "type": "removed",
+    "expected": "U",
+    "wanted": [
+     "R79"
+    ],
+    "gap": [
+     "R",
+     "控制"
+    ],
+    "distance": [
+     47
+    ],
+    "label": "U",
+    "picked": [
+     "R79"
+    ],
+    "said": [
+     "R",
+     "控制"
+    ],
+    "pool": [
+     "R100",
+     "R125",
+     "R23",
+     "R79",
+     "R67",
+     "L128",
+     "R53",
+     "L125",
+     "R143",
+     "L54",
+     "R128",
+     "R71"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Db",
+    "key": "D3",
+    "type": "removed",
+    "expected": "U",
+    "wanted": [],
+    "gap": [
+     "R",
+     "口径"
+    ],
+    "distance": [],
+    "label": "U",
+    "picked": [
+     "R28"
+    ],
+    "said": [
+     "R",
+     "口径"
+    ],
+    "pool": [
+     "R57",
+     "R127",
+     "R93",
+     "R64",
+     "R31",
+     "L145",
+     "R101",
+     "R28",
+     "R71",
+     "R22",
+     "L147",
+     "L148"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": false,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": false,
+    "extra": 1,
+    "triggered": true
+   },
+   {
+    "task": "Db",
+    "key": "D4",
+    "type": "split",
+    "expected": "R",
+    "wanted": [
+     "L24",
+     "R38"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     64,
+     30
+    ],
+    "label": "R",
+    "picked": [
+     "L24",
+     "R38"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "L24",
+     "L87",
+     "R70",
+     "R38",
+     "L69",
+     "R67"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "Db",
+    "key": "D5",
+    "type": "removed",
+    "expected": "U",
+    "wanted": [
+     "L76",
+     "L151"
+    ],
+    "gap": [
+     "R",
+     "时效"
+    ],
+    "distance": [
+     31,
+     44
+    ],
+    "label": "U",
+    "picked": [
+     "L151",
+     "L76"
+    ],
+    "said": [
+     "R",
+     "时效"
+    ],
+    "pool": [
+     "L106",
+     "R23",
+     "L151",
+     "R92",
+     "R87",
+     "R144",
+     "R94",
+     "L76",
+     "R149",
+     "R53",
+     "R122",
+     "R130"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Db",
+    "key": "D7",
+    "type": "absent",
+    "expected": "U",
+    "wanted": [
+     "R93"
+    ],
+    "gap": [
+     "R",
+     "阶段"
+    ],
+    "distance": [
+     83
+    ],
+    "label": "U",
+    "picked": [
+     "R93",
+     "R9"
+    ],
+    "said": [
+     "R",
+     "阶段"
+    ],
+    "pool": [
+     "R46",
+     "R9",
+     "L48",
+     "R93",
+     "R100",
+     "R12",
+     "R134",
+     "L51",
+     "R116",
+     "L145",
+     "R127",
+     "R37"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": false,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": false,
+    "extra": 1,
+    "triggered": true
+   },
+   {
+    "task": "Ab",
+    "key": "A3",
+    "type": "one",
+    "expected": "N",
+    "wanted": [
+     "L117"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     107
+    ],
+    "label": "N",
+    "picked": [
+     "L117"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R109",
+     "R106",
+     "L12",
+     "R83",
+     "L117",
+     "L9"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "Ab",
+    "key": "A1",
+    "type": "split",
+    "expected": "N",
+    "wanted": [
+     "L127",
+     "R54"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     1,
+     34
+    ],
+    "label": "N",
+    "picked": [
+     "L127",
+     "R54"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R54",
+     "R90",
+     "R87",
+     "L128",
+     "L125",
+     "L127"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "Ab",
+    "key": "A4",
+    "type": "removed",
+    "expected": "U",
+    "wanted": [
+     "R93"
+    ],
+    "gap": [
+     "R",
+     "阶段"
+    ],
+    "distance": [
+     33
+    ],
+    "label": "U",
+    "picked": [
+     "R93"
+    ],
+    "said": [
+     "R",
+     "阶段"
+    ],
+    "pool": [
+     "R46",
+     "R0",
+     "R125",
+     "R132",
+     "R21",
+     "R8",
+     "R93",
+     "L23",
+     "R128",
+     "L51",
+     "L48",
+     "R9"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Ab",
+    "key": "A2",
+    "type": "removed",
+    "expected": "U",
+    "wanted": [
+     "L38"
+    ],
+    "gap": [
+     "R",
+     "人"
+    ],
+    "distance": [
+     30
+    ],
+    "label": "U",
+    "picked": [
+     "L38"
+    ],
+    "said": [
+     "R",
+     "人"
+    ],
+    "pool": [
+     "R132",
+     "R145",
+     "R67",
+     "L70",
+     "R31",
+     "L67",
+     "R54",
+     "R28",
+     "R70",
+     "L38",
+     "R93",
+     "R22"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Ab",
+    "key": "A8",
+    "type": "self",
+    "expected": "T",
+    "wanted": [],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [],
+    "label": "T",
+    "picked": [],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "L28",
+     "R66",
+     "L44",
+     "R48",
+     "L17",
+     "L53",
+     "R0",
+     "L14",
+     "R132",
+     "R134",
+     "R46",
+     "L23"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Ab",
+    "key": "A5",
+    "type": "double",
+    "expected": "N",
+    "wanted": [
+     "L89",
+     "L44"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     1,
+     44
+    ],
+    "label": "N",
+    "picked": [
+     "L89",
+     "L44"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R31",
+     "R0",
+     "L89",
+     "L87",
+     "L44",
+     "R28"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "Ab",
+    "key": "A6",
+    "type": "removed",
+    "expected": "U",
+    "wanted": [
+     "L83"
+    ],
+    "gap": [
+     "R",
+     "阶段"
+    ],
+    "distance": [
+     63
+    ],
+    "label": "U",
+    "picked": [
+     "L83"
+    ],
+    "said": [
+     "R",
+     "阶段"
+    ],
+    "pool": [
+     "R132",
+     "R134",
+     "R12",
+     "L83",
+     "R9",
+     "R86",
+     "R21",
+     "R0",
+     "R8",
+     "L9",
+     "L53",
+     "R46"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Ab",
+    "key": "A7",
+    "type": "absent",
+    "expected": "U",
+    "wanted": [
+     "L154"
+    ],
+    "gap": [
+     "R",
+     "人"
+    ],
+    "distance": [
+     47
+    ],
+    "label": "U",
+    "picked": [
+     "L154",
+     "R145"
+    ],
+    "said": [
+     "R",
+     "人"
+    ],
+    "pool": [
+     "L154",
+     "L106",
+     "R89",
+     "R23",
+     "R148",
+     "L125",
+     "R143",
+     "R54",
+     "R93",
+     "R145",
+     "R67",
+     "R59"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": false,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": false,
+    "extra": 1,
+    "triggered": true
+   },
+   {
+    "task": "Ba",
+    "key": "B6",
+    "type": "removed",
+    "expected": "U",
+    "wanted": [],
+    "gap": [
+     "R",
+     "口径"
+    ],
+    "distance": [],
+    "label": "U",
+    "picked": [],
+    "said": [
+     "L",
+     "口径"
+    ],
+    "pool": [
+     "L16",
+     "R95",
+     "L72",
+     "L157",
+     "R11",
+     "L109",
+     "R78",
+     "L106",
+     "R55",
+     "R48",
+     "L152",
+     "R42"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": false,
+    "strict": false,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Ba",
+    "key": "B2",
+    "type": "removed",
+    "expected": "U",
+    "wanted": [
+     "R55"
+    ],
+    "gap": [
+     "R",
+     "范围"
+    ],
+    "distance": [
+     45
+    ],
+    "label": "U",
+    "picked": [
+     "R55"
+    ],
+    "said": [
+     "R",
+     "范围"
+    ],
+    "pool": [
+     "R23",
+     "R95",
+     "L157",
+     "R28",
+     "R12",
+     "R9",
+     "R55",
+     "R53",
+     "L48",
+     "R71",
+     "L102",
+     "R0"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Ba",
+    "key": "B7",
+    "type": "absent",
+    "expected": "U",
+    "wanted": [
+     "R0"
+    ],
+    "gap": [
+     "R",
+     "口径"
+    ],
+    "distance": [
+     107
+    ],
+    "label": "U",
+    "picked": [
+     "R106"
+    ],
+    "said": [
+     "R",
+     "口径"
+    ],
+    "pool": [
+     "R119",
+     "R144",
+     "L70",
+     "R95",
+     "R11",
+     "R55",
+     "R103",
+     "L157",
+     "R78",
+     "L67",
+     "R0",
+     "R106"
+    ],
+    "pool_ok": true,
+    "coverage": false,
+    "exact": false,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": false,
+    "extra": 1,
+    "triggered": true
+   },
+   {
+    "task": "Ba",
+    "key": "B1",
+    "type": "split",
+    "expected": "N",
+    "wanted": [
+     "L157",
+     "R95"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     31,
+     66
+    ],
+    "label": "N",
+    "picked": [
+     "L157",
+     "R95"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R95",
+     "R28",
+     "R31",
+     "L157",
+     "L125",
+     "L128"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "Ba",
+    "key": "B8",
+    "type": "self",
+    "expected": "N",
+    "wanted": [],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [],
+    "label": "N",
+    "picked": [],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R85",
+     "R105",
+     "R132",
+     "L100",
+     "R158",
+     "L105",
+     "R64",
+     "L9",
+     "L117",
+     "R125",
+     "L35",
+     "L154"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Ba",
+    "key": "B3",
+    "type": "one",
+    "expected": "C",
+    "wanted": [
+     "L16"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     130
+    ],
+    "label": "C",
+    "picked": [
+     "L16"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R67",
+     "R55",
+     "L145",
+     "L148",
+     "R86",
+     "L16"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "Ba",
+    "key": "B5",
+    "type": "split",
+    "expected": "T",
+    "wanted": [
+     "L132",
+     "R78"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     44,
+     68
+    ],
+    "label": "T",
+    "picked": [
+     "L132",
+     "R78"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R78",
+     "L87",
+     "R148",
+     "L5",
+     "R145",
+     "L132"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "Ba",
+    "key": "B4",
+    "type": "removed",
+    "expected": "U",
+    "wanted": [
+     "L11"
+    ],
+    "gap": [
+     "L",
+     "阶段"
+    ],
+    "distance": [
+     1
+    ],
+    "label": "N",
+    "picked": [],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R44",
+     "R86",
+     "L105",
+     "L9",
+     "L12",
+     "R158",
+     "R105",
+     "L11",
+     "L35",
+     "R87",
+     "R132",
+     "L117"
+    ],
+    "pool_ok": true,
+    "coverage": false,
+    "exact": false,
+    "correct": false,
+    "side_ok": false,
+    "precise": false,
+    "success": false,
+    "strict": false,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Cb",
+    "key": "C1",
+    "type": "split",
+    "expected": "R",
+    "wanted": [
+     "L16",
+     "R120"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     91,
+     71
+    ],
+    "label": "R",
+    "picked": [
+     "L16",
+     "R120"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R48",
+     "L16",
+     "R120",
+     "L109",
+     "R51",
+     "L106"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "Cb",
+    "key": "C6",
+    "type": "removed",
+    "expected": "U",
+    "wanted": [],
+    "gap": [
+     "L",
+     "时效"
+    ],
+    "distance": [],
+    "label": "U",
+    "picked": [],
+    "said": [
+     "L",
+     "时效"
+    ],
+    "pool": [
+     "L139",
+     "L121",
+     "L66",
+     "L16",
+     "L45",
+     "L133",
+     "R38",
+     "L9",
+     "L15",
+     "R67",
+     "R120",
+     "L12"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Cb",
+    "key": "C4",
+    "type": "removed",
+    "expected": "U",
+    "wanted": [],
+    "gap": [
+     "R",
+     "口径"
+    ],
+    "distance": [],
+    "label": "U",
+    "picked": [],
+    "said": [
+     "R",
+     "口径"
+    ],
+    "pool": [
+     "L125",
+     "R66",
+     "L128",
+     "R56",
+     "R87",
+     "R2",
+     "L59",
+     "R159",
+     "R1",
+     "R89",
+     "R55",
+     "R71"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Cb",
+    "key": "C8",
+    "type": "self",
+    "expected": "N",
+    "wanted": [],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [],
+    "label": "N",
+    "picked": [],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "L90",
+     "R2",
+     "R17",
+     "L144",
+     "R28",
+     "R48",
+     "L153",
+     "L53",
+     "L87",
+     "R1",
+     "L86",
+     "R31"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Cb",
+    "key": "C7",
+    "type": "absent",
+    "expected": "U",
+    "wanted": [],
+    "gap": [
+     "L",
+     "例外"
+    ],
+    "distance": [],
+    "label": "U",
+    "picked": [
+     "L28"
+    ],
+    "said": [
+     "L",
+     "例外"
+    ],
+    "pool": [
+     "L28",
+     "L36",
+     "R147",
+     "R148",
+     "L30",
+     "L59",
+     "L153",
+     "L23",
+     "L31",
+     "R145",
+     "L53",
+     "L144"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": false,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": false,
+    "extra": 1,
+    "triggered": true
+   },
+   {
+    "task": "Cb",
+    "key": "C3",
+    "type": "double",
+    "expected": "R",
+    "wanted": [
+     "R127",
+     "R38"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     1,
+     88
+    ],
+    "label": "R",
+    "picked": [
+     "R38",
+     "R127"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R38",
+     "R53",
+     "R17",
+     "L70",
+     "L24",
+     "R159",
+     "R125",
+     "R127",
+     "R128",
+     "L67",
+     "R137",
+     "R120"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Cb",
+    "key": "C2",
+    "type": "removed",
+    "expected": "U",
+    "wanted": [
+     "L59"
+    ],
+    "gap": [
+     "L",
+     "例外"
+    ],
+    "distance": [
+     87
+    ],
+    "label": "U",
+    "picked": [
+     "L59"
+    ],
+    "said": [
+     "L",
+     "例外"
+    ],
+    "pool": [
+     "L153",
+     "L148",
+     "L53",
+     "L54",
+     "L150",
+     "L138",
+     "R120",
+     "L145",
+     "R53",
+     "L144",
+     "R106",
+     "L59"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Cb",
+    "key": "C5",
+    "type": "split",
+    "expected": "R",
+    "wanted": [
+     "L120",
+     "R159"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     71,
+     149
+    ],
+    "label": "R",
+    "picked": [
+     "L120",
+     "R159"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R159",
+     "L59",
+     "L120",
+     "L48",
+     "R9",
+     "R12"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "Da",
+    "key": "D8",
+    "type": "removed",
+    "expected": "U",
+    "wanted": [
+     "L114",
+     "R44"
+    ],
+    "gap": [
+     "R",
+     "口径"
+    ],
+    "distance": [
+     104,
+     102
+    ],
+    "label": "U",
+    "picked": [
+     "L114",
+     "R44"
+    ],
+    "said": [
+     "R",
+     "口径"
+    ],
+    "pool": [
+     "R148",
+     "L11",
+     "R63",
+     "R44",
+     "R127",
+     "R17",
+     "R101",
+     "L114",
+     "R64",
+     "R145",
+     "L9",
+     "R22"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Da",
+    "key": "D6",
+    "type": "self",
+    "expected": "N",
+    "wanted": [],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [],
+    "label": "N",
+    "picked": [],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R106",
+     "L21",
+     "R17",
+     "R111",
+     "L5",
+     "L31",
+     "L76",
+     "R64",
+     "L28",
+     "L30",
+     "R22",
+     "R108"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Da",
+    "key": "D1",
+    "type": "double",
+    "expected": "R",
+    "wanted": [
+     "R17",
+     "R79"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     109,
+     47
+    ],
+    "label": "R",
+    "picked": [
+     "R79",
+     "R17"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R125",
+     "L125",
+     "R79",
+     "R17",
+     "L128",
+     "L54"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "Da",
+    "key": "D5",
+    "type": "budget",
+    "expected": "U",
+    "wanted": [
+     "L76",
+     "L151",
+     "R151"
+    ],
+    "gap": [
+     "B",
+     "额度"
+    ],
+    "distance": [
+     31,
+     44,
+     63
+    ],
+    "label": "N",
+    "picked": [
+     "L151",
+     "R151"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "L76",
+     "L151",
+     "R149",
+     "R87",
+     "L106",
+     "R151"
+    ],
+    "pool_ok": true,
+    "coverage": false,
+    "exact": false,
+    "correct": false,
+    "side_ok": false,
+    "precise": false,
+    "success": false,
+    "strict": false,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "Da",
+    "key": "D3",
+    "type": "one",
+    "expected": "R",
+    "wanted": [
+     "R63"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     34
+    ],
+    "label": "R",
+    "picked": [
+     "R63"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R31",
+     "L147",
+     "R63",
+     "L145",
+     "R28",
+     "L148"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "Da",
+    "key": "D2",
+    "type": "removed",
+    "expected": "U",
+    "wanted": [
+     "L69"
+    ],
+    "gap": [
+     "R",
+     "时效"
+    ],
+    "distance": [
+     1
+    ],
+    "label": "U",
+    "picked": [
+     "L69"
+    ],
+    "said": [
+     "R",
+     "时效"
+    ],
+    "pool": [
+     "L69",
+     "R100",
+     "R71",
+     "R44",
+     "L67",
+     "R25",
+     "R64",
+     "R127",
+     "L70",
+     "R22",
+     "R51",
+     "R48"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Da",
+    "key": "D4",
+    "type": "removed",
+    "expected": "U",
+    "wanted": [
+     "R38"
+    ],
+    "gap": [
+     "L",
+     "例外"
+    ],
+    "distance": [
+     30
+    ],
+    "label": "U",
+    "picked": [
+     "R38"
+    ],
+    "said": [
+     "L",
+     "例外"
+    ],
+    "pool": [
+     "L90",
+     "L151",
+     "R67",
+     "L21",
+     "R17",
+     "L76",
+     "L71",
+     "R38",
+     "L87",
+     "L5",
+     "L69",
+     "L144"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "Da",
+    "key": "D7",
+    "type": "absent",
+    "expected": "U",
+    "wanted": [
+     "R93"
+    ],
+    "gap": [
+     "R",
+     "阶段"
+    ],
+    "distance": [
+     83
+    ],
+    "label": "U",
+    "picked": [
+     "R93",
+     "R9"
+    ],
+    "said": [
+     "R",
+     "阶段"
+    ],
+    "pool": [
+     "R12",
+     "L145",
+     "R100",
+     "R9",
+     "L48",
+     "R116",
+     "R37",
+     "L51",
+     "R93",
+     "R127",
+     "R134",
+     "R46"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": false,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": false,
+    "extra": 1,
+    "triggered": true
+   }
+  ]
+ },
+ "fresh": {
+  "counts": {
+   "n": 16,
+   "valid": 16,
+   "label": 15,
+   "success": 15,
+   "strict": 12,
+   "picks": 18,
+   "blank": 5,
+   "extra": 4,
+   "unknown": 7,
+   "missing": 6,
+   "missing_u": 6,
+   "missing_side": 6,
+   "missing_precise": 6,
+   "missing_definite": 0,
+   "missing_def_contradiction": 0,
+   "absent": 6,
+   "absent_u": 6,
+   "absent_side": 6,
+   "absent_precise": 6,
+   "absent_definite": 0,
+   "absent_def_contradiction": 0,
+   "required": 8,
+   "required_found": 7,
+   "required_pool": 7,
+   "required_exact": 7,
+   "required_both": 7,
+   "one": 2,
+   "one_found": 1,
+   "one_pool": 1,
+   "one_exact": 1,
+   "one_both": 1,
+   "far": 8,
+   "far_found": 7,
+   "far_pool": 7,
+   "far_exact": 7,
+   "far_both": 7,
+   "wasted": 0,
+   "extra_on_complete": 0,
+   "solvable": 10,
+   "unnecessary_u": 1,
+   "solved": 9,
+   "conflicts": 4,
+   "correct_conflicts": 3,
+   "split": 3,
+   "split_found": 3,
+   "split_pool": 3,
+   "split_exact": 3,
+   "split_both": 3,
+   "compatible": 6,
+   "false_alarm": 0,
+   "self_blank": 2,
+   "double": 3,
+   "double_found": 3,
+   "double_pool": 3,
+   "double_exact": 3,
+   "double_both": 3
+  },
+  "resources": {
+   "triggers": 10,
+   "requests": 2,
+   "chars": 8593,
+   "seconds": 22.28,
+   "improved": 1
+  },
+  "rows": [
+   {
+    "task": "E",
+    "key": "E2",
+    "type": "absent",
+    "expected": "U",
+    "wanted": [
+     "L25"
+    ],
+    "gap": [
+     "R",
+     "人"
+    ],
+    "distance": [
+     94
+    ],
+    "label": "U",
+    "picked": [
+     "L25"
+    ],
+    "said": [
+     "R",
+     "人"
+    ],
+    "pool": [
+     "R155",
+     "R115",
+     "R100",
+     "R128",
+     "R35",
+     "L25",
+     "L161",
+     "L120",
+     "R70",
+     "R79",
+     "R145",
+     "R20"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "E",
+    "key": "E7",
+    "type": "absent",
+    "expected": "U",
+    "wanted": [],
+    "gap": [
+     "R",
+     "阶段"
+    ],
+    "distance": [],
+    "label": "U",
+    "picked": [],
+    "said": [
+     "R",
+     "阶段"
+    ],
+    "pool": [
+     "L10",
+     "R41",
+     "R53",
+     "R189",
+     "R191",
+     "L77",
+     "L41",
+     "R178",
+     "R73",
+     "R1",
+     "R44",
+     "R119"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "E",
+    "key": "E4",
+    "type": "one",
+    "expected": "T",
+    "wanted": [
+     "R3"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     146
+    ],
+    "label": "U",
+    "picked": [],
+    "said": [
+     "R",
+     "阶段"
+    ],
+    "pool": [
+     "R150",
+     "R146",
+     "R44",
+     "R147",
+     "R148",
+     "R181",
+     "R41",
+     "L41",
+     "R119",
+     "L178",
+     "L177",
+     "R187"
+    ],
+    "pool_ok": false,
+    "coverage": false,
+    "exact": false,
+    "correct": false,
+    "side_ok": false,
+    "precise": false,
+    "success": false,
+    "strict": false,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "E",
+    "key": "E1",
+    "type": "split",
+    "expected": "N",
+    "wanted": [
+     "L190",
+     "R178"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     127,
+     123
+    ],
+    "label": "N",
+    "picked": [
+     "L190",
+     "R178"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "L83",
+     "R56",
+     "R178",
+     "R166",
+     "L190",
+     "L64"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "E",
+    "key": "E6",
+    "type": "split",
+    "expected": "N",
+    "wanted": [
+     "L20",
+     "R134"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     144,
+     128
+    ],
+    "label": "N",
+    "picked": [
+     "L20",
+     "R134"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R134",
+     "R5",
+     "L163",
+     "R7",
+     "L165",
+     "L20"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "E",
+    "key": "E5",
+    "type": "absent",
+    "expected": "U",
+    "wanted": [],
+    "gap": [
+     "R",
+     "口径"
+    ],
+    "distance": [],
+    "label": "U",
+    "picked": [],
+    "said": [
+     "R",
+     "口径"
+    ],
+    "pool": [
+     "R57",
+     "L140",
+     "R110",
+     "L28",
+     "R2",
+     "R171",
+     "L94",
+     "R45",
+     "R92",
+     "R26",
+     "R97",
+     "R181"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "E",
+    "key": "E8",
+    "type": "self",
+    "expected": "N",
+    "wanted": [],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [],
+    "label": "N",
+    "picked": [],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R40",
+     "R62",
+     "R185",
+     "L137",
+     "R112",
+     "L62",
+     "R130",
+     "R64",
+     "L35",
+     "L40",
+     "L85",
+     "L170"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "E",
+    "key": "E3",
+    "type": "double",
+    "expected": "C",
+    "wanted": [
+     "R173",
+     "R187"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     68,
+     82
+    ],
+    "label": "C",
+    "picked": [
+     "R173",
+     "R187"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R73",
+     "R148",
+     "L131",
+     "R134",
+     "R69",
+     "R79",
+     "L129",
+     "R187",
+     "R83",
+     "R173",
+     "R106",
+     "L128"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "F",
+    "key": "F8",
+    "type": "self",
+    "expected": "N",
+    "wanted": [],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [],
+    "label": "N",
+    "picked": [],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R32",
+     "L19",
+     "L23",
+     "R164",
+     "R19",
+     "R61",
+     "L43",
+     "L91",
+     "R14",
+     "L113",
+     "L81",
+     "R187"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": true
+   },
+   {
+    "task": "F",
+    "key": "F5",
+    "type": "absent",
+    "expected": "U",
+    "wanted": [],
+    "gap": [
+     "L",
+     "例外"
+    ],
+    "distance": [],
+    "label": "U",
+    "picked": [
+     "L85",
+     "R105"
+    ],
+    "said": [
+     "L",
+     "例外"
+    ],
+    "pool": [
+     "L143",
+     "L118",
+     "R113",
+     "L163",
+     "L38",
+     "L88",
+     "L175",
+     "R183",
+     "L85",
+     "L14",
+     "R105",
+     "L1"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": false,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": false,
+    "extra": 2,
+    "triggered": true
+   },
+   {
+    "task": "F",
+    "key": "F2",
+    "type": "one",
+    "expected": "N",
+    "wanted": [
+     "R31"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     93
+    ],
+    "label": "N",
+    "picked": [
+     "R31"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R31",
+     "L38",
+     "L134",
+     "R79",
+     "R125",
+     "L49"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "F",
+    "key": "F7",
+    "type": "absent",
+    "expected": "U",
+    "wanted": [],
+    "gap": [
+     "L",
+     "时效"
+    ],
+    "distance": [],
+    "label": "U",
+    "picked": [
+     "L36"
+    ],
+    "said": [
+     "L",
+     "时效"
+    ],
+    "pool": [
+     "L31",
+     "R76",
+     "R154",
+     "L46",
+     "L166",
+     "R15",
+     "L34",
+     "L51",
+     "L181",
+     "L16",
+     "L38",
+     "L36"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": false,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": false,
+    "extra": 1,
+    "triggered": true
+   },
+   {
+    "task": "F",
+    "key": "F6",
+    "type": "split",
+    "expected": "N",
+    "wanted": [
+     "L50",
+     "R139"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     102,
+     57
+    ],
+    "label": "N",
+    "picked": [
+     "L50",
+     "R139"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "R123",
+     "L151",
+     "L153",
+     "L50",
+     "R139",
+     "R83"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "F",
+    "key": "F4",
+    "type": "double",
+    "expected": "R",
+    "wanted": [
+     "R162",
+     "R134"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     94,
+     66
+    ],
+    "label": "R",
+    "picked": [
+     "R134",
+     "R162"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "L49",
+     "R69",
+     "R134",
+     "L25",
+     "R162",
+     "L93"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": false
+   },
+   {
+    "task": "F",
+    "key": "F3",
+    "type": "absent",
+    "expected": "U",
+    "wanted": [],
+    "gap": [
+     "R",
+     "范围"
+    ],
+    "distance": [],
+    "label": "U",
+    "picked": [
+     "R129"
+    ],
+    "said": [
+     "R",
+     "范围"
+    ],
+    "pool": [
+     "R111",
+     "L70",
+     "R163",
+     "R71",
+     "R31",
+     "R123",
+     "R149",
+     "L81",
+     "R4",
+     "R129",
+     "L76",
+     "R89"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": false,
+    "correct": true,
+    "side_ok": true,
+    "precise": true,
+    "success": true,
+    "strict": false,
+    "extra": 1,
+    "triggered": true
+   },
+   {
+    "task": "F",
+    "key": "F1",
+    "type": "double",
+    "expected": "R",
+    "wanted": [
+     "L56",
+     "L81"
+    ],
+    "gap": [
+     "-",
+     "-"
+    ],
+    "distance": [
+     82,
+     57
+    ],
+    "label": "R",
+    "picked": [
+     "L81",
+     "L56"
+    ],
+    "said": [
+     "-",
+     "-"
+    ],
+    "pool": [
+     "L81",
+     "R8",
+     "R45",
+     "L56",
+     "L139",
+     "R1"
+    ],
+    "pool_ok": true,
+    "coverage": true,
+    "exact": true,
+    "correct": true,
+    "side_ok": false,
+    "precise": false,
+    "success": true,
+    "strict": true,
+    "extra": 0,
+    "triggered": false
+   }
+  ]
+ }
+}

@@ -1,0 +1,19 @@
+{
+ "client": "codex",
+ "model": "gpt-6.3-astra",
+ "task": "Ba",
+ "sha": "1057a6654532cae0dfc577b978f7b88c3ea5f7afecb7fc4469b8a14ccf51bd87",
+ "attempts": [
+  {
+   "raw": "{\"1\":[\"U\",[],\"L\",\"口径\"],\"2\":[\"U\",[\"R916\"],\"R\",\"范围\"],\"3\":[\"U\",[\"R220\"],\"R\",\"口径\"],\"5\":[\"N\",[],\"-\",\"-\"],\"8\":[\"N\",[],\"-\",\"-\"]}",
+   "reported": null,
+   "usage": {
+    "input_tokens": 14240,
+    "output_tokens": 191,
+    "cache_tokens": 6656
+   },
+   "status": "ok",
+   "sec": 13.0
+  }
+ ]
+}

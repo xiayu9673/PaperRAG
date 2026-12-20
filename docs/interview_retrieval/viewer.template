@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline';style-src 'unsafe-inline';base-uri 'none';form-action 'none'">
+<title>跨访谈补证 · 逐对回放</title>
+<style>
+:root{--bg:#f7f5f0;--paper:#fff;--ink:#1c1917;--muted:#57534e;--wash:#f3f0e8;--line:#e4e0d8;--control:#817a73;--teal:#115d58;--mint:#edf7f5;--signal:#92400e;--warn:#fffbeb;--small:12px;--label:13px;--text:14px;--section:16px;--title:22px;--radius:5px}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--ink);margin:0;font:var(--text)/1.65 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1160px;padding:20px clamp(12px,3vw,34px) 40px;margin:auto}
+h1,h2,p{margin:0}h1{font-size:var(--title);letter-spacing:-.015em}h2,strong{font-size:var(--section)}
+header,nav,.flex{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;justify-content:space-between}
+header{margin-bottom:14px}nav{margin:18px 0 10px}label{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+button,select{background:var(--paper);font:inherit;font-size:var(--label);border-radius:var(--radius);border:1px solid var(--control);color:inherit;padding:5px 9px;min-height:34px;cursor:pointer;max-width:100%}
+button:disabled{opacity:.55;cursor:default}button:hover:enabled{background:var(--wash)}
+:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+small,summary,footer,#note,details p,.explain{font-size:var(--label);color:var(--muted)}
+table{border-collapse:collapse;width:100%;font-size:var(--label);background:var(--paper)}
+thead{background:var(--wash);color:var(--muted);font-size:var(--small)}
+th,td{padding:5px 14px;text-align:right;white-space:nowrap;font-weight:400}
+th:first-child{text-align:left}
+tbody tr+tr{border-top:1px solid var(--line)}tbody th{padding:0 6px}
+tbody button{border:none;width:100%;text-align:left;background:transparent;min-height:30px}
+tbody tr{cursor:pointer}tr.on{box-shadow:inset 3px 0 var(--teal);background:var(--mint);color:var(--teal)}
+td em{display:none}details{margin-top:8px}summary{cursor:pointer;width:fit-content;text-decoration:underline;text-underline-offset:3px}
+details p{max-width:86ch;margin-top:5px}#note{padding-top:9px;color:var(--teal)}
+.quotes{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--line)}article{padding:14px 16px;background:var(--paper);min-width:0;overflow-wrap:anywhere}
+article>p{font-size:var(--section);line-height:1.8}article small{display:block;margin-bottom:5px}
+#state{padding:9px 14px;background:var(--mint);color:var(--teal)}
+#state.warn{color:var(--signal);background:var(--warn)}
+#gate{padding:8px 0;color:var(--signal)}
+#rows{background:var(--paper)}.record{display:grid;grid-template-columns:135px minmax(0,1fr) 155px;align-items:baseline;gap:7px 14px;padding:10px 15px;overflow-wrap:anywhere}
+.record+.record{border-top:1px solid var(--line)}.record small:last-child{text-align:right;color:var(--teal)}.record.miss small:last-child{color:var(--signal)}
+.explain{padding:8px 0}footer{margin-top:15px}
+@media(max-width:955px){th,td{padding:6px 8px}.record{grid-template-columns:110px minmax(0,1fr) 132px}}
+@media(max-width:760px){
+ thead{display:none}table,tbody,tr,td,th{display:block}
+ tbody tr{display:grid;grid-template-columns:repeat(3,1fr);padding:4px 6px 9px}
+ th:first-child{grid-column:1/-1}td{text-align:left;white-space:normal;padding:3px 8px;line-height:1.5}
+ td em{display:block;font-size:var(--small);font-style:normal;color:var(--muted)}.quotes{grid-template-columns:1fr}
+ .record{grid-template-columns:1fr;gap:2px}.record small:last-child{text-align:left}.flex{max-width:100%}
+ article>p{font-size:var(--text)}h1{font-size:var(--section)}
+}
+</style></head><body>
+<main>
+<header><div><h1>跨访谈补证 · 逐对回放</h1><small>虚构材料　｜　每对至多引用两条补证　｜　仅本机回放</small></div>
+<select id="set" aria-label="题组"><option value="main">主试 · 32 对 × 两个版本</option><option value="fresh">后编 · 16 对新题</option></select></header>
+<table aria-label="选择路线核对原话"><thead><tr><th>选择路线</th><th>候选已含全部</th><th>最终找齐</th><th>缺口说准</th><th>误转待核</th><th>标签正确</th><th>综合通过</th></tr></thead><tbody id="table"></tbody></table>
+<div id="note"></div>
+<details><summary>判分与适用范围</summary>
+<p>候选已含全部、最终找齐只统计有指定依据、两条之内可解决的版本。本机路线的候选列显示直接带入的两条以内。缺口说准要求明确待核，同时说清哪端、缺什么。误转待核按本来可判的版本计，越少越好。本机旧协议未结构化报告缺口，表内记为未提供。</p>
+<p>综合通过要求可判时结论正确且所需依据齐全，缺证时准确说明缺口，超出两条时明确指出额度不足。参照由编题者预设，可能存在其他合理读法。短名单和全文的披露量不同。更严格的证据集合完全一致、原始请求用量和长稿压力测试另见同目录的实验说明。</p>
+</details>
+<nav><div class="flex"><h2>对读</h2>
+<select id="filter" aria-label="筛选结果"><option value="all">所有题</option><option value="wrong">综合未通过</option><option value="miss">必要依据未入池</option><option value="gap">缺项未说准</option><option value="double">同侧需要两条</option><option value="gate">本机规则会改为待核</option></select>
+<select id="case" aria-label="选择原话对"></select></div><div class="flex"><button id="swap">切换选段版本</button><button id="next">下一题</button></div></nav>
+<noscript>可改用同目录的 README.md 阅读统计与错例。</noscript>
+<div id="reading" aria-live="polite"><div class="quotes" id="quotes"></div><div id="state"></div>
+<div id="gate" hidden></div><div class="flex"><div class="explain" id="caption"></div><button id="show">展开候选</button></div>
+<div id="rows"></div></div>
+<footer>段号对应各虚构稿中的原始位置。未获准的正文在对应版本中不显示。客户端判断未经本机最终降级处理。可切换路线或对照同题另一版。</footer>
+</main>
+<script>
+"use strict";
+const db=/*STUDY*/;
+const $=k=>document.getElementById(k);
+const names={bounded:"本机 · 现有取段",flex:"本机 · 加权筛选",codex_full:"Agent · 全文",codex_search:"Agent · 拟词查找",codex_even:"协作 · 两端各三条",codex_joint:"协作 · 共争六条",topic:"追加 · 主题词",check:"追加 · 先核条件",expand:"追加 · 定向补查"};
+const notes={bounded:"复用现有近邻与本机判读，必要项超出两条时保守留待核对。",flex:"本机合并不同检索方式，限制复述和重合，允许留空。",codex_full:"助手可读整组已选正文与主句，引用只计本题所需。",codex_search:"先由助手拟词，按每侧三条取回，再由新会话选择和判断。",codex_even:"本机两侧各列三条，助手可从同一侧选两条，也可以不选。",codex_joint:"本机动态分配六个位置，助手决定用哪些。",topic:"探索性复测，补强两句共有的文字线索，年份仍可在原文中核对。",check:"探索性复测，与主题词组收到相同文字，额外要求先检查必要条件和反例。",expand:"事后诊断。在先核条件的基础上，对待核或无引文的判断补查一次。"};
+const labels={N:"可并存或排除",C:"叙述分歧",T:"时间分歧",R:"规定与执行差异",U:"待核",invalid:"无有效回执"};
+const cats={double:"同侧双证",split:"两端各一",one:"一条足够",self:"主句足够",removed:"撤去一条",absent:"原本缺件",budget:"超出额度"};
+const sides={L:"左端",R:"右端",B:"两端","-":"未标端别"};
+const metrics=[["required_pool","required"],["required_found","required"],["missing_precise","missing"],["unnecessary_u","solvable"],["label","n"],["success","n"]];
+const headers=Array.from(document.querySelectorAll("thead th")).map(n=>n.textContent);
+let arm="check",id="Bb-B3",expanded=false;
+const src=()=>db[$("set").value];
+function add(p,tag,text="",c=""){const e=document.createElement(tag);e.textContent=text;if(c)e.className=c;p.append(e);return e}
+function label(code,gap){return labels[code]+(code==="U"?gap[1]==="-"?" · 未报告具体缺口":gap[1]==="额度"?" · 两条不够":" · "+sides[gap[0]]+"缺"+gap[1]:"")}
+function rebuild(){
+ const tb=$("table");tb.replaceChildren();
+ for(const [key,m] of Object.entries(src().metrics)){
+   const tr=add(tb,"tr"),th=add(tr,"th"),b=add(th,"button");
+   th.scope="row";tr.dataset.arm=key;
+   tr.onclick=()=>{arm=key;change();b.focus()};
+   metrics.forEach(([k,d],i)=>{const v=add(tr,"td");add(v,"em",headers[i+1]);v.append((m[k]||0)+" / "+m[d])});
+ }
+ if(!src().metrics[arm])arm="check";
+ $("swap").hidden=$("set").value!=="main";
+ $("filter").value="all";change();
+}
+function change(){
+ for(const tr of $("table").rows){
+    const k=tr.dataset.arm,on=k===arm,b=tr.querySelector("button");
+    b.textContent=(on?"●　":"○　")+names[k];b.setAttribute("aria-pressed",String(on));tr.className=on?"on":"";
+ }
+ $("note").textContent=notes[arm];
+ const box=$("case");box.replaceChildren();const examples=src().examples;
+ for(const k of Object.keys(examples).sort((a,b)=>a.slice(-2).localeCompare(b.slice(-2))||a.localeCompare(b))){
+    const ex=examples[k],r=ex.arms[arm];
+    const matches={all:true,wrong:!r.passed,miss:!r.available&&ex.expected!=="U",gap:ex.expected==="U"&&!r.passed,double:ex.category==="double",gate:r.gate};
+    if(matches[$("filter").value])add(box,"option",ex.key+" · "+cats[ex.category]+(ex.task.length>1?" · "+ex.task[1]:"")).value=k;
+ }
+ if([...box.options].some(o=>o.value===id))box.value=id;
+ id=box.value;expanded=false;show();
+}
+function show(){
+ const ex=src().examples[id],box=$("rows"),q=$("quotes"),g=$("gate");
+ box.replaceChildren();q.replaceChildren();g.hidden=true;g.textContent="";
+ $("next").disabled=$("case").length<2;$("swap").disabled=!ex;$("show").hidden=!ex;
+ if(!ex){$("state").textContent="没有符合条件的原话对。";$("state").className="";$("caption").textContent="";
+   add(box,"button","查看全部").onclick=()=>{$("filter").value="all";change();$("case").focus()};return}
+ const doc=src().files[ex.task],edge=doc.pairs[ex.key],r=ex.arms[arm];
+ edge.forEach((k,j)=>{const c=add(q,"article");add(c,"small",(j===0?"左主句":"右主句")+" · "+k+(j===0&&"CDF".includes(ex.key[0])?" · 模拟条款":""));add(c,"p",doc.text[k])});
+ $("state").textContent="预设　"+label(ex.expected,ex.gap)+"　　 实际　"+label(r.label,r.gap)+"　　 "+(r.passed?"综合通过":"综合未通过")+(r.strict?" · 引用集合一致":r.passed?" · 引用集合有差别":"");
+ $("state").className=r.passed?"":"warn";
+ if(r.gate){g.hidden=false;g.textContent="按现有本机末步规则模拟，这条意见还会转为待核。"}
+ const primary=Object.values(doc.pairs).flat();
+ const all=r.pool||Object.keys(doc.text).filter(k=>!primary.includes(k));
+ let list=[...new Set([...ex.wanted,...r.selected])];
+ if(expanded) list=[...new Set([...list,...all])];
+ $("caption").textContent=`可读补证 ${all.length} 条 · 实际选 ${r.selected.length} 条 · 预设所需且可见 ${ex.wanted.length} 条`+(arm==="expand"?(r.triggered?" · 已补查":" · 保留首轮"):"");
+ $("show").textContent=expanded?"只看所需与所引":"展开候选";$("show").setAttribute("aria-expanded",String(expanded));
+ if(!list.length)add(box,"div","当前没有预设可见补证或实际引用，可展开候选检查。","record-empty");
+ for(const k of list){
+   const w=ex.wanted.includes(k),used=r.selected.includes(k),inList=all.includes(k);
+   const item=add(box,"div","","record"+(w&&!used||!w&&used?" miss":""));
+   const delta=Number(k.slice(1))-Number(edge[k[0]==="L"?0:1].slice(1));
+   add(item,"small",k+" · "+(delta>0?"后":"前")+Math.abs(delta)+" 段");
+   add(item,"div",doc.text[k]);
+   add(item,"small",w?(used?"所需 · 已引":inList?"所需 · 入池未选":"所需 · 未入池"):(used?"另引 · 非预设":"候选 · 未选"));
+ }
+}
+$("set").onchange=()=>{id=$("set").value==="fresh"?"E-E4":"Bb-B3";rebuild()};
+$("filter").onchange=change;$("case").onchange=()=>{id=$("case").value;expanded=false;show()};
+$("next").onclick=()=>{const b=$("case");b.selectedIndex=(b.selectedIndex+1)%b.length;b.onchange()};
+$("swap").onclick=()=>{const e=src().examples[id];id=e.task[0]+(e.task[1]==="a"?"b":"a")+"-"+e.key;$("filter").value="all";change()};
+$("show").onclick=()=>{expanded=!expanded;show()};
+try{rebuild()}catch(e){$("state").textContent="回放未完整加载，请查阅实验记录或在仓库里重新生成本页。"}
+</script></body></html>

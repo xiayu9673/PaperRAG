@@ -1,0 +1,19 @@
+{
+ "client": "codex",
+ "model": "gpt-6.3-astra",
+ "task": "F",
+ "sha": "d1fd1b4d9565d9597fdfb4cdcb1e1792098e589c87d25f3d46da92a7f80be19c",
+ "attempts": [
+  {
+   "raw": "{\"1\":[\"N\",[],\"-\",\"-\"],\"2\":[\"U\",[\"L325\",\"R985\"],\"L\",\"例外\"],\"4\":[\"U\",[\"L253\"],\"L\",\"时效\"],\"7\":[\"U\",[\"R444\"],\"R\",\"范围\"]}",
+   "reported": null,
+   "usage": {
+    "input_tokens": 16402,
+    "output_tokens": 74,
+    "cache_tokens": 6656
+   },
+   "status": "ok",
+   "sec": 10.96
+  }
+ ]
+}

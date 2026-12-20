@@ -1,0 +1,232 @@
+{
+ "removed": 24,
+ "invalid_rejected": 32,
+ "attempts": {
+  "ok": 78,
+  "transport": 8
+ },
+ "resources": {
+  "codex/ask": {
+   "requests": 8,
+   "reported": 0,
+   "ok": 8,
+   "input_tokens": 107790,
+   "output_tokens": 3192,
+   "cache_tokens": 82688
+  },
+  "codex/fresh-full": {
+   "requests": 2,
+   "reported": 0,
+   "ok": 2,
+   "input_tokens": 72500,
+   "output_tokens": 423,
+   "cache_tokens": 25088
+  },
+  "codex/topic": {
+   "requests": 8,
+   "reported": 0,
+   "ok": 8,
+   "input_tokens": 118425,
+   "output_tokens": 1576,
+   "cache_tokens": 67328
+  },
+  "codex/search": {
+   "requests": 8,
+   "reported": 0,
+   "ok": 8,
+   "input_tokens": 118818,
+   "output_tokens": 1651,
+   "cache_tokens": 64384
+  },
+  "codex/check": {
+   "requests": 8,
+   "reported": 0,
+   "ok": 8,
+   "input_tokens": 119016,
+   "output_tokens": 1524,
+   "cache_tokens": 82048
+  },
+  "codex/expand": {
+   "requests": 10,
+   "reported": 0,
+   "ok": 10,
+   "input_tokens": 154758,
+   "output_tokens": 1242,
+   "cache_tokens": 89088
+  },
+  "codex/stress-short": {
+   "requests": 2,
+   "reported": 0,
+   "ok": 2,
+   "input_tokens": 34440,
+   "output_tokens": 352,
+   "cache_tokens": 19200
+  },
+  "codex/stress-whole": {
+   "requests": 2,
+   "reported": 0,
+   "ok": 2,
+   "input_tokens": 225041,
+   "output_tokens": 285,
+   "cache_tokens": 25088
+  },
+  "antigravity/joint": {
+   "requests": 4,
+   "reported": 0,
+   "transport": 4
+  },
+  "codex/even": {
+   "requests": 8,
+   "reported": 0,
+   "ok": 8,
+   "input_tokens": 118266,
+   "output_tokens": 1438,
+   "cache_tokens": 59136
+  },
+  "codex/fresh-topic": {
+   "requests": 2,
+   "reported": 0,
+   "ok": 2,
+   "input_tokens": 31414,
+   "output_tokens": 289,
+   "cache_tokens": 19200
+  },
+  "antigravity/full": {
+   "requests": 4,
+   "reported": 0,
+   "transport": 4
+  },
+  "codex/fresh-check": {
+   "requests": 2,
+   "reported": 0,
+   "ok": 2,
+   "input_tokens": 31824,
+   "output_tokens": 320,
+   "cache_tokens": 25088
+  },
+  "codex/full": {
+   "requests": 8,
+   "reported": 0,
+   "ok": 8,
+   "input_tokens": 166044,
+   "output_tokens": 1334,
+   "cache_tokens": 70912
+  },
+  "codex/joint": {
+   "requests": 8,
+   "reported": 0,
+   "ok": 8,
+   "input_tokens": 119325,
+   "output_tokens": 1463,
+   "cache_tokens": 76160
+  },
+  "codex/fresh-even": {
+   "requests": 2,
+   "reported": 0,
+   "ok": 2,
+   "input_tokens": 31921,
+   "output_tokens": 261,
+   "cache_tokens": 13312
+  }
+ },
+ "final_gate": {
+  "codex_full": {
+   "converted": 11,
+   "caught_missing": 1,
+   "caught_budget": 0,
+   "lost_good": 10,
+   "lost_label": 10
+  },
+  "codex_search": {
+   "converted": 10,
+   "caught_missing": 1,
+   "caught_budget": 0,
+   "lost_good": 7,
+   "lost_label": 9
+  },
+  "codex_even": {
+   "converted": 11,
+   "caught_missing": 1,
+   "caught_budget": 0,
+   "lost_good": 10,
+   "lost_label": 10
+  },
+  "codex_joint": {
+   "converted": 11,
+   "caught_missing": 1,
+   "caught_budget": 0,
+   "lost_good": 10,
+   "lost_label": 10
+  },
+  "topic": {
+   "converted": 10,
+   "caught_missing": 1,
+   "caught_budget": 0,
+   "lost_good": 9,
+   "lost_label": 9
+  },
+  "check": {
+   "converted": 10,
+   "caught_missing": 1,
+   "caught_budget": 0,
+   "lost_good": 9,
+   "lost_label": 9
+  },
+  "fresh_full": {
+   "converted": 1,
+   "caught_missing": 0,
+   "caught_budget": 0,
+   "lost_good": 1,
+   "lost_label": 1
+  },
+  "fresh_even": {
+   "converted": 1,
+   "caught_missing": 0,
+   "caught_budget": 0,
+   "lost_good": 1,
+   "lost_label": 1
+  },
+  "fresh_topic": {
+   "converted": 1,
+   "caught_missing": 0,
+   "caught_budget": 0,
+   "lost_good": 1,
+   "lost_label": 1
+  },
+  "fresh_check": {
+   "converted": 1,
+   "caught_missing": 0,
+   "caught_budget": 0,
+   "lost_good": 1,
+   "lost_label": 1
+  },
+  "expanded_main": {
+   "converted": 11,
+   "caught_missing": 1,
+   "caught_budget": 0,
+   "lost_good": 10,
+   "lost_label": 10
+  },
+  "expanded_fresh": {
+   "converted": 1,
+   "caught_missing": 0,
+   "caught_budget": 0,
+   "lost_good": 1,
+   "lost_label": 1
+  }
+ },
+ "old_focus": {
+  "near": {
+   "covered": 21,
+   "excluded": 0
+  },
+  "far": {
+   "covered": 16,
+   "excluded": 0
+  },
+  "withheld": {
+   "covered": 0,
+   "excluded": 25
+  }
+ }
+}

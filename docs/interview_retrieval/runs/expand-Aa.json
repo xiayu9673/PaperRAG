@@ -1,0 +1,19 @@
+{
+ "client": "codex",
+ "model": "gpt-6.3-astra",
+ "task": "Aa",
+ "sha": "1bcc2e425a68bb037165cb8144d00c80848ece15d4b556e6c9d11084fdc86c63",
+ "attempts": [
+  {
+   "raw": "{\"1\":[\"U\",[],\"L\",\"阶段\"],\"5\":[\"U\",[\"L302\"],\"L\",\"阶段\"],\"6\":[\"U\",[\"R710\"],\"L\",\"人\"],\"7\":[\"T\",[],\"-\",\"-\"],\"8\":[\"U\",[\"L565\"],\"R\",\"人\"]}",
+   "reported": null,
+   "usage": {
+    "input_tokens": 15294,
+    "output_tokens": 85,
+    "cache_tokens": 12544
+   },
+   "status": "ok",
+   "sec": 11.39
+  }
+ ]
+}
