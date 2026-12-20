@@ -4,6 +4,11 @@
   const kinds={V:"人名地名异写",A:"机构称谓",T:"事件时间",C:"叙述分歧",R:"规定与执行",U:"依据不足"};
   const choices={same:"同一对象的不同写法",distinct:"不同对象",compatible:"可以同时成立",conflict:"保留分歧",
     listen:"待回听",verify:"待查档",ask:"待补访",defer:"暂不处理",undo:"撤销上次判断"};
+  const purposes={question:"提问与答句",identity:"身份与履历",event:"同一事项",stage:"动作与阶段",measure:"口径与单位",scope:"适用范围",date:"生效与时间",exception:"例外与附则"};
+  const findings={...kinds,N:"可并存或已排除"};
+  const states={supported:"有可比依据",missing:"尚缺证据",excluded:"可分别成立",na:"未见直接线索"};
+  const activeRefs=p=>(p?.supports||[]).filter(r=>!r.withdrawn&&!r.stale);
+  const opinionLabels=p=>[...new Set(p.opinions.filter(o=>!o.invalid).map(o=>findings[o.kind]))].join("、")||"历史意见";
   const roles=["待判","支持","反例","限定","背景"];
   const models={codex:"gpt-6.3-astra",antigravity:"gemini-4-neon-high",claude:"claude-opus-5-5",api:""};
   const clients={codex:"Codex CLI",antigravity:"Antigravity（反重力）",claude:"Claude Code",api:"已配置的 API"};
@@ -16,8 +21,8 @@
     const letters=Array.from(text);
     return esc(letters.slice(0,start).join(""))+"<mark>"+esc(letters.slice(start,stop).join(""))+"</mark>"+esc(letters.slice(stop).join(""));
   };
-  let current=null,back=null;
-  async function open(project,from=""){
+  let current=null,back=null,recent=null;
+  async function open(project,from="",origin=null){
     if(!project || current?.open)return;
     const d=current=document.createElement("dialog");
     d.className="cx";d.setAttribute("aria-labelledby","cx-title");
@@ -25,7 +30,7 @@
     const find=key=>d.querySelector("#cx-"+key);
     const live=()=>current===d && d.open && state.selectedProject===project;
     let ctx={project}, catalog=null, report=null,pairId="",filter="all",screen="select",timer,busy=false;
-    let grant=null, chosenSources=[],editor=null;
+    let grant=null, chosenSources=[],editor=null,targeted=false;
     d.innerHTML=`<header><div><h2 id="cx-title">跨访谈核对</h2><small>${esc(formatProjectName(project))}</small></div>
       <div class="cx-tools" id="cx-nav"></div>${button("close","关闭")}</header>
       <div role="alert" id="cx-error" hidden></div><div role="status" id="cx-status" hidden></div>
@@ -35,7 +40,10 @@
     d.addEventListener("close",()=>{
       clearTimeout(timer);
       if(editor?.open)editor.close();
-      if(current===d)current=null;
+      if(current===d){
+        if(report&&ctx.space_id&&pairId)recent={project,space:ctx.space_id,run:report.run_id,id:pairId,filter};
+        current=null;
+      }
       d.remove();
       if(launcher?.isConnected)launcher.focus({preventScroll:true});
     },{once:true});
@@ -67,7 +75,9 @@
     async function init(reset=false){
       catalog=await send("open");
       ctx={project,space_id:catalog.space_id,generation:catalog.generation};
-      const saved=back?.project===project && back.space===ctx.space_id && !reset?back:null;
+      if(origin&&origin.space!==ctx.space_id)throw new StudioProblem("项目已变化，请重新打开摘录。");
+      const saved=origin||(!reset&&[back,recent].find(s=>s?.project===project&&s.space===ctx.space_id&&catalog.runs.some(r=>r.id===s.run)));
+      origin=null;
       back=null;
       if(reset&&report)ctx.run_id=report.run_id;
       const id=saved?.run || (!reset && catalog.runs[0]?.id);
@@ -188,7 +198,7 @@
         ${job.running?button("stop","停止发送","secondary"):stale?"":button("agent","语义核对","primary")}</div></div>
         ${stale?`<p class="cx-note">${stale} 份来源或词条已变化，关联的原话对仅供历史回看。请重新选稿后再发起整组核对。</p>`:""}
         <p id="cx-progress" class="cx-note" ${progress?"":"hidden"}>${esc(progress||"")}</p>
-        <div class="cx-grid"><aside><select id="cx-filter" aria-label="筛选原话对">${options({all:"全部原话对",open:"待判断",different:"判断不同",stale:"已失效",...kinds},filter)}</select><div id="cx-list"></div></aside>
+        <div class="cx-grid"><aside><select id="cx-filter" aria-label="筛选原话对">${options({all:"全部原话对",open:"待判断",different:"判断不同",stale:"已失效",missing:"尚缺证据",linked:"已关联补证",review:"需重新判断",...findings},filter)}</select><div id="cx-list"></div></aside>
         <article id="cx-detail" tabindex="-1"></article></div>`;
       list();
       if(job.running)watch();
@@ -198,16 +208,19 @@
       if(filter==="open")return !p.stale&&!p.decision;
       if(filter==="different")return p.disagreement;
       if(filter==="stale")return p.stale;
-      return p.opinions.some(o=>o.kind===filter);
+      if(filter==="missing")return p.assessment?.status==="missing"||p.opinions.some(o=>!o.invalid&&o.kind==="U");
+      if(filter==="linked")return !!activeRefs(p).length;
+      if(filter==="review")return !!p.must_review;
+      return p.opinions.some(o=>!o.invalid&&o.kind===filter);
     }
     function list(){
       const pairs=report.pairs.filter(matches);
       if(!pairs.some(p=>p.id===pairId))pairId=pairs[0]?.id||"";
       const box=find("list");
       box.innerHTML=pairs.map(p=>`<button type="button" data-pair="${p.id}" aria-pressed="${pairId===p.id}">
-        <small>${esc([...new Set(p.opinions.map(o=>kinds[o.kind]))].join("、"))}${p.disagreement?" · 判断不同":""}</small>
+        <small>${esc(opinionLabels(p))}${p.disagreement?" · 判断不同":""}</small>
         <strong>${esc(brief(p.ends[0].exact,22))}</strong><span>${esc(brief(p.ends[1].exact,22))}</span>
-        <small>${p.stale?"历史记录":p.decision?choices[p.decision.choice]:"待判断"}</small></button>`).join("")||"<p>暂无匹配记录</p>";
+        <small>${p.stale?"历史记录":p.must_review?"依据已失效":p.decision?choices[p.decision.choice]:"待判断"}</small></button>`).join("")||"<p>暂无匹配记录</p>";
       box.querySelector('[aria-pressed="true"]')?.scrollIntoView({block:"nearest"});
       detail(chosen());
     }
@@ -222,6 +235,33 @@
           ${button("context","上下文","ghost",`data-side="${i}"`)}</div>
           <div class="cx-context" id="cx-context${i}" hidden></div>`}</section>`;
     }
+    const sideName=(p,r)=>p.ends[0].id===r.target?"左侧":"右侧";
+    const basisText=(p,e)=>(e.depends||[]).map(id=>"补证 "+(p.supports.findIndex(r=>r.id===id)+1)).join("、");
+    function linkedEvidence(p){
+      if(p.stale)return "";
+      const a=p.assessment;
+      const fields={roles:"职务",units:"单位或数量",identifiers:"编号",phase:"阶段",batch:"批次",time:"事件时间",
+        recipient:"收款方",basis:"统计口径",issuer:"条款地点",locations:"业务地点",duration:"条款时间",trigger:"业务时间",exceptions:"例外",subject:"对象",limits:"界限",actions:"动作"};
+      const present=v=>Array.isArray(v)?v.map(present).filter(Boolean).join("、"):v?.word?v.word+"（"+v.start+" 至 "+v.end+"）":typeof v==="string"?v:"";
+      const basis={person:"每人",house:"每户",pre:"税前",post:"税后",month:"按月",week:"按周",year:"按年",quarter:"按季",day:"按日",total:"累计"};
+      const values=c=>Object.entries(c.values).map(([k,v])=>{
+        if(!fields[k]||!present(v))return "";
+        const cell=t=>k==="basis"?t.map(x=>basis[x]||x).join("、"):present(t);
+        const text=c.name!=="政策"&&v.length===2?["左侧","右侧"].map((title,i)=>title+" "+(cell(v[i])||"未识别")).join("　"):present(v);
+        return `<small>${fields[k]}　${esc(text)}</small>`;
+      }).join("");
+      return `<div class="cx-basis">
+        <div class="cx-bar"><strong>${esc(a.reason)}</strong><div class="cx-tools">
+        ${button("attach","关联补证","secondary")}${report.job?.running?"":button("target","仅复核这一对","secondary")}</div></div>
+        <details><summary>查看可比条件</summary>${a.criteria.map(c=>`<div class="cx-record"><b>${esc(c.name)} · ${states[c.status]}</b>　${esc(c.reason)}${values(c)}</div>`).join("")}
+        <small>这些是文字线索，需核对身份与适用范围。没有识别出字段不代表明确否定。</small></details>
+        ${p.supports.map((r,i)=>`<section class="cx-record"><div class="cx-bar"><b>补证 ${i+1} · ${sideName(p,r)} · ${purposes[r.purpose]}${r.required?" · 必要":""}${r.origin==="agent"?" · 助手回引":""}</b>
+          <div class="cx-tools">${r.withdrawn?"已撤回":(r.stale?"来源已变化":button("ref-locate","定位补证","ghost",`data-ref="${i}"`)) + button("unlink","撤回","ghost",`data-ref="${i}"`)}</div></div>
+          <small>${esc(doc(r.anchor).title)} · ${esc(doc(r.anchor).label)} · ${esc(r.citation.location)} · 第 ${r.anchor.start+1} 至 ${r.anchor.stop} 字</small>
+          <p>${esc(r.anchor.exact)}</p></section>`).join("")}
+        ${p.must_review?'<p class="cx-note">原判断使用的补证已失效。请根据仍有效的原话重新判断，再存入研究证据。</p>':""}
+        </div>`;
+    }
     function detail(p){
       const box=find("detail");
       box.scrollTop=0;
@@ -230,20 +270,26 @@
           "<h3>当前还没有原话对</h3><p>本机规则可能遗漏不同表述。可手工选两段，或另行授权模型核对。</p>";
         return;
       }
-      const names=[...new Set(p.opinions.map(o=>kinds[o.kind]))].join("、");
-      box.innerHTML=`<div class="cx-bar"><h3>${esc(names)}</h3><span>${p.stale?"来源已变化 · 只读":p.decision?choices[p.decision.choice]:"待判断"}</span></div>
+      const names=opinionLabels(p);
+      box.innerHTML=`<div class="cx-bar"><h3>${esc(names)}</h3><span>${p.stale?"来源已变化 · 只读":p.must_review?"需重新判断":p.decision?choices[p.decision.choice]:"待判断"}</span></div>
         <div class="cx-quotes">${p.ends.map((e,i)=>side(e,i,p.stale)).join("")}</div>
+        ${linkedEvidence(p)}
         <h4>核对依据</h4>
-        ${p.opinions.map(o=>`<div class="cx-record"><b>${esc(({manual:"手工对读",local:"本机线索"})[o.actor]||o.actor)} · ${kinds[o.kind]}</b>　${esc(o.reason)}</div>`).join("")}
+        ${p.opinions.map(o=>`<div class="cx-record"><b>${esc(({manual:"手工对读",local:"本机线索",basis:"补证核对"})[o.actor]||o.actor)} · ${findings[o.kind]}${o.invalid?" · 补证失效，仅供回看":""}</b>　${esc(o.reason)}
+          ${o.incomplete?`<small>复核返回「${findings[o.reported_kind]}」，缺少可核实的条件，本机保留待核。</small>`:""}
+          ${o.witness?`<small>主引　${o.witness.map(e=>esc(e.exact)).join(" ／ ")}</small>`:""}
+          ${o.depends?.length?`<small>依据　${basisText(p,o)}</small>`:""}</div>`).join("")}
         ${p.checks.filter(o=>o.kind==="N").map(o=>`<div class="cx-record">${esc(o.actor)} · 已核对涉及这两处的片段，未提示问题。</div>`).join("")}
         ${p.related.map(id=>{
           const other=report.pairs.find(q=>q.id===id);
-          const labels=[...new Set(other.opinions.map(o=>kinds[o.kind]))].join("、");
+          const labels=opinionLabels(other);
           return `<button type="button" class="btn btn-sm btn-ghost" data-related="${id}">查看重叠引文 · ${esc(labels)}</button>`;
         }).join("")}
-        ${p.decisions.length?`<details><summary>判断记录 · ${p.decisions.length} 次</summary>${p.decisions.map(t=>`<p>${when(t.at)}　${choices[t.choice]}　${esc(t.note)}</p>`).join("")}</details>`:""}
+        ${p.decisions.length?`<details><summary>判断记录 · ${p.decisions.length} 次</summary>${p.decisions.map(t=>`<p>${when(t.at)}　${choices[t.choice]}　${esc(t.note)}　${basisText(p,t)}${t.invalid?"（已失效）":""}</p>`).join("")}</details>`:""}
         ${p.saved.map((t,i)=>`<div class="cx-record">存入研究问题　${esc(t.title)} ${button("evidence","查看摘录","ghost",`data-saved="${i}"`)}</div>`).join("")}
         ${p.stale?"":`<form id="cx-decision">
+          ${activeRefs(p).length?`<fieldset class="cx-deps"><legend>本次判断采用的补证</legend>
+           ${activeRefs(p).map(r=>`<label class="cx-check"><input type="checkbox" data-dep="${r.id}" checked>补证 ${p.supports.indexOf(r)+1} · ${purposes[r.purpose]}</label>`).join("")}</fieldset>`:""}
           <label class="cx-field">研究者判断<select id="cx-choice">${options(choices,p.decision?.choice||"verify")}</select></label>
           <label class="cx-field">核对理由<input id="cx-note" maxlength="1000" placeholder="简记依据或需要追问的内容"></label>
           <button type="submit" class="btn btn-sm btn-secondary">记录判断</button>
@@ -251,6 +297,37 @@
           <small>判断只保存在这里，不会改动原话。选「撤销上次判断」可追加撤销记录。</small>`}`;
     }
 
+    async function attach(){
+      const p=chosen(),data=await send("suggest",{pair_id:p.id});
+      if(data.basis_revision!==p.basis_revision)return load(await send("get"));
+      enter("attach");
+      const sources=Object.entries(report.snapshot.sources).filter(([k])=>!report.stale[k]);
+      const pick=data.options[0];
+      main.innerHTML=`<div class="cx-form"><h3>关联补证</h3>
+        <p>只使用本次已选的材料。选中文字可精确到某一句，未选时采用整段。</p>
+        <div class="cx-config"><label class="cx-field">补充哪一端<select id="cx-side">${options(Object.fromEntries(p.ends.map((e,i)=>[e.id,(i?"右侧":"左侧")+" · "+brief(e.exact,23)])),pick?.target)}</select></label>
+        <label class="cx-field">用途<select id="cx-purpose">${options(purposes,pick?.purpose||"event")}</select></label></div>
+        ${data.options.length?`<div class="cx-tools"><small>建议回读</small>${data.options.map((r,i)=>button("hint",purposes[r.purpose]+" · "+brief(unit(r).text,12),"ghost",`data-option="${i}"`)).join("")}</div>`:""}
+        <label class="cx-field">补证来源<select id="cx-doc2">${options(Object.fromEntries(sources.map(([k,v])=>[k,v.rel_path])),pick?unit(pick).source:unit(p.ends[0]).source)}</select></label>
+        <label class="cx-field">原文位置<select id="cx-unit2"></select></label>
+        <textarea id="cx-text2" rows="6" aria-label="选取补证原文" readonly></textarea>
+        <small id="cx-range2"></small>
+        <label class="cx-check"><input type="checkbox" checked id="cx-required">作出确定判断前需要核对这条补证</label></div>
+        <footer>${button("pairs","取消")+button("link","确认关联","primary")}</footer>`;
+      const box=find("text2"),u=find("unit2"),src=find("doc2");
+      const range=()=>{const e=endpoint(2);find("range2").textContent=`第 ${e.start+1} 至 ${e.stop} 字 · ${e.stop-e.start} 字${e.stop-e.start>420?"，超过 420 字，仅供本机使用":""}`};
+      const read=()=>{box.value=unit({id:u.value}).text;box.setSelectionRange(0,0);range()};
+      const fill=id=>{
+        u.replaceChildren(...report.snapshot.sources[src.value].units.map(k=>new Option(unit({id:k}).location+"　"+brief(unit({id:k}).text),k)));
+        if(id)u.value=id;read();
+      };
+      box.onselect=box.onkeyup=box.onclick=range;u.onchange=read;src.onchange=()=>fill();
+      main.querySelectorAll("[data-option]").forEach(b=>b.onclick=()=>{
+        const r=data.options[+b.dataset.option];src.value=unit(r).source;
+        find("side").value=r.target;find("purpose").value=r.purpose;fill(r.id);box.focus();
+      });
+      fill(pick?.id);box.focus();
+    }
     function manual(){
       enter("manual");
       const active=Object.entries(report.snapshot.sources).filter(([k])=>!report.stale[k]);
@@ -302,6 +379,7 @@
         ${p.ends.map((e,i)=>`<div class="cx-record"><small>${esc(doc(e).title)} · ${esc(location(e))}</small>
           <p>${esc(e.exact)}</p><label>用途 <select id="cx-role${i}">${options(Object.fromEntries(roles.map(v=>[v,v])),"待判")}</select></label></div>`).join("")}
         <label class="cx-field">判断理由<textarea id="cx-reason" maxlength="1000" rows="2">${esc(p.decision.note)}</textarea></label>
+        ${p.decision.depends?.length?`<p>本次依据含${basisText(p,p.decision)}。只转存两条主引，补证留在核对记录。</p>`:""}
         <small>同一版本、同一位置的摘录将复用。已登记的用途和已有的分歧说明保持不变。</small></div>
         <footer>${button("pairs","取消")+button("confirm","确认存入研究证据","primary")}</footer>`;
       find("topic").onchange=()=>find("topic-row").hidden=!!find("topic").value;
@@ -309,7 +387,7 @@
     }
     function log(){
       enter("log");
-      const names={find:"取证",judge:"复核"};
+      const names={find:"取证",select:"目录选读",judge:"复核"};
       function locations(keys,label){
         if(!keys.length)return "";
         return `<details><summary>${label} · ${keys.length} 段</summary>${keys.map(id=>{
@@ -320,11 +398,11 @@
       const stages=report.log.map(t=>{
         const usage=t.usage?` · 客户端输入 ${t.usage.input_tokens??"未知"}、输出 ${t.usage.output_tokens??"未知"} 词元`:"";
         const text={local:`本机初筛 ${t.candidates} 对 · 提示 ${t.accepted} 条 · 无效 ${t.rejected} 条`,
-          start:`授权 ${t.recipient} · ${t.model} · ${modes[t.mode]} · ${t.units} 段材料 · 最多 ${t.requests} 次请求`,
-          request:`${names[t.stage]} · 第 ${t.index} 次请求 · ${t.parts} 个片段`,
-          batch:`${names[t.stage]} · ${t.elapsed} 秒 · ${t.stage==="find"?"请求回读 "+t.fetched+" 对":"已核 "+t.checked+" 对 · 引文无效 "+t.rejected+" 条"} · 型号回报 ${t.reported||"未知"}${usage}`,
+          start:`授权 ${t.recipient} · ${t.model} · ${t.targeted?"定向复核":modes[t.mode]} · ${t.units} 段材料 · 最多 ${t.requests} 次请求`,
+          request:`${names[t.stage]} · 第 ${t.index} 次请求 · ${t.parts} 个主片段${t.read_chars!=null?" · 正文 "+t.read_chars+" 字":""}`,
+          batch:`${names[t.stage]} · ${t.elapsed} 秒 · ${t.stage==="find"?"请求回读 "+t.fetched+" 对":t.stage==="select"?"已选 "+t.picked+" 条补证":"已核 "+t.checked+" 对 · 引文无效 "+t.rejected+" 条"} · 型号回报 ${t.reported||"未知"}${usage}`,
           failure:`本批失败 · ${t.detail}${usage}`,
-          end:`${t.detail} · 收到 ${t.delivered} 个片段的回执，纳入复核 ${t.requested_count} 对，已复核 ${t.judged} 对`};
+          end:`${t.detail} · 收到 ${t.delivered} 个片段的回执，纳入复核 ${t.requested_count} 对，已复核 ${t.judged} 对${t.read_chars?" · 本轮请求正文 "+t.read_chars+" 字":""}`};
         return `<div class="cx-record"><small>${when(t.at)}　${esc(t.actor)}</small>${esc(text[t.type])}</div>`;
       }).join("");
       main.innerHTML=`<div class="cx-form"><h3>执行记录</h3>
@@ -334,24 +412,42 @@
         <p>收到 ${row.seen} 段的回执，其中 ${row.compared} 段参与逐对复核。判读 ${row.judged} 对，其中 ${row.negative} 对未提示问题。</p>
         ${locations(row.unpaired,"有片段回执，尚未逐对判读")}${locations(row.unseen,"不在本轮范围或未取得有效回执")}
         <small>一段可分为多个片段。这里按至少一个片段有回执统计，不能据此推断整段均已核对。</small></div>`).join("")}
+      ${report.exclusions?.length?`<details><summary>本机排除的候选 · ${report.exclusions.length} 对</summary>${report.exclusions.map(q=>`<div class="cx-record"><b>${esc(q.reason)}</b>${q.ids.map(id=>`<p>${esc(doc({id}).title)} · ${esc(unit({id}).location)}　${esc(brief(unit({id}).text,72))}</p>`).join("")}</div>`).join("")}</details>`:""}
       ${stages}</div>`;
     }
-    function agent(){
-      enter("agent");
-      const sources=Object.values(report.snapshot.sources);
-      main.innerHTML=`<div class="cx-form"><h3>选择本轮语义核对范围</h3>
-        <label class="cx-field">取证方式<select id="cx-mode">${options(modes,"agent")}</select></label>
-        <small>自主配对会通读全部获准的访谈选段。长稿分批，并用本机近邻补充跨批语境。仅复核本机候选也可能涉及全部选段。</small>
+    function agent(single=false){
+      targeted=single;enter("agent");
+      const pair=single?chosen():null;
+      const refs=activeRefs(pair);
+      const sources=single?[...pair.ends.map(doc),...refs.map(r=>doc(r.anchor))]:Object.values(report.snapshot.sources);
+      const methods={none:"只判读主句",bounded:"直接读入至多两条补证",directory:"先从目录申请，再回读至多两条"};
+      main.innerHTML=`<div class="cx-form"><h3>${single?"定向复核这一对原话":"选择本轮语义核对范围"}</h3>
+        ${single?`<p>只发送这两条主引与本次勾选的补证。不会发送其他意见、人工备注或主引所在的整段。每个接收方单独授权。</p>
+          ${pair.ends.map((e,i)=>`<div class="cx-record"><small>${i?"右侧":"左侧"} · ${esc(doc(e).title)}</small><p>${esc(e.exact)}</p></div>`).join("")}`:
+          `<label class="cx-field">取证方式<select id="cx-mode">${options(modes,"agent")}</select></label>
+          <small>自主配对会通读全部获准的访谈选段。长稿分批，使用本机近邻补充跨批语境。仅复核本机候选也可能涉及全部选段。</small>`}
         <div class="cx-config"><label class="cx-field">接收方<select id="cx-client">${options(clients,"codex")}</select></label>
         <label class="cx-field" id="cx-model-row">模型<input id="cx-model" value="${models.codex}"></label></div>
-        ${sources.some(s=>s.edition==="policy")?'<label class="cx-check"><input type="checkbox" id="cx-policy">附上本次选定的档案片段</label>':""}
-        ${sources.some(s=>s.terms.length)?'<label class="cx-check"><input type="checkbox" id="cx-share">附上选稿适用的词表映射</label>':""}
+        ${!single||refs.length?`<label class="cx-field">补证方式<select id="cx-supplement">${options(methods,"bounded")}</select></label>
+          <small>${single?"只选判断所需的材料。缺少必要补证时会保留待核。目录方式只先展示用途。":"补证只从已获准的选段中挑选，包括问答、范围、例外和时间等线索。不会自动加入未选的上下文。"} 每条不超过 420 字。</small>`:"<p>当前只包含两条主引。可先返回关联补证。</p>"}
+        ${refs.map(r=>`<label class="cx-check"><input type="checkbox" data-share-ref="${r.id}" ${r.anchor.stop-r.anchor.start>420?"disabled":""}>
+        <span>${sideName(pair,r)} · ${purposes[r.purpose]}${r.required?" · 必要":""}${r.anchor.stop-r.anchor.start>420?" · 仅本机":""}<small>${esc(r.anchor.exact)}</small></span></label>`).join("")}
+        ${sources.some(s=>s.edition==="policy")?'<label class="cx-check"><input type="checkbox" id="cx-policy">允许使用本次选定的政策与档案</label>':""}
+        ${!single&&sources.some(s=>s.terms.length)?'<label class="cx-check"><input type="checkbox" id="cx-share">附上选稿适用的词表映射</label>':""}
         ${sources.some(s=>s.date)?'<label class="cx-check"><input type="checkbox" id="cx-dates">附上所填访谈日期</label>':""}
+        <label class="cx-field">请求次数上限（可选）<input type="number" min="1" step="1" id="cx-limit" placeholder="按预览范围计算"></label>
         <p>发言人标签替换为临时代号。正文可能含身份信息，请先完成脱敏并取得授权。不会发送录音、路径、审批历史和其他意见。</p>
         <div id="cx-permission"></div></div><footer id="cx-send">${button("preview","预览发送范围","primary")}</footer>`;
     }
-    const config=()=>({mode:find("mode").value,client:find("client").value,model:find("model").value.trim(),
-      policy:!!find("policy")?.checked,share_terms:!!find("share")?.checked,dates:!!find("dates")?.checked});
+    function config(){
+      const mode=targeted?"local":find("mode").value;
+      const pair=targeted?chosen():null;
+      return {protocol:"cited-1",mode,client:find("client").value,model:find("model").value.trim(),
+        supplement:find("supplement")?.value||"none",policy:!!find("policy")?.checked,share_terms:!!find("share")?.checked,dates:!!find("dates")?.checked,
+        request_limit:find("limit").value?Number(find("limit").value):null,
+        ...(targeted?{pair_id:pair.id,basis_revision:pair.basis_revision,
+         support_ids:[...d.querySelectorAll("[data-share-ref]:checked")].map(n=>n.dataset.shareRef)}:{})};
+    }
     async function preview(){
       const opt=config();
       const a=await send("preview",opt);
@@ -361,8 +457,10 @@
         const [key,offset]=id.split("@"), row=report.snapshot.units[key];
         return `<p><small>${esc(report.snapshot.sources[row.source].title)}　${esc(row.location)}</small>${esc(Array.from(row.text).slice(+offset,+offset+length).join(""))}</p>`;
       });
+      const cited=(a.links||[]).map(r=>`<p><small>补证 · ${purposes[r.purpose]} · ${esc(doc(r.anchor).title)}　${esc(location(r.anchor))}</small>${esc(r.anchor.exact)}</p>`);
       find("permission").innerHTML=`<div class="cx-note"><b>${esc(a.recipient)} · ${esc(a.model)}</b>
-        <p>涉及 ${a.units} 段材料，去重后 ${a.chars} 字。${a.discovery?"首阶段取证 "+a.discovery+" 批，复核由取证结果决定。":""}含重复读入最多 ${a.chars_max} 字、${a.requests} 次请求。</p>
+        <p>可用 ${a.units} 段材料，去重后 ${a.chars} 字。${a.discovery?"首阶段取证 "+a.discovery+" 批，复核由取证结果决定。":""}正文累计最多 ${a.chars_max} 字、${a.requests} 次请求。${a.repeated_max?"可能重读至多 "+a.repeated_max+" 字。":""}${a.directory?"目录选择会再次读取主句。":""}</p>
+        <p>${a.targeted?"仅复核当前对。":""}${a.discovery&&a.supplement!=="none"?"补证取自以下范围，具体段落由配对结果决定。":""}${cited.length?"可用补证 "+cited.length+" 条。":""}统计不含协议、词条和目录题头。</p>
         ${a.unknown?`<p>前次有 ${a.unknown} 个请求未取得回执。重新发送可能再次计费。</p>`:""}
         ${a.done||a.verified_pairs?`<p>已完成 ${a.done} 批、判读 ${a.verified_pairs} 对，将续核未完成的部分。</p>`:""}
         <p>${a.currency?`按保存的单价预估约 ${esc(a.currency)} ${a.estimate}，以实际账单为准。`:"使用所选客户端已登录的账户和额度。"}停止后不再发送后续批次，已发内容无法收回。</p>
@@ -371,7 +469,7 @@
           return `<p>${esc(doc.rel_path)} · ${x.count} 段材料${a.dates&&doc.date?" · "+esc(doc.date):""}</p>
             ${a.terms&&doc.terms.length?`<p>${doc.terms.map(t=>esc(t.alias+" → "+t.canonical)).join("、")}</p>`:""}`;
         }).join("")}</div>
-        <details><summary>逐段检查本次授权文字</summary>${lines.join("")}</details>`;
+        <details><summary>逐段检查本次授权文字</summary>${lines.join("")}${cited.join("")}</details>`;
       find("send").innerHTML=button("start","授权并开始本轮核对","primary");
       find("send").querySelector("button").focus();
     }
@@ -394,9 +492,9 @@
       back={project,space:ctx.space_id,run:ctx.run_id,id:pairId,filter};
       d.close();
     }
-    async function returnToSource(index,cmd){
-      const p=chosen(),e=p.ends[index];
-      const target=await send("locate",{pair_id:p.id});
+    async function returnToSource(index,cmd,ref=null){
+      const p=chosen(),e=ref?ref.anchor:p.ends[index];
+      const target=await send("locate",{pair_id:p.id,support_id:ref?.id});
       const {unit:u,source:s,proof}=target.sides[index];
       if(cmd==="context"){
         const box=find("context"+index);
@@ -413,7 +511,7 @@
     async function download(format){
       const response=await fetch("/api/consistency/export",{method:"POST",
         headers:{"Content-Type":"application/json","X-PaperRAG-Library":document.documentElement.dataset.library},
-        body:JSON.stringify({...ctx,format,confirmed:true})});
+        body:JSON.stringify({...ctx,format,confirmed:true,include_supports:!!find("with-support")?.checked})});
       if(!response.ok)throw requestError(await response.json().catch(()=>null),"POST");
       const blob=await response.blob();
       if(!live())return;
@@ -432,6 +530,25 @@
         pairId="";filter="all";return load(r);
       }
       if(cmd==="manual")return manual();
+      if(cmd==="attach")return attach();
+      if(cmd==="link"){
+        const p=chosen();
+        const r=await send("attach",{pair_id:p.id,basis_revision:p.basis_revision,anchor:endpoint(2),target:find("side").value,
+          purpose:find("purpose").value,required:find("required").checked});
+        filter="all";return load(r.report);
+      }
+      if(cmd==="ref-locate")return returnToSource(0,"locate",chosen().supports[+el.dataset.ref]);
+      if(cmd==="unlink"){
+        const n=+el.dataset.ref,r=chosen().supports[n];enter("unlink");
+        main.innerHTML=`<div class="cx-form"><h3>撤回补证 ${n+1}</h3><p>${esc(r.anchor.exact)}</p>
+        <p>依赖它的意见会转入历史，相关人工判断需重新确认。已转存的摘录不会自动删除。</p></div>
+        <footer>${button("pairs","取消")+button("withdraw","确认撤回","secondary",`data-ref="${n}"`)}</footer>`;return;
+      }
+      if(cmd==="withdraw"){
+        const p=chosen();
+        const r=await send("withdraw",{pair_id:p.id,basis_revision:p.basis_revision,support_id:p.supports[+el.dataset.ref].id});
+        filter="all";return load(r.report);
+      }
       if(cmd==="add"){
         const data=await send("pair",{ends:[endpoint(0),endpoint(1)],kind:find("kind").value,note:find("pair-note").value});
         pairId=data.pair_id;filter="all";return load(data.report);
@@ -439,7 +556,7 @@
       if(cmd==="promote")return transfer();
       if(cmd==="confirm"){
         const p=chosen(),topic=catalog.topics.find(t=>t.id===find("topic").value);
-        const data=await send("promote",{pair_id:p.id,revision:p.decisions.length,confirmed:true,title:find("name").value,
+        const data=await send("promote",{pair_id:p.id,revision:p.decisions.length,basis_revision:p.basis_revision,confirmed:true,title:find("name").value,
           topic_id:topic?.id,statement_rev:topic?.statement_rev,reason:find("reason").value,roles:[0,1].map(i=>find("role"+i).value)});
         load(data.report);
         if(state.activeView==="evidence")window.EvidenceUI.enter();
@@ -451,6 +568,7 @@
       }
       if(["context","locate","listen"].includes(cmd))return returnToSource(+el.dataset.side,cmd);
       if(cmd==="agent")return agent();
+      if(cmd==="target")return agent(true);
       if(cmd==="preview")return preview();
       if(cmd==="start"&&grant){
         await send("start",grant);return load(await send("get"));
@@ -463,6 +581,8 @@
         enter("export");
         main.innerHTML=`<div class="cx-form"><h3>导出离线回放</h3>
         <p>导出执行统计、仍有效的原话对、所在段落与判断记录。包含材料名称、片段、匿名化前的原发言标签和核对意见，未加密。请保存到获准的私密目录。</p>
+        ${report.pairs.some(p=>!p.stale&&activeRefs(p).length)?`<label class="cx-check"><input id="cx-with-support" type="checkbox">包含有效补证选文及依赖它的意见</label>
+        <small>未勾选时不导出这些补证和相关判断。若同段另作主引，其所在整段仍会导出。</small>`:""}
         <p>HTML 可直接离线打开，JSON 可用独立回放命令核验。标准备份暂不含这些记录。</p></div>
         <footer>${button("json","保存 JSON","secondary")+button("html","保存 HTML","primary")}</footer>`;return;
       }
@@ -495,6 +615,13 @@
       }
       if(e.target===find("filter")){filter=e.target.value;list()}
       if(e.target.hasAttribute("data-source"))updateCount();
+      if(e.target===find("supplement")){
+        for(const input of d.querySelectorAll("[data-share-ref]")){
+          const r=activeRefs(chosen()).find(z=>z.id===input.dataset.shareRef);
+          input.disabled=e.target.value==="none"||r.anchor.stop-r.anchor.start>420;
+          if(input.disabled)input.checked=false;
+        }
+      }
       if(e.target===find("client")){
         find("model").value=models[e.target.value];
         find("model-row").hidden=e.target.value==="api";
@@ -504,7 +631,7 @@
       e.preventDefault();
       if(e.target===find("decision"))guard(async()=>{
         const p=chosen();
-        const data=await send("decision",{pair_id:p.id,revision:p.decisions.length,choice:find("choice").value,note:find("note").value});
+        const data=await send("decision",{pair_id:p.id,revision:p.decisions.length,basis_revision:p.basis_revision,depends:[...d.querySelectorAll("[data-dep]:checked")].map(n=>n.dataset.dep),choice:find("choice").value,note:find("note").value});
         load(data.report);
         find("detail").focus({preventScroll:true});
       });

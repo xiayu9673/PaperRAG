@@ -13,7 +13,7 @@ from paper_rag.evidence_store import SCOPE, check, fingerprint
 from paper_rag.feedback import InputProblem
 from paper_rag.review_eval import transport
 
-from . import agent, scope
+from . import agent, comparison, review, scope, support
 from .ledger import Ledger, action_scope
 
 log = logging.getLogger(__name__)
@@ -30,6 +30,7 @@ class Active:
     limit: int
     saved: set
     count: int = 0
+    chars: int = 0
     stage: str = "准备核对"
     stopping: bool = False
     sending: asyncio.Task | None = None
@@ -51,14 +52,24 @@ class Consistency:
         self.ticket = None
 
     def plan(self, body):
+        target = None
+        check(body.get("protocol") in (None, review.PROTOCOL), "核对协议已变化，请刷新后再试。")
+        cited = body.get("protocol") == review.PROTOCOL
         with self.ledger.store._lock:
-            _, _, snap, local, events = self.ledger.require_current(body)
+            if body.get("pair_id") is not None:
+                check(cited and body.get("mode") == "local", "定向复核只能读取指定原话对。")
+                snap, local, events, target = review.target_scope(self.ledger, body)
+            else:
+                check(not body.get("support_ids"), support.INVALID)
+                _, _, snap, local, events = self.ledger.require_current(body)
         name = body.get("client")
         model = body.get("model")
         if name == "antigravity" and not model:
             model = "gemini-4-neon-high"
         client = transport.resolve(self.jobs, name, model)
-        return agent.Plan(body, client, snap, local, events)
+        return agent.Plan(
+            body, client, snap, local, events, reader=review.Reader(body, target) if cited else None
+        )
 
     def status(self, body):
         active = self.active
@@ -130,20 +141,43 @@ class Consistency:
                     rec.scope["generation"] == row["generation"] and fingerprint(plan.snap) == row["stamp"],
                     CHANGED,
                 )
-                live, invalid = scope.refresh(self.ledger.core, rec.project, snap)
+                reader = plan.reader
+                target = reader.target if reader else None
+                live, invalid = scope.refresh(
+                    self.ledger.core, rec.project, snap, review.sources(snap, target)
+                )
                 check(not invalid, scope.STALE)
+                if target:
+                    review.validate_target(snap, rid, target, events, live)
+                elif reader:
+                    for k in reader.pool:
+                        part = plan.parts[k]
+                        uid = part["id"]
+                        if live[snap["units"][uid]["source"]].edition == "scan":
+                            scope.verify_anchor(
+                                snap, scope.end(snap, uid, part["text"], part["offset"]), live
+                            )
                 latest = {
                     e["batch_id"] for e in events if e["type"] == "batch" and e["signature"] == plan.signature
                 }
                 check(latest == active.saved, CHANGED)
                 if kind == "batch":
                     keys = set()
+                    histories = support.index(events)
                     for hit in hits:
                         scope.verify_ends(snap, hit["ends"], live)
                         pid = scope.pair_key(snap, hit["ends"])
-                        unique = fingerprint([pid, hit["kind"]])
+                        cited = hit.pop("citations", [])
+                        unique = (
+                            fingerprint([pid, hit["kind"], plan.signature, hit.get("witness"), cited])
+                            if reader
+                            else fingerprint([pid, hit["kind"]])
+                        )
                         if unique in plan.accepted or unique in keys:
                             continue
+                        if reader:
+                            scope.verify_ends(snap, hit["witness"], live)
+                            self.bind(rid, snap, pid, histories[pid], cited, hit, live)
                         self.ledger.add_pair(rid, snap, dict(hit, attempt=active.attempt))
                         keys.add(unique)
                     fields["accepted"] = sorted(keys)
@@ -158,6 +192,51 @@ class Consistency:
             self.ledger.event(rid, kind, slot, **common, **fields)
             return fields
 
+    def bind(self, rid, snap, pid, history, cited, hit, live):
+        refs = []
+        for opt in cited:
+            old = next(
+                (
+                    r
+                    for r in support.active(history).values()
+                    if all(r[k] == opt[k] for k in ["anchor", "purpose", "target"])
+                    and (not opt.get("id") or opt["id"] == r["id"])
+                ),
+                None,
+            )
+            if old:
+                support.prove(snap, rid, pid, hit["ends"], old, live)
+                refs.append(old)
+            else:
+                check(not opt.get("id"), support.CHANGED)
+                r = support.make(
+                    snap,
+                    rid,
+                    pid,
+                    hit["ends"],
+                    opt["anchor"],
+                    opt["target"],
+                    opt["purpose"],
+                    len(history) + 1,
+                    live,
+                    opt["required"],
+                    origin="agent",
+                )
+                self.ledger.event(rid, "link", pair_id=pid, ref=r)
+                history.append(dict(type="link", ref=r))
+                refs.append(r)
+        assessment = comparison.assess(snap, hit["ends"], refs)
+        hit.update(depends=[r["id"] for r in refs], assessment=assessment, protocol=review.PROTOCOL)
+        if (hit["kind"] in ("T", "R", "C") and assessment["status"] in ("missing", "excluded")) or (
+            hit["kind"] == "N"
+            and assessment["status"] == "missing"
+            and assessment["criteria"][2]["status"] == "missing"
+            and any(
+                snap["sources"][snap["units"][e["id"]]["source"]]["edition"] == "policy" for e in hit["ends"]
+            )
+        ):
+            hit.update(kind="U", incomplete=True, reason=assessment["reason"] + " 请核实后再判断。")
+
     async def _run(self, active, summary):
         plan = active.plan
         tid = active.task_id
@@ -168,8 +247,8 @@ class Consistency:
                 self.record,
                 active,
                 "start",
-                **{k: v for k, v in summary.items() if k != "fragments"},
-                scope_hash=fingerprint(summary["fragments"]),
+                **{k: v for k, v in summary.items() if k not in ("fragments", "links")},
+                scope_hash=fingerprint([summary["fragments"], summary.get("links")]),
             )
             while not active.stopping and (todo := plan.pending()):
                 # A new batch is planned only from validated, checkpointed requests.
@@ -180,7 +259,7 @@ class Consistency:
                 if active.stopping:
                     break
                 active.count += 1
-                step = "主动取证" if packet.stage == "find" else "逐对复核"
+                step = {"find": "主动取证", "select": "申请补证", "judge": "逐对复核"}[packet.stage]
                 active.stage = f"{step} · 第 {active.count} 次请求"
                 self.tracker.update_task(
                     tid,
@@ -197,6 +276,14 @@ class Consistency:
                     parts=len(packet.refs),
                     request=fingerprint(packet.messages()),
                 )
+                if plan.reader:
+                    fields["read_chars"] = (
+                        sum(len(plan.parts[k]["text"]) for k in packet.entries)
+                        if packet.stage == "find"
+                        else packet.read_chars()
+                    )
+                    check(active.chars + fields["read_chars"] <= summary["chars_max"], CHANGED)
+                    active.chars += fields["read_chars"]
                 await asyncio.to_thread(self.record, active, "request", **fields)
                 if active.stopping:
                     break
@@ -233,6 +320,7 @@ class Consistency:
                         **meta,
                         **result,
                         fetched=len(result.get("requested", [])),
+                        picked=sum(len(q["indices"]) for q in result.get("picks", [])),
                         checked=len({tuple(q["edge"]) for q in result.get("judgments", [])}),
                         rejected=len(result.get("invalid", [])),
                         elapsed=round(time.monotonic() - start, 3),
@@ -278,6 +366,7 @@ class Consistency:
                     judged=len(plan.judged),
                     requested_count=len(plan.decisions()),
                     request_count=active.count,
+                    read_chars=active.chars,
                 )
             except (sqlite3.Error, ValueError, OSError):
                 status, detail = "error", "项目已移除或记录不可用，核对已停止。"

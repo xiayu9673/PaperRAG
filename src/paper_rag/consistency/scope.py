@@ -292,24 +292,32 @@ def pair_key(snap, ends):
     a, b = ends
     check(comparable(snap, a["id"], b["id"]), CROSS)
     for raw in ends:
-        check(end(snap, raw["id"], raw.get("exact"), raw.get("start")) == raw, AMBIGUOUS)
+        validate_anchor(snap, raw)
     return fingerprint(sorted(ends, key=lambda e: e["id"]))
+
+
+def validate_anchor(snap, e):
+    check(isinstance(e, dict) and isinstance(e.get("id"), str) and e["id"] in snap["units"], AMBIGUOUS)
+    check(type(e.get("start")) is int and type(e.get("stop")) is int, AMBIGUOUS)
+    check(end(snap, e["id"], e.get("exact"), e["start"]) == e, AMBIGUOUS)
+
+
+def verify_anchor(snap, e, live):
+    validate_anchor(snap, e)
+    u = snap["units"][e["id"]]
+    src = live.get(u["source"])
+    check(src, STALE)
+    selected = src.selection(u["unit"], e["start"], e["stop"])
+    check(selected["exact"] == e["exact"], AMBIGUOUS)
+    if src.edition == "scan":
+        token, _ = src.proof(selected)
+        check(token, UNVERIFIED)
+        selected["selector"]["proof"] = token["token"]
+    match = src.resolve(selected, context=True)
+    check(match["valid"], UNVERIFIED)
+    return src, selected, match
 
 
 def verify_ends(snap, ends, live):
     pair_key(snap, ends)
-    proof = []
-    for e in ends:
-        u = snap["units"][e["id"]]
-        src = live.get(u["source"])
-        check(src, STALE)
-        selected = src.selection(u["unit"], e["start"], e["stop"])
-        check(selected["exact"] == e["exact"], AMBIGUOUS)
-        if src.edition == "scan":
-            token, _ = src.proof(selected)
-            check(token, UNVERIFIED)
-            selected["selector"]["proof"] = token["token"]
-        match = src.resolve(selected, context=True)
-        check(match["valid"], UNVERIFIED)
-        proof.append((src, selected, match))
-    return proof
+    return [verify_anchor(snap, e, live) for e in ends]

@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from paper_rag.evidence_store import ROLES, Records, check, encode, fingerprint, string
 from paper_rag.feedback import InputProblem
 
-from . import native, scope
+from . import comparison, scope, support
 
 MISSING = "这份核对记录不属于当前项目或已被清理，请重新打开。"
 SCHEMA = (
@@ -104,7 +104,7 @@ class Ledger:
             rec = self.records(body)
             snap = scope.freeze(self.core, rec.project, body)
         # Embedding and ranking must not hold the writer lock.
-        result = native.candidates(snap, self.engine, body.get("vector") is True)
+        result = comparison.screening(snap, self.engine, body.get("vector") is True)
         rid = secrets.token_hex(16)
         names = [v["title"] for v in snap["sources"].values() if v["edition"] != "policy"]
         label = string(body.get("label", ""), 100) or "、".join(names[:2])[:80] + f" · {len(names)} 份"
@@ -202,6 +202,7 @@ class Ledger:
                     excluded += 1
                     continue
                 items[q["id"]] = dict(id=q["id"], ends=ends, opinions=[], decisions=[], saved=[], stale=bad)
+            links = support.index(events)
             log = []
             by_units = defaultdict(list)
             coverage = {}
@@ -210,6 +211,8 @@ class Ledger:
                 return {key.split("@")[0] for key in fragments}
 
             for e in events:
+                if e["type"] in ("link", "unlink"):
+                    continue
                 if e["type"] in ("opinion", "decision", "saved"):
                     it = items.get(e["pair_id"])
                     if it is not None:
@@ -227,12 +230,13 @@ class Ledger:
                             tuple(t["edge"]) for t in e.get("judgments", []) if t["kind"] == "N"
                         )
                         for x in e.get("judgments", []):
-                            if x["kind"] == "N":
+                            if x["kind"] == "N" and not x.get("anchored"):
                                 by_units[tuple(sorted(x["ids"]))].append(
                                     dict(actor=e["actor"], kind="N", at=e["at"], ranges=x["ranges"])
                                 )
                     private = {
                         "judgments",
+                        "picks",
                         "requested",
                         "seen",
                         "invalid",
@@ -255,7 +259,18 @@ class Ledger:
             for it in items.values():
                 related[tuple(e["id"] for e in ordered(it))].append(it)
             for it in items.values():
-                it["decision"] = current_choice(it["decisions"])
+                refs = support.materialize(it, links[it["id"]], snap, row["id"], live)
+                choice = current_choice(it["decisions"])
+                it["must_review"] = bool(choice and choice.get("invalid"))
+                it["decision"] = None if it["must_review"] else choice
+                if export:
+                    support.export_pair(it, body.get("include_supports") is True)
+                    it["decision"] = current_choice(it["decisions"])
+                    refs = it["supports"]
+                it["assessment"] = comparison.assess(snap, it["ends"], refs) if not it["stale"] else None
+
+            # Filter history for every pair before consulting neighbouring opinions.
+            for it in items.values():
                 key = tuple(e["id"] for e in ordered(it))
                 it["checks"] = [
                     x
@@ -278,18 +293,12 @@ class Ledger:
                 signals = (
                     it["opinions"] + it["checks"] + [o for p in it["related"] for o in items[p]["opinions"]]
                 )
-                it["disagreement"] = len({x["kind"] for x in signals}) > 1
+                it["disagreement"] = len({x["kind"] for x in signals if not x.get("invalid")}) > 1
             for src in live.values():
                 src.assert_current()
             if export:
                 check(items or (not stale and not excluded), "没有可导出的有效原话对。请核对版本。")
-                used = {e["id"] for it in items.values() for e in it["ends"]}
-                snap["units"] = {k: v for k, v in snap["units"].items() if k in used}
-                snap["sources"] = {
-                    k: {**v, "terms": [], "units": [x for x in v["units"] if x in used]}
-                    for k, v in snap["sources"].items()
-                    if used.intersection(v["units"])
-                }
+                support.restrict_snapshot(snap, list(items.values()))
             stats = {
                 "sources": len(snap["sources"]),
                 "units": len(snap["units"]),
@@ -331,7 +340,13 @@ class Ledger:
                             unseen=sorted(set(snap["units"]) - seen),
                         )
                     )
-                data.update(stale=stale, topics=rec.topics(), runs=self.runs(rec), coverage=directory)
+                data.update(
+                    stale=stale,
+                    topics=rec.topics(),
+                    runs=self.runs(rec),
+                    coverage=directory,
+                    exclusions=local.get("exclusions", []),
+                )
             return data
 
     def selected(self, body, pair_id=None):
@@ -353,7 +368,37 @@ class Ledger:
         proofs = scope.verify_ends(snap, ends, live)
         return rec, snap, events, ends, proofs
 
+    def origins(self, body):
+        """A project-local backlink for each intentional transfer, including earlier runs."""
+        with self.store._lock:
+            rec = self.records(body)
+            item = string(body.get("item_id"), 64, required=True)
+            rec.one("SELECT id FROM evidence_items WHERE space_id=? AND id=?", item)
+            if not self.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='consistency_events'"
+            ).fetchone():
+                return {"links": []}
+            links = []
+            seen = set()
+            for r in self.db.execute(
+                """
+                SELECT t.id,t.label,e.payload FROM consistency_runs t
+                JOIN consistency_events e ON t.id=e.run_id
+                WHERE t.space_id=? AND json_extract(e.payload,'$.type')='saved'
+                AND EXISTS(SELECT 1 FROM json_each(e.payload,'$.items') WHERE value=?)
+                ORDER BY e.seq DESC""",
+                (rec.sid, item),
+            ):
+                row = json.loads(r["payload"])
+                if (r["id"], row["pair_id"]) in seen:
+                    continue
+                seen.add((r["id"], row["pair_id"]))
+                links.append(dict(run=r["id"], id=row["pair_id"], label=r["label"], at=row["at"]))
+            return {"links": links}
+
     def handle(self, action, body):
+        if action == "origins":
+            return self.origins(body)
         if action == "open":
             return self.open(body)
         if action == "units":
@@ -369,12 +414,99 @@ class Ledger:
 
             check(body.get("confirmed") is True, "回放包含所选原话和研究者意见，请确认导出。")
             return pack(self.get(body, export=True))
-        check(action in ("pair", "locate", "decision", "promote"), "请检查核对操作。")
+        check(
+            action in ("pair", "locate", "decision", "promote", "attach", "withdraw", "suggest"),
+            "请检查核对操作。",
+        )
         rid = string(body.get("run_id"), 64, required=True)
         pair_id = string(body.get("pair_id"), 64, required=True) if action != "pair" else None
         with self.core._transaction():
             rec, snap, events, ends, proofs = self.selected(body, pair_id)
-            if action == "pair":
+            history = support.index(events)[pair_id]
+            if action == "suggest":
+                proposed = support.suggestions(
+                    snap, ends, [i["anchor"]["id"] for i in support.active(history).values()]
+                )
+                ids = {snap["units"][z["id"]]["source"] for z in proposed}
+                live, _ = scope.refresh(self.core, rec.project, snap, ids)
+                results = []
+                for opt in proposed:
+                    uid = opt["id"]
+                    try:
+                        hint = scope.end(snap, uid, snap["units"][uid]["text"], 0)
+                        scope.verify_anchor(snap, hint, live)
+                    except InputProblem:
+                        continue
+                    results.append(opt)
+                return dict(options=results, basis_revision=len(history))
+            if action in ("attach", "withdraw") or (history and action in ("decision", "promote")):
+                check(
+                    type(body.get("basis_revision")) is int and body["basis_revision"] == len(history),
+                    support.CHANGED,
+                )
+            if action == "attach":
+                anchor = body.get("anchor")
+                scope.validate_anchor(snap, anchor)
+                live, _ = scope.refresh(self.core, rec.project, snap, {snap["units"][anchor["id"]]["source"]})
+                ref = support.make(
+                    snap,
+                    rid,
+                    pair_id,
+                    ends,
+                    anchor,
+                    body.get("target"),
+                    body.get("purpose"),
+                    len(history) + 1,
+                    live,
+                    body.get("required", True),
+                )
+                check(
+                    not any(
+                        o["anchor"] == anchor and o["target"] == ref["target"]
+                        for o in support.active(history).values()
+                    ),
+                    "此处已关联，请勿重复添加。",
+                )
+                self.event(rid, "link", pair_id=pair_id, ref=ref)
+                latest = [*support.active(history).values(), ref]
+                # Record only a complete comparison of currently verifiable support.
+                all_live, bad = scope.refresh(
+                    self.core, rec.project, snap, {r["binding"]["source"] for r in latest}
+                )
+                if not bad:
+                    try:
+                        for candidate in latest:
+                            support.prove(snap, rid, pair_id, ends, candidate, all_live)
+                    except InputProblem:
+                        pass
+                    else:
+                        assessment = comparison.assess(snap, ends, latest)
+                        kind = {"excluded": "N", "missing": "U"}.get(assessment["status"])
+                        if kind is None:
+                            if assessment["criteria"][2]["values"]["risk"]:
+                                kind = "R"
+                            elif assessment["criteria"][1]["values"].get("disjoint"):
+                                kind = "T"
+                            else:
+                                kind = "U"
+                        self.event(
+                            rid,
+                            "opinion",
+                            pair_id=pair_id,
+                            actor="basis",
+                            kind=kind,
+                            reason=assessment["reason"],
+                            depends=assessment["depends"],
+                            assessment=assessment,
+                        )
+                        for src in all_live.values():
+                            src.assert_current()
+                for src in live.values():
+                    src.assert_current()
+            elif action == "withdraw":
+                (ref,) = support.select(history, [body.get("support_id")])
+                self.event(rid, "unlink", pair_id=pair_id, ref_id=ref["id"])
+            elif action == "pair":
                 kind = body.get("kind")
                 check(kind in scope.LABELS_PAIR)
                 note = string(body.get("note", ""), 1000)
@@ -382,6 +514,17 @@ class Ledger:
                     rid,
                     snap,
                     dict(ends=ends, kind=kind, actor="manual", reason=note or "研究者选定的两条原话。"),
+                )
+            elif action == "locate" and "support_id" in body:
+                (ref,) = support.select(history, [body["support_id"]])
+                u = snap["units"][ref["anchor"]["id"]]
+                live, _ = scope.refresh(self.core, rec.project, snap, {u["source"]})
+                src, _, proof = support.prove(snap, rid, pair_id, ends, ref, live)
+                src.assert_current()
+                return dict(
+                    sides=[
+                        dict(id=ref["anchor"]["id"], proof=proof, unit=u, source=snap["sources"][u["source"]])
+                    ]
                 )
             elif action == "locate":
                 return dict(
@@ -400,12 +543,41 @@ class Ledger:
                 check(body.get("revision") == len(decisions), "这对原话已有新判断，请刷新后核对。")
                 active = current_choice(decisions)
                 if action == "decision":
+                    deps = (
+                        body.get("depends", list(support.active(history)))
+                        if body.get("choice") != "undo"
+                        else []
+                    )
+                else:
+                    deps = active.get("depends", []) if active else []
+                refs = support.select(history, deps)
+                if refs:
+                    live, _ = scope.refresh(
+                        self.core,
+                        rec.project,
+                        snap,
+                        {snap["units"][r["anchor"]["id"]]["source"] for r in refs},
+                    )
+                    for r in refs:
+                        support.prove(snap, rid, pair_id, ends, r, live)
+                if action == "decision":
                     choice = body.get("choice")
                     check(choice in scope.CHOICES and (choice != "undo" or active), "请先选择有效的判断。")
                     note = string(body.get("note", ""), 1000, required=choice not in ("undo", "defer"))
-                    self.event(rid, "decision", pair_id=pair_id, choice=choice, note=note)
+                    self.event(
+                        rid,
+                        "decision",
+                        pair_id=pair_id,
+                        choice=choice,
+                        note=note,
+                        depends=deps,
+                        assessment=comparison.assess(snap, ends, refs),
+                    )
                 else:
                     self.promote(rec, body, active, proofs, events)
+                if refs:
+                    for src in live.values():
+                        src.assert_current()
             for src, _, _ in proofs:
                 src.assert_current()
         return dict(pair_id=pair_id, report=self.get(body))
@@ -465,4 +637,5 @@ class Ledger:
             choice=active["choice"],
             reason=reason,
             receipt=receipt,
+            depends=active.get("depends", []),
         )

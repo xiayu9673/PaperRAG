@@ -10,7 +10,7 @@ import os
 from zipfile import ZipFile
 
 from paper_rag import backup
-from paper_rag.consistency import offline
+from paper_rag.consistency import offline, scope
 from paper_rag.feedback import InputProblem
 from tests.test_evidence_workbench import Studio
 from tests.test_review_pipeline import post
@@ -25,6 +25,8 @@ QUOTES = ("五月初通船", "六月才通船")
 BODY = ("🚢五月初通船？我刚才说的是五月初通船。", "我记得六月才通船，五月还在检修。")
 TIMES = ("00:21:34", "01:03:12")
 OUT = "synthetic-consistency.json"
+SUPPORT = "这次核实首次载客"
+HIDDEN = "不应随短引迁移"
 
 
 def seed(cfg):
@@ -33,7 +35,10 @@ def seed(cfg):
         folder.mkdir()
         for i, f in enumerate(FILES):
             txt = BODY[i] if name == PROJECT else SIBLING + str(i)
-            (folder / f).write_bytes(f"发言人 甲 00:00:03\n{SENTINEL}\n发言人 乙 {TIMES[i]}\n{txt}".encode())
+            suffix = f"\n发言人 丙 01:12:30\n{HIDDEN}。{SUPPORT}。" if i == 0 and name == PROJECT else ""
+            (folder / f).write_bytes(
+                f"发言人 甲 00:00:03\n{SENTINEL}\n发言人 乙 {TIMES[i]}\n{txt}{suffix}".encode()
+            )
 
 
 class Check:
@@ -57,8 +62,8 @@ class Check:
         for name in FILES:
             item = next(x for x in self.cat["files"] if x["rel_path"] == name)
             opt = self.call("units", **item)
-            assert opt["total"] == 2
-            pick.append(dict(item, units=[1], rev=opt["rev"]))
+            assert opt["total"] in (2, 3)
+            pick.append(dict(item, units=list(range(1, opt["total"])), rev=opt["rev"]))
         r = self.call("create", sources=pick)
         self.ctx["run_id"] = r["run_id"]
         assert [x["edition"] for x in r["snapshot"]["sources"].values()] == ["confirmed", "original"]
@@ -93,7 +98,12 @@ def produce(client, cfg, folder):
     assert snap["sources"]["S1"]["version"] == pub
     studio = Studio(client, cfg, PROJECT)
     assert studio.call("query")["total"] == 0
-    cx.call("decision", revision=0, choice="conflict", note=NOTE)
+    link = cx.call(
+        "attach", target="S1.1", purpose="stage", basis_revision=0, anchor=scope.end(snap, "S1.2", SUPPORT)
+    )
+    it = next(k for k in link["report"]["pairs"] if k["id"] == cx.ctx["pair_id"])
+    cx.ctx["basis_revision"] = 1
+    cx.call("decision", revision=0, choice="conflict", note=NOTE, depends=[it["supports"][0]["id"]])
     assert studio.call("query")["total"] == 0
     cx.call(
         "promote",
@@ -104,12 +114,13 @@ def produce(client, cfg, folder):
         roles=["背景", "反例"],
     )
     check_sibling(client, cfg, cx.ctx)
-    data = cx.call("export", confirmed=True)
+    assert NOTE not in offline.html(cx.call("export", confirmed=True))
+    data = cx.call("export", confirmed=True, include_supports=True)
     encoded = json.dumps(data, ensure_ascii=False)
     assert NOTE in encoded and SIBLING not in encoded and SENTINEL not in encoded
-    assert str(cfg.primary_dir) not in encoded
+    assert str(cfg.primary_dir) not in encoded and SUPPORT in encoded and HIDDEN not in encoded
     (folder / OUT).write_bytes(encoded.encode())
-    doc = cx.request("export", confirmed=True, format="html")
+    doc = cx.request("export", confirmed=True, format="html", include_supports=True)
     assert doc.is_success and doc.content == offline.html(data).encode()
     (folder / OUT).with_suffix(".html").write_bytes(doc.content)
     print("PASS: explicit offline pair and reviewed evidence created separately")
@@ -133,7 +144,10 @@ def check_sibling(client, cfg, scope):
 
 def consume(client, cfg, folder, mutate=False):
     data = json.loads((folder / OUT).read_bytes())
-    assert offline.html(data).encode() == (folder / OUT).with_suffix(".html").read_bytes()
+    if data["format"] == offline.FORMAT:
+        assert offline.html(data).encode() == (folder / OUT).with_suffix(".html").read_bytes()
+    else:
+        assert "旧版" in offline.html(data)
     saved = offline.restore(data)
     (pair,) = [x for x in saved["pairs"] if x["saved"]]
     assert [e["exact"] for e in pair["ends"]] == list(QUOTES)
@@ -149,7 +163,26 @@ def consume(client, cfg, folder, mutate=False):
     cx = Check(client, cfg)
     assert cx.cat["runs"] == []
     assert cx.request("get", run_id=saved["run_id"]).status_code == 409
-    assert cx.compare() == saved["snapshot"]
+    rebuilt = cx.compare()
+    if pair.get("supports"):
+        (ref,) = pair["supports"]
+        assert ref["anchor"]["exact"] == SUPPORT
+        assert ref["id"] in pair["decision"]["depends"]
+        assert HIDDEN not in json.dumps(saved, ensure_ascii=False)
+        assert rebuilt["sources"] == saved["snapshot"]["sources"]
+        assert scope.end(rebuilt, "S1.2", SUPPORT) == ref["anchor"]
+        linked = cx.call(
+            "attach", target=ref["target"], anchor=ref["anchor"], purpose="stage", basis_revision=0
+        )
+        item = next(x for x in linked["report"]["pairs"] if x["id"] == pair["id"])
+        current = item["supports"][0]
+        assert ref["id"] != current["id"] and ref["binding"] == current["binding"]
+        assert cx.request("locate", support_id=ref["id"]).status_code == 409
+        proof = cx.call("locate", support_id=current["id"])["sides"][0]["proof"]
+        assert "01:12:30" in proof["location"]
+        print("PASS: separately approved support excerpt, no surrounding text, new binding and original time")
+    else:
+        assert rebuilt == saved["snapshot"]
     assert cx.ctx["pair_id"] == pair["id"]
     check_sibling(client, cfg, cx.ctx)
     studio = Studio(client, cfg, PROJECT)

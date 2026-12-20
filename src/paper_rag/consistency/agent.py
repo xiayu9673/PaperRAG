@@ -264,7 +264,8 @@ class Packet:
 
 
 class Plan:
-    def __init__(self, body, client, snapshot, local, events):
+    def __init__(self, body, client, snapshot, local, events, *, reader=None):
+        self.reader = reader
         self.client = client
         self.mode = body.get("mode", "agent")
         check(self.mode in MODES, "请选一个取证方式。")
@@ -279,6 +280,8 @@ class Plan:
             if self.policy or snapshot["sources"][snapshot["units"][p["id"]]["source"]]["group"]
         }
         self.menu = {tuple(e) for e in local["menu"] if set(e) <= self.parts.keys()}
+        if reader:
+            reader.configure(self)
         self.signature = fingerprint(
             [
                 body["run_id"],
@@ -298,6 +301,8 @@ class Plan:
         )
         self.prompts = [] if self.mode == "local" else windows(snapshot, self.parts, sorted(self.menu))
         self.signature = fingerprint([self.signature, self.prompts])
+        if reader:
+            self.signature = fingerprint([self.signature, reader.binding])
         self.completed = set()
         self.saved = {
             e["batch_id"] for e in events if e.get("type") == "batch" and e["signature"] == self.signature
@@ -330,6 +335,8 @@ class Plan:
         check(self.available, "这个范围已核对，或没有本机候选。请查看已有意见或另选范围。")
 
     def apply(self, e):
+        if self.reader:
+            self.reader.restore(e)
         self.seen.update(e.get("seen", []))
         self.requested.update(map(tuple, e.get("requested", [])))
         if not e.get("invalid"):
@@ -353,6 +360,8 @@ class Plan:
         ]
         if todo:
             return todo
+        if self.reader:
+            return self.reader.packets(self, sorted(self.decisions() - self.judged))
         return [
             Packet(self, "judge", token(self.signature, items), items)
             for items in batches(sorted(self.decisions() - self.judged), BATCH)
@@ -397,7 +406,7 @@ class Plan:
                 + (maxin * float(cost["input"]) + future * 5120 * float(cost["output"])) / 1e6,
                 4,
             )
-        return dict(
+        summary = dict(
             **tip,
             mode=self.mode,
             requests=upper,
@@ -417,3 +426,4 @@ class Plan:
             failures=self.failures,
             automatic=discover,
         )
+        return self.reader.preview(self, summary) if self.reader else summary

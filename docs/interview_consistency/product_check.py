@@ -12,7 +12,7 @@ from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 
-from paper_rag.consistency import agent, native, offline, scope
+from paper_rag.consistency import agent, comparison, offline, scope
 from paper_rag.consistency.ledger import Ledger
 from paper_rag.embedder import LocalEmbedder
 from paper_rag.review_eval.transport import Client
@@ -115,10 +115,10 @@ def evaluate(core, records, p, d, old, backend):
         return pairs
 
     pred = {record(dict(ends=i["ends"], kind=o["kind"])) for i in result["pairs"] for o in i["opinions"]}
-    assert pred == {record(h) for h in native.candidates(snap, None)["hits"]}
+    assert pred == {record(h) for h in comparison.screening(snap, None)["hits"]}
     yield score("offline", menu(local), pred)
     if backend:
-        vec = native.candidates(snap, backend, True)
+        vec = comparison.screening(snap, backend, True)
         yield score("offline+qwen", menu(vec), {record(h) for h in vec["hits"]})
     for model in ("Codex", "Neon High"):
         rows = [r for r in old if r["项目"] == p and r["方法"] == model + " 自主配对"]

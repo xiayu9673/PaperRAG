@@ -9,9 +9,11 @@ from pathlib import Path
 
 from paper_rag.evidence_store import check, fingerprint
 
+from . import support
 from .scope import CHOICES, LABELS_PAIR, pair_key
 
-FORMAT = "PaperRAG/consistency/1"
+LEGACY = "PaperRAG/consistency/1"
+FORMAT = "PaperRAG/consistency/2"
 
 
 def pack(report):
@@ -21,8 +23,8 @@ def pack(report):
 
 def restore(data):
     check(
-        data["format"] == FORMAT
-        and data["checksum"] == fingerprint(dict(format=FORMAT, report=data["report"])),
+        data["format"] in (LEGACY, FORMAT)
+        and data["checksum"] == fingerprint(dict(format=data["format"], report=data["report"])),
         "回放内容不完整或已变化，请重新导出。",
     )
     report = data["report"]
@@ -33,18 +35,65 @@ def restore(data):
         for e in p["ends"]:
             u = snap["units"][e["id"]]
             check(e["id"] in snap["sources"][u["source"]]["units"])
+        # v1 contained only primary anchors. Never infer any new support for it.
+        if data["format"] == LEGACY:
+            check(
+                not p.get("supports")
+                and not any(x.get("depends") for x in p["opinions"] + p["decisions"] + p["saved"])
+            )
+        else:
+            ids = set()
+            for ref in p["supports"]:
+                check(not ref["stale"] and not ref["withdrawn"] and ref["id"] not in ids)
+                support.validate(snap, report["run_id"], p["id"], p["ends"], ref)
+                uid = ref["anchor"]["id"]
+                unit = snap["units"][uid]
+                check(
+                    uid in snap["sources"][unit["source"]]["units"]
+                    and uid == f"{unit['source']}.{unit['unit']}"
+                )
+                ids.add(ref["id"])
+            for row in p["opinions"] + p["decisions"] + p["saved"] + [p["decision"] or {}]:
+                if row.get("witness"):
+                    check(pair_key(snap, row["witness"]))
+                    check({q["id"] for q in row["witness"]} == {q["id"] for q in p["ends"]})
+                    check(
+                        all(
+                            any(
+                                e["id"] == q["id"] and e["start"] <= q["start"] and e["stop"] >= q["stop"]
+                                for e in p["ends"]
+                            )
+                            for q in row["witness"]
+                        )
+                    )
+                check(not row.get("invalid") and set(row.get("depends", [])) <= ids, support.INVALID)
+                check(row.get("pair_id", p["id"]) == p["id"])
+            check(set((p.get("assessment") or {}).get("depends", [])) == ids)
+            from .ledger import current_choice
+
+            check(p["decision"] == current_choice(p["decisions"]))
         seen.add(p["id"])
     return report
 
 
-def _quote(snap, e):
+def _quote(snap, e, citation=None):
     unit = snap["units"][e["id"]]
     doc = snap["sources"][unit["source"]]
     meta = " · ".join(
-        [x for x in [doc["title"], doc["label"], unit["speaker"], unit["location"], doc["date"]] if x]
+        [
+            x
+            for x in [
+                doc["title"],
+                doc["label"],
+                unit["speaker"],
+                (citation or unit)["location"],
+                doc["date"],
+            ]
+            if x
+        ]
     )
-    before = unit["text"][: e["start"]]
-    after = unit["text"][e["stop"] :]
+    before = "" if unit.get("excerpt") else unit["text"][: e["start"]]
+    after = "" if unit.get("excerpt") else unit["text"][e["stop"] :]
     return f"""<section><small>{escape(meta)}</small>
     <blockquote>{escape(before)}<mark>{escape(e["exact"])}</mark>{escape(after)}</blockquote>
     <small>{escape(doc["rel_path"])} · 版本 {escape(doc["version"] or doc["rev"])} · [{e["start"]:d}, {e["stop"]:d})</small></section>"""
@@ -77,21 +126,47 @@ def html(data):
         parts.append("<p>最后一轮未取得结束记录，部分判断可能尚未返回。</p>")
     if not r["pairs"]:
         parts.append("<p>本次未产生可对读的提示。未比较的材料和遗漏仍需人工核对。</p>")
+    if data["format"] == LEGACY:
+        parts.append("<p>旧版只读回放，未记录补证依赖。</p>")
+    labels = dict(LABELS_PAIR, N="可并存或已排除")
     for i, p in enumerate(r["pairs"], 1):
         decision = CHOICES[p["decision"]["choice"]] if p["decision"] else "待判断"
-        kinds = "、".join(dict.fromkeys(LABELS_PAIR[o["kind"]] for o in p["opinions"]))
+        kinds = "、".join(dict.fromkeys(labels[o["kind"]] for o in p["opinions"]))
         parts.append(f"<article><h2>{i}　{kinds} · {decision}</h2><main>")
         parts.extend(_quote(r["snapshot"], e) for e in p["ends"])
         parts.append("</main>")
+        if p.get("assessment"):
+            parts.append(f"<p><b>本机核对</b>　{escape(p['assessment']['reason'])}</p>")
+            for step in p["assessment"]["criteria"]:
+                if step["status"] != "na":
+                    parts.append(f"<p>{escape(step['name'])}　{escape(step['reason'])}</p>")
+        names = {}
+        for n, ref in enumerate(p.get("supports", []), 1):
+            side = "左" if ref["target"] == p["ends"][0]["id"] else "右"
+            names[ref["id"]] = "补证 " + str(n)
+            parts.append(f"<p><b>补证 {n} · {side}侧 · {support.PURPOSES[ref['purpose']]}</b></p>")
+            parts.append(_quote(r["snapshot"], ref["anchor"], ref["citation"]))
+
+        def deps(event):
+            return "　" + "、".join(names[k] for k in event["depends"]) if event.get("depends") else ""
+
+        if p.get("history_filtered"):
+            parts.append("<p>已略去依赖失效或未导出补证的历史判断。</p>")
         for o in p["opinions"]:
-            who = {"local": "本机线索", "manual": "手工对读"}.get(o["actor"], o["actor"])
-            parts.append(f"<p><b>{escape(who)} · {LABELS_PAIR[o['kind']]}</b>　{escape(o['reason'])}</p>")
+            who = {"local": "本机线索", "manual": "手工对读", "basis": "补证核对"}.get(o["actor"], o["actor"])
+            parts.append(f"<p><b>{escape(who)} · {labels[o['kind']]}</b>　{escape(o['reason'])}{deps(o)}</p>")
+            if o.get("incomplete"):
+                parts.append(f"<small>助手返回 {labels[o['reported_kind']]}，依据不足，保留待核。</small>")
+            if o.get("witness"):
+                parts.append(
+                    "<small>复核主引　" + " ／ ".join(escape(e["exact"]) for e in o["witness"]) + "</small>"
+                )
         for ev in p.get("checks", []):
             if ev["kind"] == "N":
                 parts.append(f"<p>{escape(ev['actor'])}　在对应选段未提示问题。</p>")
         for ev in p["decisions"]:
             parts.append(
-                f"<p><small>{escape(ev['at'])}</small>　{CHOICES[ev['choice']]}　{escape(ev['note'])}</p>"
+                f"<p><small>{escape(ev['at'])}</small>　{CHOICES[ev['choice']]}　{escape(ev['note'])}{deps(ev)}</p>"
             )
         for ev in p["saved"]:
             parts.append(f"<p>已存入研究问题　{escape(ev['title'])}　{escape(ev['reason'])}</p>")

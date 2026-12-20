@@ -395,6 +395,7 @@
         ${p.snapshot_url?`<details><summary>采集来源</summary><p>${esc(p.snapshot_url)}</p></details>`:""}
         ${!p.valid?`<p class="ev-warn">待核对 · ${esc(p.reason)}</p>`:""}
         <blockquote>${esc(i.exact)}</blockquote>
+        <div id="ev-comparisons" hidden></div>
         <div class="ev-controls">
         ${p.valid?btn("copy","复制摘录及出处","secondary"):""}
         ${sel.segment_id?btn("listen","对照与回听"):""}
@@ -422,6 +423,20 @@
         by("layout").classList.remove("ev-show");
         by("list").querySelector('[aria-pressed=true]')?.focus();
       };
+      if(window.ConsistencyUI && scope.project && i.kb==="primary"){
+        const context=scopeOf(scope),host=by("comparisons");
+        api("/api/consistency/origins",{method:"POST",headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({...context,item_id:id})}).then(({links})=>{
+          if(!host?.isConnected||seq!==sequence||num!==detailSeq||!links.length)return;
+          host.hidden=false;
+          for(const link of links){
+            const b=document.createElement("button");b.className="btn btn-sm btn-ghost";b.type="button";
+            b.textContent="查看原话对 · "+link.label;
+            b.onclick=()=>window.ConsistencyUI.open(context.project,"",{...link,space:context.space_id});
+            host.append(b);
+          }
+        }).catch(()=>{if(host?.isConnected){host.hidden=false;host.textContent="未能回查关联记录，请重新打开摘录。"}});
+      }
       by("source").onclick=()=>openDocDrawer(i.kb,ref.project,ref.relative_path,"preview",
             p.valid?p.page:0,null,p.valid?{evidence:{item:i,proof:p}}:null);
       if(by("listen"))by("listen").onclick=()=>{

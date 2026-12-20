@@ -20,7 +20,8 @@ def exercise(page, engine, base, requests):
     a = "南湖码头在2021年第一次开放。"
     b = "南湖码头到2023年才第一次开放。"
     (root / first).write_text(
-        "说话人 1 00:00:03\n" + a + "\n说话人 2 00:00:15\n临时站名是青何村。", encoding="utf8"
+        "说话人 1 00:00:03\n" + a + "\n说话人 2 00:00:15\n临时站名是青何村。我说的开放是首次让公众进场。",
+        encoding="utf8",
     )
     (root / second).write_text(
         "受访者 00:00:23\n" + b + "\n受访者 00:00:40\n其他段落不在选段范围内。", encoding="utf8"
@@ -124,6 +125,30 @@ def exercise(page, engine, base, requests):
     loc("#review-audio").evaluate("a=>a.pause()")
     expect(loc(".rv-active .rv-body mark")).to_have_text("2021年", timeout=1500)
     loc("#review-consistency").click()
+    click("attach")
+    loc("#cx-doc2").select_option(label=first)
+    loc("#cx-unit2").select_option(index=1)
+    loc("#cx-purpose").select_option("stage")
+    quote = "首次让公众进场"
+    loc("#cx-text2").evaluate(
+        "(t,s)=>{const pos=t.value.indexOf(s);t.setSelectionRange(pos,pos+s.length)}", quote
+    )
+    width()
+    shot("picker")
+    click("link")
+    expect(loc(".cx-basis")).to_contain_text(quote)
+    expect(loc(".cx-basis")).not_to_contain_text("青何村")
+    loc(".cx-basis summary").click()
+    expect(loc(".cx-basis")).to_contain_text("事件")
+    for w, h in ((1360, 900), (1024, 820), (940, 820), (850, 760)):
+        page.set_viewport_size(dict(width=w, height=h))
+        width()
+        shot(f"basis-{w}")
+    click("ref-locate")
+    expect(loc(".rv-active .rv-body mark")).to_have_text(quote)
+    loc("#review-consistency").click()
+    expect(loc("[data-dep]")).to_be_checked()
+    page.set_viewport_size(dict(width=1280, height=860))
     loc("#cx-choice").select_option("conflict")
     loc("#cx-note").fill("需核对两年间的通行记录。")
     loc("#cx-decision button[type=submit]").click()
@@ -131,12 +156,17 @@ def exercise(page, engine, base, requests):
     expect(loc('[data-cross="promote"]')).to_be_visible()
     shot("reviewed")
     click("promote")
+    expect(loc("#cx-main")).to_contain_text("只转存两条主引")
     loc("#cx-name").fill("首通时间有无分歧")
     click("confirm")
     expect(loc('[data-cross="evidence"]')).to_have_count(1)
     click("evidence")
     expect(loc("#ev-message")).to_contain_text("2 份资料 · 2 条摘录")
     expect(loc("#ev-detail")).to_contain_text("矛盾证据")
+    expect(loc("#ev-comparisons button")).to_be_visible()
+    loc("#ev-comparisons button").first.click()
+    expect(loc(".cx-basis")).to_contain_text(quote)
+    page.keyboard.press("Escape")
     loc("#ev-detail [data-pair]").click()
     expect(loc("dialog .ev-pair")).to_contain_text("2021年")
     expect(loc("dialog .ev-pair")).to_contain_text("2023年")
@@ -144,11 +174,14 @@ def exercise(page, engine, base, requests):
     loc("#ev-consistency").click()
     expect(loc("#cx-detail")).to_contain_text("保留分歧")
     click("export")
+    expect(loc("#cx-with-support")).not_to_be_checked()
+    loc("#cx-with-support").check()
     for mode in ("html", "json"):
         with page.expect_download() as req:
             click(mode)
         value = req.value.path().read_text(encoding="utf-8")
         assert "2021年" in value and "2023年" in value and "其他段落" not in value
+        assert quote in value
         if mode == "json":
             assert restore(json.loads(value))["summary"]["pairs"] >= 2
     click("pairs")
@@ -159,6 +192,30 @@ def exercise(page, engine, base, requests):
         data=dict(price, input=1, output=2, currency="CNY"),
     )
     assert result.ok
+    click("target")
+    loc("#cx-client").select_option("api")
+    expect(loc("[data-share-ref]")).not_to_be_checked()
+    loc("[data-share-ref]").check()
+    loc("#cx-supplement").select_option("directory")
+    click("preview")
+    expect(loc("#cx-permission")).to_contain_text(quote)
+    expect(loc("#cx-permission")).not_to_contain_text("青何村")
+    expect(loc("#cx-permission")).not_to_contain_text("第一次开放")
+    expect(loc("#cx-permission")).not_to_contain_text("通行记录")
+    expect(loc("#cx-permission")).to_contain_text("2 次请求")
+    loc("#cx-permission summary").click()
+    width()
+    shot("grant")
+    loc("#cx-limit").fill("1")
+    expect(loc('[data-cross="start"]')).to_have_count(0)
+    click("preview")
+    expect(loc("#cx-error")).to_contain_text("预算")
+    click("pairs")
+    click("unlink")
+    click("withdraw")
+    expect(loc("#cx-detail")).to_contain_text("需重新判断")
+    expect(loc('[data-cross="promote"]')).to_have_count(0)
+    assert not requests
     click("agent")
     loc("#cx-client").select_option("antigravity")
     expect(loc("#cx-model")).to_have_value("gemini-4-neon-high")

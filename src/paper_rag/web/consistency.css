@@ -101,3 +101,13 @@ dialog.cx {
   .cx #cx-history { width:150px; }
 }
 .cx [hidden],.cx .cx-config[hidden],.cx .cx-field[hidden],.cx .cx-file[hidden],.cx .cx-check[hidden] { display:none; }
+
+.cx .cx-basis { margin-top:12px; }
+.cx .cx-basis strong { flex:1; min-width:155px; font-size:14px; color:var(--ink); }
+.cx .cx-basis p { white-space:pre-wrap; }
+.cx .cx-deps { flex-basis:100%; display:flex; flex-wrap:wrap; gap:8px 18px; padding:4px 0; border:0; margin:0; min-width:0; }
+.cx .cx-deps legend { color:var(--ink-secondary); font-size:13px; padding:0; }
+.cx .cx-deps label { font-size:13px; }
+.cx .cx-record small { margin-top:3px; }
+.cx .cx-config .cx-field { min-width:0; }
+.cx #cx-text2 { margin-top:6px; font-size:15px; line-height:1.8; }
