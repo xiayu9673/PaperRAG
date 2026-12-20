@@ -764,6 +764,7 @@ def bind(ledger, active, hit, cited, live, fields):
             counterevidence=verdict["counterevidence"],
             missing=verdict["missing"],
             priority_side=verdict["priority_side"],
+            next_action=verdict["next_action"],
         )
         hit.update(
             depends=deps,

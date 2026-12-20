@@ -307,10 +307,12 @@
         ?`<p>规则未识别　本机规则未独立核实（非反证），已保留带出处的助手建议。${r.reason?"　"+esc(r.reason):""}</p>`
         :`<p>本机逐项　${findings[r.local]}　${esc(r.reason)}</p>`;
       const keptNote=outcome==="counterevidence"?" · 有反证":outcome==="unparsed"?" · 未独立核实":o.incomplete?" · 依据未齐":"";
+      const nextHint={peer_review:"建议先核对双方原话，必要时另行授权独立复核或人工裁决。",gather_evidence:"关键前提缺件，请先补查或补选对应端材料，不要仅靠换助手定论。",human_verify:"请结合助手引文人工核对，或按需另行授权独立复核。",human_confirm:"仍须研究者人工确认后再记录判断。"}[r.next_action]||"";
       return `<details class="cx-trace"><summary>判断回放 · ${tag}</summary>
         <p>助手原判　${findings[o.reported_kind]}　${esc(o.reported_reason)}</p>
         ${localLine}
         <p>本轮保留　${findings[o.kind]}${keptNote}</p>
+        ${nextHint?`<small>下一步　${nextHint}</small>`:""}
         ${r.conditions.map(c=>`<small>${purposes[c.purpose]} · ${conditions[c.state]}　${esc(c.codes.map(slot).join(" ／ "))}</small>`).join("")}</details>`;
     }
     async function inspectFacts(){
@@ -759,7 +761,7 @@
         <p>${a.projected?"仅核准代号稿":"选定原文"} · ${a.reading==="full"?"两端完整选段":a.more?"定向补查":"限定节选"} · ${a.units} 段 · 正文累计 ${a.chars} 字 · 1 次请求</p>
         ${a.fact_protocol?`<p>逐项语义复核 · ${a.focus?sides[a.focus.side]+"的"+purposes[a.focus.purpose]:"逐条核对助手引用与本机判断"}</p>`:""}
         ${a.omitted?`<p>已排除副本中跳过的 ${a.omitted} 段。</p>`:""}
-        ${a.blocked.length?`<p>本轮保留待核。${a.blocked.map(g=>esc(gapText(g))).join("。")}</p>`:""}
+        ${a.blocked.length?`<p>本轮保留待核。${a.blocked.map(g=>esc(gapText(g))).join("。")} 建议先补查所缺材料，不要仅靠更换助手给定论。</p>`:""}
         ${a.unknown?`<p>上次提交未取得可用结果，重发可能再次计费。</p>`:""}
         <p>${a.currency?`按已保存的单价预计 ${esc(a.currency)} ${a.estimate}。`:"使用所选账户的额度。"}正文不含录音、文件名、映射表、历史决定。请检查仍可识别的线索。</p></div>
         <details open><summary>逐段核对本次提交的文字</summary>

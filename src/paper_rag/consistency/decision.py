@@ -19,6 +19,23 @@ OUTCOMES = {
     "counterevidence": "检出明确反证",
     "retained": "保留助手意见",
 }
+NEXT_ACTIONS = {
+    "peer_review": "存在明确反证，可先核对双方原话，必要时由研究者另行授权独立复核或直接人工裁决。",
+    "gather_evidence": "关键前提缺件，请先补查或补选对应端材料，不要让另一模型凭同样缺件定论。",
+    "human_verify": "本机规则未能独立判读（非反证），请结合助手引文人工核对，或按需另行授权独立复核。",
+    "human_confirm": "本机核实一致，仍须研究者人工确认后再记录判断。",
+}
+
+
+def next_action_for(outcome):
+    return {
+        "counterevidence": "peer_review",
+        "missing": "gather_evidence",
+        "blocked": "gather_evidence",
+        "unparsed": "human_verify",
+        "confirmed": "human_confirm",
+        "retained": "human_confirm",
+    }[outcome]
 
 
 def compact_checks(checks):
@@ -86,6 +103,8 @@ def evaluate_cited(snap, ends, refs, reported_kind, reported_reason, *, incomple
             else []
         ),
         "priority_side": "B" if downgrade or incomplete else "-",
+        "next_action": next_action_for(outcome),
+        "next_action_text": NEXT_ACTIONS[next_action_for(outcome)],
         "gap": None,
         "assessment": assessment,
     }
@@ -156,6 +175,8 @@ def evaluate_focused_legacy(
             else []
         ),
         "priority_side": (effective_gap or {}).get("side", "B" if final_kind == "U" else "-"),
+        "next_action": next_action_for(outcome),
+        "next_action_text": NEXT_ACTIONS[next_action_for(outcome)],
         "gap": effective_gap,
         "assessment": assessment,
     }
@@ -192,6 +213,7 @@ def evaluate_focused_facts(
         effective_gap=gap,
         priority="-",
     ):
+        action = next_action_for(outcome)
         return {
             "version": VERSION,
             "protocol": "focus-2/facts-1",
@@ -207,6 +229,8 @@ def evaluate_focused_facts(
             "counterevidence": list(counter),
             "missing": list(missing),
             "priority_side": priority,
+            "next_action": action,
+            "next_action_text": NEXT_ACTIONS[action],
             "gap": effective_gap,
             "checks": checks,
         }

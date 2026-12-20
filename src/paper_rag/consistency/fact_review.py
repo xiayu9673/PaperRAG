@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
+import re
+
 from paper_rag.evidence_store import check
 
 from . import decision, facts, scope, support
+
+CLIPPED_CORRECTION = re.compile(r"说错了|口误|刚才说反了|记岔了|更正一下")
+CLIPPED_CAVEAT = re.compile(
+    r"每年重新编|编号复用|工号复用|不通用|例外|除外|豁免|免缴|免收|免签|免登记|不适用|不追溯|"
+    r"缺页|遗失|缺失|未附|没有回答|未作答|没人能确认|说不清|不确定|不详|记不清"
+)
 
 INSTRUCTION = """
 本轮启用逐项语义复核，仍只处理授权内容。先区分提问、回答、否定、转述和假设。不把问句本身当成事实。按对象、阶段、计量分母和单位、时效、范围、例外、实际控制权核查反例。不能把同名视为同一人，不能默认包装换算或仅凭地点判保管。
@@ -46,6 +54,8 @@ def validate(rows, owners, kind, gap):
         check(needed <= set(critical["codes"]), INVALID)
     else:
         check(not issues and any({"L", "R"} <= set(r["codes"]) for r in output), INVALID)
+        if kind in ("C", "T", "R"):
+            check(any(r["state"] == "matched" and {"L", "R"} <= set(r["codes"]) for r in output), INVALID)
     return output
 
 
@@ -73,13 +83,28 @@ def inspect(plan, obj, cites, gap):
         else:
             refs.append(dict(id=code, target=side, anchor=ref))
         # Consult only the containing authorised text, never neighbouring material.
-        # A clipped question may omit its final question mark. Explicit speaker cues
-        # still flag an unanswered question; rhetorical questions remain a review hint.
-        if edition != "policy" and obj["kind"] != "U":
+        # A clipped quote may omit a trailing question mark, self-correction or caveat.
+        if obj["kind"] != "U":
             start = raw[1] if isinstance(raw, list) else part["text"].find(t)
-            fragments = [s for i, s in facts.split(part["text"]) if i < start + len(t) and start < i + len(s)]
-            if fragments and all(facts.voice(s) == "question" for s in fragments):
-                problem = dict(side=side, purpose="question", cause="insufficient", request=False)
+            tail = part["text"][start + len(t) :]
+            if edition != "policy":
+                fragments = [s for i, s in facts.split(part["text"]) if i < start + len(t) and start < i + len(s)]
+                if fragments and all(facts.voice(s) == "question" for s in fragments):
+                    problem = problem or dict(side=side, purpose="question", cause="insufficient", request=False)
+                elif CLIPPED_CORRECTION.search(tail) and not CLIPPED_CORRECTION.search(t):
+                    problem = problem or dict(side=side, purpose="question", cause="insufficient", request=False)
+            if not problem and CLIPPED_CAVEAT.search(tail) and not CLIPPED_CAVEAT.search(t):
+                if re.search("每年重新编|编号复用|工号复用|不通用", tail):
+                    caveat_purpose = "identity"
+                elif re.search("没有回答|未作答|没人能确认|说不清|不确定|不详|记不清", tail):
+                    caveat_purpose = "question"
+                elif re.search("不追溯", tail):
+                    caveat_purpose = "date"
+                elif re.search("例外|除外|豁免|免缴|免收|免签|免登记", tail):
+                    caveat_purpose = "exception"
+                else:
+                    caveat_purpose = "scope"
+                problem = dict(side=side, purpose=caveat_purpose, cause="insufficient", request=False)
     view = facts.analyze(snap, ends, refs, run="reading", pair="current")
     return (
         dict(

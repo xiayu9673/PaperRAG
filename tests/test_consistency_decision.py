@@ -628,5 +628,54 @@ def test_end_to_end_counterevidence_missing_and_withdrawal_invalidation(monkeypa
                 assert op2["reported_kind"] == "N" and op2["kind"] == "U"
                 assert op2["verdict_state"] == "missing" and op2["semantic_disagreement"] is False
                 assert op2["incomplete"] is True and op2["gap"]["side"] == "L"
+                assert op2["fact_review"]["next_action"] == "gather_evidence"
                 exp2 = send(client, "export", ctx, confirmed=True, include_supports=True)
                 assert "缺少关键前提" in offline.html(exp2)
+
+
+@pytest.mark.parametrize(
+    "full_text,clipped,edition,expected_purpose",
+    [
+        ("第一次开通是2019年。刚才说错了。", "第一次开通是2019年。", "original", "question"),
+        ("新册也是工号A31，但号码每年重新编。", "新册也是工号A31", "original", "identity"),
+        ("办理费最高收五十元，星期日免缴。", "办理费最高收五十元", "policy", "exception"),
+        ("本条2022年起施行，之前不追溯。", "本条2022年起施行", "policy", "date"),
+    ],
+)
+def test_clipped_trailing_correction_or_caveat_is_blocked(full_text, clipped, edition, expected_purpose):
+    parts = {
+        "L": {"text": full_text, "source": "L", "side": "L"},
+        "R": {"text": "2020年办理收了六十元。", "source": "R", "side": "R"},
+    }
+    plan = SimpleNamespace(
+        parts=parts,
+        snap={
+            "sources": {
+                "L": {"edition": edition, "group": "" if edition == "policy" else "L"},
+                "R": {"edition": "original", "group": "R"},
+            }
+        },
+    )
+    obj = {
+        "kind": "R" if edition == "policy" else "T",
+        "main": [clipped, "2020年办理收了六十元。"],
+        "used": [],
+        "checks": [["scope" if edition == "policy" else "stage", "matched", ["L", "R"]]],
+    }
+    trace, problem = fact_review.inspect(plan, obj, [], None)
+    assert problem and problem["side"] == "L" and problem["purpose"] == expected_purpose
+    verdict = decision.evaluate_focused_facts(obj["kind"], "截去后半句", trace=trace, blocked=[problem])
+    assert verdict["final_kind"] == "U" and verdict["outcome"] == "blocked"
+    assert verdict["next_action"] == "gather_evidence"
+
+
+def test_checks_state_coherence_and_next_action_mapping():
+    # Claiming T/C/R while marking the only L+R check as "distinct" contradicts the label.
+    with pytest.raises(InputProblem):
+        fact_review.validate([["stage", "distinct", ["L", "R"]]], {"L": "L", "R": "R"}, "T", None)
+    # Claiming N with "distinct" remains valid.
+    assert fact_review.validate([["stage", "distinct", ["L", "R"]]], {"L": "L", "R": "R"}, "N", None)
+    assert decision.next_action_for("counterevidence") == "peer_review"
+    assert decision.next_action_for("missing") == "gather_evidence"
+    assert decision.next_action_for("unparsed") == "human_verify"
+    assert decision.next_action_for("confirmed") == "human_confirm"
