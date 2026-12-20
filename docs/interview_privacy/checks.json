@@ -1,0 +1,37 @@
+{
+ "export_markers": {
+  "md": {
+   "ordinary": [
+    "filename",
+    "speaker",
+    "location",
+    "suggestion",
+    "reason",
+    "evidence"
+   ],
+   "render_from_approved_body": []
+  },
+  "docx": {
+   "ordinary": [
+    "filename",
+    "speaker",
+    "location",
+    "suggestion",
+    "reason",
+    "evidence"
+   ],
+   "render_from_approved_body": []
+  }
+ },
+ "anchors": {
+  "located": 103,
+  "bad_anchors_rejected": 309,
+  "mutated_snapshots_rejected": 24,
+  "ambiguous_no_offset_rejected": 1
+ },
+ "parser": {
+  "bad_responses_rejected": 8,
+  "omitted_masks_retained": 11
+ },
+ "scoring": "passed"
+}

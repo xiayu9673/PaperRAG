@@ -35,14 +35,14 @@ def predict(project, arm, client="codex"):
     attempts = record["attempts"]
     assert 1 <= len(attempts) <= 2
     stats = Counter(attempts=len(attempts), sec=sum(r["sec"] for r in attempts), retry=len(attempts) - 1)
-    seen = set()
+    # Count potential disclosure on submission even if the client times out.
+    seen = {(k, i) for k, offsets in packet(project, arm)[2].items() for i in offsets if type(i) is int}
     for n, r in enumerate(attempts):
         assert not r.get("reported") or r["reported"] == MODELS[client]
         stats["reported"] += int(bool(r.get("reported")))
         if r["status"] == "transport":
             stats["transport"] += 1
             continue
-        seen = {(k, i) for k, offsets in packet(project, arm)[2].items() for i in offsets if type(i) is int}
         try:
             spans = parse(project, arm, r["raw"])
         except (ValueError, TypeError, KeyError, IndexError):

@@ -1,0 +1,98 @@
+[
+ {
+  "word": "夏天",
+  "precise_alias": false,
+  "after_boundary_correction": true,
+  "alias_hit": true,
+  "negative_hit": false,
+  "expanded_negative_hit": false
+ },
+ {
+  "word": "田野",
+  "precise_alias": false,
+  "after_boundary_correction": true,
+  "alias_hit": true,
+  "negative_hit": false,
+  "expanded_negative_hit": false
+ },
+ {
+  "word": "春雨",
+  "precise_alias": false,
+  "after_boundary_correction": true,
+  "alias_hit": true,
+  "negative_hit": false,
+  "expanded_negative_hit": false
+ },
+ {
+  "word": "小满",
+  "precise_alias": false,
+  "after_boundary_correction": true,
+  "alias_hit": true,
+  "negative_hit": false,
+  "expanded_negative_hit": false
+ },
+ {
+  "word": "白露",
+  "precise_alias": false,
+  "after_boundary_correction": true,
+  "alias_hit": true,
+  "negative_hit": false,
+  "expanded_negative_hit": false
+ },
+ {
+  "word": "金秋",
+  "precise_alias": false,
+  "after_boundary_correction": true,
+  "alias_hit": true,
+  "negative_hit": true,
+  "expanded_negative_hit": true
+ },
+ {
+  "word": "方圆",
+  "precise_alias": false,
+  "after_boundary_correction": true,
+  "alias_hit": true,
+  "negative_hit": false,
+  "expanded_negative_hit": false
+ },
+ {
+  "word": "云朵",
+  "precise_alias": false,
+  "after_boundary_correction": true,
+  "alias_hit": true,
+  "negative_hit": false,
+  "expanded_negative_hit": false
+ },
+ {
+  "word": "清明",
+  "precise_alias": false,
+  "after_boundary_correction": true,
+  "alias_hit": true,
+  "negative_hit": false,
+  "expanded_negative_hit": false
+ },
+ {
+  "word": "明天",
+  "precise_alias": false,
+  "after_boundary_correction": true,
+  "alias_hit": true,
+  "negative_hit": false,
+  "expanded_negative_hit": false
+ },
+ {
+  "word": "平安",
+  "precise_alias": false,
+  "after_boundary_correction": true,
+  "alias_hit": true,
+  "negative_hit": false,
+  "expanded_negative_hit": false
+ },
+ {
+  "word": "向阳",
+  "precise_alias": false,
+  "after_boundary_correction": true,
+  "alias_hit": true,
+  "negative_hit": false,
+  "expanded_negative_hit": false
+ }
+]

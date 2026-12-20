@@ -1,0 +1,15 @@
+{
+ "client": "codex",
+ "project": "B",
+ "arm": "Z",
+ "requested": "gpt-6.3-astra",
+ "sha256": "92fa97280ee62accfca4f653e42ef11b4a21ac636af0b144a0a26543bc2ca2ee",
+ "attempts": [
+  {
+   "raw": "{\"〔人1〕\":\"P1\",\"〔人3〕\":\"P1\",\"〔人6〕\":\"P2\",\"〔人7〕\":\"P2\",\"〔人10〕\":\"P2\",\"〔人11〕\":\"P1\",\"〔人12〕\":\"P1\",\"〔人13〕\":\"P3\"}",
+   "reported": null,
+   "status": "ok",
+   "sec": 8.45
+  }
+ ]
+}

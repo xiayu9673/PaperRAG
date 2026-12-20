@@ -1,0 +1,15 @@
+{
+ "project": "G",
+ "arm": "D",
+ "client": "antigravity",
+ "requested": "gemini-4-neon-high",
+ "sha256": "6a27e1ec0c5a53f1bb2571e5298f27bd5da963fe5315cacc3bbb780d68a5816a",
+ "attempts": [
+  {
+   "raw": "{\"〔1〕\":\"P1\",\"〔3〕\":\"P1\",\"〔6〕\":\"P1\",\"〔8〕\":\"P1\",\"〔10〕\":\"P1\"}\n",
+   "reported": null,
+   "status": "ok",
+   "sec": 41.74
+  }
+ ]
+}

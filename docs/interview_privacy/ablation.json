@@ -1,0 +1,562 @@
+{
+ "rules": {
+  "total": {
+   "all_miss": 62,
+   "direct_miss": 44,
+   "indirect_miss": 18,
+   "extra": 18,
+   "damaged": 0,
+   "candidates": 41,
+   "protected": 0,
+   "miss_chars": 229,
+   "partial": 0,
+   "detect_ms": 2
+  },
+  "projects": {
+   "A": {
+    "all_miss": 6,
+    "direct_miss": 4,
+    "indirect_miss": 2,
+    "extra": 3,
+    "damaged": 0,
+    "candidates": 7,
+    "protected": 0,
+    "miss_chars": 23,
+    "partial": 0,
+    "detect_ms": 2
+   },
+   "B": {
+    "all_miss": 6,
+    "direct_miss": 4,
+    "indirect_miss": 2,
+    "extra": 1,
+    "damaged": 0,
+    "candidates": 7,
+    "protected": 0,
+    "miss_chars": 28,
+    "partial": 0,
+    "detect_ms": 0
+   },
+   "C": {
+    "all_miss": 10,
+    "direct_miss": 8,
+    "indirect_miss": 2,
+    "extra": 3,
+    "damaged": 0,
+    "candidates": 3,
+    "protected": 0,
+    "miss_chars": 31,
+    "partial": 0,
+    "detect_ms": 0
+   },
+   "D": {
+    "all_miss": 8,
+    "direct_miss": 5,
+    "indirect_miss": 3,
+    "extra": 3,
+    "damaged": 0,
+    "candidates": 5,
+    "protected": 0,
+    "miss_chars": 31,
+    "partial": 0,
+    "detect_ms": 0
+   },
+   "E": {
+    "all_miss": 9,
+    "direct_miss": 7,
+    "indirect_miss": 2,
+    "extra": 2,
+    "damaged": 0,
+    "candidates": 4,
+    "protected": 0,
+    "miss_chars": 32,
+    "partial": 0,
+    "detect_ms": 0
+   },
+   "F": {
+    "all_miss": 8,
+    "direct_miss": 6,
+    "indirect_miss": 2,
+    "extra": 0,
+    "damaged": 0,
+    "candidates": 4,
+    "protected": 0,
+    "miss_chars": 28,
+    "partial": 0,
+    "detect_ms": 0
+   },
+   "G": {
+    "all_miss": 8,
+    "direct_miss": 5,
+    "indirect_miss": 3,
+    "extra": 3,
+    "damaged": 0,
+    "candidates": 5,
+    "protected": 0,
+    "miss_chars": 29,
+    "partial": 0,
+    "detect_ms": 0
+   },
+   "H": {
+    "all_miss": 7,
+    "direct_miss": 5,
+    "indirect_miss": 2,
+    "extra": 3,
+    "damaged": 0,
+    "candidates": 6,
+    "protected": 0,
+    "miss_chars": 27,
+    "partial": 0,
+    "detect_ms": 0
+   }
+  }
+ },
+ "rules_p": {
+  "total": {
+   "all_miss": 20,
+   "direct_miss": 8,
+   "indirect_miss": 12,
+   "extra": 20,
+   "damaged": 1,
+   "candidates": 85,
+   "protected": 12,
+   "miss_chars": 82,
+   "partial": 1,
+   "detect_ms": 591
+  },
+  "projects": {
+   "A": {
+    "all_miss": 1,
+    "direct_miss": 0,
+    "indirect_miss": 1,
+    "extra": 3,
+    "damaged": 0,
+    "candidates": 12,
+    "protected": 2,
+    "miss_chars": 4,
+    "partial": 0,
+    "detect_ms": 89
+   },
+   "B": {
+    "all_miss": 2,
+    "direct_miss": 1,
+    "indirect_miss": 1,
+    "extra": 1,
+    "damaged": 0,
+    "candidates": 11,
+    "protected": 2,
+    "miss_chars": 13,
+    "partial": 0,
+    "detect_ms": 71
+   },
+   "C": {
+    "all_miss": 2,
+    "direct_miss": 1,
+    "indirect_miss": 1,
+    "extra": 3,
+    "damaged": 0,
+    "candidates": 11,
+    "protected": 2,
+    "miss_chars": 6,
+    "partial": 0,
+    "detect_ms": 70
+   },
+   "D": {
+    "all_miss": 3,
+    "direct_miss": 1,
+    "indirect_miss": 2,
+    "extra": 3,
+    "damaged": 0,
+    "candidates": 10,
+    "protected": 1,
+    "miss_chars": 12,
+    "partial": 0,
+    "detect_ms": 68
+   },
+   "E": {
+    "all_miss": 2,
+    "direct_miss": 1,
+    "indirect_miss": 1,
+    "extra": 2,
+    "damaged": 0,
+    "candidates": 12,
+    "protected": 2,
+    "miss_chars": 6,
+    "partial": 1,
+    "detect_ms": 66
+   },
+   "F": {
+    "all_miss": 3,
+    "direct_miss": 1,
+    "indirect_miss": 2,
+    "extra": 0,
+    "damaged": 0,
+    "candidates": 9,
+    "protected": 2,
+    "miss_chars": 13,
+    "partial": 0,
+    "detect_ms": 64
+   },
+   "G": {
+    "all_miss": 5,
+    "direct_miss": 2,
+    "indirect_miss": 3,
+    "extra": 3,
+    "damaged": 0,
+    "candidates": 8,
+    "protected": 0,
+    "miss_chars": 20,
+    "partial": 0,
+    "detect_ms": 83
+   },
+   "H": {
+    "all_miss": 2,
+    "direct_miss": 1,
+    "indirect_miss": 1,
+    "extra": 5,
+    "damaged": 1,
+    "candidates": 12,
+    "protected": 1,
+    "miss_chars": 8,
+    "partial": 0,
+    "detect_ms": 80
+   }
+  }
+ },
+ "rules_x": {
+  "total": {
+   "all_miss": 24,
+   "direct_miss": 15,
+   "indirect_miss": 9,
+   "extra": 24,
+   "damaged": 2,
+   "candidates": 96,
+   "protected": 10,
+   "miss_chars": 71,
+   "partial": 12,
+   "detect_ms": 314
+  },
+  "projects": {
+   "A": {
+    "all_miss": 1,
+    "direct_miss": 0,
+    "indirect_miss": 1,
+    "extra": 3,
+    "damaged": 0,
+    "candidates": 13,
+    "protected": 2,
+    "miss_chars": 1,
+    "partial": 1,
+    "detect_ms": 45
+   },
+   "B": {
+    "all_miss": 3,
+    "direct_miss": 2,
+    "indirect_miss": 1,
+    "extra": 1,
+    "damaged": 0,
+    "candidates": 11,
+    "protected": 1,
+    "miss_chars": 15,
+    "partial": 1,
+    "detect_ms": 38
+   },
+   "C": {
+    "all_miss": 3,
+    "direct_miss": 2,
+    "indirect_miss": 1,
+    "extra": 3,
+    "damaged": 0,
+    "candidates": 14,
+    "protected": 2,
+    "miss_chars": 6,
+    "partial": 3,
+    "detect_ms": 38
+   },
+   "D": {
+    "all_miss": 2,
+    "direct_miss": 1,
+    "indirect_miss": 1,
+    "extra": 3,
+    "damaged": 0,
+    "candidates": 12,
+    "protected": 1,
+    "miss_chars": 5,
+    "partial": 1,
+    "detect_ms": 40
+   },
+   "E": {
+    "all_miss": 4,
+    "direct_miss": 3,
+    "indirect_miss": 1,
+    "extra": 4,
+    "damaged": 0,
+    "candidates": 12,
+    "protected": 1,
+    "miss_chars": 14,
+    "partial": 1,
+    "detect_ms": 36
+   },
+   "F": {
+    "all_miss": 2,
+    "direct_miss": 2,
+    "indirect_miss": 0,
+    "extra": 0,
+    "damaged": 0,
+    "candidates": 11,
+    "protected": 2,
+    "miss_chars": 4,
+    "partial": 1,
+    "detect_ms": 37
+   },
+   "G": {
+    "all_miss": 5,
+    "direct_miss": 3,
+    "indirect_miss": 2,
+    "extra": 3,
+    "damaged": 0,
+    "candidates": 11,
+    "protected": 0,
+    "miss_chars": 11,
+    "partial": 3,
+    "detect_ms": 38
+   },
+   "H": {
+    "all_miss": 4,
+    "direct_miss": 2,
+    "indirect_miss": 2,
+    "extra": 7,
+    "damaged": 2,
+    "candidates": 12,
+    "protected": 1,
+    "miss_chars": 15,
+    "partial": 1,
+    "detect_ms": 42
+   }
+  }
+ },
+ "union": {
+  "total": {
+   "all_miss": 11,
+   "direct_miss": 7,
+   "indirect_miss": 4,
+   "extra": 24,
+   "damaged": 2,
+   "candidates": 100,
+   "protected": 13,
+   "miss_chars": 35,
+   "partial": 4,
+   "detect_ms": 977
+  },
+  "projects": {
+   "A": {
+    "all_miss": 0,
+    "direct_miss": 0,
+    "indirect_miss": 0,
+    "extra": 3,
+    "damaged": 0,
+    "candidates": 13,
+    "protected": 2,
+    "miss_chars": 0,
+    "partial": 0,
+    "detect_ms": 140
+   },
+   "B": {
+    "all_miss": 1,
+    "direct_miss": 1,
+    "indirect_miss": 0,
+    "extra": 1,
+    "damaged": 0,
+    "candidates": 12,
+    "protected": 2,
+    "miss_chars": 8,
+    "partial": 0,
+    "detect_ms": 118
+   },
+   "C": {
+    "all_miss": 1,
+    "direct_miss": 1,
+    "indirect_miss": 0,
+    "extra": 3,
+    "damaged": 0,
+    "candidates": 13,
+    "protected": 2,
+    "miss_chars": 2,
+    "partial": 1,
+    "detect_ms": 120
+   },
+   "D": {
+    "all_miss": 2,
+    "direct_miss": 1,
+    "indirect_miss": 1,
+    "extra": 3,
+    "damaged": 0,
+    "candidates": 12,
+    "protected": 1,
+    "miss_chars": 5,
+    "partial": 1,
+    "detect_ms": 125
+   },
+   "E": {
+    "all_miss": 0,
+    "direct_miss": 0,
+    "indirect_miss": 0,
+    "extra": 4,
+    "damaged": 0,
+    "candidates": 15,
+    "protected": 3,
+    "miss_chars": 0,
+    "partial": 0,
+    "detect_ms": 113
+   },
+   "F": {
+    "all_miss": 1,
+    "direct_miss": 1,
+    "indirect_miss": 0,
+    "extra": 0,
+    "damaged": 0,
+    "candidates": 11,
+    "protected": 2,
+    "miss_chars": 3,
+    "partial": 0,
+    "detect_ms": 117
+   },
+   "G": {
+    "all_miss": 4,
+    "direct_miss": 2,
+    "indirect_miss": 2,
+    "extra": 3,
+    "damaged": 0,
+    "candidates": 11,
+    "protected": 0,
+    "miss_chars": 9,
+    "partial": 2,
+    "detect_ms": 124
+   },
+   "H": {
+    "all_miss": 2,
+    "direct_miss": 1,
+    "indirect_miss": 1,
+    "extra": 7,
+    "damaged": 2,
+    "candidates": 13,
+    "protected": 1,
+    "miss_chars": 8,
+    "partial": 0,
+    "detect_ms": 120
+   }
+  }
+ },
+ "search": {
+  "total": {
+   "all_miss": 7,
+   "direct_miss": 3,
+   "indirect_miss": 4,
+   "extra": 24,
+   "damaged": 2,
+   "candidates": 104,
+   "protected": 17,
+   "miss_chars": 22,
+   "partial": 4,
+   "detect_ms": 958
+  },
+  "projects": {
+   "A": {
+    "all_miss": 0,
+    "direct_miss": 0,
+    "indirect_miss": 0,
+    "extra": 3,
+    "damaged": 0,
+    "candidates": 13,
+    "protected": 2,
+    "miss_chars": 0,
+    "partial": 0,
+    "detect_ms": 129
+   },
+   "B": {
+    "all_miss": 1,
+    "direct_miss": 1,
+    "indirect_miss": 0,
+    "extra": 1,
+    "damaged": 0,
+    "candidates": 12,
+    "protected": 2,
+    "miss_chars": 8,
+    "partial": 0,
+    "detect_ms": 116
+   },
+   "C": {
+    "all_miss": 1,
+    "direct_miss": 1,
+    "indirect_miss": 0,
+    "extra": 3,
+    "damaged": 0,
+    "candidates": 13,
+    "protected": 2,
+    "miss_chars": 2,
+    "partial": 1,
+    "detect_ms": 122
+   },
+   "D": {
+    "all_miss": 2,
+    "direct_miss": 1,
+    "indirect_miss": 1,
+    "extra": 3,
+    "damaged": 0,
+    "candidates": 12,
+    "protected": 1,
+    "miss_chars": 5,
+    "partial": 1,
+    "detect_ms": 121
+   },
+   "E": {
+    "all_miss": 0,
+    "direct_miss": 0,
+    "indirect_miss": 0,
+    "extra": 4,
+    "damaged": 0,
+    "candidates": 15,
+    "protected": 3,
+    "miss_chars": 0,
+    "partial": 0,
+    "detect_ms": 113
+   },
+   "F": {
+    "all_miss": 0,
+    "direct_miss": 0,
+    "indirect_miss": 0,
+    "extra": 0,
+    "damaged": 0,
+    "candidates": 12,
+    "protected": 3,
+    "miss_chars": 0,
+    "partial": 0,
+    "detect_ms": 114
+   },
+   "G": {
+    "all_miss": 2,
+    "direct_miss": 0,
+    "indirect_miss": 2,
+    "extra": 3,
+    "damaged": 0,
+    "candidates": 13,
+    "protected": 2,
+    "miss_chars": 3,
+    "partial": 2,
+    "detect_ms": 122
+   },
+   "H": {
+    "all_miss": 1,
+    "direct_miss": 0,
+    "indirect_miss": 1,
+    "extra": 7,
+    "damaged": 2,
+    "candidates": 14,
+    "protected": 2,
+    "miss_chars": 4,
+    "partial": 0,
+    "detect_ms": 121
+   }
+  }
+ }
+}

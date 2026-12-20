@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>访谈脱敏 · 路线对照与逐句回放</title>
+<style>
+:root{--paper:#f7f5f0;--page:#fff;--ink:#1c1917;--muted:#57534e;--border:#817a73;--line:#e4e0d8;--subtle:#f3f0e8;--green:#115d58;--accent:#0f766e;--wash:#edf7f5;--amber:#92400e;--amberbg:#fef3c7;--red:#9f1239;--redbg:#fff1f2;--xs:12px;--sm:13px;--body:14px;--lg:16px;--xl:22px;--radius:5px;--family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:var(--body)/1.65 var(--family);font-variant-numeric:tabular-nums}
+main{margin:auto;max-width:1176px;padding:24px clamp(14px,3vw,34px) 42px}
+header,section,.controls,.lead{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px}
+header,section{justify-content:space-between}
+header{margin-bottom:15px}
+h1,h2,p{margin:0}h1{font-size:var(--xl);letter-spacing:-.02em}h2{font-size:var(--lg)}
+small,.hint,footer,details,.id,.notice{color:var(--muted);font-size:var(--sm)}
+button,select,input{font:inherit;color:inherit;accent-color:var(--accent)}
+select,button,summary,label{cursor:pointer}
+select,button{min-height:34px;border:1px solid var(--border);border-radius:var(--radius);background:var(--page);padding:4px 9px}
+select{max-width:100%;font-size:var(--sm)}label{display:inline-flex;align-items:center;gap:5px;font-size:var(--sm)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+table{width:100%;border-collapse:collapse;background:var(--page);font-size:var(--sm)}
+th,td{padding:6px 14px;text-align:right;white-space:nowrap}th:first-child{text-align:left}
+thead th{background:var(--subtle);color:var(--muted);font-weight:500;font-size:var(--xs)}
+tbody tr+tr,.line+.line{border-top:1px solid var(--line)}
+tbody th,tbody td{height:38px;position:relative}
+tbody th{font-weight:500}tr.active{background:var(--wash);color:var(--green);box-shadow:inset 3px 0 var(--accent)}
+tbody th button{min-height:30px;border:0;background:transparent;padding:0 4px;text-align:left;width:100%;font-weight:inherit}
+button span{display:inline-block;width:20px;font-size:var(--body);color:var(--accent)}
+tbody tr:hover{background:var(--subtle)}tbody tr{cursor:pointer}
+td em{display:none}
+.lead{margin:10px 0 5px;color:var(--green);font-size:var(--sm)}
+summary{width:fit-content;text-decoration:underline;text-underline-offset:3px}
+details p{margin-top:6px;max-width:75ch}
+section{margin:22px 0 9px}
+.notice{margin:5px 0 12px}
+.line{display:grid;grid-template-columns:45px minmax(0,1.13fr) minmax(0,1fr) minmax(112px,.4fr);background:var(--page);padding:13px 14px;gap:0 14px;align-items:start;overflow-wrap:anywhere;line-height:1.95}
+.head{background:var(--subtle);color:var(--muted);font-size:var(--xs);padding-top:6px;padding-bottom:6px}
+.token,.gold{color:var(--green);background:var(--wash)}
+.token{font-weight:600}.note{color:var(--muted);font-size:var(--xs);vertical-align:super;margin:0 3px 0 2px;line-height:1}
+.miss{background:var(--redbg);color:var(--red);text-decoration:underline;text-decoration-style:wavy;text-underline-offset:3px}
+.extra{background:var(--amberbg);color:var(--amber);text-decoration:line-through}
+.issue{color:var(--amber);font-size:var(--xs)}.ok{font-size:var(--xs);color:var(--muted)}.empty{padding:18px;background:var(--page)}
+footer{padding:18px 0}.onlysmall{display:none}
+@media(max-width:940px){th,td{padding:6px 8px}.line{gap:0 10px;padding:11px 9px}}
+@media(max-width:760px){
+ main{padding-top:16px}thead,.head{display:none}
+ table,tbody,tbody tr,tbody th{display:block}tbody tr{display:grid;grid-template-columns:repeat(3,1fr);padding:4px 8px 8px}
+ tbody th{grid-column:1/-1;height:auto;padding:0}td{display:flex;gap:0 4px;align-items:start;flex-direction:column;margin:2px 6px;padding:0}
+ td em{display:block;color:var(--muted);font-style:normal;font-size:var(--xs)}.line:not(.head){grid-template-columns:1fr;gap:6px;padding:12px 14px}
+ .onlysmall{display:inline-block;font-size:var(--xs);color:var(--muted);margin-right:8px}
+ .controls{gap:8px}section{margin-top:18px}.id{font-weight:600}h1{font-size:var(--lg)}
+}
+</style>
+</head>
+<body>
+<main>
+<header><div><h1>访谈脱敏的五种处理方式</h1><small>虚构访谈 · 2026 年 12 月 20 日 · 离线回放</small></div>
+<select id="set" aria-label="实验范围"><option value="main">主实验　Codex · 8 个项目</option><option value="paired">同题对照　Codex · B、G</option><option value="again">同题复查　反重力 · B、G</option></select></header>
+<noscript>请在本机允许 JavaScript 后重新打开，或查看上级目录的开发方案。</noscript>
+<table aria-label="各路线总成绩，选择路线查看逐句回放"><thead><tr><th>选择处理方式</th><th>模型可见风险</th><th>最终漏脱</th><th>多遮字数</th><th>事实受损</th><th>同人同号</th><th>同名误并</th></tr></thead><tbody id="totals"></tbody></table>
+<div class="lead" id="guide"></div>
+<details><summary>如何读这些数字</summary>
+<p>表格是所选实验范围的合计。“模型可见风险”统计第一轮提交给外部模型的正文中仍可见的敏感处，超时也按可能已提交计。只露一个字也算。只传编号仍有关系泄露风险。漏脱看最终结果，多遮字数只计算预设敏感范围外的字符，事实受损另按预设的保留项计。</p>
+<p>同人同号越高越好，其余越低越好。只比较同一项目不同访谈中的提及对，未检出也留在分母内。原文上标甲、乙等表示预设身份，输出数字按首次出现顺序重排。对照同一个人前后是否同号即可。漏脱、误并等均相对于本组预设，不能推断真实匿名效果。</p>
+<p id="health"></p>
+</details>
+<section><h2>逐句核对</h2><div class="controls">
+<select id="project" aria-label="虚构项目"></select>
+<label><input type="checkbox" id="only">只看差异</label>
+<label><input type="checkbox" id="view">查看首次提交的正文</label>
+</div></section>
+<div aria-live="polite" id="count" class="notice"></div>
+<div class="head line"><span>稿.行</span><span>虚构原文与预设</span><span id="dest">模拟替换结果</span><span>核对记录</span></div>
+<div id="lines"></div>
+<footer>波浪线标出漏脱字，删除线标出多遮字。点击上表可更换处理方式。回放只读，页面不会发送数据。原始录音、身份表和真实稿件未用于本实验。</footer>
+</main>
+<script>
+"use strict";
+const runs=/*TRIALS*/;
+const $=id=>document.getElementById(id);
+const labels={N:"本机原生",V:"同字全并",A:"Agent 读原稿",C:"初遮后协作",D:"只给关系线索"};
+const explain={N:"两套本机识别模型叠加规则，按别名和职业线索试连。",V:"沿用本机检出范围，凡人名写法相同就分到一个代号。",A:"外部模型看到了完整虚构原稿。即使最终全部遮住，原文已经提交。",C:"本机先遮盖，外部模型再找残留、建议连人。之前遮掉的内容不会自动恢复。",D:"外部模型仅收到人物编号、同字组、职业组及局部关系。没有机会从正文补漏。"};
+const titles={A:"水站与校医",B:"渡工与会计",C:"父女和菜摊",D:"护林与邮递",E:"改名与落款",F:"前后任村医",G:"同名的两位司机",H:"育种与编剧"};
+const metrics=[["all_exposed","all"],["all_miss","all"],["extra"],["damaged","facts"],["same_linked","same"],["hom_linked","hom"]];
+const head=[...document.querySelectorAll("thead th")].map(x=>x.textContent);
+let arm="N";
+function add(p,tag,value="",style=""){const e=document.createElement(tag);if(style)e.className=style;e.textContent=value;p.append(e);return e}
+function current(){return runs[$("set").value]}
+function choose(a,focus){
+ arm=a;
+ const v=current()[a],s=v.total;
+ for(const row of $("totals").rows){
+   const on=row.dataset.arm===a,btn=row.querySelector("button");
+   row.classList.toggle("active",on);btn.setAttribute("aria-pressed",String(on));btn.firstChild.textContent=on?"●":"○";if(on&&focus)btn.focus();
+ }
+ $("guide").textContent=explain[a]+(s.fallback?" 有 "+s.fallback+" 个项目无有效回答，按规程计分，请查看下方记录。":"");
+ $("health").textContent=s.attempts?"该方式有效项目 "+(s.valid||0)+"/"+s.projects+"，发起 "+s.attempts+" 次请求，含 "+(s.retry||0)+" 次重试。未获得有效回答的协作项目按本机结果回退。":"所选方式无外部请求。";
+ show();
+}
+function refresh(){
+ const list=$("project"),prev=list.value||"G";list.replaceChildren();$("totals").replaceChildren();
+ for(const k of Object.keys(current().N.cases)){add(list,"option",k+"　"+titles[k]).value=k}
+ if([...list.options].some(o=>o.value===prev))list.value=prev;
+ for(const [a,v] of Object.entries(current())){
+   const row=add($("totals"),"tr");row.dataset.arm=a;
+   const t=add(row,"th");t.scope="row";const b=add(t,"button");add(b,"span").setAttribute("aria-hidden","true");b.append(labels[a]);
+   row.onclick=()=>choose(a,true);
+   metrics.forEach(([n,d],i)=>{const cell=add(row,"td");add(cell,"em",head[i+1]);cell.append(String(v.total[n]||0)+(d?" / "+v.total[d]:" 字"))});
+ }
+ choose(arm,false);
+}
+function show(){
+ const data=current()[arm].cases[$("project").value],s=data.stats,first=$("view").checked;
+ const filtered=data.rows.filter(r=>!$("only").checked||(first?r[5]:r[3].length));
+ const out=$("lines");out.replaceChildren();
+ $("dest").textContent=first?"首次提交的正文":"模拟替换结果";
+ $("count").textContent=labels[arm]+" · 本项目显示 "+filtered.length+" / "+data.rows.length+" 行　"+(first?"模型可见 "+(s.all_exposed||0)+" 处风险":"漏脱 "+s.all_miss+" 处，多遮 "+s.extra+" 字，同人同号 "+s.same_linked+"/"+s.same+" 对，同名误并 "+s.hom_linked+"/"+s.hom+" 对")+(s.fallback?"　未获得有效回答，按规程计分。":"");
+ for(const [id,orig,result,flags,input,exposed] of filtered){
+   const row=add(out,"div","","line");add(row,"div",id,"id");
+   const left=add(row,"div");add(left,"span","原文","onlysmall");
+   for(const [str,style] of orig)add(left,"span",str,first&&["extra","miss"].includes(style)?"":style);
+   const right=add(row,"div");add(right,"span",first?"提交":"结果","onlysmall");
+   if(first)right.append(input);else for(const [str,style] of result)add(right,"span",str,style);
+   const why=add(row,"div");
+   if(first)add(why,"div",exposed?"可见 "+exposed+" 个风险字":"无已标风险字",exposed?"issue":"ok");
+   else if(!flags.length)add(why,"div","未见差异","ok");
+   else for(const f of flags)add(why,"div",f,"issue");
+ }
+ if(!filtered.length){const e=add(out,"div",first?"本项目提交内容未包含已标风险字。 ":"本项目没有这类差异。 ","empty");add(e,"button","查看全部").onclick=()=>{$("only").checked=false;show();$("only").focus()}}
+}
+$("set").onchange=refresh;
+for(const id of ["project","only","view"])$(id).onchange=show;
+try{refresh()}catch(e){$("count").textContent="回放未能打开。请重新生成离线报告，或查阅开发方案中的结果表。"}
+</script>
+</body></html>

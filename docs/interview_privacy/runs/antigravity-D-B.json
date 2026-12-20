@@ -1,0 +1,19 @@
+{
+ "project": "B",
+ "arm": "D",
+ "client": "antigravity",
+ "requested": "gemini-4-neon-high",
+ "sha256": "418c69335a83e22b0d0a8577a19a7b047bb72fb85ae1eecd8cee4ead476b6476",
+ "attempts": [
+  {
+   "status": "transport",
+   "type": "TimeoutError",
+   "sec": 230.03
+  },
+  {
+   "status": "transport",
+   "type": "TimeoutError",
+   "sec": 230.01
+  }
+ ]
+}
