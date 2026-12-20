@@ -1,0 +1,107 @@
+# 质性分析工作台｜源码核对、数据设计与迁移
+
+[产品方案](README.md) · [方法和竞品依据](RESEARCH.md) · [模型任务与验收](AGENTS_AND_EVALUATION.md) · [隔离实验](lab/verify_design.py)
+
+此处区分三类信息。第一节记录逐行核对的外部实现。第二节记录 PaperRAG 现有行为。第三节以后为待评审的设计与实验，未在用户知识库执行建表或迁移。
+
+## 一、GitHub 等平台的实现路径
+
+下列代码链接固定到本轮查阅的提交。只阅读和比较实现，没有执行第三方仓库的安装程序、复制源码或引入依赖。论文描述的实验与仓库当前提交可能有版本差异。
+
+| 仓库及已核对位置 | 具体实现 | PaperRAG 如何取舍 |
+|---|---|---|
+| Taguette · [选区与多标签](https://github.com/remram44/taguette/blob/0ead4901a78d5ad9716d2c1fa646da5b73d2341a/taguette/database/models.py#L592-L606)、[合并](https://github.com/remram44/taguette/blob/0ead4901a78d5ad9716d2c1fa646da5b73d2341a/taguette/web/api.py#L403-L445) | 高亮记录保存文档、起止位置、片段，以关联表挂多个标签。合并先核对两者归属，消除目标已有的关联，再迁移剩余关联。 | 复用现有摘录编号，不复制原句。预览合并后同时有码 A、B 的摘录数量，保留原决策和可撤回的变更记录。 |
+| QualCoder · [选区写库](https://github.com/ccbogel/QualCoder/blob/38bc4e9a9f02d13e36671b077d0af73e0f612ed8/src/qualcoder/code_text.py#L5322-L5359)、[案例关联](https://github.com/ccbogel/QualCoder/blob/38bc4e9a9f02d13e36671b077d0af73e0f612ed8/src/qualcoder/case_file_manager.py#L211-L229)、[模型可见的码范围](https://github.com/ccbogel/QualCoder/blob/38bc4e9a9f02d13e36671b077d0af73e0f612ed8/src/qualcoder/ai_search_dialog.py#L752-L773) | 把局部选区换算为全文位置，保存选中文字、人员与备忘。案例可关联文本范围。模型输入可按树选择，备忘为可选项。 | 浏览器高亮跨节点时先还原同一个正文块的偏移。焦点小组按发言段指定案例。只向模型交付获准的码定义，私人备忘默认关闭。 |
+| CATMA · [标签实例](https://github.com/forTEXT/catma/blob/35593cf7b2379d46e2986f3c5e9e78aba61b211a/src/main/java/de/catma/tag/TagInstance.java#L40-L47) | 实例有自己的编号、标签定义编号、属性、作者和时间。 | 赋码有独立身份，某次人工解释不能写回全局码定义。 |
+| RQDA · [整份文件与案例关联](https://github.com/cran/RQDA/blob/0eb1bf2fb023b4a9ef66255c06d0f513df88ee83/R/CaseFun.R#L43-L68) | 多文件加入案例时检查已有关系，保存起止范围。 | 整稿归属可作为录入建议，跨村访谈和多人访谈允许逐段指定。先给归属影响预览。 |
+| Hypothesis · [多种选择器重新定位](https://github.com/hypothesis/client/blob/1c9d82c8beed244d42cb2f685ae17fdf4824ad70/src/annotator/anchoring/html.ts#L36-L111) | 位置与文字引文联合使用，取得范围后再比对原句。 | 保持 PaperRAG 更严格的版本校验。重切同一文件可尝试唯一重定位，版本变化或多处匹配需要人工处理。 |
+| Label Studio · [预测转换为标注](https://github.com/HumanSignal/label-studio/blob/a773baa200e38cd2cb1b6e0e95ffc6dd50fd2067/label_studio/data_manager/actions/predictions_to_annotations.py#L15-L53) | 可按模型版本选预测，写入标注时记录来源预测。 | 在提议和人工决定之间保留父记录。人工修订另存，禁止按批次“完成”自动落正式码。 |
+| LLooM · [提取片段](https://github.com/michelle123lam/lloom/blob/8252533ab6018bea89c1e33e31c0f8fb6a07a707/text_lloom/src/text_lloom/concept_induction.py#L129-L144)、[归纳](https://github.com/michelle123lam/lloom/blob/8252533ab6018bea89c1e33e31c0f8fb6a07a707/text_lloom/src/text_lloom/concept_induction.py#L303-L321)、[逐项分数与高亮](https://github.com/michelle123lam/lloom/blob/8252533ab6018bea89c1e33e31c0f8fb6a07a707/text_lloom/src/text_lloom/concept_induction.py#L664-L697)、[概念筛选](https://github.com/michelle123lam/lloom/blob/8252533ab6018bea89c1e33e31c0f8fb6a07a707/text_lloom/src/text_lloom/concept_induction.py#L799-L827) | 分步抽取、聚合和打分，保留材料编号、概念提示和依据。其 refine 函数可按覆盖比例去掉很常见或极少见概念。 | Agent 提出命名、边界与合并候选。抽取、摘要和高亮都不替代原件。禁止自动淘汰低频反例，不假定所有运行都会调用 refine。 |
+| AICoE · [按访谈缓存阶段结果](https://github.com/retkowski/aicoe/blob/7079f5c79c5bebca81bbb04adf320271c749aad6/aicoe/pipeline.py#L205-L226)、[整合结果解析](https://github.com/retkowski/aicoe/blob/7079f5c79c5bebca81bbb04adf320271c749aad6/aicoe/stages/code_consolidation.py#L78-L100) | 读取已有输出可跳过重跑。约定输出结构后提取码名。 | 使用任务清单、输入版本、码本版次和有效回执核对完成度。只看文件存在或输出标签完整会错用旧例。 |
+| TACIT · [一致性分析](https://github.com/NYCU-FUN-TECH-LAB/TACIT/blob/3788f91de2bebffb09faef089574a630498d1485/src/bench_agreement.py#L70-L98) | 对齐参照和模型使用的分析单元，比较两侧有无编码。 | 单列未回交、明确无适用码和人类认为漏码的三种情况。对外报告每个码的分母，不只报汇总。 |
+| Borchers 等的实验仓库 · [同单元配对](https://github.com/conradborchers/llm-ta-consensus/blob/9062c8aebb2a6272ff21d8a3eab0cdab82237dd3/analytics.R#L27-L63) | 对照单 Agent 与讨论结果是否和人工判断一致，识别由对转错、由错转对。 | 采用配对变化表，另报两边都错、都漏、弃判。按访谈或案例做重抽样，避免同一份访谈的许多段被视为独立样本。 |
+| REFI-QDA TypeScript 实现 · [导出前检查](https://github.com/sky-loom/refi-qda/blob/4e2f3b955dc4896d8e6efa38ae13d59c44409f65/src/export/validators.ts#L17-L76)。另见 QualCoder 的[换行回归](https://github.com/ccbogel/QualCoder/blob/38bc4e9a9f02d13e36671b077d0af73e0f612ed8/tests/test_refi_qualcoder_line_endings.py#L136-L158) | 对象标识、来源和引用分别检查。不同工具处理 BOM、CRLF 和行首空白的方式会改变选区。 | 导入先检查再预览，保留原字符和偏移映射。往返时必须核对选中文字，不能只检查压缩包和模式是否有效。 |
+| LangGraph · [暂停与恢复](https://github.com/langchain-ai/langgraph/blob/88bcebd3ffcc98d1ddc0ec80ce65283b8f43e99e/libs/langgraph/langgraph/types.py#L976-L1006) | 恢复可能从节点开头重新运行，节点内的副作用会再执行。 | 本机事务保存回执，重复提交幂等。无需为此引入完整编排框架。 |
+| Codex TypeScript SDK · [输出模式与线程事件](https://github.com/openai/codex/blob/da12e6345b41db623b20b8b1256df4de1f6aa61c/sdk/typescript/src/thread.ts#L66-L111) | 有输出结构、线程标识和完成事件。 | 客户端事件用于进度和用量。真正确认完成由本地逐段核收决定，不依赖客户端的长会话。 |
+| Claude Agent SDK · [工具配置示例](https://github.com/anthropics/claude-agent-sdk-python/blob/a1ee24436e8d3e16ef8ae070d48df18142621372/examples/mcp_calculator.py#L143-L169) | 通过 MCP 服务和允许的工具列表组织可调用能力。 | 预先允许调用与阻止其他能力要分开设计。由服务端限制项目、字段、范围和用途，同步收紧客户端其他工具。 |
+| MCP Python SDK · [结构化结果契约](https://github.com/modelcontextprotocol/python-sdk/blob/cd8cbdc11b0e4cde4e893850a42bc91c776c012b/docs/servers/structured-output.md#L7-L52) | 区分可读消息与结构化返回值。 | 按 PaperRAG 实际锁定的 SDK 能力做兼容检测，文本和结构化两种返回都必须同样最小化。 |
+
+**复用边界。** 已核对 [Taguette 项目元数据](https://github.com/remram44/taguette/blob/0ead4901a78d5ad9716d2c1fa646da5b73d2341a/pyproject.toml#L1-L9)、[LLooM 许可](https://github.com/michelle123lam/lloom/blob/8252533ab6018bea89c1e33e31c0f8fb6a07a707/LICENSE#L1-L10)、[RQDA 元数据](https://github.com/cran/RQDA/blob/0eb1bf2fb023b4a9ef66255c06d0f513df88ee83/DESCRIPTION#L12-L16)、[QualCoder 文件头](https://github.com/ccbogel/QualCoder/blob/38bc4e9a9f02d13e36671b077d0af73e0f612ed8/src/qualcoder/code_text.py#L4-L15)、[CATMA 文件头](https://github.com/forTEXT/catma/blob/35593cf7b2379d46e2986f3c5e9e78aba61b211a/src/main/java/de/catma/tag/TagInstance.java#L2-L15)、[AICoE 许可](https://github.com/retkowski/aicoe/blob/7079f5c79c5bebca81bbb04adf320271c749aad6/LICENSE#L1-L8)、[TACIT 许可](https://github.com/NYCU-FUN-TECH-LAB/TACIT/blob/3788f91de2bebffb09faef089574a630498d1485/LICENSE.txt#L1-L8)和[交换库许可](https://github.com/sky-loom/refi-qda/blob/4e2f3b955dc4896d8e6efa38ae13d59c44409f65/LICENSE#L1-L8)。许可条款不同，表中按思想独立实现。若以后引入实际依赖，再锁定版本核对分发与署名要求。未把技术调研等同于许可审查。
+
+## 二、基于 76cf73b 的 PaperRAG 现状
+
+| 现有路径 | 可以沿用 | 具体缺口 |
+|---|---|---|
+| [evidence_store.py](../../src/paper_rag/evidence_store.py) 的 SCHEMA、Records.save、topic、use | 项目空间、代次、序列号、来源、原句、主题词、问题和论点、用途及冲突。save 对同一版本同一选区返回原记录。 | themes_json 是平面主题，topics 是问题及一层论点。二者都不适合直接充当带定义和历史的层级码本。复用旧摘录时仍须显式添加新赋码。 |
+| [evidence_resolver.py](../../src/paper_rag/evidence_resolver.py) 的 Source.selection、proof、resolve 及 Resolver.verify | 同一连续正文块、Unicode 码点、版本、选区与上下文、确认稿发言段、已核扫描原句。 | 同一处跨版本要逐项复核。不能将索引行号、模型复述或浏览器 DOM 片段直接存成永久位置。未核扫描件可留为研究线索，正式输出另行受限。 |
+| [evidence_routes.py](../../src/paper_rag/evidence_routes.py) 的 prepare/save、writing、bridge 与 [evidence_output.py](../../src/paper_rag/evidence_output.py) | 服务端签发选区凭据，核对后才写入。输出前再次核实，私人理由按需包含。 | 分析预览还要绑定码本、案例和筛选口径，补入计数明细和失效提示。不能把全部编码和备忘自动附进现有证据连接。 |
+| [evidence_mcp.py](../../src/paper_rag/evidence_mcp.py)、[review_mcp.py](../../src/paper_rag/review_mcp.py)、[review_jobs.py](../../src/paper_rag/review_jobs.py) | 证据只读连接、授权范围、任务领取、分批、交回校验和停止。 | 新增专用质性分析服务。旧证据权限不赋予写提议的权限，清洗领取码也不允许访问质性任务。 |
+| [review_eval/service.py](../../src/paper_rag/review_eval/service.py)、[judge.py](../../src/paper_rag/review_eval/judge.py)、[transport.py](../../src/paper_rag/review_eval/transport.py) | 主评、复核、隔离输入、逐批校验、停止与模型用量。当前 Antigravity 盲评明确禁用工具及 MCP。 | 复用任务观念与测试习惯。清洗只判原话有无改坏，质性编码容许多解。不能为质性功能放宽既有盲评权限。 |
+| [backup.py](../../src/paper_rag/backup.py)、[studio_db.py](../../src/paper_rag/studio_db.py)、[web_server.py](../../src/paper_rag/web_server.py) | v1/v2 白名单、隔离还原、挂载保护、工作台切库门禁。 | 这是与 v2.2.x 的合并敏感区。评测记录的迁移规则须以整合时的清单为准，不能默认侧栏评测表已经包含在备份内。 |
+
+**代码组织建议。** 先在独立目录开发 `qualitative/` 下的 store、matrix、events、output、tasks、adapters 和测试，前端独立 `qualitative.js/.css`。准备集成时再统一接入服务端路由、侧栏、备份、打包白名单和双平台测试。保留原有通用 MCP、清洗 MCP 及只读证据 MCP 的行为。先比较共同祖先以后的实际改动，再逐项整合共享文件。
+
+## 三、存储模型建议
+
+### 一条原句，三类关系
+
+- **出处**回答“说了什么，从哪里来”。保存沿用 `evidence_items` 的原始位置。已保存的相同选区再标第二个码，共用一个 item。不同来源说出相同文字，保留不同 item。部分重叠的两个选区不自动合并。
+- **赋码**回答“这段体现什么”。码定义决定适用范围。研究者可以把同一句赋给多个码，可以拒绝、撤销，或者留下“还需对照”的判断。
+- **用途**回答“它怎样影响某个论点”。沿用 `evidence_uses`。一处原话在不同论点下可以分别构成支持和反例。用途变动不应改变编码数量。
+
+所有业务表以 `space_id` 为边界，主键和外键都带空间。每个工作区用独立的逻辑编号和修订序列。新表名为建议，先冻结行为和唯一性，再决定物理拆分。
+
+| 记录组 | 最小持久字段和约束 |
+|---|---|
+| `qa_codes / qa_code_revisions` | 稳定编号、父码、名称、定义、纳入与排除条件、示例、状态、修订人、时间。树防环，同层同名提示。改定义生成新版，受影响的赋码标为待复核。仅改显示名不修改既有判断。 |
+| `qa_assignments / qa_actions` | 摘录编号、码编号及定义版、研究者、轮次、状态、依据、来源建议号。工作稿同一句同一码同轮同人唯一。独立轮次各自保存，正式视图只取当前已采纳关系。操作记录追加，撤销写补偿记录。 |
+| `qa_cases / qa_attributes / qa_case_links` | 案例类型、代号、单位层次、属性值、有效时段、依据。整份材料可指定默认归属，展开成经确认的摘录关联。多人、多案例同段允许多个归属。区分直接经历、被提及、对照材料。 |
+| `qa_memos / qa_memo_links` | 分析、方法、反思、格内概括等类型，正文、版本、作者、可见性。可连接多个摘录或案例。格内概括绑定筛选条件与依据集合，依据变化提示重看。 |
+| `qa_events / qa_event_claims` | 独立事件号、时间起止、精度与原始说法、主体、地点、出处和研究者判断。多条陈述指向同一事件。不同日期并列，不擅自取平均。可另存事件间“先于、促成、存在争议”的待核主张。 |
+| `qa_views / qa_snapshots` | 比较问题、纳入范围、码树和案例版本、计数口径、过滤、生成日期、排除数、贡献明细或可重建的关系版本。复跑时显示与旧快照的差异。 |
+| `qa_runs / qa_units / qa_receipts / qa_proposals / qa_decisions` | 锁定任务、单元及范围、阶段、送达与回交、短理由和证据、版本、人工决定。助手不能写正式关系。授权凭据另存于短时会话，不写入持久研究记录。 |
+
+**移动和删除。** 资料在项目内改名或移动沿用现有来源身份，赋码不跟路径字符串走。外部替换、失联、撤稿、扫描核验撤销等触发重新核查。旧原句在研究者本机有明确的历史标识，失效时禁止继续作为正式引文输出。删除摘录前预览赋码、用途、案例、事件、备忘和快照影响。只删一个码或关联不能删除摘录。彻底移除项目须清理关联记录、辅助缓存和历史正文，不能因保留操作记录而暗中保留敏感文字。只读挂载的原目录不写入、不改名、不删除。
+
+**合并和拆分。** 合并前列出独有、交集和待核数量，保留旧编号别名、码本版本和原始理由。撤销后还原原关联集。拆分先建候选子码与逐句待分配队列，未决项不自动转入两个子码。改动期间的旧 AI 回执不能直接套用新码本。
+
+## 四、矩阵、时间和组合查询
+
+1. **固定研究范围。** 一次一个项目。案例类型、观察期、问题、来源版本、筛选、是否包含子码均显式保存。跨案例在项目内实施。跨项目联邦比较需要新的逐项目授权、代号对照和防泄露方案。首轮不提供无条件跨库拼接。
+2. **先取有效关系。** 递归取父码与子码集合，按当前已确认关系筛选。按用途筛选时用 `EXISTS`。先对 `(案例, 摘录, 编码)` 去重，再聚合，禁止把用途、事件和案例联表后的行数直接显示为证据数。反例和限定是论点维度，未判不得默认为支持。
+3. **读数与查证同源。** 默认每格的数是 `COUNT(DISTINCT item_id)`。可切换唯一资料数、已确认的赋码次数、有无及人工概括。点击数字使用同一筛选快照和相同的去重键。多案例共用政策可以在每格计一次，全局去重只算一条。总数单独算，不能逐格相加。来源数按原材料身份归并，不将 OCR、原始稿和确认稿作为独立资料。原稿与确认稿有对应关系时，默认每一来源选一个分析版本，显式对照两版时分列。
+4. **区分研究记录与正式可引用集合。** 已确认编码的历史数、待核出处数和可引用数分开。列表先显示本机记录及上次核查时间。未重验不得宣称仍可引用。按需核验时同一来源一轮只读取一次。展示已核、未完成和失效项。导出、MCP 和正式快照在生成前重新走 Resolver 和版本检查。旧预览有变动就退回重审。
+5. **定义交集。** 多码并列时可选同一摘录、同一发言段、同一文档、同一案例或选区重叠。重叠要求同版同一文本坐标，`max(start) < min(stop)`。相邻不算重叠。双向配对规范化后按对去重，输出标明“对”与“条”的区别。排除条件必须明确是排除某段还是整个案例。
+6. **不把时间顺序偷换成因果。** 原话“去年雨季”保留原文和推定依据，可标“年份未定”。按区间显示交叠，未知单列。访谈采集日、录音秒数、网页快照采集日都不自动作为事件日期。竞争解释分别关联支持、反例和仍需查证的档案。
+
+### 在隔离库复核上述设计
+
+从本工作树根目录，用已按项目锁文件装好依赖的独立 Python 执行。脚本只生成合成文件和临时 SQLite 库。浏览器样例另见 [demo.html](demo.html)。
+
+~~~sh
+.venv/bin/python docs/qualitative_v23/lab/verify_design.py
+~~~
+
+| 探针 | 实际观察 | 能证明到哪里 |
+|---|---|---|
+| 同句多码、多论点 | A 村两条原句来自一份文件。第一句两码两用途，第二句一码。直接联表得 5 行，按定义为 **3 次赋码、2 条摘录、1 份资料**。B 村待审不计，批准后由 1 条变 2 条。 | 使用现有工作台的真实保存和用途接口，编码与案例表是实验表。 |
+| 两个项目、重启、重建、原件变更 | 相同选区重复保存返回同一编号。另一项目查详情被拒，跨项目赋码外键拦截。重开引擎并强制重建，4 条都有效。只替换 B 村文件一处，两条 B 村摘录均待核，A 村两条仍有效，旧复制被拒。 | 验证现有原件级失效边界。未测试所有 PDF、OCR 或匿名化版本组合。 |
+| 停止后换助手 | 首个模拟领取者领取 4 条，仅有效回交 2 条。关闭连接重开后第二个只领剩余 2 条。重复回执不增计，五种冲突或无效批次拒收，最终 4 条有回执、0 条自动批准。 | 小型模拟账本，仅证明控制条件可实现。没有调用真实 API 或 Agent。 |
+| 资源开销 | 本机 SQLite 3.54.1 内存库，100 案例、24 个子码、1 万条、3 万次赋码。一次父码统计 100 行，首次 23.7 ms，随后 30 次中位数 23.6 ms、P95 25.2 ms。 | 一次合成聚合，无原件核验、磁盘、网络、界面和跨平台开销。不能视为正式工作台响应时间。 |
+
+实验在审批前保留一条仅有待审建议的摘录。没有命中只能说明当前范围内缺少已确认编码。未访及、已查未见、明确否认和不适用必须由不同事实支撑。
+
+### 服务端接入草案
+
+- 浏览器通过新的 `/api/qualitative/` 路由调用。沿用工作库标识、空间、项目代次、记录版本和本机请求来源检查。在切库门禁、项目删除、移动和撤销核验的互斥范围内登记新增操作。长模型请求在事务外执行，回交与批准前再核范围和版本。
+- `prepare` 复用现有原句准备流程。`assign` 接受已有摘录编号或短时选区凭据、码编号及定义版。需要先建摘录时共用一个写事务，失败全部回滚，重复请求返回原结果。不得先调用会自行提交的两条 HTTP 写接口。
+- `codes/preview` 与 `codes/commit` 分开处理改定义、移动、合并和拆分。`matrix` 返回口径、过滤、已核与待核数和快照号。`cell` 仅接受同快照的格子和分页游标，关系已经改变时提示“这组材料有新变化，刷新后再比较”。
+- `events` 支持时间范围和来源冲突。`output/preview` 与 `output/render` 共用一套检查。后台任务只通过专用连接进入，外部客户端不能直接调用研究者的批准、删除或导出入口。
+- 新增分析关系时，不将其自动并入旧的自动摘要、缺口诊断、检索索引、清洗评测或通用 MCP。界面切项目时取消旧请求、清空上个项目详情与悬停预览，再装入新空间。
+
+## 五、迁移、导出与性能预算
+
+- 新增分析数据后建议另设备份格式版次。基线当前写 `PaperRAG/2`，整合时确认 v2.2.x 最终占用的格式号。保留旧版白名单和字段映射，先在隔离目录试还原，旧包导入后新增表为空。新包缺少必要表、跨项目引用、断链或父子环均拒绝切库。迁移后的授权全部失效，外部目录重新绑定。
+- 完整和轻量备份都应保留已确认研究成果与出处、码本历史、备忘、案例、冲突、人工选择和可恢复的任务进度。临时令牌、客户端日志、模型密钥与匿名身份对照不放入通用导出。原始模型响应默认不长期保留，审计保存最少的结构化理由、目标编号、模型信息与检查结果。额外原始回放单独预览并导出。轻量包仍可能包含敏感原话。
+- 本机 DOCX、Markdown 可选按案例、码或论点编排。CSV 另列口径、行列范围、去重键、待核数与覆盖情况，文本字段防表格公式误执行。研究者先预览明确是否包含原话、案例标识、备注。跨工具先验证 QDC 码本，再验证 QDPX 子集。XML 禁用外部实体，解包按白名单、路径和大小校验。用中文、扩展汉字、组合字符、CRLF、重复选文及跨页材料验证往返。无法无损表达的内容列出损失清单，不自动略去。
+- 性能建议门槛为普通本机预热后 30 次常用筛选与首屏矩阵 P95 不超过 300 ms，另测 10 万摘录、30 万赋码的内存峰值、冷启动、迁移与回退。超过阈值先做索引、范围分页、失效缓存和可取消后台核验。初次启动无需加载模型，复杂图按需构建。这些数值是建议的验收目标。
