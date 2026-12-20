@@ -2,7 +2,7 @@
 
 2026-12-20 · [优化方案](CROSS_INTERVIEW_SEMANTICS.md) · [使用说明](../USAGE.md#跨访谈核对) · [原始对照](interview_semantics/README.md) · [工作日志](CHANGELOG_2026-12-20_v2.2.0.md)
 
-本轮开发覆盖 S0 至 S3。产品代码固定于本地提交 `6b64f0e`，未更新日常后台、推送公开分支或正式发布。真实访谈、录音、身份映射、待交盲标终稿均未用于本轮开发或模型调用。以下示例只有虚构文字。
+S0 至 S3 已按用户决定在本机启用，运行代码为 `6b64f0e`。未推送或正式发布。见[更新记录](CHANGELOG_2026-12-20_v2.2.0.md)和[五项偏差的长稿复核](interview_semantics/long_review/README.md)。真实访谈、录音、身份映射、待交盲标终稿均未用于本轮开发或模型调用。以下示例只有虚构文字。
 
 **案例一**　[同一工程的动工与竣工](interview_semantics/workbench/stages.html) · [回放 JSON](interview_semantics/workbench/stages.json)。两条主句分别提到 2014 和 2019 年。研究者补入两端解释后，本机识别出不同阶段。Codex 从获准目录选读，反重力 Neon High 在另一轮直接读入两条已选补证。两家各自回指两条补证并保留可以并存的判断。另做撤回测试，一条共同依据撤回后，两份相关意见都失效。示例保留撤回之前的状态。
 

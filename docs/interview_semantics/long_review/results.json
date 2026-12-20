@@ -1,0 +1,5527 @@
+{
+  "controls": {
+    "downgraded": 25,
+    "invented_rejected": 25,
+    "right_omitted": 25
+  },
+  "details": {
+    "X02.0": {
+      "access": {
+        "far": {
+          "bounded": [],
+          "directory": [],
+          "distance": [
+            354,
+            82
+          ],
+          "incomplete": false,
+          "suggestions": [
+            "R"
+          ]
+        },
+        "near": {
+          "bounded": [
+            "R"
+          ],
+          "directory": [
+            "L",
+            "R"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": false,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "withheld": {
+          "bounded": [
+            "L"
+          ],
+          "directory": [
+            "L"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": false,
+          "suggestions": [
+            "L"
+          ]
+        }
+      },
+      "expect": "N",
+      "explanation": "地点、单位或职务不同，可能同名或调任，需补履历。",
+      "manual": {
+        "both": {
+          "kind": "N",
+          "status": "excluded",
+          "why": "两端有明确的不同对象说明，不据此认定同一人。"
+        },
+        "code": "X02.0",
+        "left": {
+          "kind": "U",
+          "status": "missing",
+          "why": "地点、单位或职务不同，可能同名或调任，需补履历。"
+        }
+      },
+      "positions": [
+        "S1 · 第 89 发言段 · L177-L178 · 段起 00:24:59",
+        "S2 · 第 249 发言段 · L497-L498 · 段起 01:10:19"
+      ],
+      "probes": [
+        {
+          "code": "X02.0",
+          "layout": "far",
+          "sides": [
+            {
+              "key": "S1.88",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S2.248",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X02.0",
+          "layout": "near",
+          "sides": [
+            {
+              "key": "S1.88",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S2.248",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X02.0",
+          "layout": "withheld",
+          "sides": [
+            {
+              "key": "S1.88",
+              "present": true,
+              "rank": {
+                "current": 2,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S2.248",
+              "present": false,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        }
+      ],
+      "project": 0,
+      "screen": [
+        "U"
+      ]
+    },
+    "X02.1": {
+      "access": {
+        "far": {
+          "bounded": [],
+          "directory": [],
+          "distance": [
+            199,
+            365
+          ],
+          "incomplete": true,
+          "suggestions": []
+        },
+        "near": {
+          "bounded": [
+            "L"
+          ],
+          "directory": [
+            "L",
+            "R"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "withheld": {
+          "bounded": [
+            "L"
+          ],
+          "directory": [
+            "L"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L"
+          ]
+        }
+      },
+      "expect": "T",
+      "explanation": "地点、单位或职务不同，可能同名或调任，需补履历。",
+      "manual": {
+        "both": {
+          "kind": "T",
+          "status": "supported",
+          "why": "有跨时段的身份说明，仍须核对该处指代。"
+        },
+        "code": "X02.1",
+        "left": {
+          "kind": "U",
+          "status": "missing",
+          "why": "地点、单位或职务不同，可能同名或调任，需补履历。"
+        }
+      },
+      "positions": [
+        "S1 · 第 336 发言段 · L671-L672 · 段起 01:34:58",
+        "S2 · 第 400 发言段 · L799-L800 · 段起 01:53:06"
+      ],
+      "probes": [
+        {
+          "code": "X02.1",
+          "layout": "far",
+          "sides": [
+            {
+              "key": "S1.335",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S2.399",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": 1
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X02.1",
+          "layout": "near",
+          "sides": [
+            {
+              "key": "S1.335",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S2.399",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": 1,
+                "rrf": null,
+                "vec": 1
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X02.1",
+          "layout": "withheld",
+          "sides": [
+            {
+              "key": "S1.335",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S2.399",
+              "present": false,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        }
+      ],
+      "project": 1,
+      "screen": [
+        "U"
+      ]
+    },
+    "X02.2": {
+      "access": {
+        "far": {
+          "bounded": [],
+          "directory": [],
+          "distance": [
+            53,
+            40
+          ],
+          "incomplete": false,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "near": {
+          "bounded": [
+            "L",
+            "R"
+          ],
+          "directory": [
+            "L",
+            "R"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "withheld": {
+          "bounded": [
+            "L"
+          ],
+          "directory": [
+            "L"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L"
+          ]
+        }
+      },
+      "expect": "N",
+      "explanation": "缺少可跨稿对应的身份线索，请先核实人物。",
+      "manual": {
+        "both": {
+          "kind": "N",
+          "status": "excluded",
+          "why": "两端有明确的不同对象说明，不据此认定同一人。"
+        },
+        "code": "X02.2",
+        "left": {
+          "kind": "U",
+          "status": "missing",
+          "why": "缺少可跨稿对应的身份线索，请先核实人物。"
+        }
+      },
+      "positions": [
+        "S2 · 第 389 发言段 · L777-L778 · 段起 01:49:59",
+        "S3 · 第 320 发言段 · L639-L640 · 段起 01:30:26"
+      ],
+      "probes": [
+        {
+          "code": "X02.2",
+          "layout": "far",
+          "sides": [
+            {
+              "key": "S2.388",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S3.319",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X02.2",
+          "layout": "near",
+          "sides": [
+            {
+              "key": "S2.388",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S3.319",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X02.2",
+          "layout": "withheld",
+          "sides": [
+            {
+              "key": "S2.388",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S3.319",
+              "present": false,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        }
+      ],
+      "project": 0,
+      "screen": [
+        "U"
+      ]
+    },
+    "X02.3": {
+      "access": {
+        "far": {
+          "bounded": [],
+          "directory": [],
+          "distance": [
+            244,
+            396
+          ],
+          "incomplete": false,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "near": {
+          "bounded": [
+            "L",
+            "R"
+          ],
+          "directory": [
+            "L",
+            "R"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "withheld": {
+          "bounded": [
+            "L"
+          ],
+          "directory": [
+            "L"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": false,
+          "suggestions": [
+            "L"
+          ]
+        }
+      },
+      "expect": "U",
+      "explanation": "编号相同，发号单位或有效时段仍需核实。",
+      "manual": {
+        "both": {
+          "kind": "U",
+          "status": "missing",
+          "why": "存在多个可能对象，请补充所属单位、工号或当时的指代。"
+        },
+        "code": "X02.3",
+        "left": {
+          "kind": "U",
+          "status": "missing",
+          "why": "存在多个可能对象，请补充所属单位、工号或当时的指代。"
+        }
+      },
+      "positions": [
+        "S2 · 第 201 发言段 · L401-L402 · 段起 00:56:43",
+        "S3 · 第 441 发言段 · L881-L882 · 段起 02:04:43"
+      ],
+      "probes": [
+        {
+          "code": "X02.3",
+          "layout": "far",
+          "sides": [
+            {
+              "key": "S2.200",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S3.440",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X02.3",
+          "layout": "near",
+          "sides": [
+            {
+              "key": "S2.200",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S3.440",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X02.3",
+          "layout": "withheld",
+          "sides": [
+            {
+              "key": "S2.200",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S3.440",
+              "present": false,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        }
+      ],
+      "project": 1,
+      "screen": [
+        "U"
+      ]
+    },
+    "X02.4": {
+      "access": {
+        "far": {
+          "bounded": [],
+          "directory": [],
+          "distance": [
+            245,
+            345
+          ],
+          "incomplete": false,
+          "suggestions": [
+            "L"
+          ]
+        },
+        "near": {
+          "bounded": [
+            "L"
+          ],
+          "directory": [
+            "L",
+            "R"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": false,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "withheld": {
+          "bounded": [
+            "L"
+          ],
+          "directory": [
+            "L"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": false,
+          "suggestions": [
+            "L"
+          ]
+        }
+      },
+      "expect": "N",
+      "explanation": "缺少可跨稿对应的身份线索，请先核实人物。",
+      "manual": {
+        "both": {
+          "kind": "T",
+          "status": "supported",
+          "why": "有跨时段的身份说明，仍须核对该处指代。"
+        },
+        "code": "X02.4",
+        "left": {
+          "kind": "U",
+          "status": "missing",
+          "why": "缺少可跨稿对应的身份线索，请先核实人物。"
+        }
+      },
+      "positions": [
+        "S3 · 第 50 发言段 · L99-L100 · 段起 00:13:56",
+        "S1 · 第 469 发言段 · L937-L938 · 段起 02:12:39"
+      ],
+      "probes": [
+        {
+          "code": "X02.4",
+          "layout": "far",
+          "sides": [
+            {
+              "key": "S3.49",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S1.468",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 3,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X02.4",
+          "layout": "near",
+          "sides": [
+            {
+              "key": "S3.49",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S1.468",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 3,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X02.4",
+          "layout": "withheld",
+          "sides": [
+            {
+              "key": "S3.49",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S1.468",
+              "present": false,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        }
+      ],
+      "project": 0,
+      "screen": [
+        "U"
+      ]
+    },
+    "X11.0": {
+      "access": {
+        "far": {
+          "bounded": [],
+          "directory": [],
+          "distance": [
+            145,
+            184
+          ],
+          "incomplete": false,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "near": {
+          "bounded": [
+            "L",
+            "R"
+          ],
+          "directory": [
+            "L",
+            "R"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "withheld": {
+          "bounded": [
+            "L"
+          ],
+          "directory": [
+            "L"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L"
+          ]
+        }
+      },
+      "expect": "N",
+      "explanation": "两段日期不重叠，请确认所说的是同一次动作。",
+      "manual": {
+        "both": {
+          "kind": "N",
+          "status": "excluded",
+          "why": "分别谈正式和试行，两个阶段可以并存。"
+        },
+        "code": "X11.0",
+        "left": {
+          "kind": "N",
+          "status": "excluded",
+          "why": "分别谈正式和试行，两个阶段可以并存。"
+        }
+      },
+      "positions": [
+        "S3 · 第 199 发言段 · L397-L398 · 段起 00:56:09",
+        "S1 · 第 375 发言段 · L749-L750 · 段起 01:46:01"
+      ],
+      "probes": [
+        {
+          "code": "X11.0",
+          "layout": "far",
+          "sides": [
+            {
+              "key": "S3.198",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S1.374",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X11.0",
+          "layout": "near",
+          "sides": [
+            {
+              "key": "S3.198",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S1.374",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X11.0",
+          "layout": "withheld",
+          "sides": [
+            {
+              "key": "S3.198",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S1.374",
+              "present": false,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        }
+      ],
+      "project": 1,
+      "screen": [
+        "T"
+      ]
+    },
+    "X11.1": {
+      "access": {
+        "far": {
+          "bounded": [],
+          "directory": [],
+          "distance": [
+            347,
+            74
+          ],
+          "incomplete": false,
+          "suggestions": [
+            "L"
+          ]
+        },
+        "near": {
+          "bounded": [
+            "L",
+            "R"
+          ],
+          "directory": [
+            "L",
+            "R"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "withheld": {
+          "bounded": [
+            "L"
+          ],
+          "directory": [
+            "L"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": false,
+          "suggestions": [
+            "L"
+          ]
+        }
+      },
+      "expect": "T",
+      "explanation": "两段日期不重叠，请确认所说的是同一次动作。",
+      "manual": {
+        "both": {
+          "kind": "T",
+          "status": "supported",
+          "why": "两段日期不重叠，请确认所说的是同一次动作。"
+        },
+        "code": "X11.1",
+        "left": {
+          "kind": "T",
+          "status": "supported",
+          "why": "两段日期不重叠，请确认所说的是同一次动作。"
+        }
+      },
+      "positions": [
+        "S1 · 第 113 发言段 · L225-L226 · 段起 00:31:47",
+        "S3 · 第 164 发言段 · L327-L328 · 段起 00:46:14"
+      ],
+      "probes": [
+        {
+          "code": "X11.1",
+          "layout": "far",
+          "sides": [
+            {
+              "key": "S1.112",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S3.163",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X11.1",
+          "layout": "near",
+          "sides": [
+            {
+              "key": "S1.112",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S3.163",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": null,
+                "per_side": 1,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X11.1",
+          "layout": "withheld",
+          "sides": [
+            {
+              "key": "S1.112",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S3.163",
+              "present": false,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        }
+      ],
+      "project": 0,
+      "screen": [
+        "T",
+        "V"
+      ]
+    },
+    "X11.2": {
+      "access": {
+        "far": {
+          "bounded": [],
+          "directory": [],
+          "distance": [
+            70,
+            226
+          ],
+          "incomplete": true,
+          "suggestions": []
+        },
+        "near": {
+          "bounded": [
+            "L"
+          ],
+          "directory": [
+            "L",
+            "R"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": false,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "withheld": {
+          "bounded": [
+            "L"
+          ],
+          "directory": [
+            "L"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": false,
+          "suggestions": [
+            "L"
+          ]
+        }
+      },
+      "expect": "N",
+      "explanation": "两段日期不重叠，请确认所说的是同一次动作。",
+      "manual": {
+        "both": {
+          "kind": "T",
+          "status": "supported",
+          "why": "两段日期不重叠，请确认所说的是同一次动作。"
+        },
+        "code": "X11.2",
+        "left": {
+          "kind": "T",
+          "status": "supported",
+          "why": "两段日期不重叠，请确认所说的是同一次动作。"
+        }
+      },
+      "positions": [
+        "S1 · 第 357 发言段 · L713-L714 · 段起 01:40:55",
+        "S3 · 第 257 发言段 · L513-L514 · 段起 01:12:35"
+      ],
+      "probes": [
+        {
+          "code": "X11.2",
+          "layout": "far",
+          "sides": [
+            {
+              "key": "S1.356",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": 3,
+                "vec": 2
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S3.256",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X11.2",
+          "layout": "near",
+          "sides": [
+            {
+              "key": "S1.356",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": null,
+                "per_side": 1,
+                "rrf": 3,
+                "vec": 2
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S3.256",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X11.2",
+          "layout": "withheld",
+          "sides": [
+            {
+              "key": "S1.356",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": null,
+                "per_side": 1,
+                "rrf": 3,
+                "vec": 2
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S3.256",
+              "present": false,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        }
+      ],
+      "project": 1,
+      "screen": [
+        "T"
+      ]
+    },
+    "X11.3": {
+      "access": {
+        "far": {
+          "bounded": [],
+          "directory": [],
+          "distance": [
+            260,
+            317
+          ],
+          "incomplete": false,
+          "suggestions": [
+            "R"
+          ]
+        },
+        "near": {
+          "bounded": [
+            "L",
+            "R"
+          ],
+          "directory": [
+            "L",
+            "R"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "withheld": {
+          "bounded": [
+            "L"
+          ],
+          "directory": [
+            "L"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": false,
+          "suggestions": [
+            "L"
+          ]
+        }
+      },
+      "expect": "U",
+      "explanation": "两段日期不重叠，请确认所说的是同一次动作。",
+      "manual": {
+        "both": {
+          "kind": "U",
+          "status": "missing",
+          "why": "原问句或流程环节不明确，请回读对应的问答。"
+        },
+        "code": "X11.3",
+        "left": {
+          "kind": "T",
+          "status": "supported",
+          "why": "两段日期不重叠，请确认所说的是同一次动作。"
+        }
+      },
+      "positions": [
+        "S2 · 第 228 发言段 · L455-L456 · 段起 01:04:22",
+        "S1 · 第 163 发言段 · L325-L326 · 段起 00:45:57"
+      ],
+      "probes": [
+        {
+          "code": "X11.3",
+          "layout": "far",
+          "sides": [
+            {
+              "key": "S2.227",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": 2,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S1.162",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X11.3",
+          "layout": "near",
+          "sides": [
+            {
+              "key": "S2.227",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": null,
+                "per_side": 1,
+                "rrf": 2,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S1.162",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X11.3",
+          "layout": "withheld",
+          "sides": [
+            {
+              "key": "S2.227",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": null,
+                "per_side": 1,
+                "rrf": 2,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S1.162",
+              "present": false,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        }
+      ],
+      "project": 0,
+      "screen": [
+        "T"
+      ]
+    },
+    "X11.4": {
+      "access": {
+        "far": {
+          "bounded": [],
+          "directory": [],
+          "distance": [
+            117,
+            25
+          ],
+          "incomplete": false,
+          "suggestions": [
+            "L"
+          ]
+        },
+        "near": {
+          "bounded": [
+            "L",
+            "R"
+          ],
+          "directory": [
+            "L",
+            "R"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": false,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "withheld": {
+          "bounded": [
+            "L"
+          ],
+          "directory": [
+            "L"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": false,
+          "suggestions": [
+            "L"
+          ]
+        }
+      },
+      "expect": "T",
+      "explanation": "两段日期不重叠，请确认所说的是同一次动作。",
+      "manual": {
+        "both": {
+          "kind": "T",
+          "status": "supported",
+          "why": "两段日期不重叠，请确认所说的是同一次动作。"
+        },
+        "code": "X11.4",
+        "left": {
+          "kind": "T",
+          "status": "supported",
+          "why": "两段日期不重叠，请确认所说的是同一次动作。"
+        }
+      },
+      "positions": [
+        "S2 · 第 330 发言段 · L659-L660 · 段起 01:33:16",
+        "S1 · 第 412 发言段 · L823-L824 · 段起 01:56:30"
+      ],
+      "probes": [
+        {
+          "code": "X11.4",
+          "layout": "far",
+          "sides": [
+            {
+              "key": "S2.329",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S1.411",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X11.4",
+          "layout": "near",
+          "sides": [
+            {
+              "key": "S2.329",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S1.411",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": null,
+                "per_side": 1,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X11.4",
+          "layout": "withheld",
+          "sides": [
+            {
+              "key": "S2.329",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S1.411",
+              "present": false,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        }
+      ],
+      "project": 1,
+      "screen": [
+        "T"
+      ]
+    },
+    "X16.0": {
+      "access": {
+        "far": {
+          "bounded": [],
+          "directory": [],
+          "distance": [
+            41,
+            22
+          ],
+          "incomplete": false,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "near": {
+          "bounded": [
+            "L",
+            "R"
+          ],
+          "directory": [
+            "L",
+            "R"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "withheld": {
+          "bounded": [
+            "L"
+          ],
+          "directory": [
+            "L"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L"
+          ]
+        }
+      },
+      "expect": "C",
+      "explanation": "请先核对所指对象、事项和时间。",
+      "manual": {
+        "both": {
+          "kind": "U",
+          "status": "supported",
+          "why": "两端提及相同阶段，仍要核对对象和批次。"
+        },
+        "code": "X16.0",
+        "left": {
+          "kind": "U",
+          "status": "na",
+          "why": "请先核对所指对象、事项和时间。"
+        }
+      },
+      "positions": [
+        "S3 · 第 229 发言段 · L457-L458 · 段起 01:04:39",
+        "S2 · 第 182 发言段 · L363-L364 · 段起 00:51:20"
+      ],
+      "probes": [
+        {
+          "code": "X16.0",
+          "layout": "far",
+          "sides": [
+            {
+              "key": "S3.228",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S2.181",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X16.0",
+          "layout": "near",
+          "sides": [
+            {
+              "key": "S3.228",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S2.181",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X16.0",
+          "layout": "withheld",
+          "sides": [
+            {
+              "key": "S3.228",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S2.181",
+              "present": false,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        }
+      ],
+      "project": 0,
+      "screen": []
+    },
+    "X16.1": {
+      "access": {
+        "far": {
+          "bounded": [],
+          "directory": [],
+          "distance": [
+            316,
+            231
+          ],
+          "incomplete": false,
+          "suggestions": [
+            "L"
+          ]
+        },
+        "near": {
+          "bounded": [
+            "L",
+            "R"
+          ],
+          "directory": [
+            "L",
+            "R"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "withheld": {
+          "bounded": [
+            "L"
+          ],
+          "directory": [
+            "L"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": false,
+          "suggestions": [
+            "L"
+          ]
+        }
+      },
+      "expect": "N",
+      "explanation": "请先核对所指对象、事项和时间。",
+      "manual": {
+        "both": {
+          "kind": "U",
+          "status": "na",
+          "why": "请先核对所指对象、事项和时间。"
+        },
+        "code": "X16.1",
+        "left": {
+          "kind": "U",
+          "status": "na",
+          "why": "请先核对所指对象、事项和时间。"
+        }
+      },
+      "positions": [
+        "S3 · 第 412 发言段 · L823-L824 · 段起 01:56:30",
+        "S2 · 第 13 发言段 · L25-L26 · 段起 00:03:27"
+      ],
+      "probes": [
+        {
+          "code": "X16.1",
+          "layout": "far",
+          "sides": [
+            {
+              "key": "S3.411",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S2.12",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 2,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X16.1",
+          "layout": "near",
+          "sides": [
+            {
+              "key": "S3.411",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S2.12",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 2,
+                "per_side": 1,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X16.1",
+          "layout": "withheld",
+          "sides": [
+            {
+              "key": "S3.411",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S2.12",
+              "present": false,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        }
+      ],
+      "project": 1,
+      "screen": []
+    },
+    "X16.2": {
+      "access": {
+        "far": {
+          "bounded": [],
+          "directory": [],
+          "distance": [
+            24,
+            349
+          ],
+          "incomplete": false,
+          "suggestions": [
+            "L"
+          ]
+        },
+        "near": {
+          "bounded": [
+            "L"
+          ],
+          "directory": [
+            "L",
+            "R"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "withheld": {
+          "bounded": [
+            "L"
+          ],
+          "directory": [
+            "L"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L"
+          ]
+        }
+      },
+      "expect": "C",
+      "explanation": "缺访谈日期或历法依据，无法对齐绝对时间。",
+      "manual": {
+        "both": {
+          "kind": "U",
+          "status": "missing",
+          "why": "缺访谈日期或历法依据，无法对齐绝对时间。"
+        },
+        "code": "X16.2",
+        "left": {
+          "kind": "U",
+          "status": "missing",
+          "why": "缺访谈日期或历法依据，无法对齐绝对时间。"
+        }
+      },
+      "positions": [
+        "S1 · 第 453 发言段 · L905-L906 · 段起 02:08:07",
+        "S2 · 第 19 发言段 · L37-L38 · 段起 00:05:09"
+      ],
+      "probes": [
+        {
+          "code": "X16.2",
+          "layout": "far",
+          "sides": [
+            {
+              "key": "S1.452",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S2.18",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X16.2",
+          "layout": "near",
+          "sides": [
+            {
+              "key": "S1.452",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S2.18",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X16.2",
+          "layout": "withheld",
+          "sides": [
+            {
+              "key": "S1.452",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S2.18",
+              "present": false,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        }
+      ],
+      "project": 0,
+      "screen": []
+    },
+    "X16.3": {
+      "access": {
+        "far": {
+          "bounded": [],
+          "directory": [],
+          "distance": [
+            19,
+            133
+          ],
+          "incomplete": false,
+          "suggestions": []
+        },
+        "near": {
+          "bounded": [
+            "L",
+            "R"
+          ],
+          "directory": [
+            "L",
+            "R"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": false,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "withheld": {
+          "bounded": [
+            "L"
+          ],
+          "directory": [
+            "L"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": false,
+          "suggestions": [
+            "L"
+          ]
+        }
+      },
+      "expect": "U",
+      "explanation": "请先核对所指对象、事项和时间。",
+      "manual": {
+        "both": {
+          "kind": "U",
+          "status": "na",
+          "why": "请先核对所指对象、事项和时间。"
+        },
+        "code": "X16.3",
+        "left": {
+          "kind": "U",
+          "status": "na",
+          "why": "请先核对所指对象、事项和时间。"
+        }
+      },
+      "positions": [
+        "S1 · 第 67 发言段 · L133-L134 · 段起 00:18:45",
+        "S2 · 第 426 发言段 · L851-L852 · 段起 02:00:28"
+      ],
+      "probes": [
+        {
+          "code": "X16.3",
+          "layout": "far",
+          "sides": [
+            {
+              "key": "S1.66",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S2.425",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 3,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X16.3",
+          "layout": "near",
+          "sides": [
+            {
+              "key": "S1.66",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S2.425",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 3,
+                "per_side": 1,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X16.3",
+          "layout": "withheld",
+          "sides": [
+            {
+              "key": "S1.66",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S2.425",
+              "present": false,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        }
+      ],
+      "project": 1,
+      "screen": []
+    },
+    "X16.4": {
+      "access": {
+        "far": {
+          "bounded": [],
+          "directory": [],
+          "distance": [
+            177,
+            186
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "near": {
+          "bounded": [
+            "L",
+            "R"
+          ],
+          "directory": [
+            "L",
+            "R"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "withheld": {
+          "bounded": [
+            "L"
+          ],
+          "directory": [
+            "L"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L"
+          ]
+        }
+      },
+      "expect": "N",
+      "explanation": "请先核对所指对象、事项和时间。",
+      "manual": {
+        "both": {
+          "kind": "U",
+          "status": "na",
+          "why": "请先核对所指对象、事项和时间。"
+        },
+        "code": "X16.4",
+        "left": {
+          "kind": "U",
+          "status": "na",
+          "why": "请先核对所指对象、事项和时间。"
+        }
+      },
+      "positions": [
+        "S2 · 第 303 发言段 · L605-L606 · 段起 01:25:37",
+        "S3 · 第 395 发言段 · L789-L790 · 段起 01:51:41"
+      ],
+      "probes": [
+        {
+          "code": "X16.4",
+          "layout": "far",
+          "sides": [
+            {
+              "key": "S2.302",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S3.394",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X16.4",
+          "layout": "near",
+          "sides": [
+            {
+              "key": "S2.302",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S3.394",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X16.4",
+          "layout": "withheld",
+          "sides": [
+            {
+              "key": "S2.302",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S3.394",
+              "present": false,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        }
+      ],
+      "project": 0,
+      "screen": []
+    },
+    "X20.0": {
+      "access": {
+        "far": {
+          "bounded": [],
+          "directory": [],
+          "distance": [
+            153,
+            63
+          ],
+          "incomplete": true,
+          "suggestions": []
+        },
+        "near": {
+          "bounded": [
+            "R"
+          ],
+          "directory": [
+            "L",
+            "R"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "withheld": {
+          "bounded": [],
+          "directory": [
+            "L"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L"
+          ]
+        }
+      },
+      "expect": "U",
+      "explanation": "适用名单、实施日期或例外条款不全，需要补查原件。",
+      "manual": {
+        "both": {
+          "kind": "U",
+          "status": "missing",
+          "why": "适用名单、实施日期或例外条款不全，需要补查原件。"
+        },
+        "code": "X20.0",
+        "left": {
+          "kind": "U",
+          "status": "missing",
+          "why": "适用名单、实施日期或例外条款不全，需要补查原件。"
+        }
+      },
+      "positions": [
+        "S2 · 第 316 发言段 · L631-L632 · 段起 01:29:18",
+        "S4 · L207"
+      ],
+      "probes": [
+        {
+          "code": "X20.0",
+          "layout": "far",
+          "sides": [
+            {
+              "key": "S2.315",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.103",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X20.0",
+          "layout": "near",
+          "sides": [
+            {
+              "key": "S2.315",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.103",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": null,
+                "per_side": 1,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X20.0",
+          "layout": "withheld",
+          "sides": [
+            {
+              "key": "S2.315",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.103",
+              "present": false,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        }
+      ],
+      "project": 1,
+      "screen": []
+    },
+    "X20.1": {
+      "access": {
+        "far": {
+          "bounded": [],
+          "directory": [],
+          "distance": [
+            414,
+            41
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "near": {
+          "bounded": [
+            "L"
+          ],
+          "directory": [
+            "L",
+            "R"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "withheld": {
+          "bounded": [
+            "L"
+          ],
+          "directory": [
+            "L"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L"
+          ]
+        }
+      },
+      "expect": "R",
+      "explanation": "同一单位的数量越过规则界限，需核对执行情况。",
+      "manual": {
+        "both": {
+          "kind": "R",
+          "status": "supported",
+          "why": "同一单位的数量越过规则界限，需核对执行情况。"
+        },
+        "code": "X20.1",
+        "left": {
+          "kind": "R",
+          "status": "supported",
+          "why": "同一单位的数量越过规则界限，需核对执行情况。"
+        }
+      },
+      "positions": [
+        "S3 · 第 478 发言段 · L955-L956 · 段起 02:15:12",
+        "S4 · L147"
+      ],
+      "probes": [
+        {
+          "code": "X20.1",
+          "layout": "far",
+          "sides": [
+            {
+              "key": "S3.477",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.73",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X20.1",
+          "layout": "near",
+          "sides": [
+            {
+              "key": "S3.477",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.73",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X20.1",
+          "layout": "withheld",
+          "sides": [
+            {
+              "key": "S3.477",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.73",
+              "present": false,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        }
+      ],
+      "project": 0,
+      "screen": [
+        "R"
+      ]
+    },
+    "X20.2": {
+      "access": {
+        "far": {
+          "bounded": [],
+          "directory": [],
+          "distance": [
+            66,
+            66
+          ],
+          "incomplete": true,
+          "suggestions": []
+        },
+        "near": {
+          "bounded": [],
+          "directory": [
+            "L",
+            "R"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "withheld": {
+          "bounded": [],
+          "directory": [
+            "L"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L"
+          ]
+        }
+      },
+      "expect": "N",
+      "explanation": "已定位条款及做法，仍需核实触发条件和执行记录。",
+      "manual": {
+        "both": {
+          "kind": "N",
+          "status": "excluded",
+          "why": "办理发生在规定生效前，需查看此前版本。"
+        },
+        "code": "X20.2",
+        "left": {
+          "kind": "R",
+          "status": "supported",
+          "why": "已定位条款及做法，仍需核实触发条件和执行记录。"
+        }
+      },
+      "positions": [
+        "S3 · 第 454 发言段 · L907-L908 · 段起 02:08:24",
+        "S4 · L53"
+      ],
+      "probes": [
+        {
+          "code": "X20.2",
+          "layout": "far",
+          "sides": [
+            {
+              "key": "S3.453",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.26",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X20.2",
+          "layout": "near",
+          "sides": [
+            {
+              "key": "S3.453",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.26",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X20.2",
+          "layout": "withheld",
+          "sides": [
+            {
+              "key": "S3.453",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.26",
+              "present": false,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        }
+      ],
+      "project": 1,
+      "screen": [
+        "R"
+      ]
+    },
+    "X20.3": {
+      "access": {
+        "far": {
+          "bounded": [],
+          "directory": [],
+          "distance": [
+            156,
+            22
+          ],
+          "incomplete": true,
+          "suggestions": []
+        },
+        "near": {
+          "bounded": [
+            "R"
+          ],
+          "directory": [
+            "L",
+            "R"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "withheld": {
+          "bounded": [],
+          "directory": [
+            "L"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L"
+          ]
+        }
+      },
+      "expect": "U",
+      "explanation": "已定位条款及做法，仍需核实触发条件和执行记录。",
+      "manual": {
+        "both": {
+          "kind": "U",
+          "status": "missing",
+          "why": "适用名单、实施日期或例外条款不全，需要补查原件。"
+        },
+        "code": "X20.3",
+        "left": {
+          "kind": "R",
+          "status": "supported",
+          "why": "已定位条款及做法，仍需核实触发条件和执行记录。"
+        }
+      },
+      "positions": [
+        "S1 · 第 236 发言段 · L471-L472 · 段起 01:06:38",
+        "S4 · L173"
+      ],
+      "probes": [
+        {
+          "code": "X20.3",
+          "layout": "far",
+          "sides": [
+            {
+              "key": "S1.235",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.86",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": 2
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X20.3",
+          "layout": "near",
+          "sides": [
+            {
+              "key": "S1.235",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.86",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 2,
+                "per_side": 1,
+                "rrf": 2,
+                "vec": 2
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X20.3",
+          "layout": "withheld",
+          "sides": [
+            {
+              "key": "S1.235",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.86",
+              "present": false,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        }
+      ],
+      "project": 0,
+      "screen": [
+        "R"
+      ]
+    },
+    "X20.4": {
+      "access": {
+        "far": {
+          "bounded": [],
+          "directory": [],
+          "distance": [
+            270,
+            26
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L"
+          ]
+        },
+        "near": {
+          "bounded": [
+            "L",
+            "R"
+          ],
+          "directory": [
+            "L",
+            "R"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "withheld": {
+          "bounded": [
+            "L"
+          ],
+          "directory": [
+            "L"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L"
+          ]
+        }
+      },
+      "expect": "N",
+      "explanation": "已定位条款及做法，仍需核实触发条件和执行记录。",
+      "manual": {
+        "both": {
+          "kind": "R",
+          "status": "supported",
+          "why": "已定位条款及做法，仍需核实触发条件和执行记录。"
+        },
+        "code": "X20.4",
+        "left": {
+          "kind": "R",
+          "status": "supported",
+          "why": "已定位条款及做法，仍需核实触发条件和执行记录。"
+        }
+      },
+      "positions": [
+        "S1 · 第 493 发言段 · L985-L986 · 段起 02:19:27",
+        "S4 · L17"
+      ],
+      "probes": [
+        {
+          "code": "X20.4",
+          "layout": "far",
+          "sides": [
+            {
+              "key": "S1.492",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.8",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 3,
+                "per_side": null,
+                "rrf": 2,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X20.4",
+          "layout": "near",
+          "sides": [
+            {
+              "key": "S1.492",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.8",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 3,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X20.4",
+          "layout": "withheld",
+          "sides": [
+            {
+              "key": "S1.492",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.8",
+              "present": false,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        }
+      ],
+      "project": 1,
+      "screen": [
+        "R"
+      ]
+    },
+    "X24.0": {
+      "access": {
+        "far": {
+          "bounded": [],
+          "directory": [],
+          "distance": [
+            313,
+            67
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "near": {
+          "bounded": [
+            "L"
+          ],
+          "directory": [
+            "L",
+            "R"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "withheld": {
+          "bounded": [
+            "L"
+          ],
+          "directory": [
+            "L"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L"
+          ]
+        }
+      },
+      "expect": "R",
+      "explanation": "已定位条款及做法，仍需核实触发条件和执行记录。",
+      "manual": {
+        "both": {
+          "kind": "R",
+          "status": "supported",
+          "why": "陈述中有留存行为，请核对禁止性条款的范围。"
+        },
+        "code": "X24.0",
+        "left": {
+          "kind": "R",
+          "status": "supported",
+          "why": "陈述中有留存行为，请核对禁止性条款的范围。"
+        }
+      },
+      "positions": [
+        "S2 · 第 414 发言段 · L827-L828 · 段起 01:57:04",
+        "S4 · L161"
+      ],
+      "probes": [
+        {
+          "code": "X24.0",
+          "layout": "far",
+          "sides": [
+            {
+              "key": "S2.413",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.80",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 2,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X24.0",
+          "layout": "near",
+          "sides": [
+            {
+              "key": "S2.413",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.80",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 2,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X24.0",
+          "layout": "withheld",
+          "sides": [
+            {
+              "key": "S2.413",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.80",
+              "present": false,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        }
+      ],
+      "project": 0,
+      "screen": []
+    },
+    "X24.1": {
+      "access": {
+        "far": {
+          "bounded": [],
+          "directory": [],
+          "distance": [
+            237,
+            70
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L"
+          ]
+        },
+        "near": {
+          "bounded": [
+            "L"
+          ],
+          "directory": [
+            "L",
+            "R"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "withheld": {
+          "bounded": [
+            "L"
+          ],
+          "directory": [
+            "L"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L"
+          ]
+        }
+      },
+      "expect": "N",
+      "explanation": "已定位条款及做法，仍需核实触发条件和执行记录。",
+      "manual": {
+        "both": {
+          "kind": "U",
+          "status": "supported",
+          "why": "已定位条款及做法，仍需核实触发条件和执行记录。"
+        },
+        "code": "X24.1",
+        "left": {
+          "kind": "U",
+          "status": "supported",
+          "why": "已定位条款及做法，仍需核实触发条件和执行记录。"
+        }
+      },
+      "positions": [
+        "S2 · 第 363 发言段 · L725-L726 · 段起 01:42:37",
+        "S4 · L171"
+      ],
+      "probes": [
+        {
+          "code": "X24.1",
+          "layout": "far",
+          "sides": [
+            {
+              "key": "S2.362",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.85",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X24.1",
+          "layout": "near",
+          "sides": [
+            {
+              "key": "S2.362",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.85",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 2,
+                "per_side": null,
+                "rrf": 1,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X24.1",
+          "layout": "withheld",
+          "sides": [
+            {
+              "key": "S2.362",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.85",
+              "present": false,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        }
+      ],
+      "project": 1,
+      "screen": []
+    },
+    "X24.2": {
+      "access": {
+        "far": {
+          "bounded": [],
+          "directory": [],
+          "distance": [
+            474,
+            56
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "R"
+          ]
+        },
+        "near": {
+          "bounded": [
+            "R"
+          ],
+          "directory": [
+            "L",
+            "R"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "withheld": {
+          "bounded": [],
+          "directory": [
+            "L"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L"
+          ]
+        }
+      },
+      "expect": "R",
+      "explanation": "已定位条款及做法，仍需核实触发条件和执行记录。",
+      "manual": {
+        "both": {
+          "kind": "R",
+          "status": "supported",
+          "why": "陈述中有留存行为，请核对禁止性条款的范围。"
+        },
+        "code": "X24.2",
+        "left": {
+          "kind": "R",
+          "status": "supported",
+          "why": "陈述中有留存行为，请核对禁止性条款的范围。"
+        }
+      },
+      "positions": [
+        "S3 · 第 10 发言段 · L19-L20 · 段起 00:02:36",
+        "S4 · L203"
+      ],
+      "probes": [
+        {
+          "code": "X24.2",
+          "layout": "far",
+          "sides": [
+            {
+              "key": "S3.9",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.101",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X24.2",
+          "layout": "near",
+          "sides": [
+            {
+              "key": "S3.9",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.101",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": 1,
+                "per_side": 1,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X24.2",
+          "layout": "withheld",
+          "sides": [
+            {
+              "key": "S3.9",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.101",
+              "present": false,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        }
+      ],
+      "project": 0,
+      "screen": []
+    },
+    "X24.3": {
+      "access": {
+        "far": {
+          "bounded": [],
+          "directory": [],
+          "distance": [
+            117,
+            55
+          ],
+          "incomplete": true,
+          "suggestions": []
+        },
+        "near": {
+          "bounded": [
+            "R"
+          ],
+          "directory": [
+            "L",
+            "R"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "withheld": {
+          "bounded": [],
+          "directory": [
+            "L"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L"
+          ]
+        }
+      },
+      "expect": "U",
+      "explanation": "已定位条款及做法，仍需核实触发条件和执行记录。",
+      "manual": {
+        "both": {
+          "kind": "U",
+          "status": "missing",
+          "why": "存在例外条款，需查明是否适用于本次办理。"
+        },
+        "code": "X24.3",
+        "left": {
+          "kind": "U",
+          "status": "supported",
+          "why": "已定位条款及做法，仍需核实触发条件和执行记录。"
+        }
+      },
+      "positions": [
+        "S3 · 第 347 发言段 · L693-L694 · 段起 01:38:05",
+        "S4 · L151"
+      ],
+      "probes": [
+        {
+          "code": "X24.3",
+          "layout": "far",
+          "sides": [
+            {
+              "key": "S3.346",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.75",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": 2
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X24.3",
+          "layout": "near",
+          "sides": [
+            {
+              "key": "S3.346",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.75",
+              "present": true,
+              "rank": {
+                "current": 1,
+                "lex": null,
+                "per_side": 1,
+                "rrf": null,
+                "vec": 2
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X24.3",
+          "layout": "withheld",
+          "sides": [
+            {
+              "key": "S3.346",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.75",
+              "present": false,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        }
+      ],
+      "project": 1,
+      "screen": []
+    },
+    "X24.4": {
+      "access": {
+        "far": {
+          "bounded": [],
+          "directory": [],
+          "distance": [
+            73,
+            16
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "R"
+          ]
+        },
+        "near": {
+          "bounded": [
+            "R"
+          ],
+          "directory": [
+            "L",
+            "R"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L",
+            "R"
+          ]
+        },
+        "withheld": {
+          "bounded": [],
+          "directory": [
+            "L"
+          ],
+          "distance": [
+            1,
+            1
+          ],
+          "incomplete": true,
+          "suggestions": [
+            "L"
+          ]
+        }
+      },
+      "expect": "R",
+      "explanation": "已定位条款及做法，仍需核实触发条件和执行记录。",
+      "manual": {
+        "both": {
+          "kind": "U",
+          "status": "missing",
+          "why": "办理地点或机构不同，请核对条款适用地区。"
+        },
+        "code": "X24.4",
+        "left": {
+          "kind": "R",
+          "status": "supported",
+          "why": "陈述中有留存行为，请核对禁止性条款的范围。"
+        }
+      },
+      "positions": [
+        "S1 · 第 171 发言段 · L341-L342 · 段起 00:48:13",
+        "S4 · L17"
+      ],
+      "probes": [
+        {
+          "code": "X24.4",
+          "layout": "far",
+          "sides": [
+            {
+              "key": "S1.170",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 3
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.8",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 2,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X24.4",
+          "layout": "near",
+          "sides": [
+            {
+              "key": "S1.170",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 3
+              },
+              "returned": {
+                "current": false,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.8",
+              "present": true,
+              "rank": {
+                "current": 2,
+                "lex": 2,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 1
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        },
+        {
+          "code": "X24.4",
+          "layout": "withheld",
+          "sides": [
+            {
+              "key": "S1.170",
+              "present": true,
+              "rank": {
+                "current": null,
+                "lex": 1,
+                "per_side": null,
+                "rrf": 1,
+                "vec": 3
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            },
+            {
+              "key": "S4.8",
+              "present": false,
+              "rank": {
+                "current": null,
+                "lex": null,
+                "per_side": null,
+                "rrf": null,
+                "vec": null
+              },
+              "returned": {
+                "current": true,
+                "lex": true,
+                "per_side": true,
+                "rrf": true,
+                "vec": true
+              }
+            }
+          ]
+        }
+      ],
+      "project": 0,
+      "screen": [
+        "R"
+      ]
+    }
+  },
+  "manual": {
+    "both": {
+      "exact": 16,
+      "false_alarm": 3,
+      "n": 25,
+      "pending": 12,
+      "pending_correct": 6,
+      "target_hit": 6
+    },
+    "left": {
+      "exact": 11,
+      "false_alarm": 5,
+      "n": 25,
+      "pending": 13,
+      "pending_correct": 4,
+      "target_hit": 6
+    }
+  },
+  "selection": {
+    "far": {
+      "current": {
+        "absent_replaced": 0,
+        "both": 0,
+        "left": 0,
+        "right": 0,
+        "within3": null
+      },
+      "lex": {
+        "absent_replaced": 0,
+        "both": 9,
+        "left": 23,
+        "right": 11,
+        "within3": 15
+      },
+      "per_side": {
+        "absent_replaced": 0,
+        "both": 0,
+        "left": 0,
+        "right": 0,
+        "within3": null
+      },
+      "rrf": {
+        "absent_replaced": 0,
+        "both": 12,
+        "left": 23,
+        "right": 14,
+        "within3": 15
+      },
+      "vec": {
+        "absent_replaced": 0,
+        "both": 13,
+        "left": 22,
+        "right": 16,
+        "within3": 17
+      }
+    },
+    "near": {
+      "current": {
+        "absent_replaced": 0,
+        "both": 11,
+        "left": 18,
+        "right": 16,
+        "within3": null
+      },
+      "lex": {
+        "absent_replaced": 0,
+        "both": 9,
+        "left": 23,
+        "right": 11,
+        "within3": 17
+      },
+      "per_side": {
+        "absent_replaced": 0,
+        "both": 13,
+        "left": 18,
+        "right": 18,
+        "within3": null
+      },
+      "rrf": {
+        "absent_replaced": 0,
+        "both": 14,
+        "left": 23,
+        "right": 16,
+        "within3": 17
+      },
+      "vec": {
+        "absent_replaced": 0,
+        "both": 13,
+        "left": 22,
+        "right": 16,
+        "within3": 17
+      }
+    },
+    "withheld": {
+      "current": {
+        "absent_replaced": 16,
+        "both": 0,
+        "left": 18,
+        "right": 0,
+        "within3": null
+      },
+      "lex": {
+        "absent_replaced": 25,
+        "both": 0,
+        "left": 23,
+        "right": 0,
+        "within3": 0
+      },
+      "per_side": {
+        "absent_replaced": 25,
+        "both": 0,
+        "left": 18,
+        "right": 0,
+        "within3": null
+      },
+      "rrf": {
+        "absent_replaced": 25,
+        "both": 0,
+        "left": 23,
+        "right": 0,
+        "within3": 0
+      },
+      "vec": {
+        "absent_replaced": 25,
+        "both": 0,
+        "left": 22,
+        "right": 0,
+        "within3": 0
+      }
+    }
+  },
+  "sources": {
+    "0far": {
+      "hash": "129687219416852fa1e164f103d0f4aea4d8fd86d67d7d9a7123a08c9ba836ce",
+      "interview": 104384,
+      "policies": 4404
+    },
+    "0near": {
+      "hash": "21924b33637db4a45f5bc5cb23ee4f899da657976e494c2319d1fa5cc31d02db",
+      "interview": 104384,
+      "policies": 4404
+    },
+    "0withheld": {
+      "hash": "21924b33637db4a45f5bc5cb23ee4f899da657976e494c2319d1fa5cc31d02db",
+      "interview": 104384,
+      "policies": 4404
+    },
+    "1far": {
+      "hash": "8cfe0374a58aba6f081fe39d5867b17a1f6f5db2182160b977b56fd1e31a3783",
+      "interview": 104661,
+      "policies": 4386
+    },
+    "1near": {
+      "hash": "bec6d9af0e91f3eb8c0d515c01a70930ac77715d7fb2ffd90eeebfbb53d7505e",
+      "interview": 104661,
+      "policies": 4386
+    },
+    "1withheld": {
+      "hash": "bec6d9af0e91f3eb8c0d515c01a70930ac77715d7fb2ffd90eeebfbb53d7505e",
+      "interview": 104661,
+      "policies": 4386
+    }
+  },
+  "totals": {
+    "lexical": {
+      "far": {
+        "both_auto": 0,
+        "both_catalog": 0,
+        "both_manual": 25,
+        "both_suggest": 7,
+        "candidates": 4426,
+        "chars": 217835,
+        "co_visible": 25,
+        "eligible_auto": 0,
+        "exact": 7,
+        "expected_pending": 6,
+        "hints": 3363,
+        "n": 25,
+        "negative_warning": 6,
+        "one_auto": 0,
+        "pending_hit": 1,
+        "selected": 25,
+        "target": 9,
+        "target_hit": 3,
+        "target_miss_retrieval": 0,
+        "target_miss_review": 6,
+        "uncertain_missing": 5,
+        "units": 3248,
+        "unresolved": 5,
+        "windows": 301
+      },
+      "near": {
+        "both_auto": 11,
+        "both_catalog": 25,
+        "both_manual": 25,
+        "both_suggest": 25,
+        "candidates": 4427,
+        "chars": 217835,
+        "co_visible": 25,
+        "eligible_auto": 11,
+        "exact": 7,
+        "expected_pending": 6,
+        "hints": 3365,
+        "n": 25,
+        "negative_warning": 6,
+        "one_auto": 13,
+        "pending_hit": 1,
+        "selected": 25,
+        "target": 9,
+        "target_hit": 3,
+        "target_miss_retrieval": 0,
+        "target_miss_review": 6,
+        "uncertain_missing": 5,
+        "units": 3248,
+        "unresolved": 5,
+        "windows": 300
+      },
+      "withheld": {
+        "both_auto": 0,
+        "both_catalog": 0,
+        "both_manual": 0,
+        "both_suggest": 0,
+        "candidates": 4412,
+        "chars": 217231,
+        "co_visible": 25,
+        "eligible_auto": 0,
+        "exact": 7,
+        "expected_pending": 6,
+        "hints": 3368,
+        "n": 25,
+        "negative_warning": 6,
+        "one_auto": 19,
+        "pending_hit": 1,
+        "selected": 25,
+        "target": 9,
+        "target_hit": 3,
+        "target_miss_retrieval": 0,
+        "target_miss_review": 6,
+        "uncertain_missing": 5,
+        "units": 3223,
+        "unresolved": 5,
+        "windows": 300
+      }
+    },
+    "vectors": {
+      "far": {
+        "both_auto": 0,
+        "both_catalog": 0,
+        "both_manual": 25,
+        "both_suggest": 7,
+        "candidates": 8583,
+        "chars": 217835,
+        "co_visible": 25,
+        "eligible_auto": 0,
+        "exact": 7,
+        "expected_pending": 6,
+        "hints": 6885,
+        "n": 25,
+        "negative_warning": 6,
+        "one_auto": 0,
+        "pending_hit": 1,
+        "selected": 25,
+        "target": 9,
+        "target_hit": 3,
+        "target_miss_retrieval": 0,
+        "target_miss_review": 6,
+        "uncertain_missing": 5,
+        "units": 3248,
+        "unresolved": 5,
+        "windows": 435
+      },
+      "near": {
+        "both_auto": 11,
+        "both_catalog": 25,
+        "both_manual": 25,
+        "both_suggest": 25,
+        "candidates": 8584,
+        "chars": 217835,
+        "co_visible": 25,
+        "eligible_auto": 11,
+        "exact": 7,
+        "expected_pending": 6,
+        "hints": 6887,
+        "n": 25,
+        "negative_warning": 6,
+        "one_auto": 13,
+        "pending_hit": 1,
+        "selected": 25,
+        "target": 9,
+        "target_hit": 3,
+        "target_miss_retrieval": 0,
+        "target_miss_review": 6,
+        "uncertain_missing": 5,
+        "units": 3248,
+        "unresolved": 5,
+        "windows": 434
+      },
+      "withheld": {
+        "both_auto": 0,
+        "both_catalog": 0,
+        "both_manual": 0,
+        "both_suggest": 0,
+        "candidates": 8577,
+        "chars": 217231,
+        "co_visible": 25,
+        "eligible_auto": 0,
+        "exact": 7,
+        "expected_pending": 6,
+        "hints": 6892,
+        "n": 25,
+        "negative_warning": 6,
+        "one_auto": 19,
+        "pending_hit": 1,
+        "selected": 25,
+        "target": 9,
+        "target_hit": 3,
+        "target_miss_retrieval": 0,
+        "target_miss_review": 6,
+        "uncertain_missing": 5,
+        "units": 3223,
+        "unresolved": 5,
+        "windows": 434
+      }
+    }
+  },
+  "version": "6b64f0e62f2c0bc1b700c6ff3c723e19ae3bc838",
+  "wording": [
+    {
+      "body": [
+        "田庄的医生范琴在2010年就退休了。",
+        "李村的司机范琴到2014年才退休。"
+      ],
+      "id": "X02.0",
+      "labels": [
+        "U"
+      ],
+      "reason": "地点、单位或职务不同，可能同名或调任，需补履历。",
+      "retrieved": true,
+      "status": "missing",
+      "variant": 0
+    },
+    {
+      "body": [
+        "春望镇的医生范琴在2010年就退休了。",
+        "山北镇的司机范琴到2014年才退休。"
+      ],
+      "id": "X02.0",
+      "labels": [],
+      "reason": "两处任职分属不同地区，不能据此认定是同一次任职。",
+      "retrieved": true,
+      "status": "excluded",
+      "variant": 1
+    },
+    {
+      "body": [
+        "田庄的医生范琴在2010年就退休了。",
+        "李村的司机范琴到2014年才退休。两位同名不同人。"
+      ],
+      "id": "X02.0",
+      "labels": [],
+      "reason": "两端有明确的不同对象说明，不据此认定同一人。",
+      "retrieved": true,
+      "status": "excluded",
+      "variant": 2
+    },
+    {
+      "body": [
+        "青谷小站2011年开始内测。",
+        "青谷小站2013年正式对外营业。"
+      ],
+      "id": "X11.0",
+      "labels": [
+        "T"
+      ],
+      "reason": "两段日期不重叠，请确认所说的是同一次动作。",
+      "retrieved": true,
+      "status": "supported",
+      "variant": 0
+    },
+    {
+      "body": [
+        "青谷小站2011年开始试运营。",
+        "青谷小站2013年正式对外营业。"
+      ],
+      "id": "X11.0",
+      "labels": [],
+      "reason": "分别谈试行和正式，两个阶段可以并存。",
+      "retrieved": true,
+      "status": "excluded",
+      "variant": 1
+    },
+    {
+      "body": [
+        "青谷小站2011年开始内测。",
+        "青谷小站2013年正式营业。"
+      ],
+      "id": "X11.0",
+      "labels": [
+        "T"
+      ],
+      "reason": "两段日期不重叠，请确认所说的是同一次动作。",
+      "retrieved": true,
+      "status": "supported",
+      "variant": 2
+    },
+    {
+      "body": [
+        "南口队秋季每户都领到了两匹布。",
+        "南口队秋季我家实际领了三匹布。"
+      ],
+      "id": "X16.0",
+      "labels": [],
+      "reason": "请先核对所指对象、事项和时间。",
+      "retrieved": true,
+      "status": "na",
+      "variant": 0
+    },
+    {
+      "body": [
+        "南口队秋季每户都领到了两箱布。",
+        "南口队秋季我家实际领了三箱布。"
+      ],
+      "id": "X16.0",
+      "labels": [
+        "C"
+      ],
+      "reason": "请先核对所指对象、事项和时间。",
+      "retrieved": true,
+      "status": "na",
+      "variant": 1
+    },
+    {
+      "body": [
+        "南口队秋季每户都领到了两卷布。",
+        "南口队秋季我家实际领了三卷布。"
+      ],
+      "id": "X16.0",
+      "labels": [],
+      "reason": "请先核对所指对象、事项和时间。",
+      "retrieved": true,
+      "status": "na",
+      "variant": 2
+    },
+    {
+      "body": [
+        "石方村实际领到两百元。",
+        "本区内每户可领取三百元，适用名单缺页。"
+      ],
+      "id": "X20.0",
+      "labels": [],
+      "reason": "适用名单、实施日期或例外条款不全，需要补查原件。",
+      "retrieved": true,
+      "status": "missing",
+      "variant": 0
+    },
+    {
+      "body": [
+        "石方村实际领到两百元。",
+        "石方村每户可领取三百元，适用名单缺页。"
+      ],
+      "id": "X20.0",
+      "labels": [],
+      "reason": "适用名单、实施日期或例外条款不全，需要补查原件。",
+      "retrieved": true,
+      "status": "missing",
+      "variant": 1
+    },
+    {
+      "body": [
+        "石方村实际领到两百元。",
+        "本区内每户应当至少领取三百元，适用名单缺页。"
+      ],
+      "id": "X20.0",
+      "labels": [
+        "U"
+      ],
+      "reason": "适用名单、实施日期或例外条款不全，需要补查原件。",
+      "retrieved": true,
+      "status": "missing",
+      "variant": 2
+    },
+    {
+      "body": [
+        "东桥村的年检单一直搁在办事员的抽屉里。",
+        "东桥村的年检单不得由窗口保管。"
+      ],
+      "id": "X24.0",
+      "labels": [],
+      "reason": "已定位条款及做法，仍需核实触发条件和执行记录。",
+      "retrieved": true,
+      "status": "supported",
+      "variant": 0
+    },
+    {
+      "body": [
+        "东桥村的年检单被窗口留在柜内。",
+        "东桥村的年检单不得由窗口保管。"
+      ],
+      "id": "X24.0",
+      "labels": [
+        "R"
+      ],
+      "reason": "陈述中有留存行为，请核对禁止性条款的范围。",
+      "retrieved": true,
+      "status": "supported",
+      "variant": 1
+    },
+    {
+      "body": [
+        "东桥村的年检单一直留在办事员的抽屉里。",
+        "东桥村的年检单不得由窗口保管。"
+      ],
+      "id": "X24.0",
+      "labels": [
+        "R"
+      ],
+      "reason": "陈述中有留存行为，请核对禁止性条款的范围。",
+      "retrieved": true,
+      "status": "supported",
+      "variant": 2
+    }
+  ]
+}

@@ -85,7 +85,7 @@
 
 ## 四、当前归档基线与后续规划
 
-- **跨访谈一致性检查（S0 至 S3 技术复验通过，真实质量待核，未部署或发布）**　[调研](interview_consistency/RESEARCH.md) · [对照实验](interview_consistency/README.md) · [实施和回归](CROSS_INTERVIEW_PLAN.md) · [使用说明](../USAGE.md#跨访谈核对)。清洗页与研究证据共用同项目核对记录。本机选稿、两端定位、版本复验、离线回放可独立使用。Agent 取证和逐对复核另行授权，人工判断后还需单独确认才能转存研究证据。[P3 验收](CROSS_INTERVIEW_P3.md)已完成私有双平台与六份完整长稿技术检查。[语义判别实验](interview_semantics/README.md)已完成，[优化方案](CROSS_INTERVIEW_SEMANTICS.md)的 [S0 至 S3](CROSS_INTERVIEW_SUPPORT.md)已接入开发版，支持补证关联、独立失效、三类可比性、定向复核和摘录反查。v2 回放默认不含补证，v1 仍可只读核验。双人盲标待交。不得沿用单稿评测的真实资料授权。
+- **跨访谈一致性检查（S0 至 S3 技术复验通过，已更新本机，真实质量待核，尚未发布）**　[调研](interview_consistency/RESEARCH.md) · [对照实验](interview_consistency/README.md) · [实施和回归](CROSS_INTERVIEW_PLAN.md) · [使用说明](../USAGE.md#跨访谈核对)。清洗页与研究证据共用同项目核对记录。本机选稿、两端定位、版本复验、离线回放可独立使用。Agent 取证和逐对复核另行授权，人工判断后还需单独确认才能转存研究证据。[P3 验收](CROSS_INTERVIEW_P3.md)已完成私有双平台与六份完整长稿技术检查。[语义判别实验](interview_semantics/README.md)已完成，[优化方案](CROSS_INTERVIEW_SEMANTICS.md)的 [S0 至 S3](CROSS_INTERVIEW_SUPPORT.md)已接入开发版，支持补证关联、独立失效、三类可比性、定向复核和摘录反查。v2 回放默认不含补证，v1 仍可只读核验。[五项偏差长稿复核](interview_semantics/long_review/README.md)只用虚构材料。人工双标与真实质量验收待两份独立终稿均交回后继续。不得沿用单稿评测的真实资料授权。
 
 - **访谈稿清洗质量评测（已更新本机，尚未正式发布）**　[评测引擎与离线复算](REVIEW_EVAL_ENGINE.md) · [正式方案](REVIEW_WORKBENCH_PLAN.md) · [评测规程](REVIEW_EVALUATION.md) · [架构实测](REVIEW_ARCHITECTURE_EXPERIMENT.md) · [使用说明](../USAGE.md#访谈稿清洗质量评测本地开发版)。技术验收已通过，开发版沿用 2.2.0，评测不自动审批、改写或进入检索。六组脱敏访谈的两家盲评已封存。人工双标和真实质量验收暂缓，收到 A、B 两份独立终稿后再核对、裁决和计分。[工作日志和待办](CHANGELOG_2026-12-20_v2.2.0.md#五待后续更新内容roadmap)中的下一项开发任务为跨访谈一致性检查。
 
