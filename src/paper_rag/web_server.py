@@ -832,21 +832,23 @@ def create_app(
             return Response("工作台的界面文件不完整。请重新解压完整安装包，保留原有配置和知识库。", status_code=500, media_type="text/plain")
         html = index_html.read_text(encoding="utf-8")
         html = html.replace("__CURRENT_LIBRARY__", library["id"])
-        html = html.replace("<!-- evidence-assets -->",
-                            '<link rel="stylesheet" href="/assets/evidence.css">'
-                            '<script src="/assets/evidence.js"></script>'
-                            '<link rel="stylesheet" href="/assets/qualitative.css">'
-                            '<script src="/assets/qualitative.js"></script>'
-                            '<link rel="stylesheet" href="/assets/comparison.css">'
-                            '<script src="/assets/comparison.js"></script>')
+        research_assets = ['<link rel="stylesheet" href="/assets/evidence.css">',
+                           '<script src="/assets/evidence.js"></script>']
+        for name in ("qualitative.css", "qualitative.js", "comparison.css", "comparison.js",
+                     "findings.css", "process.js", "findings.js"):
+            file = WEB_ASSETS_DIR / name
+            if file.is_file():
+                url = f"/assets/{name}?v={file.stat().st_mtime_ns}"
+                research_assets.append(f'<link rel="stylesheet" href="{url}">' if name.endswith(".css")
+                                       else f'<script src="{url}"></script>')
+        html = html.replace("<!-- evidence-assets -->", "".join(research_assets))
         if active_engine.config.index_dir.parent.name.startswith("restored-"):
             html = html.replace('data-library="', f'data-recovered="{library["id"]}" data-library="', 1)
         html = html.replace("<!-- review-eval-assets -->",
                             '<link rel="stylesheet" href="/assets/review_eval.css">'
                             '<script src="/assets/review_eval.js"></script>')
         for asset in ("review_eval.js", "review_eval.css", "review.css", "review.js",
-                      "citations.js", "backup.js", "evidence.js", "evidence.css", "qualitative.js", "qualitative.css",
-                      "comparison.js", "comparison.css"):
+                      "citations.js", "backup.js", "evidence.js", "evidence.css"):
             file = WEB_ASSETS_DIR / asset
             if file.is_file():
                 html = html.replace(f"/assets/{asset}", f"/assets/{asset}?v={file.stat().st_mtime_ns}")

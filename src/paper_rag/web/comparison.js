@@ -502,7 +502,8 @@
     header.after(tabs);root.append(host);
     tabs.className="qc-nav";tabs.setAttribute("aria-label","质性分析功能");
     host.className="qc-host";host.hidden=true;
-    const labels={coding:"原句编码",case:"案例与属性",note:"研究备忘",matrix:"证据矩阵"};
+    const labels={coding:"原句编码",case:"案例与属性",note:"研究备忘",matrix:"证据矩阵",
+      event:"事件时间线",contest:"竞争性解释",output:"快照与导出"};
     tabs.innerHTML=Object.entries(labels).map(([k,t])=>`<button data-panel="${k}" aria-pressed="${k==="coding"}">${t}</button>`).join("");
     create.insertAdjacentHTML("afterend",btn("new-record","＋ 新建案例","primary"));
     const add=one(header,"new-record");add.hidden=true;
@@ -514,15 +515,15 @@
       if(mode!==env.mode&&mode!=="matrix"){env.detail=[];env.pin=null;env.last=null;}
       if(id){
         env.chosen[mode]=id;
-        const row=mode==="case"?env.cat?.byCase.get(id):env.cat?.byNote.get(id);
+        const row=mode==="case"?env.cat?.byCase.get(id):mode==="note"?env.cat?.byNote.get(id):null;
         env.listFilters[mode]={archived:!!row?.archived};
       }
       env.mode=mode;
       tabs.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.panel===mode)));
       codingView.hidden=mode!=="coding";create.hidden=codingView.hidden;
       host.hidden=!codingView.hidden;
-      add.hidden=!["case","note"].includes(mode);
-      add.textContent=mode==="case"?"＋ 新建案例":"＋ 新建备忘";
+      const names={case:"＋ 新建案例",note:"＋ 新建备忘",event:"＋ 新建事件",contest:"＋ 比较解释",output:"预览成果",matrix:"快照与导出"};
+      add.hidden=!names[mode];add.textContent=names[mode]||"";
       refresh();
     }
     tabs.querySelectorAll("button").forEach(b=>b.onclick=()=>{
@@ -541,7 +542,17 @@
         const cat=catalogMaps(await post(scope,"catalog",{},controller.signal));
         if(!valid())return;
         env.cat=cat;
-        if(mode==="matrix"){
+        if(["event","contest","output"].includes(mode)){
+          const index=await post(scope,"process",{},controller.signal);
+          if(!valid())return;
+          if(index.serial!==cat.serial)throw new StudioProblem("研究记录已变化，请重新读取。");
+          env.index=index;
+          add.disabled=false;
+          if(mode==="output")window.AnalysisFindings.mount(env,add);
+          else window.AnalysisProcess.mount(env,add);
+        }else if(mode==="matrix"){
+          add.disabled=false;
+          add.onclick=()=>go("output");
           if(!caseChoices(cat).length||!cat.codes.length){
             const needCase=!caseChoices(cat).length;
             host.innerHTML=`<div class="empty-state">${needCase?"先新建案例，关联需要比较的摘录。":"先给一条原句赋码，再比较案例。"}
@@ -576,5 +587,6 @@
       returnLabel:()=>env.mode==="coding"?null:env.mode==="matrix"&&env.detail.length?"← 返回矩阵明细":"← 返回"+labels[env.mode],
       destroy(){observer.disconnect();controller?.abort();seq++;}};
   }
-  window.ResearchComparison={mount,itemActions,connectItem};
+  window.ResearchComparison={mount,itemActions,connectItem,
+    ui:{newDialog,option,options,checks,checked,pickItems,quote,linkClicks,recordLink,writable,counts,units,describeQuery}};
 })();

@@ -65,6 +65,33 @@ await wait('.qc-quote','这次有人代送。');
 (await wait('.qc-dialog textarea[name="body"]')).value='已见代送';
 (await wait('[data-qa="save-summary"]')).click();
 await wait('.qc-evidence .qc-note-text','已见代送');
+(await wait('[data-panel="event"]')).click();
+(await wait('[data-qa="new-record"]','新建事件')).click();
+(await wait('.qc-dialog input[name="title"]')).value='原生核对事件';
+(await wait('.qc-dialog input[name="start"]')).value='2019';
+(await wait('.qp-claims [data-qa="sources"]')).click();
+(await wait('[data-qa="select-items"]')).click();
+(await wait('[data-qa="attach"]')).click();
+(await wait('[data-qa="save-process"]')).click();
+await wait('.qp-when','2019');
+(await wait('[data-panel="contest"]')).click();
+(await wait('[data-qa="new-record"]','比较解释')).click();
+(await wait('.qc-dialog input[name="title"]')).value='为什么少跑';
+const alts=document.querySelectorAll('.qp-alt input[name="alt-title"]');
+alts[0].value='代办'; alts[1].value='流程简化';
+(await wait('[data-qa="save-process"]')).click();
+await wait('.qp-contrast','流程简化');
+(await wait('[data-panel="output"]')).click();
+(await wait('[data-qa="new-record"]','预览成果')).click();
+(await wait('.qc-dialog input[name="event"]')).click();
+(await wait('.qc-dialog input[name="contest"]')).click();
+(await wait('[data-qa="preview-results"]')).click();
+await wait('.qf-preview','原生核对事件');
+(await wait('[data-qa="freeze"]')).click();
+(await wait('[data-qa="replay"]')).click();
+await wait('.qf-status','复算一致');
+(await wait('[data-qa="download"]')).click();
+await wait('.qf-download','已生成文件');
 return 'passed';
 """
 
@@ -115,13 +142,23 @@ def test_coding_in_native_webkit(tmp_path):
                 time.sleep(0.05)
             assert server.started
             result = subprocess.run(
-                [str(exe), base, SCRIPT],
+                [str(exe), base, SCRIPT, str(tmp_path / "webview.docx")],
                 check=True,
-                timeout=40,
+                timeout=70,
                 stdout=subprocess.PIPE,
                 text=True,
             )
             assert "PASS: manual coding in WKWebView" in result.stdout
+            from docx import Document
+
+            text = "\n".join(
+                p.text for p in Document(tmp_path / "webview.docx").paragraphs
+            )
+            assert (
+                "原生核对事件" in text
+                and "流程简化" in text
+                and "原生试用村" not in text
+            )
             row = engine.studio_store._conn.execute(
                 "SELECT name FROM qa_codes WHERE state='draft'"
             ).fetchall()

@@ -186,6 +186,7 @@ class Matrix:
         for item in self.items.values():
             sources[item["source_id"]].append(item)
         self.excluded = {}
+        self.locations = {}
         self.files = {}
         for batch in sources.values():
             resolver = Resolver(api.engine, api.review, project)
@@ -193,6 +194,9 @@ class Matrix:
             originals = False
             for x in batch:
                 proof = resolver.resolve(x)
+                self.locations[x["id"]] = {
+                    k: proof.get(k) for k in ("valid", "reason", "label", "location")
+                }
                 if not proof["valid"]:
                     self.excluded[x["id"]] = proof["reason"]
                 else:

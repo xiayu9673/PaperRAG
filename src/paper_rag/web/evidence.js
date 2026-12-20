@@ -269,7 +269,7 @@
     leave();
     const seq=sequence;
     view.innerHTML=`<header class="view-header"><div><div class="breadcrumb">${esc(projectName(project))}</div>
-      <h1>研究证据</h1></div><div class="header-actions">${window.Qualitative?btn("qa","质性分析","secondary"):""}${btn("new","新建问题","secondary")}
+      <h1>研究证据</h1></div><div class="header-actions">${btn("new","新建问题","secondary")}
       ${btn("write","写作预览","primary")}</div></header>
       <div class="ev-toolbar"><select id="ev-topic" aria-label="研究问题和论点"></select>
       <input type="search" id="ev-search" aria-label="搜索摘录" placeholder="搜原句、主题或备忘" maxlength="256">
@@ -277,7 +277,10 @@
       <div id="ev-tools" class="ev-controls"></div><div role="status" id="ev-message"></div>
       <div id="ev-layout"><section id="ev-list" aria-label="摘录列表"></section>
       <section aria-label="摘录详情" id="ev-detail"></section></div>`;
-    if(by("qa"))by("qa").disabled=true;
+    if(window.Qualitative){
+      by("new").insertAdjacentHTML("beforebegin",btn("qa","质性分析","secondary"));
+      by("qa").disabled=true;
+    }
     by("write").disabled=by("new").disabled=true;
     by("message").textContent="正在打开研究记录…";
     try{
@@ -513,7 +516,7 @@
     if(seq!==sequence||!active())return;
     const titles={use:"从此问题或论点移除？",item:"删除整条摘录？",topic:"删除问题或论点？",conflict:"解除矛盾标记？"};
     const note=body.kind==="item"?"原件保持不变。摘录和备忘将被删除。":"原文摘录将保留。";
-    if(!await confirmAction(titles[body.kind],`${note}涉及 ${r.uses} 条用途和 ${r.conflicts} 处分歧。${r.coding?"还会删除 "+r.coding+" 份赋码记录及其历史。":""}${r.cases||r.notes?"将解除 "+r.cases+" 个案例和 "+r.notes+" 篇研究备忘的原句关联，已写的备忘保留。":""}`,"确认"))return;
+    if(!await confirmAction(titles[body.kind],`${note}涉及 ${r.uses} 条用途和 ${r.conflicts} 处分歧。${r.coding?"还会删除 "+r.coding+" 份赋码记录及其历史。":""}${r.cases||r.notes?"将解除 "+r.cases+" 个案例和 "+r.notes+" 篇研究备忘的原句关联，已写的备忘保留。":""}${r.process||r.snapshots?"另有 "+r.process+" 条事件或解释、"+r.snapshots+" 份快照使用这句话。历史判断保留，此句不能再回查或导出。":""}`,"确认"))return;
     await post("removal/confirm",{ticket:r.ticket});
     d?.close();
     if(body.kind==="topic"){filters.topic_id="";compare=[];}
@@ -755,9 +758,10 @@
   $("view-cleaning").prepend(back);
 
   window.EvidenceUI={
-    attach,capture,enter,leave,dialog,editions,
+    attach,capture,enter,leave,
     updateNav(){ $("nav-evidence").classList.toggle("active",active()); },
     detach(){ by("drawer")?.remove(); },
+    dialog,editions,
     impact: project=>request("impact",{project}),
     switchTo(name){
       if(name!=="evidence"){analysis=false;leave();literatureOnly=false;}

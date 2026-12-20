@@ -52,6 +52,21 @@ def matrix_action(api, action, body):
 def handle(api, action, body):
     from paper_rag.qualitative.research import Research, references
 
+    if action in (
+        "process",
+        "process-save",
+        "process-archive",
+        "process-history",
+        "snapshot",
+        "snapshot-delete",
+    ):
+        from paper_rag.qualitative import process
+
+        return process.handle(api, action, body)
+    if action in ("results-preview", "results-render", "snapshot-save"):
+        from paper_rag.qualitative import findings
+
+        return findings.handle(api, action, body)
     if action in ("matrix", "summary"):
         return matrix_action(api, action, body)
     writes = ("case", "note", "archive", "relate")

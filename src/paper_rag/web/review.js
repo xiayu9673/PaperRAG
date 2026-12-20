@@ -972,6 +972,7 @@
         ${impact?.total?'<p class="review-caption">另将清除 '+impact.total+' 条研究摘录、'+impact.topics+' 个问题或论点及 '+impact.uses+' 条用途。项目记录导出不含研究证据，需要保留时请先备份。</p>':""}
         ${impact?.codes?'<p class="review-caption">还会清除本项目的 '+impact.codes+' 个编码和 '+impact.marks+' 份赋码记录及其历史。项目记录导出不包含这些内容，请先备份。</p>':""}
         ${impact?.cases||impact?.notes?'<p class="review-caption">将清除 '+impact.cases+' 个案例及属性、'+impact.notes+' 篇研究备忘和格内概括，包括归档与历史。项目记录导出不包含这些内容，需保留时请先备份。</p>':""}
+        ${impact?.process||impact?.snapshots?'<p class="review-caption">另含 '+impact.process+' 条事件与解释记录及 '+impact.snapshots+' 份分析快照。归档和版本也将清除，请先备份整个知识库。</p>':""}
         <button type="button" class="btn btn-secondary" id="review-project-export">先导出项目记录</button>`;
       const btn=query(host,"button");
       btn.onclick=()=>guarded(btn,async()=>{

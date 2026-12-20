@@ -101,3 +101,39 @@ CREATE TABLE IF NOT EXISTS qa_revisions (
     PRIMARY KEY(space_id,target,id,rev)
 );
 """
+
+# Process records are append-only. Live links follow excerpt deletion, while
+# history retains only identifiers, researcher input and verification metadata.
+FIELD_TABLES = TABLES
+FINDING_TABLES = ("qa_process", "qa_process_items", "qa_snapshots", "qa_snapshot_items")
+TABLES = FIELD_TABLES + FINDING_TABLES
+SCHEMA += """
+CREATE TABLE IF NOT EXISTS qa_process (
+    space_id TEXT NOT NULL REFERENCES evidence_spaces(id) ON DELETE CASCADE,
+    id TEXT NOT NULL, rev INTEGER NOT NULL CHECK(rev>0),
+    kind TEXT NOT NULL CHECK(kind IN ('event','contest')),
+    archived INTEGER NOT NULL CHECK(archived IN (0,1)),
+    record TEXT NOT NULL, stamp TEXT NOT NULL,
+    PRIMARY KEY(space_id,id,rev)
+);
+CREATE TABLE IF NOT EXISTS qa_process_items (
+    space_id TEXT NOT NULL, record_id TEXT NOT NULL, rev INTEGER NOT NULL, item_id TEXT NOT NULL,
+    PRIMARY KEY(space_id,record_id,item_id),
+    FOREIGN KEY(space_id,record_id,rev) REFERENCES qa_process(space_id,id,rev) ON DELETE CASCADE,
+    FOREIGN KEY(space_id,item_id) REFERENCES evidence_items(space_id,id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS qa_process_item ON qa_process_items(space_id,item_id);
+CREATE TABLE IF NOT EXISTS qa_snapshots (
+    space_id TEXT NOT NULL REFERENCES evidence_spaces(id) ON DELETE CASCADE,
+    id TEXT NOT NULL, title TEXT NOT NULL, stamp TEXT NOT NULL,
+    settings TEXT NOT NULL, report TEXT NOT NULL, checksum TEXT NOT NULL,
+    PRIMARY KEY(space_id,id)
+);
+CREATE TABLE IF NOT EXISTS qa_snapshot_items (
+    space_id TEXT NOT NULL, snapshot_id TEXT NOT NULL, item_id TEXT NOT NULL,
+    PRIMARY KEY(space_id,snapshot_id,item_id),
+    FOREIGN KEY(space_id,snapshot_id) REFERENCES qa_snapshots(space_id,id) ON DELETE CASCADE,
+    FOREIGN KEY(space_id,item_id) REFERENCES evidence_items(space_id,id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS qa_snapshot_item ON qa_snapshot_items(space_id,item_id);
+"""

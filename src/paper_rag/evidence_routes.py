@@ -69,10 +69,13 @@ class Evidence:
                             JOIN evidence_spaces s ON s.id=e.space_id WHERE s.project=?""",
                             (body.get("project"),),
                         ).fetchone()[0]
-                    for k in ("codes", "marks", "cases", "notes"):
+                    for k in ("codes", "marks", "cases", "notes", "snapshots"):
                         counts[k] = db.execute(
                             f"SELECT count(*) FROM qa_{k} q JOIN evidence_spaces s ON q.space_id=s.id WHERE s.project=?",
                             (body.get("project"),)).fetchone()[0]
+                    counts["process"] = db.execute(
+                        """SELECT count(DISTINCT q.id) FROM qa_process q JOIN evidence_spaces s
+                           ON q.space_id=s.id WHERE s.project=?""", (body.get("project"),)).fetchone()[0]
                     return counts
                 rec = Records(db, self.engine.config, body, create=action == "open")
                 if action == "open":

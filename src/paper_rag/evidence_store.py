@@ -393,10 +393,12 @@ class Records:
                 *(args if kind == "topic" else (*args, args[-1])),
             )["n"]
         coding = self.one("SELECT count(*) n FROM qa_marks WHERE space_id=? AND item_id=?", row["id"])["n"] if kind == "item" else 0
-        linked_cases = linked_notes = 0
+        linked_cases = linked_notes = linked_process = linked_snapshots = 0
         if kind=="item":
             linked_cases = self.one("SELECT count(*) n FROM qa_case_links WHERE space_id=? AND item_id=?", row["id"])["n"]
             linked_notes = self.one("SELECT count(*) n FROM qa_note_items WHERE space_id=? AND item_id=?", row["id"])["n"]
+            linked_process = self.one("SELECT count(*) n FROM qa_process_items WHERE space_id=? AND item_id=?", row["id"])["n"]
+            linked_snapshots = self.one("SELECT count(*) n FROM qa_snapshot_items WHERE space_id=? AND item_id=?", row["id"])["n"]
         if confirm:
             self.db.execute("DELETE FROM " + sql, (self.sid, *args))
             if kind == "item":
@@ -405,7 +407,8 @@ class Records:
                             (SELECT 1 FROM evidence_items WHERE space_id=? AND source_id=?)""",
                     (self.sid, row["source_id"], self.sid, row["source_id"]),
                 )
-        return dict(uses=uses, conflicts=conflicts, coding=coding, cases=linked_cases, notes=linked_notes)
+        return dict(uses=uses, conflicts=conflicts, coding=coding, cases=linked_cases, notes=linked_notes,
+                    process=linked_process, snapshots=linked_snapshots)
 
     def query(self, filters, *, offset=0, limit=50, ids=None, coding=False):
         sql = """ FROM evidence_items i JOIN evidence_sources s
