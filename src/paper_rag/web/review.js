@@ -667,6 +667,7 @@
           ${shortBtn("data-edit","提出修改",doc.stale)}
           ${shortBtn("data-time","时间码",doc.stale)}
           ${audioReady && !doc.stale ? shortBtn('data-mark-here title="将当前录音播放位置设为本段开始时间"',"打点校准") : ""}
+          ${audioReady && !doc.stale && window.TranscriptionUI?.retranscribe ? shortBtn('data-retranscribe title="截取存疑时段单独重新识别，保留原稿对照"',"局部重转") : ""}
           ${shortBtn("data-evidence","查找依据",doc.stale)}
           ${shortBtn("data-check",s.checked?"撤销检查":"标记已检查",doc.stale)}
           ${window.EvidenceUI && (view==="original" || view==="corrected" && doc.confirmed && !doc.dirty)
@@ -924,6 +925,34 @@
     if("edit" in b) return propose(s);
     if("time" in b) return editTime(s);
     if("markHere" in b) return markHere(s);
+    if("retranscribe" in b) {
+      const file=links.get(currentAudioKey);
+      if(!file) return notice("请先在上方重新关联本机录音。");
+      return window.TranscriptionUI?.retranscribe?.({
+        project,
+        relPath: rel,
+        segment: s,
+        file,
+        duration: audio.duration,
+        onApplyProposal: (suggestion, rangeLabel, meta, formEl) =>
+          mutate("propose", {
+            segment_id: s.id,
+            type: "text",
+            target: "corrected",
+            original: s.original,
+            suggestion,
+            reason: `局部重转对照（${rangeLabel}）`,
+            evidence: `${meta.model}${meta.hotwords?.length ? ` · 热词 ${meta.hotwords.length} 个` : ""}`,
+          }, {target: s.id, filter: "pending"}, formEl),
+        onAddListenNote: (text, rangeLabel, meta, formEl) =>
+          mutate("propose", {
+            segment_id: s.id,
+            type: "listen",
+            reason: `局部重转（${rangeLabel}）：${text}`,
+            evidence: `${meta.model}${meta.hotwords?.length ? ` · 热词 ${meta.hotwords.length} 个` : ""}`,
+          }, {target: s.id}, formEl),
+      });
+    }
     if("evidence" in b) return findEvidence(s);
     if("check" in b) return mutate("check",{segment_id:s.id,checked:!s.checked},{target:s.id});
     if("excerpt" in b) {

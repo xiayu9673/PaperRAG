@@ -306,7 +306,13 @@ class _LibraryGate:
             guarded = (path.startswith(("/api/evidence/", "/api/review-eval/", "/api/consistency/", "/api/privacy/", "/api/project/", "/api/subkb/")) or
                        path in ("/api/file/trash", "/api/file/move", "/api/file/scan-citation",
                                 "/api/review/confirm", "/api/review/unconfirm", "/api/review/rebase"))
-            guarded = guarded or path in ("/api/transcription/start", "/api/transcription/discard")
+            guarded = guarded or path in (
+                "/api/transcription/start",
+                "/api/transcription/discard",
+                "/api/transcription/batch-start",
+                "/api/transcription/batch-discard",
+                "/api/transcription/segment-start",
+            )
             async with self.records_lock if guarded else contextlib.nullcontext():
                 await self.app(scope, receive, send)
         finally:
@@ -596,8 +602,11 @@ def create_app(
     privacy = privacy_service(review, review_jobs)
     batches = SummaryBatch(task_tracker)
     diagnoses = GapJobs(active_engine, task_tracker, llm_transport_override)
-    transcriptions = Transcriptions(active_engine, task_tracker, _sanitize_sub_kb,
-                                    _safe_filename, _open_unique_file_exclusive)
+    transcriptions = Transcriptions(
+        active_engine, task_tracker, _sanitize_sub_kb,
+        _safe_filename, _open_unique_file_exclusive,
+        directory_picker=directory_picker_override or pick_local_directory_native,
+    )
     clipper_sync_executor = ThreadPoolExecutor(
         max_workers=2,
         thread_name_prefix="paper-rag-clipper-sync",

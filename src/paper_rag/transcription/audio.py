@@ -198,3 +198,36 @@ def prepare(stream: BinaryIO, suffix: str, long_form: bool = False) -> Recording
         except BaseException:
             pcm.close()
             raise
+
+
+def extract_clip(stream: BinaryIO, suffix: str, start_ms: int, end_ms: int) -> tuple[bytes, str, int]:
+    """Decode audio and extract a single 16 kHz mono WAV clip for [start_ms, end_ms]."""
+    if start_ms < 0 or end_ms <= start_ms:
+        raise InputProblem("请填写有效的起止时间，结束时间须晚于开始时间。")
+    span_ms = end_ms - start_ms
+    if span_ms < 300:
+        raise InputProblem("局部重转时长至少需要 0.3 秒。")
+    if span_ms > CLIP_SECONDS * 1000:
+        raise InputProblem(f"单次局部重转最多支持 {CLIP_SECONDS} 秒，请缩小时间范围。")
+    rec = prepare(stream, suffix, long_form=False)
+    try:
+        total_frames = rec.boundaries[-1]
+        total_ms = round(1000 * total_frames / RATE)
+        if start_ms >= total_ms:
+            raise InputProblem("开始时间超出了原录音总时长，请核对时间码。")
+        clamped_end = min(end_ms, total_ms)
+        if clamped_end - start_ms < 300:
+            raise InputProblem("所选时间段超出录音结尾或过短，请调整起止时间。")
+        start_sample = max(0, min(total_frames, round(start_ms * RATE / 1000)))
+        end_sample = max(start_sample + 1, min(total_frames, round(clamped_end * RATE / 1000)))
+        rec.pcm.seek(start_sample * 2)
+        samples = rec.pcm.read((end_sample - start_sample) * 2)
+        if len(samples) != (end_sample - start_sample) * 2:
+            raise InputProblem(UNREADABLE)
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wav:
+            wav.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
+            wav.writeframes(samples)
+        return buf.getvalue(), rec.sha256, clamped_end
+    finally:
+        rec.pcm.close()

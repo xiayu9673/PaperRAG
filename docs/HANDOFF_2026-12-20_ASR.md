@@ -2,7 +2,7 @@
 
 交接日期为 2026 年 12 月 20 日。适用于本机独立工作树 `codex/qwen-asr-v2.2.x`，功能代码截止 `54eb564`。程序版本号仍为 `2.2.0`。
 
-**当前状态**　第一阶段 Flash 分片转写、「扩展与设置 → 语音转录」以及第二阶段 Filetrans 整段长录音转写（协议、状态机、防重复计费、压缩、界面与回听标注）均已接入本分支并通过离线/模拟服务全套回归。原 `dist/asr/phase2-draft/` 草稿已正式迁入 `src/paper_rag/transcription/` 并清理。**邓州实录测试仍按约定暂缓**，未调用真实千问接口，未更新日常安装版，未推送 GitHub 或对外发布。
+**当前状态**　第一阶段 Flash 分片转写、「扩展与设置 → 语音转录」、第二阶段 Filetrans 整段长录音转写，以及第三阶段项目热词授权、多文件与整夹批量转写、清洗页局部重转和费用/用量/重复请求风险台账均已接入本分支并通过离线/模拟服务全套回归。原 `dist/asr/phase2-draft/` 草稿已清理。**邓州实录测试仍按约定暂缓**，未调用真实千问接口，未更新日常安装版，未推送 GitHub 或对外发布。
 
 ## 1. 先找到正确的工作树
 
@@ -41,7 +41,7 @@ git ls-files --stage -- dist/asr/trial.py dist/试用录音转写.command
 
 | 位置 | 从哪里读起 |
 |---|---|
-| [后台服务](../src/paper_rag/transcription/service.py) | `Draft.preview/checkpoint/transcript` 与 `Transcriptions._prepare/_start/_run/_save`。核对项目、文件、草稿版本和单次确认。`_configure/_key/switch` 管理本次后台密钥。 |
+| [后台服务](../src/paper_rag/transcription/service.py) · [费用台账](../src/paper_rag/transcription/ledger.py) | `Draft` / `SegmentDraft` / `BatchDraft` 与 `Transcriptions` 管理单份、批量/整夹、局部重转和会话密钥；`ledger.py` 在 `.paper-rag-transcription/usage.ledger` 按模型和录音汇总预计/回报费用与重复请求风险。 |
 | [音频处理](../src/paper_rag/transcription/audio.py) | `prepare`、`_cuts`、`Recording.clip`。临时转换成 16 kHz 单声道 PCM，按采样区间切分，用绝对位置换算毫秒。 |
 | [千问 Flash](../src/paper_rag/transcription/qwen.py) · [千问 Filetrans](../src/paper_rag/transcription/filetrans.py) | Flash 处理普通/流式分片返回；Filetrans 处理 `getPolicy` 私有临时上传、异步提交、防重复计费状态转换、轮询、结果下载、时长/覆盖校验与缺失时间码标注（`unlocated`）。 |
 | [工作台路由](../src/paper_rag/web_server.py) | `POST /api/transcription/{action}` 复用当前资料库标识 `X-PaperRAG-Library`。保留本机请求限制、切库、项目占用、进程退出与任务清理处理。 |
@@ -70,7 +70,8 @@ git ls-files --stage -- dist/asr/trial.py dist/试用录音转写.command
 |---|---|
 | `eca947c` | macOS 全量 547 项通过，跳过 1 项 Windows 专用测试。含 18 项转写测试。另有 12 组 Edge 浏览器回归、Chrome 转写专项、原生 WKWebView 回听、16 项无 Node 前端复验和 macOS Lite / Full 临时打包检查。 |
 | `54eb564` | 设置入口追加验证。转写、日志和说明检查合计 27 项通过，Edge 测试覆盖设置直达、保存、带入、清除与四种窗口宽度。网页转写用模拟响应。没有在此提交上重跑全部 547 项。 |
-| 第二阶段（当前工作区） | macOS 全量离线回归 560 项通过、1 项跳过（含 31 项转写专项），扩展后的 Edge 浏览器 E2E（覆盖设置、Flash、Filetrans 整段、同录音对比提醒、暂停与免重传续查、无时间码标注）、UI CSS 静态审计与隔离试用启动器 `--check` 全部通过。 |
+| 第二阶段（`4d1f5cf`） | macOS 全量离线回归 560 项通过、1 项跳过（含 31 项转写专项），Edge 浏览器 E2E、UI 静态审计与试用启动器 `--check` 全部通过。 |
+| 第三阶段（当前工作区） | macOS 全量离线回归 564 项通过、1 项跳过（含 35 项转写专项），扩展后的 Edge 浏览器 E2E（覆盖热词、局部重转采纳建议、费用用量核对及多选批量成稿）、UI CSS 静态审计与隔离试用启动器 `--check` 全部通过。 |
 | 尚无结果 | 千问正式接口真实转写及账单、邓州录音新一轮实测、该分支 Windows 验收。 |
 
 当前 Mac 的本地证据在 `dist/asr/` 下，可核对 `all.log`、`settings-unit.log`、`browser-res`、`webkit.log`、`packages.log` 和 `settings-audit.log`。测试入口为[后台专项](../tests/test_transcription.py)和[浏览器专项](../tests/browser_transcription_e2e.py)。以下命令在本工作树根目录运行，使用现有虚拟环境、合成数据和模拟千问响应。
@@ -90,6 +91,5 @@ PYTHONPATH="$PWD/dist/asr/ui:$PYTHONPATH" QA_BROWSER=msedge \
 
 ## 6. 后续路线
 
-- **第三阶段**　获准的项目热词、批量与文件夹导入、局部重新识别、费用和用量核对。
 - **第四阶段**　按需授权混元 Hy ASR 3.0 和豆包录音文件识别 2.0 核验存疑时段。按时间与说话人对照。助手只读获准的差异文字和必要上下文，研究者回听后决定，禁止按模型票数自动改稿。
 - **第五阶段**　获准的真实田野材料评测、macOS 与 Windows 集成回归、备份迁移、原件与隐私保护、安装包核验。大规模双人标注等功能稳定后再做。发布单独安排。

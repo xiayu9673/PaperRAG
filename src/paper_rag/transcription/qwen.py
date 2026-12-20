@@ -80,10 +80,13 @@ def _pieces(s: dict, clip: int, offset: int, limit: int, speakers: bool) -> list
 
 
 async def recognize(wav: bytes, workspace: str, key: str, mode: str,
-                    clip: int, offset: int, duration: int, *, transport=None) -> dict:
+                    clip: int, offset: int, duration: int, *,
+                    hotwords: list[str] | None = None, transport=None) -> dict:
     data = "data:audio/wav;base64," + base64.b64encode(wav).decode("ascii")
     speakers = mode == "speakers"
-    options = {"speaker_diarization_enabled": True} if speakers else {"keep_dialect": True}
+    options: dict = {"speaker_diarization_enabled": True} if speakers else {"keep_dialect": True}
+    if hotwords:
+        options["vocabulary"] = {term: 4 for term in hotwords}
     body = {
         "model": MODEL,
         "input": {"messages": [{"role": "user", "content": [

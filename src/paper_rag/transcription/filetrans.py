@@ -236,6 +236,8 @@ async def run(draft, key: str, progress, checkpoint, current, *, transport=None)
                 )
                 if speakers and draft.speaker_count:
                     params["speaker_count"] = draft.speaker_count
+                if getattr(draft, "hotwords", None):
+                    params["vocabulary"] = {term: 4 for term in draft.hotwords}
                 submit = httpx.Request(
                     "POST",
                     endpoint(draft.workspace),

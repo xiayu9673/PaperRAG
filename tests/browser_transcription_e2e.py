@@ -8,6 +8,7 @@ from unittest.mock import patch
 import httpx
 from playwright.sync_api import expect
 
+from paper_rag.review_core import ReviewCore
 from paper_rag.transcription import audio, filetrans, qwen
 from tests.browser_research_e2e import main
 from tests.test_transcription import recording, event, _policy_payload, _filetrans_result
@@ -19,15 +20,17 @@ def exercise(page, engine, base, _requests):
     gate = threading.Event()
     actual = qwen.recognize
 
-    async def stub(*args):
+    async def stub(*args, **kwargs):
         seen.append(args[4])
-        if args[4] == 1:
+        if args[4] == 1 and len(seen) == 1:
             await asyncio.to_thread(gate.wait, 20)
         def reply(req):
             if seen == [1, 2]:
                 return httpx.Response(500, text="internal_error secret_test")
+            if kwargs.get("hotwords"):
+                return httpx.Response(200, json=event(f"局部重转含热词：{'、'.join(kwargs['hotwords'])}。", a=20, b=900))
             return httpx.Response(200, json=event(f"第{args[4]}片合成访谈。", a=20,b=900))
-        return await actual(*args,transport=httpx.MockTransport(reply))
+        return await actual(*args, **kwargs, transport=httpx.MockTransport(reply))
 
     with patch.object(qwen,"recognize",stub), patch.object(audio,"CLIP_SECONDS",3):
         page.goto(base+"#transcription",wait_until="domcontentloaded")
@@ -226,6 +229,51 @@ def exercise(page, engine, base, _requests):
             expect(loc("#review-segments")).to_contain_text("未返回可靠时间码，请回听核对")
             assert len(list(engine.config.primary_dir.rglob("*转录稿*.json"))) == 2
             assert not page.evaluate("Object.values(localStorage).join('').includes('secret_ft_test')")
+
+            # Phase 3 E2E: project hotword + segment re-transcription in review workbench +
+            # usage/cost summary + multi-file batch completion.
+            ReviewCore(engine).handle("term_add", {
+                "project": "default", "canonical": "邓州", "alias": "登州",
+                "kind": "地名", "term_scope": "project",
+            })
+            loc(".rv-turn [data-retranscribe]").first.click()
+            seg_form = loc("#segment-asr-form")
+            expect(seg_form).to_be_visible()
+            expect(seg_form).to_contain_text("整段方言第一句")
+            seg_form.locator("[data-hw-summary]").click()
+            seg_form.locator('input[name="hotword"][value="邓州"]').check()
+            seg_form.locator("[name=workspace]").fill("ws-synthetic")
+            seg_form.locator("[type=submit]").click()
+            expect(seg_form).to_contain_text("附带获准发送的 1 个项目热词")
+            expect(seg_form).to_contain_text("预估费用")
+            seg_form.locator("[name=key]").fill("secret_seg_test")
+            seg_form.locator("[type=submit]").click()
+            expect(seg_form).to_contain_text("局部重转含热词：邓州")
+            seg_form.locator("[data-apply]").click()
+            expect(seg_form).to_have_count(0)
+            # Original text preserved while proposal is queued
+            expect(loc("#review-segments")).to_contain_text("整段方言第一句")
+            expect(loc("#review-queue")).to_contain_text("局部重转含热词：邓州")
+
+            # Open transcription modal: check cost/usage ledger & run 2-file batch
+            entry.click()
+            expect(form.locator("[data-usage]")).to_be_visible()
+            form.locator("[data-usage] summary").click()
+            expect(form).to_contain_text("按模型汇总")
+            expect(form).to_contain_text("按录音核对")
+            assert form.evaluate("f=>f.scrollWidth<=f.clientWidth+1")
+            media_b = {"name": "合成访谈B.wav", "mimeType": "audio/wav", "buffer": recording(2, freq=520)}
+            media_c = {"name": "合成访谈C.wav", "mimeType": "audio/wav", "buffer": recording(2, freq=620)}
+            form.locator("[name=recording]").set_input_files([media_b, media_c])
+            expect(form).to_contain_text("已选 2 份录音")
+            form.locator("[name=workspace]").fill("ws-synthetic")
+            form.locator("[type=submit]").click()
+            expect(form).to_contain_text("批量转写 · 2 份录音")
+            expect(form).to_contain_text("预估费用")
+            form.locator("[name=key]").fill("secret_batch_test")
+            form.locator("[type=submit]").click()
+            expect(loc("#task-dock")).to_contain_text("批量转写完成，共 2 份")
+            assert len(list(engine.config.primary_dir.rglob("*转录稿*.json"))) == 4
 
 
 if __name__=="__main__":

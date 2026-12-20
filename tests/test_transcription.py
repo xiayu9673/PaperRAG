@@ -15,7 +15,7 @@ from starlette.testclient import TestClient
 
 from paper_rag import backup
 from paper_rag.feedback import InputProblem
-from paper_rag.transcription import audio, filetrans, qwen, service
+from paper_rag.transcription import audio, filetrans, ledger, qwen, service
 from paper_rag.web_server import create_app
 from tests.test_review_core import review  # noqa: F401
 
@@ -772,3 +772,236 @@ def test_filetrans_subtask_failure_and_long_diarization_warning(review, monkeypa
         assert pending[0]["remote_phase"] == "failed" and pending[0]["direct_resume"]
         rp = client.post(BASE + "resume-preview", json={"project": "甲", "job": pending[0]["job"]}).json()
         assert not rp["can_start"] and start(client, rp["token"]).is_error
+
+
+def test_project_hotwords_authorization_isolation_and_payload(review, monkeypatch):
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    # Add project glossary terms, a global term, and a per-file speaker rule
+    review.handle("term_add", {"project": "甲", "canonical": "邓州", "alias": "登州", "kind": "地名", "term_scope": "project"})
+    review.handle("term_add", {"project": "甲", "canonical": "网格员", "alias": "网哥员", "kind": "专名", "term_scope": "project"})
+    review.handle("term_add", {"project": "甲", "canonical": "全局词", "alias": "全居词", "kind": "专名", "term_scope": "global"})
+
+    seen_flash_params = []
+    real_flash = qwen.recognize
+
+    async def fake_flash(*args, **kwargs):
+        def send(req):
+            seen_flash_params.append(json.loads(req.content)["parameters"])
+            return httpx.Response(200, json=event("邓州网格员。"))
+        return await real_flash(*args, **kwargs, transport=httpx.MockTransport(send))
+
+    monkeypatch.setattr(qwen, "recognize", fake_flash)
+    with session(review) as client:
+        listed = client.post(BASE + "list", json={"project": "甲"}).json()
+        terms = [g["term"] for g in listed["glossary"]]
+        assert set(terms) == {"邓州", "网格员"} and "全局词" not in terms
+        # Unauthorized or global hotwords rejected
+        assert preview(client, hotwords=json.dumps(["未收录词"])).is_error
+        assert preview(client, hotwords=json.dumps(["全局词"])).is_error
+
+        p_plain = preview(client).json()
+        p_hw = preview(client, hotwords=json.dumps(["邓州", "网格员"])).json()
+        assert p_hw["job"] != p_plain["job"]
+        assert p_hw["hotwords"] == ["网格员", "邓州"]
+        client.post(BASE + "cancel-preview", json={"token": p_plain["token"]})
+        done = wait(client, start(client, p_hw["token"]).json()["task_id"])
+        assert done["status"] == "done" and "使用 2 个项目热词" in done["detail"]
+        assert seen_flash_params[0]["vocabulary"] == {"网格员": 4, "邓州": 4}
+        saved = json.loads((review.engine.config.primary_dir / "甲" / done["meta"]["path"]).read_text())
+        assert saved["source"]["hotwords"] == ["网格员", "邓州"]
+
+    # Verify Filetrans passes parameters.vocabulary when hotwords are authorized
+    seen_ft_params = []
+    wav = recording(2)
+    rec = audio.prepare(io.BytesIO(wav), ".wav", long_form=True)
+    draft = service.Draft(
+        recording=rec, project="甲", folder="01_访谈转录", filename="热词 · 转录稿.json",
+        mode="dialect", workspace="ws-1", root_id=("", 0, 0), job="2" * 64, previous="",
+        results=[], engine=service.ENGINE_FILETRANS, hotwords=["邓州"],
+    )
+
+    def ft_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/v1/uploads":
+            return httpx.Response(200, json=_policy_payload())
+        if req.method == "POST" and "maas" not in req.url.host:
+            return httpx.Response(200, text="")
+        if req.url.path.endswith("/services/audio/asr/transcription"):
+            seen_ft_params.append(json.loads(req.content)["parameters"])
+            return httpx.Response(200, json={"output": {"task_id": "ft_hw_1"}})
+        if req.url.path.endswith("/tasks/ft_hw_1"):
+            return httpx.Response(200, json={
+                "output": {"task_id": "ft_hw_1", "task_status": "SUCCEEDED",
+                           "results": [{"subtask_status": "SUCCEEDED", "transcription_url": "https://res.oss-cn-beijing.aliyuncs.com/h.json"}]},
+                "usage": {"total_tokens": 20, "input_tokens": 14, "output_tokens": 6},
+            })
+        if req.url.host == "res.oss-cn-beijing.aliyuncs.com":
+            return httpx.Response(200, json=_filetrans_result(duration_ms=2000))
+        raise AssertionError(req.url)
+
+    async def noop():
+        return None
+
+    try:
+        asyncio.run(filetrans.run(draft, "k", lambda *_: None, noop, lambda: None,
+                                  transport=httpx.MockTransport(ft_handler)))
+        assert seen_ft_params[0]["vocabulary"] == {"邓州": 4}
+    finally:
+        rec.pcm.close()
+
+
+def test_batch_folder_import_failure_resume_and_multifile_upload(review, monkeypatch, tmp_path):
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    folder = tmp_path / "田野录音夹"
+    folder.mkdir()
+    (folder / "01_甲.wav").write_bytes(recording(2, freq=440))
+    (folder / "02_乙.wav").write_bytes(recording(2, freq=520))
+    (folder / "03_坏.wav").write_bytes(b"corrupted")
+    (folder / ".隐藏.wav").write_bytes(recording(2, freq=600))
+
+    calls = []
+    fail_second = [True]
+
+    async def fake_flash(*args, **kwargs):
+        calls.append(len(calls) + 1)
+        if len(calls) == 2 and fail_second[0]:
+            raise InputProblem("千问没有接收本段录音。请核对模型开通情况，稍后重试。")
+        return dict(usage={"total_tokens": 24, "input_tokens": 18, "output_tokens": 6},
+                    text=f"批量第{len(calls)}条。", turns=[
+                        dict(start_ms=50, end_ms=1000, text=f"批量第{len(calls)}条。", timing="sentence", speaker="", clip=1),
+                    ])
+
+    monkeypatch.setattr(qwen, "recognize", fake_flash)
+    with session(review) as client:
+        fp = client.post(BASE + "folder-preview", json={
+            "project": "甲", "source_dir": str(folder), "engine": "flash",
+            "mode": "dialect", "folder": "01_访谈转录", "workspace": "ws-1", "hotwords": [],
+        }).json()
+        assert fp["total_files"] == 3 and fp["runnable_count"] == 2 and fp["skipped_count"] == 1
+        started = client.post(BASE + "batch-start", json={
+            "project": "甲", "token": fp["token"], "key": "test_key_batch", "confirmed": True,
+        }).json()
+        partial = wait(client, started["task_id"])
+        assert partial["status"] == "attention" and partial["meta"]["done_count"] == 1 and partial["meta"]["failed_count"] == 1
+        assert len(calls) == 2
+
+        # Resume batch: only failed item 02_乙.wav runs, 01_甲.wav is NOT re-sent!
+        fail_second[0] = False
+        listed = client.post(BASE + "list", json={"project": "甲"}).json()
+        assert len(listed["batches"]) == 1 and listed["batches"][0]["batch_id"] == started["batch_id"]
+        rp = client.post(BASE + "batch-resume-preview", json={"project": "甲", "batch_id": started["batch_id"]}).json()
+        assert rp["done_count"] == 1 and rp["runnable_count"] == 1
+        resumed = client.post(BASE + "batch-start", json={
+            "project": "甲", "token": rp["token"], "key": "test_key_batch", "confirmed": True,
+        }).json()
+        done = wait(client, resumed["task_id"])
+        assert done["meta"]["done_count"] == 2 and done["meta"]["failed_count"] == 0
+        assert len(calls) == 3
+
+        # Multi-file upload batch preview & clean completion
+        up = client.post(
+            BASE + "batch-preview?engine=flash",
+            data={"project": "甲", "mode": "dialect", "folder": "01_访谈转录", "workspace": "ws-1", "hotwords": "[]"},
+            files=[
+                ("recording", ("多选1.wav", recording(2, freq=330), "audio/wav")),
+                ("recording", ("多选2.wav", recording(2, freq=390), "audio/wav")),
+            ],
+        ).json()
+        assert up["runnable_count"] == 2
+        b2 = client.post(BASE + "batch-start", json={
+            "project": "甲", "token": up["token"], "key": "test_key_batch", "confirmed": True,
+        }).json()
+        done2 = wait(client, b2["task_id"])
+        assert done2["status"] == "done" and done2["meta"]["done_count"] == 2
+        assert not any(b["batch_id"] == b2["batch_id"] for b in client.post(BASE + "list", json={"project": "甲"}).json()["batches"])
+
+
+def test_batch_pause_and_auth_circuit_breaker(review, monkeypatch, tmp_path):
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    folder = tmp_path / "暂停测试"
+    folder.mkdir()
+    (folder / "a.wav").write_bytes(recording(2, freq=440))
+    (folder / "b.wav").write_bytes(recording(2, freq=520))
+
+    # 1. Auth error on first file immediately stops batch without calling second file
+    auth_calls = []
+    async def auth_fail(*args, **kwargs):
+        auth_calls.append(1)
+        raise InputProblem("千问没有接受本次授权。请核对北京地域的业务空间、密钥和模型权限。")
+    monkeypatch.setattr(qwen, "recognize", auth_fail)
+    with session(review) as client:
+        fp = client.post(BASE + "folder-preview", json={
+            "project": "甲", "source_dir": str(folder), "engine": "flash",
+            "mode": "dialect", "folder": "01_访谈转录", "workspace": "ws-1",
+        }).json()
+        res = client.post(BASE + "batch-start", json={
+            "project": "甲", "token": fp["token"], "key": "bad_key", "confirmed": True,
+        }).json()
+        t = wait(client, res["task_id"])
+        assert len(auth_calls) == 1 and t["meta"]["paused_count"] == 1 and t["meta"]["failed_count"] == 1
+        assert client.post(BASE + "batch-discard", json={"project": "甲", "batch_id": res["batch_id"], "confirmed": True}).is_success
+
+
+def test_segment_retranscribe_and_usage_ledger_risks(review, monkeypatch):
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    review.handle("term_add", {"project": "甲", "canonical": "邓州", "alias": "登州", "kind": "地名", "term_scope": "project"})
+    wav = recording(5, freq=440)
+
+    # Verify clip extraction bounds
+    clip_bytes, sha, clamped = audio.extract_clip(io.BytesIO(wav), ".wav", 1000, 3000)
+    assert clamped == 3000 and len(sha) == 64
+    with wave.open(io.BytesIO(clip_bytes), "rb") as w:
+        assert w.getnframes() == 2 * audio.RATE
+    with pytest.raises(InputProblem):
+        audio.extract_clip(io.BytesIO(wav), ".wav", 3000, 1000)
+    with pytest.raises(InputProblem):
+        audio.extract_clip(io.BytesIO(wav), ".wav", 0, 200)
+    with pytest.raises(InputProblem):
+        audio.extract_clip(io.BytesIO(wav), ".wav", 9000, 10000)
+
+    seen_offsets = []
+    async def fake_flash(wav_data, workspace, key, mode, clip, offset, duration, *, hotwords=None):
+        seen_offsets.append((offset, duration, hotwords))
+        return dict(
+            usage={"input_tokens": 500, "output_tokens": 100, "total_tokens": 600},
+            text="邓州局部重转原话。",
+            turns=[dict(start_ms=offset + 100, end_ms=offset + 1500, text="邓州局部重转原话。", timing="sentence", speaker="", clip=1)],
+        )
+    monkeypatch.setattr(qwen, "recognize", fake_flash)
+
+    with session(review) as client:
+        # Run Flash twice on same recording to trigger duplicate-request risk in ledger
+        for _ in range(2):
+            p = preview(client, wav=wav).json()
+            t = wait(client, start(client, p["token"]).json()["task_id"])
+            assert t["status"] == "done"
+        saved_path = t["meta"]["path"]
+        before_bytes = (review.engine.config.primary_dir / "甲" / saved_path).read_bytes()
+
+        # Segment re-transcription on [1000, 3000] ms with authorized project hotword
+        sp = client.post(
+            BASE + "segment-preview",
+            data={
+                "project": "甲", "rel_path": saved_path, "segment_id": "S000001",
+                "start_ms": "1000", "end_ms": "3000", "mode": "dialect",
+                "workspace": "ws-1", "hotwords": json.dumps(["邓州"]),
+            },
+            files={"recording": ("原音.wav", wav, "audio/wav")},
+        ).json()
+        assert sp["start_ms"] == 1000 and sp["end_ms"] == 3000 and sp["hotwords"] == ["邓州"]
+        sr = client.post(BASE + "segment-start", json={
+            "project": "甲", "token": sp["token"], "key": "test_seg_key", "confirmed": True,
+        }).json()
+        assert sr["text"] == "邓州局部重转原话。" and sr["reported_cny"] == ledger.reported_cny(sr["usage"])
+        assert seen_offsets[-1] == (1000, 2000, ["邓州"])
+        # Original transcript file on disk untouched!
+        assert (review.engine.config.primary_dir / "甲" / saved_path).read_bytes() == before_bytes
+
+        # Usage summary groups by model and recording, and flags duplicate runs
+        usage = client.post(BASE + "usage", json={"project": "甲"}).json()
+        assert usage["total_runs"] == 3
+        assert len(usage["by_model"]) == 1 and usage["by_model"][0]["model"] == qwen.MODEL
+        assert usage["by_model"][0]["total_tokens"] == 1800 and usage["by_model"][0]["has_reported"]
+        assert len(usage["by_recording"]) == 1
+        rec_row = usage["by_recording"][0]
+        assert rec_row["runs"] == 2 and rec_row["segment_runs"] == 1
+        assert usage["risk_count"] >= 1 and any("累计已发起 2 次" in r for r in rec_row["risks"])
