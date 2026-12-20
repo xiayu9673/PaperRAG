@@ -1,0 +1,600 @@
+"""Offline Studio backups. The archive contains data, never executable SQL or configuration."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import sqlite3
+import stat
+import tempfile
+import time
+import tomllib
+import unicodedata
+import zipfile
+from contextlib import ExitStack, contextmanager
+from dataclasses import replace
+from datetime import datetime
+from pathlib import Path
+
+from paper_rag import __version__
+from paper_rag.config import (
+    _CONFIG_WRITE_LOCK, _format_toml_key, _overlaps, _SECTION_HEADER_RE, _toml_key_pattern,
+    _toml_section_pattern, _validate_and_write_toml, load_config, validate_project_name,
+)
+from paper_rag.feedback import InputProblem
+from paper_rag.indexer import DualKnowledgeEngine, source_stamp, compute_file_sha256
+from paper_rag.platform_utils import check_unlinked
+
+FORMAT = "PaperRAG/1"
+NAME = re.compile(r"PaperRAG-(?:Auto-)?\d{8}-\d{6}-[0-9a-f]{8}\.zip")
+BAD = "备份内容不完整、已损坏或格式不兼容。请重新复制，或选择另一份备份。"
+CHANGED = "备份期间资料或设置发生变化。请等编辑或同步结束后重新备份。"
+BUSY = "请先等当前任务和资料操作结束，再进行备份或恢复。"
+SPACE = "可用空间不足。请腾出磁盘空间或选择其他备份位置。"
+CHUNK = 1024 * 1024
+MAX_MANIFEST = 64 * CHUNK
+MAX_ROW = 128 * CHUNK
+STUDIO = ("sub_kb_settings", "gap_items", "doc_annotations", "ai_reports", "cleaning_rules",
+          "cleaning_proposals", "review_documents", "review_trash", "review_jobs", "scan_citations")
+INDEX = ("meta", "documents", "chunks", "chunks_fts")
+TABLES = {"studio": STUDIO, "theory": INDEX, "primary": INDEX}
+PATHS = ("theory_dir", "primary_dir", "index_dir")
+
+
+def _check(ok, text=BAD):
+    if not ok:
+        raise InputProblem(text)
+
+
+def _json(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def _safe(name):
+    # Also reject aliases on Windows volumes, including ADS and device names.
+    _check(isinstance(name, str) and name and not re.search(r'[\x00-\x1f<>:"\\|?*]', name))
+    for part in name.split("/"):
+        _check(part and part == part.strip() and not part.endswith(".") and
+               not re.fullmatch(r"(?i)(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])",
+                                part.split(".", 1)[0].rstrip()))
+    return unicodedata.normalize("NFC", name)
+
+
+def _layout(cfg):
+    return {**{k: str(getattr(cfg, k)) for k in PATHS},
+            "mounts": {k: str(p) for k, p in cfg.mounted_primary_projects.items()}}
+
+
+def workspace(cfg):
+    return hashlib.sha256(_json([str(getattr(cfg, k)) for k in PATHS]).encode()).hexdigest()[:24]
+
+
+def _protected(cfg):
+    return [cfg.theory_dir, cfg.primary_dir, cfg.index_dir, cfg.model_cache_dir,
+            *cfg.mounted_primary_projects.values()]
+
+
+def default_folder():
+    return Path.home() / "PaperRAG备份"
+
+
+def folder(cfg, directory=None):
+    path = Path(directory).expanduser() if directory else default_folder()
+    _check(path.is_absolute(), "请选择完整的备份文件夹路径。")
+    path = check_unlinked(path).resolve()
+    _check(not any(path.is_relative_to(root) or (path.exists() and _overlaps(path, root)
+                   and len(path.parts) >= len(root.parts)) for root in _protected(cfg)),
+           "请选择知识库、模型和外部挂载以外的备份文件夹。")
+    if directory or path.exists():
+        _check(path.is_dir(), "找不到备份文件夹，请检查移动硬盘或重新选择。")
+    return path
+
+
+def listing(cfg, directory=None):
+    path = folder(cfg, directory)
+    archives = []
+    if path.exists():
+        for item in sorted(path.iterdir(), reverse=True):
+            if NAME.fullmatch(item.name) and not item.is_symlink() and item.is_file():
+                archives.append({"name": item.name, "size": item.stat().st_size})
+    policy = schedule(cfg)
+    return {"directory": str(path), "archives": archives, "days": policy["days"], "keep": policy["keep"],
+            "recordings": str(cfg.index_dir.parent/"recordings") if (cfg.index_dir.parent/"recordings").is_dir() else "",
+            "mounts": sorted(cfg.mounted_primary_projects), "previous": bool(previous(cfg))}
+
+
+def selected(cfg, directory, name):
+    _check(isinstance(name, str) and NAME.fullmatch(name))
+    parent = folder(cfg, directory)
+    path = check_unlinked(parent / name, parent)
+    _check(path.is_file(), "没有找到这份备份，请重新选择备份文件夹。")
+    return path
+
+
+AUDIO = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".aiff", ".ogg", ".wma", ".amr", ".opus"}
+
+
+def _tree(cfg, include, audio):
+    tree = {}
+    seen = set()
+    def walk(root, parent, prefix):
+        for p in sorted(parent.iterdir()):
+            if p.name.startswith(".") or p.name.casefold() in {"thumbs.db", "desktop.ini", "config.toml"}:
+                continue
+            check_unlinked(p, root)
+            if p.is_file():
+                if prefix == "recordings" and p.suffix.lower() not in {".mp3", ".wav", ".m4a"}:
+                    continue
+                if prefix != "recordings" and p.suffix.lower() in AUDIO:
+                    continue
+            if prefix == "recordings" and p.is_dir():
+                continue
+            try:
+                name = _safe(prefix + "/" + p.name)
+            except InputProblem:
+                raise InputProblem("资料中有无法跨设备使用的文件名。请检查冒号、反斜线、首尾空格和系统保留名。") from None
+            _check(name.casefold() not in seen, "存在仅大小写或字符编码不同的重名文件。请区分文件名后再备份。")
+            seen.add(name.casefold())
+            st = p.stat()
+            _check(stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode), "请先移出资料夹中的特殊文件。")
+            is_dir = stat.S_ISDIR(st.st_mode)
+            tree[name] = (p, is_dir, st.st_size, source_stamp(st), st.st_ino)
+            if is_dir:
+                walk(root, p, name)
+    for kind, root in (("theory", cfg.theory_dir), ("primary", cfg.primary_dir)):
+        _check(not any(_overlaps(root, other) for other in _protected(cfg) if other != root)
+               and _protected(cfg).count(root) == 1 and not cfg.config_path.is_relative_to(root),
+               "资料目录和设置、其他库或索引有重叠。请先检查目录设置。")
+        walk(root, root, kind)
+    for name in include:
+        root = cfg.mounted_primary_projects[name]
+        _check(root.is_dir(), "找不到要打包的外部资料夹。请接好硬盘再试。")
+        walk(root, root, "external/" + name)
+    if audio:
+        walk(audio, audio, "recordings")
+        _check(any(n.startswith("recordings/") for n in tree), "该文件夹内没有可打包的 MP3、WAV 或 M4A 录音。")
+    return tree
+
+
+def _blocks(file):
+    while data := file.read(CHUNK):
+        yield data
+
+
+def _copy(parts, out=None):
+    h = hashlib.sha256()
+    for data in parts:
+        if out is not None:
+            out.write(data)
+        h.update(data)
+    return h.hexdigest()
+
+
+@contextmanager
+def _snapshot(cfg):
+    # Separate connections include committed WAL data. Hold a writer reservation
+    # across all stores to exclude concurrent MCP updates while collecting files.
+    with ExitStack() as stack:
+        stores = {}
+        for key in TABLES:
+            path = cfg.index_dir / (key + ".db")
+            _check(path.is_file(), "本机数据还未准备好。请重新打开工作台后再试。")
+            db = sqlite3.connect(path, timeout=1)
+            stack.callback(db.close)
+            try:
+                db.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError:
+                raise InputProblem(BUSY) from None
+            db.row_factory = sqlite3.Row
+            stores[key] = db
+        yield stores
+
+
+def _records(db, table, allowed, files, mounts, counts):
+    fields = "rowid,*" if table == "chunks_fts" else "*"
+    for row in db.execute(f"SELECT {fields} FROM {table}"):
+        record = dict(row)
+        if table == "documents":
+            proj, rel = record["project"], _safe(record["relative_path"])
+            if proj in mounts:
+                mounts[proj][rel] = record["file_hash"]
+                continue
+            key = f"primary/{proj}/{rel}" if proj else f"theory/{rel}"
+            if files.get(key) != record["file_hash"]:
+                counts["stale"] += 1
+                continue
+            allowed.add(record["doc_id"])
+            record["source_path"] = ""
+        elif table == "chunks":
+            if record["doc_id"] not in allowed:
+                continue
+            record["embedding"] = base64.b64encode(record["embedding"]).decode("ascii")
+        elif table == "chunks_fts" and row["rowid"] not in allowed:
+            continue
+        if table in ("documents", "scan_citations", "doc_annotations", "review_documents", "gap_items"):
+            counts[table] += 1
+        payload = (_json(record) + "\n").encode()
+        _check(len(payload) <= MAX_ROW, "单条记录太大，无法安全备份。请先单独导出这份记录。")
+        yield payload
+
+
+def create(cfg, directory, progress, *, light=False, include=(), audio=None, auto=False):
+    cfg.resolve_primary_projects()
+    dest = folder(cfg, directory)
+    _check(isinstance(include, (list, tuple)) and set(include) <= cfg.mounted_primary_projects.keys()
+           and not (light and (include or audio)), "请重新核对备份范围。")
+    if audio:
+        audio = check_unlinked(Path(audio)).resolve()
+        _check(audio.is_dir() and dest != audio, "请重新选择独立的录音文件夹。")
+    tree = _tree(cfg, include, audio)
+    dest.mkdir(mode=0o700, exist_ok=True)
+    if not light:
+        _check(shutil.disk_usage(dest).free > sum(v[2] for v in tree.values() if not v[1]), SPACE)
+    stamp = datetime.now().astimezone()
+    prefix = "PaperRAG-Auto" if auto else "PaperRAG"
+    final = dest / f"{prefix}-{stamp:%Y%m%d-%H%M%S}-{secrets.token_hex(4)}.zip"
+    originals = {}
+    roots = {"theory": cfg.theory_dir, "primary": cfg.primary_dir, "recordings": audio}
+    files = {}
+    counts = dict(stale=0, documents=0, scan_citations=0, doc_annotations=0, review_documents=0, gap_items=0)
+    mounts = {name: {} for name in cfg.mounted_primary_projects}
+    def put(z, name, parts):
+        with z.open(name, "w", force_zip64=True) as out:
+            files[name] = _copy(parts, out)
+    fd, raw = tempfile.mkstemp(prefix=".paperrag-", suffix=".partial", dir=dest)
+    tmp = Path(raw)
+    try:
+        with os.fdopen(fd, "wb") as stream, _snapshot(cfg) as stores:
+            with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED, compresslevel=2) as z:
+                for i, (name, (path, is_dir, *_)) in enumerate(tree.items()):
+                    if not is_dir:
+                        parts = name.split("/")
+                        parent = cfg.mounted_primary_projects[parts[1]] if parts[0] == "external" else roots[parts[0]]
+                        check_unlinked(path, parent)
+                        with path.open("rb") as f:
+                            if light:
+                                originals[name] = _copy(_blocks(f))
+                            else:
+                                put(z, name, _blocks(f))
+                    progress("整理资料", i+1, len(tree))
+                for key, tables in TABLES.items():
+                    progress("保存标注与检索记录", None, None)
+                    allowed = set()
+                    db = stores[key]
+                    if light and key != "studio":
+                        if key == "primary":
+                            for proj, rel, sha in db.execute("SELECT project,relative_path,file_hash FROM documents"):
+                                if proj in mounts:
+                                    mounts[proj][_safe(rel)] = sha
+                        continue
+                    for table in tables:
+                        if table == "chunks_fts":
+                            allowed = {r[0] for r in db.execute("SELECT chunk_id,doc_id FROM chunks") if r[1] in allowed}
+                        put(z, f"records/{key}/{table}", _records(db, table, allowed, files, mounts, counts))
+                for name in include:
+                    mounts[name] = {}
+                projects = sorted(set(cfg.resolve_primary_projects()))
+                manifest = dict(format=FORMAT, version=__version__, created=stamp.isoformat(), hashes=files,
+                                light=light, originals=originals, projects=projects, included=list(include),
+                                original_bytes=sum(v[2] for v in tree.values() if not v[1]),
+                                directories=[k for k,v in tree.items() if v[1]], mounts=mounts, counts=counts)
+                z.writestr("manifest.json", _json(manifest).encode())
+            stream.flush()
+            os.fsync(stream.fileno())
+            _check(_tree(cfg, include, audio) == tree and _layout(load_config(cfg.config_path)) == _layout(cfg), CHANGED)
+        result = inspect(tmp, progress)
+        _check(not final.exists())
+        tmp.rename(final)
+        return dict(result, name=final.name, directory=str(dest))
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _manifest(z):
+    info = z.getinfo("manifest.json")
+    _check(info.file_size <= MAX_MANIFEST)
+    data = z.read(info)
+    m = json.loads(data)
+    _check(m["format"] == FORMAT and isinstance(m["hashes"], dict) and isinstance(m["mounts"], dict))
+    _check(isinstance(m["directories"], list) and isinstance(m["counts"], dict))
+    _check(len(z.infolist()) == len(m["hashes"])+1 and set(z.namelist()) == set(m["hashes"]) | {"manifest.json"})
+    _check(type(m["original_bytes"]) is int and m["original_bytes"] >= 0)
+    _check(all(isinstance(d, str) and re.fullmatch("[a-f0-9]{64}", d) for d in m["hashes"].values()))
+    _check(isinstance(m["light"], bool) and isinstance(m["originals"], dict) and isinstance(m["projects"], list))
+    _check(isinstance(m["included"], list) and set(m["included"]) <= m["mounts"].keys())
+    _check(m["light"] or not m["originals"])
+    records = {f"records/{db}/{t}" for db, tables in TABLES.items()
+               if db == "studio" or not m["light"] for t in tables}
+    _check(records <= m["hashes"].keys())
+    seen = set()
+    for name in [*m["directories"], *m["hashes"], *m["originals"]]:
+        _check(_safe(name) == name and name.casefold() not in seen)
+        seen.add(name.casefold())
+        if name in records:
+            continue
+        _check(not any(x.startswith(".") or x.casefold() == "config.toml" for x in name.split("/")))
+        if name.startswith("external/"):
+            _check(not m["light"] and name.split("/")[1] in m["included"])
+        elif name.startswith("recordings/"):
+            _check(not m["light"] and name.count("/") == 1 and Path(name).suffix.lower() in AUDIO)
+        else:
+            _check(name.startswith(("theory/", "primary/")))
+        if name in m["hashes"]:
+            _check(not m["light"])
+    if not m["light"]:
+        _check(sum(z.getinfo(n).file_size for n in m["hashes"] if n not in records) == m["original_bytes"])
+    for name in m["hashes"]:
+        item = z.getinfo(name)
+        _check(item.orig_filename == name and item.compress_type in (0, 8) and not item.flag_bits & 1
+               and not stat.S_ISLNK(item.external_attr >> 16) and not item.is_dir())
+    for proj, paths in m["mounts"].items():
+        _check(validate_project_name(proj) == proj and isinstance(paths, dict))
+        for rel in paths:
+            _check(_safe(rel) == rel)
+    return m, hashlib.sha256(data).hexdigest()
+
+
+def inspect(path, progress):
+    """Verify file bytes and rehearse importing records into disposable local schemas."""
+    from paper_rag.review_core import ReviewCore
+    from paper_rag.review_jobs import ReviewJobs
+    from paper_rag.task_tracker import TaskTracker
+
+    with zipfile.ZipFile(path) as z:
+        m, digest = _manifest(z)
+        originals = [(name, sha) for name, sha in m["hashes"].items() if not name.startswith("records/")]
+        for i, (name, sha) in enumerate(originals):
+            with z.open(name) as f:
+                _check(_copy(_blocks(f)) == sha)
+            progress("核对备份内容", i+1, len(originals))
+        with tempfile.TemporaryDirectory(prefix="paperrag-verify-") as work:
+            trial = DualKnowledgeEngine(load_config(Path(work)/"config.toml"))
+            try:
+                ReviewJobs(trial, ReviewCore(trial), TaskTracker())
+                populate(path, digest, trial, progress, rehearsal=True)
+            finally:
+                trial.close()
+        return dict(digest=digest, version=m["version"], created=m["created"], counts=m["counts"],
+                    mounts=sorted(set(m["mounts"])-set(m["included"])), included=m["included"],
+                    size=sum(x.file_size for x in z.infolist()) + (m["original_bytes"] if m["light"] else 0),
+                    projects=m["projects"], light=m["light"],
+                    audio=sum(n.startswith("recordings/") for n in m["hashes"]),
+                    files=len(m["originals"])+sum(not n.startswith("records/") for n in m["hashes"]))
+
+
+def _import_table(z, name, table, db, cfg, m, skip_index, rehearsal):
+    fields = [r[1] for r in db.execute(f"PRAGMA table_info({table})")]
+    if table == "chunks_fts":
+        fields.insert(0, "rowid")
+    sql = f"INSERT INTO {table} ({','.join(fields)}) VALUES ({','.join('?' for _ in fields)})"
+    h = hashlib.sha256()
+    with z.open(name) as f:
+        while line := f.readline(MAX_ROW+1):
+            h.update(line)
+            _check(len(line) <= MAX_ROW)
+            if skip_index:
+                continue
+            row = json.loads(line)
+            _check(isinstance(row, dict) and set(row) == set(fields))
+            if row.get("relative_path"):
+                _safe(row["relative_path"])
+            if table == "documents":
+                proj, rel = row["project"], row["relative_path"]
+                if name.startswith("records/primary/"):
+                    _check(_safe(proj) == proj and "/" not in proj and proj not in m["mounts"])
+                    path = cfg.primary_dir / proj / rel
+                    archive_name = f"primary/{proj}/{rel}"
+                else:
+                    _check(not proj)
+                    path = cfg.theory_dir / rel
+                    archive_name = f"theory/{rel}"
+                _check(m["hashes"][_safe(archive_name)] == row["file_hash"])
+                if rehearsal:
+                    row["source_path"] = archive_name
+                else:
+                    st = path.stat()
+                    row.update(source_path=str(path.resolve()), file_mtime=st.st_mtime, source_stamp=source_stamp(st))
+            elif table == "chunks":
+                row["embedding"] = base64.b64decode(row["embedding"], validate=True)
+            db.execute(sql, [row[k] for k in fields])
+    _check(h.hexdigest() == m["hashes"][name])
+
+
+def unpack(path, digest, cfg, mounts, progress, sources=None):
+    """Stage only into a fresh private directory. No archive member can select an absolute target."""
+    base = cfg.config_path.parent / "knowledge_base"
+    check_unlinked(base)
+    _check(not any(base.is_relative_to(p) for p in _protected(cfg)),
+           "恢复位置位于资料库或挂载目录中。请检查安装位置。")
+    with zipfile.ZipFile(path) as z:
+        m, current = _manifest(z)
+        _check(current == digest, "备份已更换，请重新检查后再恢复。")
+        _check(isinstance(mounts, dict) and set(m["mounts"])-set(m["included"]) == set(mounts), "请为每个只读项目重新选择资料夹。")
+        mapped = {}
+        for proj, raw in mounts.items():
+            _check(isinstance(raw, str) and Path(raw).is_absolute() and Path(raw).is_dir(),
+                   "请重新选择外部资料夹。")
+            root = check_unlinked(Path(raw)).resolve()
+            _check(not base.is_relative_to(root), "挂载目录不能包含恢复位置，请另选。")
+            mapped[proj] = root
+            for rel, expected in m["mounts"][proj].items():
+                file = check_unlinked(root / rel, root)
+                _check(file.is_file() and compute_file_sha256(file) == expected,
+                       f"「{proj}」中的资料与备份时不一致。请先找回原件，再选对应的文件夹。")
+        data_size = sum(i.file_size for i in z.infolist()) + (m["original_bytes"] if m["light"] else 0)
+        _check(shutil.disk_usage(base.parent).free > data_size + 8*CHUNK, SPACE)
+        base.mkdir(mode=0o700, exist_ok=True)
+        root = Path(tempfile.mkdtemp(prefix="restored-", dir=base))
+        try:
+            for proj in m["included"]:
+                mapped[proj] = root / "external" / proj
+                mapped[proj].mkdir(parents=True)
+            target = replace(cfg, theory_dir=root/"theory", primary_dir=root/"primary", index_dir=root/".index",
+                             mounted_primary_projects=mapped)
+            target.ensure_directories()
+            for name in m["directories"]:
+                (root / name).mkdir(parents=True, exist_ok=True)
+            originals = list(m["originals"]) + [n for n in m["hashes"] if not n.startswith("records/")]
+            roots = {"primary":cfg.primary_dir, "theory":cfg.theory_dir}
+            for k,v in (sources or {}).items():
+                _check(k in roots and Path(v).is_dir() and Path(v).is_absolute())
+                roots[k] = check_unlinked(Path(v)).resolve()
+            for i, name in enumerate(originals):
+                dest = root / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if m["light"]:
+                    kind, rel = name.split("/", 1)
+                    origin = check_unlinked(roots[kind] / rel, roots[kind])
+                    missing = "轻量备份需要匹配的原件。请选回备份时的两个资料目录，或改用完整备份。"
+                    _check(origin.is_file(), missing)
+                    stream, expected = origin.open("rb"), m["originals"][name]
+                else:
+                    stream, expected, missing = z.open(name), m["hashes"][name], BAD
+                with stream as f, dest.open("xb") as out:
+                    _check(_copy(_blocks(f), out) == expected, missing)
+                    out.flush()
+                    os.fsync(out.fileno())
+                progress("还原资料副本", i+1, len(originals))
+            target.resolve_primary_projects()
+            return target
+        except BaseException:
+            shutil.rmtree(root, ignore_errors=True)
+            raise
+
+
+def populate(path, digest, engine, progress, *, rehearsal=False):
+    """Import named columns into new, locally generated schemas; never trust a supplied database."""
+    progress("试还原研究记录" if rehearsal else "核对标注与检索记录", None, None)
+    skipped = []
+    with zipfile.ZipFile(path) as z:
+        m, current = _manifest(z)
+        _check(current == digest)
+        stores = (engine.studio_store, engine.theory_store, engine.primary_store)
+        for (key, tables), store in zip(TABLES.items(), stores, strict=True):
+            if m["light"] and key != "studio":
+                skipped.append(key)
+                continue
+            db = store._conn
+            with store._lock, db:
+                skip = False
+                if key != "studio":
+                    db.execute("DELETE FROM meta")
+                for table in tables:
+                    _import_table(z, f"records/{key}/{table}", table, db, engine.config, m, skip, rehearsal)
+                    if table in ("review_documents", "doc_annotations", "gap_items", "scan_citations"):
+                        _check(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == m["counts"][table])
+                    if table == "meta":
+                        _check(store.get_meta("kb_type") == key)
+                        model = store.get_meta("embedding_model")
+                        if not rehearsal and model and model != engine.embedder.model_name:
+                            db.execute("DELETE FROM meta WHERE key IN ('embedding_model','embedding_dim')")
+                            skip = True
+                            skipped.append(key)
+                if key != "studio" and not skip:
+                    _check(not db.execute("SELECT 1 FROM chunks WHERE length(embedding)<>? LIMIT 1",
+                                          (4*int(store.get_meta("embedding_dim") or 0),)).fetchone())
+                    _check(db.execute("SELECT count(*) FROM chunks").fetchone()[0] ==
+                           db.execute("SELECT count(*) FROM chunks_fts").fetchone()[0])
+                    _check(not db.execute("SELECT chunk_id FROM chunks EXCEPT SELECT rowid FROM chunks_fts LIMIT 1").fetchone())
+                    _check(not db.execute("""SELECT d.doc_id FROM documents d LEFT JOIN chunks c ON d.doc_id=c.doc_id
+                                            GROUP BY d.doc_id HAVING d.chunk_count<>count(c.chunk_id) LIMIT 1""").fetchone())
+                _check(db.execute("PRAGMA integrity_check").fetchone()[0] == "ok")
+                _check(not db.execute("PRAGMA foreign_key_check").fetchone())
+    return bool(skipped or m["mounts"] or m["counts"]["stale"])
+
+
+def previous(cfg):
+    if not cfg.config_path.exists():
+        return None
+    raw = tomllib.loads(cfg.config_path.read_text("utf8")).get("paper_restore", {})
+    if raw.get("active") != workspace(cfg) or not raw.get("previous"):
+        return None
+    layout = json.loads(raw["previous"])
+    return replace(cfg, **{k: Path(layout[k]) for k in PATHS},
+                   mounted_primary_projects={k: Path(p) for k,p in layout["mounts"].items()})
+
+
+def _section(text, key, entries, *, keep_other=False):
+    match = _toml_section_pattern(key).search(text)
+    body = ""
+    if match:
+        following = _SECTION_HEADER_RE.search(text, match.end())
+        end = following.start() if following else len(text)
+        if keep_other:
+            body = text[match.end():end].strip()
+            for field in entries:
+                body = _toml_key_pattern(field).sub("", body)
+        text = text[:match.start()] + text[end:]
+    lines = [f"[{key}]", body.strip()] + [f"{_format_toml_key(k)} = {_json(v)}" for k,v in entries.items()]
+    return text.rstrip()+"\n\n"+"\n".join(line for line in lines if line)+"\n"
+
+
+def activate(old, target):
+    # The only commit point. Save just the previous roots for immediate switch-back.
+    # Model credentials, providers and machine-specific options never come from a ZIP.
+    with _CONFIG_WRITE_LOCK:
+        path = old.config_path
+        text = path.read_text("utf8") if path.exists() else ""
+        current = load_config(path)
+        _check(current == old, "设置已发生变化，请刷新后再尝试。")
+        layout = _layout(target)
+        text = _section(text, "paths", {k:layout[k] for k in PATHS}, keep_other=True)
+        text = _section(text, "primary_projects", layout["mounts"])
+        text = _section(text, "paper_restore", {"active":workspace(target), "previous":_json(_layout(old))})
+        after = tomllib.loads(text)
+        before = tomllib.loads(path.read_text("utf8")) if path.exists() else {}
+        _check(after["primary_projects"] == layout["mounts"])
+        _check(after["paths"] == {**before.get("paths", {}), **{k:layout[k] for k in PATHS}})
+        for key, value in before.items():
+            if key not in ("paths", "paper_restore", "primary_projects"):
+                _check(after.get(key) == value, "无法保留原有设置，请检查配置文件。")
+        _validate_and_write_toml(path, text)
+
+
+def schedule(cfg):
+    path = cfg.index_dir / "automatic.json"
+    if not path.exists():
+        return dict(days=0, keep=5, last=0, history=[])
+    return json.loads(check_unlinked(path).read_text("utf8"))
+
+
+def _save_schedule(cfg, policy):
+    fd, raw = tempfile.mkstemp(dir=cfg.index_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf8") as out:
+            out.write(_json(policy))
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(raw, cfg.index_dir / "automatic.json")
+    finally:
+        Path(raw).unlink(missing_ok=True)
+
+
+def configure(cfg, days, keep):
+    _check(type(days) is int and days in (0, 1, 7, 30) and type(keep) is int and keep in (3, 5, 10))
+    _save_schedule(cfg, dict(schedule(cfg), days=days, keep=keep))
+
+
+def due(cfg):
+    policy = schedule(cfg)
+    return policy["days"] and time.time() >= policy["last"] + policy["days"] * 86400
+
+
+def automatic(cfg, progress):
+    """Rotate only our own earlier automatic files, and only after verifying a fresh archive."""
+    policy = schedule(cfg)
+    result = create(cfg, None, progress, auto=True, light=True)
+    dest = folder(cfg)
+    current = result["name"]
+    history = policy["history"] + [[current, compute_file_sha256(dest/current)]]
+    for name, sha in history[:-policy["keep"]]:
+        if NAME.fullmatch(name) and name.startswith("PaperRAG-Auto-"):
+            old = dest / name
+            if not old.is_symlink() and old.is_file() and compute_file_sha256(old) == sha:
+                old.unlink()
+    _save_schedule(cfg, dict(policy, last=time.time(), history=history[-policy["keep"]:]))
+    return current

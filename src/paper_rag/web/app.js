@@ -7,7 +7,10 @@ const CLEAN_STATUS_LABELS = {
   verified: ["已核验", "badge-success"],
 };
 
-const SAVED_PROJECT_KEY = "paper_rag_selected_project";
+// A restored copy must not inherit an unrelated research topic or recording link.
+const recoveredId = document.documentElement?.dataset?.recovered;
+const librarySuffix = recoveredId ? ":" + recoveredId : "";
+const SAVED_PROJECT_KEY = "paper_rag_selected_project" + librarySuffix;
 
 const state = {
   overview: null,
@@ -180,6 +183,8 @@ async function searchFrames(response, onPreview) {
 async function api(url, opts = {}, onPreview = null) {
   let res, data;
   try {
+    const id = document.documentElement?.dataset?.library;
+    if (id) opts = {...opts, headers:{...opts.headers, "X-PaperRAG-Library":id}};
     res = await fetch(url, opts);
     data = onPreview && res.headers?.get?.("content-type")?.includes("application/x-ndjson")
       ? await searchFrames(res, onPreview) : await res.json();
@@ -876,6 +881,8 @@ function xhrPostFormData(url, formData, taskId, onUploadProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", url, true);
+    const library = document.documentElement?.dataset?.library;
+    if (library) xhr.setRequestHeader("X-PaperRAG-Library", library);
     if (taskId) xhr.setRequestHeader("X-Task-Id", taskId);
 
     xhr.upload.onprogress = (evt) => {
@@ -1214,7 +1221,7 @@ function renderSyncBanner() {
     const llmLabel = llm.configured
       ? `${llm.presets?.[llm.provider]?.label || llm.provider} (${llm.model || ""})`
       : "未配置";
-    settingsBtn.title = `扩展与设置｜浏览器文献采集 · MCP 接入 · 本地精排${rr.enabled ? "已开启" : "已关闭"} · AI 接口：${llmLabel}`;
+    settingsBtn.title = `扩展与设置｜浏览器文献采集 · 数据备份与迁移 · MCP 接入 · 本地精排${rr.enabled ? "已开启" : "已关闭"} · AI 接口：${llmLabel}`;
   }
 }
 
@@ -2245,8 +2252,10 @@ function renderFocus(pane, doc, hit) {
           }
           if (doc !== state.drawerDoc || !section.isConnected) return;
           const targetPage = res.page || f.page;
-          openDocDrawer(doc.kb, doc.project, hit.scan_pdf, "preview", targetPage, null, {...options, suggestion:res.matched ? targetPage : null});
-          if (res.matched) {
+          openDocDrawer(doc.kb, doc.project, hit.scan_pdf, "preview", targetPage, null, {...options, locationResult:res, suggestion:res.matched ? targetPage : null});
+          if (res.ambiguous) {
+            toast("多页都有相同文字，请对照原图选择出处。","info");
+          } else if (res.matched) {
             const others = (res.candidate_pages || []).filter((p) => p !== targetPage);
             const extra = others.length ? `（同批次另见第 ${others.join("、")} 页）` : "";
             toast(`请核对 PDF 第 ${targetPage} 页${extra}。${res.partial?"部分页面缺少可读文字，请同时核对其他页。":""}`, "info");
@@ -4364,7 +4373,7 @@ function openDeleteProjectModal(targetProject = state.selectedProject) {
   );
 }
 
-const RESEARCH_TOPIC_KEY = "paper_rag_research_topic";
+const RESEARCH_TOPIC_KEY = "paper_rag_research_topic" + librarySuffix;
 
 function renderMarkdownLite(md) {
   const src = String(md || "").trim();
@@ -4695,7 +4704,7 @@ function mcpAgentPrompt(connection) {
 }
 
 async function openSettingsModal(initialTab = "clipper", onClose = null) {
-  const validTab = ["clipper", "llm", "reranker", "mcp"].includes(initialTab) ? initialTab : "clipper";
+  const validTab = ["clipper", "llm", "reranker", "mcp", "backup"].includes(initialTab) ? initialTab : "clipper";
   let savedModel = false;
   let cur = state.overview?.llm || {};
   try {
@@ -4731,7 +4740,9 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
       <button type="button" class="settings-tab-btn ${validTab === "llm" ? "active" : ""}" data-settings-tab="llm" role="tab" aria-selected="${validTab === "llm"}">AI 模型接口</button>
       <button type="button" class="settings-tab-btn ${validTab === "reranker" ? "active" : ""}" data-settings-tab="reranker" role="tab" aria-selected="${validTab === "reranker"}">检索精排</button>
       <button type="button" class="settings-tab-btn ${validTab === "mcp" ? "active" : ""}" data-settings-tab="mcp" role="tab" aria-selected="${validTab === "mcp"}">MCP 接入</button>
+      <button type="button" class="settings-tab-btn ${validTab === "backup" ? "active" : ""}" data-settings-tab="backup" role="tab" aria-selected="${validTab === "backup"}">备份与迁移</button>
     </div>
+    <div class="settings-pane ${validTab === "backup" ? "" : "hidden"}" data-settings-pane="backup"></div>
 
     <!-- Tab 1: Browser Literature Clipper -->
     <div class="settings-pane ${validTab === "clipper" ? "" : "hidden"}" data-settings-pane="clipper">
@@ -4980,8 +4991,10 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
         copyPlainText(preview.value, "已复制本机 MCP 配置");
       });
       if (validTab === "mcp") showMcp();
+      if (validTab === "backup") backupSettings(root);
       const switchSettingsTab = (tabName) => {
         if (tabName === "mcp") showMcp();
+        if (tabName === "backup") backupSettings(root);
         tabBtns.forEach((b) => {
           const isAct = b.dataset.settingsTab === tabName;
           b.classList.toggle("active", isAct);
@@ -5177,7 +5190,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
         }
       });
     },
-    { wide: true, onClose: () => onClose?.(savedModel) }
+    { wide: true, onClose: () => { $("btn-open-settings")?.focus?.(); onClose?.(savedModel); } }
   );
 }
 

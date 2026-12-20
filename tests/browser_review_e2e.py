@@ -213,10 +213,15 @@ def exercise(page, engine, base, requests):
     loc(".original-comparison summary").click()
     expect(loc(".original-comparison")).to_contain_text("青何村")
     loc(".copy-passage").click()
-    page.wait_for_function("async()=> (await navigator.clipboard.readText()).includes('忠实校对稿')")
+    page.wait_for_function("""async()=> {
+        const text = await navigator.clipboard.readText();
+        return text.includes('忠实校对稿') && text.includes('青河村');
+    }""")
     loc(".copy-original").click()
-    page.wait_for_function("async()=> (await navigator.clipboard.readText()).includes('原始转录稿')")
-    assert "青何村" in page.evaluate("navigator.clipboard.readText()")
+    page.wait_for_function("""async()=> {
+        const text = await navigator.clipboard.readText();
+        return text.includes('原始转录稿') && text.includes('青何村');
+    }""")
     screenshot(page,"检索与原稿对照")
     loc(".check-recording").click()
     expect(loc(".rv-turn.rv-active")).to_contain_text("青河村")

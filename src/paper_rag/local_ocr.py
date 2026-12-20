@@ -687,24 +687,32 @@ def locate_batch_page(
     step_pages = max(1, min(int(mini_batch or 5), 10))
     ocr_cache = Path(cache_dir) if cache_dir is not None else Path(tempfile.gettempdir()) / "paper_rag_ocr_cache"
 
-    best_page = 0
-    best_score = 0.0
-    best_matched = False
+    scores: dict[int, float] = {}
     phrase_pages: list[int] = []
-    all_cached = True
+    reused = 0
+    unreadable: list[int] = []
     engine_used = "cache"
+    normalized = _normalize_for_match(snippet)
+    # Neighbouring words distinguish a heading from the passage itself. Sample
+    # both sides of every occurrence, including matches near the end of a chunk.
+    context = set()
+    if norm_phrase:
+        for found in re.finditer(re.escape(norm_phrase), normalized):
+            context.add(normalized[max(0, found.start()-12):found.end()+12])
 
     def evaluate(page_no: int, page_norm: str) -> None:
-        nonlocal best_page, best_score, best_matched
-        score, matched, _, _, _ = _score_page_text(page_norm, norm_phrase, anchors, bigrams)
-        if norm_phrase and norm_phrase in page_norm and page_no not in phrase_pages:
-            phrase_pages.append(page_no)
-        if norm_phrase and norm_phrase not in page_norm:
+        if not page_norm:
+            unreadable.append(page_no)
             return
-        if matched and (score > best_score or (score == best_score and page_no < best_page)):
-            best_score = score
-            best_page = page_no
-            best_matched = True
+        score, matched, _, _, _ = _score_page_text(page_norm, norm_phrase, anchors, bigrams)
+        if norm_phrase:
+            if norm_phrase not in page_norm:
+                return
+            phrase_pages.append(page_no)
+            if any(span in page_norm for span in context):
+                score += 25
+        if matched:
+            scores[page_no] = score
 
     with pdf_session(resolved_pdf, "定位影印页") as (total_pages, pdf):
         start_p = max(1, min(int(page_start), total_pages))
@@ -717,7 +725,16 @@ def locate_batch_page(
             backend = "custom" if ocr_images_fn else get_local_ocr_engine_name()
             stored = page_cache.load(resolved_pdf, start_p, end_p, render_dpi, backend)
 
+        def checkpoint():
+            if identity(resolved_pdf.stat()) != pdf_key:
+                raise ValueError("影印件已变化，请同步后重新检索。")
+            if pending:
+                page_cache.save(pending)
+                pending.clear()
+
         def remember(page, text):
+            if not text:
+                return  # A temporarily empty OCR response must not poison later lookups.
             if page_cache is None:
                 _cache_put((*pdf_key, render_dpi, page), text)
             else:
@@ -726,7 +743,8 @@ def locate_batch_page(
         uncached: list[int] = []
         for pno in range(start_p, end_p + 1):
             cached_text = stored.get(pno) if page_cache is not None else _cache_get((*pdf_key, render_dpi, pno))
-            if cached_text is not None:
+            if cached_text:
+                reused += 1
                 evaluate(pno, cached_text)
             else:
                 uncached.append(pno)
@@ -735,7 +753,6 @@ def locate_batch_page(
         # contents page or a cached page cannot rule out a better match later.
         missing: list[int] = []
         if uncached:
-            all_cached = False
             native_map = pdf(_extract_native_pages, uncached)
             for pno in uncached:
                 native_norm = native_map.get(pno, "")
@@ -746,6 +763,7 @@ def locate_batch_page(
                 else:
                     missing.append(pno)
 
+        checkpoint()
         unavailable = bool(missing and ocr_images_fn is None and not is_local_ocr_available())
         if unavailable:
             # Even a sparse native text layer can contain the requested words.
@@ -768,17 +786,21 @@ def locate_batch_page(
                     remember(pno, norm_txt)
                     evaluate(pno, norm_txt)
 
-    if identity(resolved_pdf.stat()) != pdf_key:
-        raise ValueError("影印件已变化，请同步后重新检索。")
-    if page_cache is not None:
-        page_cache.save(pending)
+                checkpoint()
+
+    checkpoint()
+    ranked = sorted(scores, key=lambda p: (-scores[p], p))
+    tied = len(ranked) > 1 and scores[ranked[0]] == scores[ranked[1]]
     return {
-        "matched": best_matched,
-        "page": best_page if best_matched else start_p,
+        "matched": bool(ranked) and not tied,
+        "ambiguous": tied,
+        "page": ranked[0] if ranked else start_p,
         "page_start": start_p,
         "page_end": end_p,
-        "candidate_pages": sorted(phrase_pages),
+        "candidate_pages": sorted(phrase_pages) if norm_phrase else ranked[:5],
         "engine": engine_used,
-        "cached": all_cached,
-        "partial": unavailable,
+        "cached": reused == end_p - start_p + 1,
+        "reused": reused,
+        "unreadable": sorted(unreadable),
+        "partial": unavailable or bool(unreadable),
     }
