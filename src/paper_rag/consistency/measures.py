@@ -16,7 +16,7 @@ LIMITED = re.compile(
     r"至少|不低于|至多|不超过|大概|约有|大约|约\d|上下|不到|超过|左右|多于|估计|可能|预计|应该|计划|将要|应当|本来要|假如|如果|余[元个]|来[元个]|[.点][零一二三四五六七八九\d]|\d\s*[-~至－]\s*\d|[负\-]\d"
 )
 ACTUAL = re.compile(
-    "实领|发了|发给|领的是|领了|实收|实际|收到|最终|实发|拿到|结清|发到|实付|领到|发放|给了|到账|入户"
+    rf"实领|发了|发给|领的是|领了|实收|实际|收到|最终|实发|拿到|结清|发到|实付|领到|发放|给了|到账|入户|代领|(?<!计划)(?<!预计)(?<!打算)(?<!应)发{NUM}"
 )
 GROUP = re.compile(rf"({NUM})(?:个独立户|户人家|位登记人|名登记人|个人|位合领人|户|家|人)")
 ALL = re.compile("每一?户|每家|每人|每位|各户|各家|所有|全体|无一例外|没有例外|一律")
@@ -90,7 +90,7 @@ def basis(text):
     return ("户" if family else "人"), 1
 
 
-def amount(main, parts):
+def amount(main, parts, *, dates=None):
     """Return one amount for each main. A supplement may define scope, never replace a number."""
     hits = [list(AMOUNT.finditer(x)) for x in main]
     joined = "\n".join(parts)
@@ -128,6 +128,9 @@ def amount(main, parts):
     ]
     if all(batches) and batches[0].isdisjoint(batches[1]):
         return missing("B", "批次不同，请补同一批次的数量。")
+    seasons = [set(re.findall("春季|夏季|秋季|冬季", x)) for x in parts]
+    if all(seasons) and seasons[0].isdisjoint(seasons[1]):
+        return missing("B", "季节不同，请补同一批次的数量。")
     (a, u, d, n), (b, v, f, k) = counts
     if d != f:
         return missing("B", "分母分别是人和户，需补同一批成员与户数的关系。")
@@ -148,9 +151,19 @@ def amount(main, parts):
         + (f" × {factor}（折成{v}）" if u != v else "")
         + f" ÷ {n}{d} = {left}{v}/{d}，{b}{v} ÷ {k}{d} = {right}{v}/{d}"
     )
-    if not re.search(
-        "同批|同一批|本批|本轮|这一批|首批|第一批|结清|同月|同一|原名单|本年|名册|在册|同样|当月", joined
-    ):
+    if dates is not None:
+        if re.search("去年|今年|前年|明年", joined) and not all(dates):
+            absent = [s for s, span in zip("LR", dates, strict=True) if not span]
+            return ("U", absent[0] if len(absent) == 1 else "B", "date", "相对时间要分别绑定两份访谈的日期。", formula)
+        if all(dates) and (dates[0]["end"] < dates[1]["start"] or dates[1]["end"] < dates[0]["start"]):
+            return ("U", "B", "date", "两端所指年份不重叠，请核实是否为同一批次。", formula)
+    same_batch = bool(seasons[0] & seasons[1]) or bool(
+        re.search(
+            "同批|同一批|本批|本轮|这一批|该批|首批|第一批|结清|同月|同一|原名单|本年|名册|在册|同样|当月|当季|这一季",
+            joined,
+        )
+    )
+    if not same_batch:
         return ("U", "B", "scope", "还要确认属于同一批次和统计对象。", formula)
     if left == right:
         return ("N", "B", "measure", "按本次口径数值可并存。合计相等不能证明各户实收相同。", formula)

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from paper_rag.evidence_store import check, fingerprint
 
+from . import decision as adjudication
 from . import fact_review, facts, gaps, support
 from .scope import CHOICES, LABELS_PAIR, pair_key
 
@@ -77,6 +78,8 @@ def restore(data):
                     )
                 check(not row.get("invalid") and set(row.get("depends", [])) <= ids, support.INVALID)
                 check(row.get("pair_id", p["id"]) == p["id"])
+                if row.get("fact_outcome") is not None:
+                    check(row["fact_outcome"] in adjudication.OUTCOMES, support.INVALID)
                 if row.get("condition_summary"):
                     for term in row["condition_summary"]:
                         check(
@@ -202,8 +205,10 @@ def html(data):
             parts.append(f"<p><b>{escape(who)} · {labels[o['kind']]}</b>　{escape(o['reason'])}{deps(o)}</p>")
             facts_replay(o)
             if o.get("condition_summary"):
+                outcome_text = adjudication.OUTCOMES.get(o.get("fact_outcome"), "")
+                outcome_note = f"（{outcome_text}）" if outcome_text else ""
                 parts.append(
-                    f"<p>逐项复核 · 助手原判为{labels[o['reported_kind']]}，本轮保留{labels[o['kind']]}。</p>"
+                    f"<p>逐项复核 · 助手原判为{labels[o['reported_kind']]}，本轮保留{labels[o['kind']]}{outcome_note}。</p>"
                 )
                 for term in o["condition_summary"]:
                     which = "、".join(gaps.SIDES[s] for s in term["sides"])

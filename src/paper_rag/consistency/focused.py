@@ -10,7 +10,7 @@ from collections import defaultdict
 from paper_rag.evidence_store import check, encode, fingerprint
 from paper_rag.feedback import InputProblem
 
-from . import agent, comparison, fact_review, facts, gaps, retrieval, scope, support
+from . import agent, decision, fact_review, facts, gaps, retrieval, scope, support
 
 PROTOCOL = "focus-2"
 MAX_CHARS = 120000
@@ -746,32 +746,67 @@ def bind(ledger, active, hit, cited, live, fields):
             deps.append(c["id"])
         else:
             proposals.append(ref)
-    local = comparison.assess(plan.snap, hit["ends"], refs)
-    disagreement = (hit["kind"] in ("C", "T", "R") and local["status"] in ("excluded", "missing")) or (
-        hit["kind"] == "N"
-        and (
-            local["criteria"][2]["values"].get("risk")
-            or local["criteria"][1]["values"].get("disjoint")
-            or local["status"] == "missing"
-        )
-    )
     trace = hit.get("fact_review")
     if trace:
-        trace["different"] = trace["local"] not in ("U", hit["reported_kind"]) and hit["reported_kind"] != "U"
-        disagreement = disagreement or trace["different"]
-    if hit["kind"] == "U":
-        disagreement = False
-    hit.update(
-        depends=deps,
-        proposals=proposals,
-        reading_id=active.attempt,
-        semantic_disagreement=bool(disagreement),
-        local_reason=trace["reason"] if trace and trace["different"] else local["reason"],
-        consulted=[x["id"] for x in target["refs"]],
-    )
-    if disagreement:
-        # Retain reported_kind, the original explanation and the independent local reason.
-        hit["kind"] = "U"
+        verdict = decision.evaluate_focused_facts(
+            hit["reported_kind"],
+            hit["reported_reason"],
+            trace=trace,
+            current_kind=hit["kind"],
+            blocked=hit.get("blocks", ()),
+            gap=hit.get("gap"),
+        )
+        trace.update(
+            outcome=verdict["outcome"],
+            different=verdict["semantic_disagreement"],
+            unparsed=verdict["local_unverified"],
+            override_reason=verdict["override_reason"],
+            counterevidence=verdict["counterevidence"],
+            missing=verdict["missing"],
+            priority_side=verdict["priority_side"],
+        )
+        hit.update(
+            depends=deps,
+            proposals=proposals,
+            reading_id=active.attempt,
+            kind=verdict["final_kind"],
+            incomplete=verdict["incomplete"],
+            gap=verdict["gap"],
+            semantic_disagreement=verdict["semantic_disagreement"],
+            local_unverified=verdict["local_unverified"],
+            verdict_state=verdict["outcome"],
+            override_reason=verdict["override_reason"],
+            local_reason=verdict["local_reason"],
+            consulted=[x["id"] for x in target["refs"]],
+        )
+        if verdict["outcome"] == "missing" and hit["reported_kind"] != "U":
+            hit["reason"] = verdict["override_reason"]
+        needs_review = verdict["semantic_disagreement"] or (
+            verdict["outcome"] in ("missing", "blocked") and hit["reported_kind"] != "U"
+        )
+    else:
+        verdict = decision.evaluate_focused_legacy(
+            plan.snap,
+            hit["ends"],
+            refs,
+            hit["reported_kind"],
+            hit["reported_reason"],
+            current_kind=hit["kind"],
+            blocked=hit.get("blocks", ()),
+            gap=hit.get("gap"),
+        )
+        hit.update(
+            depends=deps,
+            proposals=proposals,
+            reading_id=active.attempt,
+            kind=verdict["final_kind"],
+            semantic_disagreement=verdict["semantic_disagreement"],
+            verdict_state=verdict["outcome"],
+            override_reason=verdict["override_reason"],
+            local_reason=verdict["local_reason"],
+            consulted=[x["id"] for x in target["refs"]],
+        )
+        needs_review = verdict["semantic_disagreement"]
     for j in fields["judgments"]:
         j["kind"] = hit["kind"]
     ledger.event(
@@ -786,7 +821,7 @@ def bind(ledger, active, hit, cited, live, fields):
         gap=hit.get("gap"),
         used=[c["code"] for c in cited],
         cited=len(cited),
-        needs_review=disagreement,
+        needs_review=needs_review,
         usage=fields.get("usage"),
     )
 
@@ -858,7 +893,19 @@ def validate_history(item, readings, snap, rid, live, valid, stamps, export):
                         }
                         for x in detail["conditions"]
                     ]
-            for key in ("proposals", "stamps", "reading_id", "consulted", "reported_reason", "local_reason"):
+                    if detail.get("outcome") in decision.OUTCOMES:
+                        op["fact_outcome"] = detail["outcome"]
+            for key in (
+                "proposals",
+                "stamps",
+                "reading_id",
+                "consulted",
+                "reported_reason",
+                "local_reason",
+                "verdict_state",
+                "override_reason",
+                "local_unverified",
+            ):
                 op.pop(key, None)
             if op.get("read_support") or (reading and reading.get("projected")):
                 op["reason"] = "定向复核详情仅在本机可见。"

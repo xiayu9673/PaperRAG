@@ -23,6 +23,7 @@ ACTS = {
 STATUS = {
     "supported": "有可比依据",
     "excluded": "有排除依据",
+    "conflict": "有反证",
     "missing": "缺少依据",
     "unparsed": "规则未能判读",
     "unavailable": "本轮不可用",
@@ -82,10 +83,14 @@ MARKS = {
 CUE = re.compile(r"^(?:问|答|提问|回答|采访者|采访人|访谈员|采访员|受访者|[QＡAＱ])\s*[:：]\s*", re.I)
 SPLIT = re.compile(r"[^。！？?!；;\r\n]+(?:[。！？?!；;]+[”’」』]*)?|[。！？?!；;]+")
 DOUBT = re.compile(
-    r"说不清|说不准|没记下|没记录|不清楚|无法确认|不确定|记不清|不记得|不知道|没搞清|难说|未核实|没查到|无法区分|不能确认|是否.{0,12}不详|不明|也许|好像|可能|大概|大约"
+    r"说不清|说不准|没讲清|没说清|没记下|没记录|不清楚|无法确认|不确定|记不清|不记得|不知道|没搞清|难说|未核实|没查到|无法区分|不能确认|是否.{0,12}不详|不明|也许|好像|可能|大概|大约"
 )
 QUESTION = re.compile(
     r"^请问|^想问|^能否|^是不是|^(?:是否|有没有|到底|何时|几时|哪年|多少)|怎么回事|吗[。？！?]?$|呢[。？！?]?$|[?？]"
+)
+UNANSWERED = re.compile(
+    r"(?:提问者|采访者|采访人|访谈员|有人|记者).{0,24}(?:问过|追问|询问|问).{0,36}"
+    r"(?:没有回答|未回答|未作答|没有作答|没人能确认|无人确认|没回答|没作答|没有回应|未回应)"
 )
 
 
@@ -102,7 +107,11 @@ def voice(text, policy=False):
         ):
             return "uncertain"
         return "question"
+    if UNANSWERED.search(core):
+        return "question"
     if re.search("说错了|口误|更正一下|刚才说反了|听错了|记岔了", core):
+        if re.search(r"(?:查过|核实|经核对).{0,10}(?:是|为)", core):
+            return "statement"
         return "mixed"
     if policy:
         return "rule"

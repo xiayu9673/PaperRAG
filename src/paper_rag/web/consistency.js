@@ -269,7 +269,7 @@
         </div>`;
     }
     const speech={rule:"条款",statement:"陈述",negative:"否定陈述",question:"提问",answer:"回答",uncertain:"不确定",hearsay:"转述",hypothesis:"假设",mixed:"语气待辨"};
-    const conditions={matched:"可比",distinct:"可分别成立",missing:"待补",supported:"有可比依据",excluded:"有排除依据",unparsed:"规则未能判读",unavailable:"本轮不可用",stale:"依据失效",unverified:"待核实",settled:"已核实"};
+    const conditions={matched:"可比",distinct:"可分别成立",missing:"待补",supported:"有可比依据",excluded:"有排除依据",conflict:"有反证",unparsed:"规则未能判读",unavailable:"本轮不可用",stale:"依据失效",unverified:"待核实",settled:"已核实"};
     function stepSummary(p,c){
       return `<b>${sides[c.side]} · ${purposes[c.purpose]} · ${conditions[c.state]}</b>
         <p>${esc(c.reason)}</p>${c.formula?`<p class="cx-formula">${esc(c.formula)}</p>`:""}
@@ -286,15 +286,31 @@
       const r=o.fact_review;
       if(!r)return "";
       const reading=(p.readings||[]).find(v=>v.id===o.reading_id);
+      const outcome=r.outcome||(o.semantic_disagreement||r.different?"counterevidence":o.incomplete?"missing":"");
+      const tag=o.invalid?"依据已失效":
+        outcome==="counterevidence"?"有反证":
+        outcome==="missing"||outcome==="blocked"?"缺少前提":
+        outcome==="unparsed"?"规则未核实":
+        outcome==="confirmed"?"逐项核实一致":"逐项复核";
       function slot(c){
         if(c==="L"||c==="R")return sides[c]+"主引";
         const pos=reading?.provided?.find(x=>x.code===c);
         return pos?`${sides[pos.side]} · ${location(pos)} · 第 ${pos.start+1}–${pos.stop} 字`:"历史补证";
       }
-      return `<details class="cx-trace"><summary>判断回放 · ${o.invalid?"依据已失效":o.semantic_disagreement||r.different?"有分歧":"逐项复核"}</summary>
+      const localLine=outcome==="counterevidence"
+        ?`<p>明确反证　${esc(r.override_reason||r.reason)}</p>`
+          +(r.counterevidence||[]).map(x=>`<small>${sides[x.side]} · ${purposes[x.purpose]}　${esc(x.reason)}${x.formula?" · "+esc(x.formula):""}</small>`).join("")
+        :outcome==="missing"||outcome==="blocked"
+        ?`<p>真实缺证　${esc(r.override_reason||r.reason)}${r.priority_side&&sides[r.priority_side]?" · 优先查"+sides[r.priority_side]:""}</p>`
+          +(r.missing||[]).map(x=>`<small>${sides[x.side]} · ${purposes[x.purpose]}　${esc(x.reason)}${x.formula?" · "+esc(x.formula):""}</small>`).join("")
+        :outcome==="unparsed"
+        ?`<p>规则未识别　本机规则未独立核实（非反证），已保留带出处的助手建议。${r.reason?"　"+esc(r.reason):""}</p>`
+        :`<p>本机逐项　${findings[r.local]}　${esc(r.reason)}</p>`;
+      const keptNote=outcome==="counterevidence"?" · 有反证":outcome==="unparsed"?" · 未独立核实":o.incomplete?" · 依据未齐":"";
+      return `<details class="cx-trace"><summary>判断回放 · ${tag}</summary>
         <p>助手原判　${findings[o.reported_kind]}　${esc(o.reported_reason)}</p>
-        <p>本机逐项　${findings[r.local]}　${esc(r.reason)}</p>
-        <p>本轮保留　${findings[o.kind]}${o.incomplete?" · 依据未齐":""}</p>
+        ${localLine}
+        <p>本轮保留　${findings[o.kind]}${keptNote}</p>
         ${r.conditions.map(c=>`<small>${purposes[c.purpose]} · ${conditions[c.state]}　${esc(c.codes.map(slot).join(" ／ "))}</small>`).join("")}</details>`;
     }
     async function inspectFacts(){
@@ -305,7 +321,7 @@
         const view=await send("facts",revision(p));
         if(!host.isConnected||chosen()!==p||screen!=="pairs"||view.pair_id!==p.id)return;
         factView=view;
-        const state=view.blocked?"必要条件未核实":view.kind==="U"&&view.checks.every(c=>c.state==="unparsed")?"规则未能判读":findings[view.kind];
+        const state=view.blocked?"必要条件未核实":view.checks.some(c=>c.state==="conflict")?"检出相反依据":view.kind==="U"&&view.checks.every(c=>c.state==="unparsed")?"规则未能判读":view.kind==="U"?"缺少关键前提":findings[view.kind];
         const position=new Map(view.clauses.map((c,i)=>[c.key,i+1]));
         host.innerHTML=`<p><strong>本机建议 · ${state}</strong>${view.checks.some(c=>c.reason===view.reason)?"":"　"+esc(view.reason)}</p>
           <small>只检查当前原话和有效补证。建议不改变研究者判断。</small>
@@ -362,7 +378,7 @@
         ${!p.stale&&withFacts()?'<details id="cx-fact-open"><summary>逐项事实与依据</summary><div id="cx-fact-body" aria-live="polite"></div></details>':""}
         <h4>核对依据</h4>
         ${p.opinions.map((o,n)=>`<div class="cx-record"><b>${esc(({manual:"手工对读",local:"本机线索",basis:"补证核对"})[o.actor]||o.actor)} · ${findings[o.kind]}${o.invalid?" · 依据已失效，仅供回看":""}</b>　${esc(o.reason)}
-          ${pastFacts(p,o)}${pastReview(p,o)}${proposed(p,o,n)}${o.semantic_disagreement&&o.protocol!=="focus-2"?`<small>判断有分歧 · 助手给出${findings[o.reported_kind]}，本机提示${esc(o.local_reason)}</small>`:""}${o.incomplete?`<small>复核返回「${findings[o.reported_kind]}」，缺少可核实的条件，本机保留待核。</small>`:""}
+          ${pastFacts(p,o)}${pastReview(p,o)}${proposed(p,o,n)}${o.semantic_disagreement&&o.protocol!=="focus-2"?`<small>判断有分歧 · 助手给出${findings[o.reported_kind]}，本机提示${esc(o.local_reason)}</small>`:""}${o.local_unverified?`<small>规则未识别 · 本机未独立核实（非反证），请结合引文判断。</small>`:""}${o.incomplete?`<small>复核返回「${findings[o.reported_kind]}」，缺少可核实的条件，本机保留待核。</small>`:""}
           ${o.witness?`<small>主引　${o.witness.map(e=>esc(e.exact)).join(" ／ ")}</small>`:""}
           ${o.depends?.length?`<small>依据　${basisText(p,o)}</small>`:""}</div>`).join("")}
         ${readingLog(p)}

@@ -13,7 +13,7 @@ from paper_rag.evidence_store import SCOPE, check, fingerprint
 from paper_rag.feedback import InputProblem
 from paper_rag.review_eval import transport
 
-from . import agent, comparison, focused, gaps, review, scope, support
+from . import agent, decision, focused, gaps, review, scope, support
 from .ledger import Ledger, action_scope
 
 log = logging.getLogger(__name__)
@@ -291,20 +291,20 @@ class Consistency:
                 self.ledger.event(rid, "link", pair_id=pid, ref=r)
                 history.append(dict(type="link", ref=r))
                 refs.append(r)
-        assessment = comparison.assess(snap, hit["ends"], refs)
-        hit.update(depends=[r["id"] for r in refs], assessment=assessment, protocol=review.PROTOCOL)
-        if (hit["kind"] in ("T", "R", "C") and assessment["status"] in ("missing", "excluded")) or (
-            hit["kind"] == "N"
-            and assessment["status"] == "missing"
-            and assessment["criteria"][2]["status"] == "missing"
-            and any(
-                snap["sources"][snap["units"][e["id"]]["source"]]["edition"] == "policy" for e in hit["ends"]
-            )
-        ):
-            if not hit.get("incomplete"):
-                hit.setdefault("reported_kind", hit["kind"])
-                hit.setdefault("reported_reason", hit["reason"])
-                hit.update(kind="U", semantic_disagreement=True, local_reason=assessment["reason"])
+        verdict = decision.evaluate_cited(
+            snap, hit["ends"], refs, hit["kind"], hit["reason"], incomplete=bool(hit.get("incomplete"))
+        )
+        hit.update(
+            depends=[r["id"] for r in refs],
+            assessment=verdict["assessment"],
+            protocol=review.PROTOCOL,
+            verdict_state=verdict["outcome"],
+            override_reason=verdict["override_reason"],
+        )
+        if verdict["semantic_disagreement"]:
+            hit.setdefault("reported_kind", hit["kind"])
+            hit.setdefault("reported_reason", hit["reason"])
+            hit.update(kind="U", semantic_disagreement=True, local_reason=verdict["local_reason"])
 
     async def _run(self, active, summary):
         plan = active.plan

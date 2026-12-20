@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from paper_rag.evidence_store import check
 
-from . import facts, scope, support
+from . import decision, facts, scope, support
 
 INSTRUCTION = """
 本轮启用逐项语义复核，仍只处理授权内容。先区分提问、回答、否定、转述和假设。不把问句本身当成事实。按对象、阶段、计量分母和单位、时效、范围、例外、实际控制权核查反例。不能把同名视为同一人，不能默认包装换算或仅凭地点判保管。
@@ -81,4 +81,13 @@ def inspect(plan, obj, cites, gap):
             if fragments and all(facts.voice(s) == "question" for s in fragments):
                 problem = dict(side=side, purpose="question", cause="insufficient", request=False)
     view = facts.analyze(snap, ends, refs, run="reading", pair="current")
-    return dict(version=facts.VERSION, conditions=rows, local=view["kind"], reason=view["reason"]), problem
+    return (
+        dict(
+            version=facts.VERSION,
+            conditions=rows,
+            local=view["kind"],
+            reason=view["reason"],
+            checks=decision.compact_checks(view["checks"]),
+        ),
+        problem,
+    )
