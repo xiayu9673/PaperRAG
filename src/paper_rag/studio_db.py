@@ -16,6 +16,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from paper_rag import evidence_store
+
 VALID_READ_STATUSES = ("unread", "reading", "read", "core", "counterexample")
 VALID_CLEAN_STATUSES = ("raw", "needs_review", "cleaned", "verified")
 VALID_GAP_STATUSES = ("open", "done")
@@ -81,6 +83,9 @@ class StudioStore:
         self._conn.execute("PRAGMA journal_mode=WAL;")
         self._conn.execute("PRAGMA synchronous=NORMAL;")
         self._conn.execute("PRAGMA busy_timeout=10000;")
+        self._conn.execute("PRAGMA foreign_keys=ON")
+        if not self._conn.execute("PRAGMA foreign_keys").fetchone()[0]:
+            raise RuntimeError("无法启用研究记录的关联检查。")
         self._init_schema()
 
     def close(self) -> None:
@@ -224,6 +229,7 @@ class StudioStore:
                     ON cleaning_proposals(project, relative_path, status);
                 """
             )
+            self._conn.executescript(evidence_store.SCHEMA)
             # Studio and MCP can open the same legacy database at the same time.
             self._conn.execute("BEGIN IMMEDIATE")
             try:
@@ -361,6 +367,7 @@ class StudioStore:
             prefix = f"{old_sub_kb}/"
             prefix_len = len(prefix)
             try:
+                evidence_store.check_move(self._conn, kb, project, old_sub_kb, new_sub_kb, folder=True, apply=True)
                 self.scan_epoch += 1
                 for table in ("scan_page_cache", "scan_citations"):
                     self._conn.execute(
@@ -588,7 +595,9 @@ class StudioStore:
 
     def rename_project_references(self, old_project: str, new_project: str) -> None:
         """Migrate sub-KB settings, gaps, annotations, and cleaning records to a renamed project."""
-        with self._lock:
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE evidence_spaces SET project=?,generation=generation+1 WHERE project=?",
+                               (new_project, old_project))
             self.scan_epoch += 1
             for table in ("scan_page_cache", "scan_citations"):
                 self._conn.execute(
@@ -652,7 +661,8 @@ class StudioStore:
 
     def delete_project_references(self, project: str) -> None:
         """Delete sub-KB settings, gaps, annotations, and cleaning records for a deleted/unmounted project."""
-        with self._lock:
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM evidence_spaces WHERE project=?", (project,))
             self.scan_epoch += 1
             for table in ("scan_page_cache", "scan_citations"):
                 self._conn.execute(
@@ -1073,48 +1083,57 @@ class StudioStore:
     def move_annotation(
         self, kb: str, project: str, old_rel: str, new_rel: str, *, material_kind: str = ""
     ) -> None:
+        self.move_annotations(kb, project, [(old_rel, new_rel)], material_kind=material_kind)
+
+    def move_annotations(self, kb, project, paths, *, material_kind=""):
+        """Commit the original, page proofs and companion paths as one change."""
+        with self._lock, self._conn:
+            for old_rel, new_rel in paths:
+                self._move_annotation(kb, project, old_rel, new_rel, material_kind)
+
+    def _move_annotation(self, kb, project, old_rel, new_rel, material_kind):
         eff_project = "" if kb == "theory" else str(project or "").strip()
         norm_old = normalize_relative_path(old_rel)
         norm_new = normalize_relative_path(new_rel)
-        with self._lock, self._conn:
-            self.scan_epoch += 1
-            for table in ("scan_page_cache", "scan_citations"):
+        evidence_store.check_move(self._conn, kb, eff_project, norm_old, norm_new, apply=True)
+        self.scan_epoch += 1
+        for table in ("scan_page_cache", "scan_citations"):
+            self._conn.execute(
+                f"UPDATE OR REPLACE {table} SET relative_path=? WHERE kb=? AND project=? AND relative_path=?",
+                (norm_new, kb, eff_project, norm_old),
+            )
+        now = _utc_now()
+        self._conn.execute(
+            """
+            UPDATE OR REPLACE doc_annotations
+            SET relative_path = ?, updated_at = ?
+            WHERE kb = ? AND project = ? AND relative_path = ?
+            """,
+            (norm_new, now, kb, eff_project, norm_old),
+        )
+        if kb == "primary" and eff_project:
+            if material_kind:
+                self._write_kind(eff_project, norm_new, material_kind)
+            if norm_old != norm_new:
                 self._conn.execute(
-                    f"UPDATE OR REPLACE {table} SET relative_path=? WHERE kb=? AND project=? AND relative_path=?",
-                    (norm_new, kb, eff_project, norm_old),
+                    "UPDATE review_documents SET active=0 WHERE project=? AND relative_path=?",
+                    (eff_project, norm_new),
                 )
-            now = _utc_now()
+                for table in ("review_documents", "cleaning_rules"):
+                    self._conn.execute(
+                        f"UPDATE {table} SET relative_path=? WHERE project=? AND relative_path=?",
+                        (norm_new, eff_project, norm_old),
+                    )
             self._conn.execute(
                 """
-                UPDATE OR REPLACE doc_annotations
-                SET relative_path = ?, updated_at = ?
-                WHERE kb = ? AND project = ? AND relative_path = ?
+                UPDATE cleaning_proposals
+                SET relative_path = ?
+                WHERE project = ? AND relative_path = ?
                 """,
-                (norm_new, now, kb, eff_project, norm_old),
+                (norm_new, eff_project, norm_old),
             )
-            if kb == "primary" and eff_project:
-                if material_kind:
-                    self._write_kind(eff_project, norm_new, material_kind)
-                if norm_old != norm_new:
-                    self._conn.execute(
-                        "UPDATE review_documents SET active=0 WHERE project=? AND relative_path=?",
-                        (eff_project, norm_new),
-                    )
-                    for table in ("review_documents", "cleaning_rules"):
-                        self._conn.execute(
-                            f"UPDATE {table} SET relative_path=? WHERE project=? AND relative_path=?",
-                            (norm_new, eff_project, norm_old),
-                        )
-                self._conn.execute(
-                    """
-                    UPDATE cleaning_proposals
-                    SET relative_path = ?
-                    WHERE project = ? AND relative_path = ?
-                    """,
-                    (norm_new, eff_project, norm_old),
-                )
-                if norm_old != norm_new:
-                    self._move_review_jobs(eff_project, norm_old, norm_new)
+            if norm_old != norm_new:
+                self._move_review_jobs(eff_project, norm_old, norm_new)
 
     def _move_review_jobs(self, project, old, new, *, folder=False):
         """Migrate job references in the same transaction as the document paths."""

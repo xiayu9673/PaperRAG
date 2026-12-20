@@ -1,5 +1,7 @@
 """Exchange only generated, synthetic Studio backups between two CI runners."""
 import argparse
+import io
+import json
 import shutil
 import tempfile
 from contextlib import contextmanager
@@ -8,12 +10,14 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 import pymupdf
+from docx import Document
 from starlette.testclient import TestClient
 
 from paper_rag import backup
 from paper_rag.config import add_mounted_primary_project, load_config
 from paper_rag.web_server import create_app
 from tests.test_backup import pick, restore, run
+from tests.test_evidence_workbench import Studio
 from tests.test_rag_pipeline import _write_test_config
 from tests.test_review_pipeline import approve, make_engine, post, search
 
@@ -61,6 +65,9 @@ def produce(home, outgoing):
         folder = cfg.primary_dir / "Alpha"
         folder.mkdir()
         (folder / "空目录").mkdir()
+        sibling = cfg.primary_dir / "Beta"
+        sibling.mkdir()
+        (sibling / "甲.txt").write_bytes("说话人 2 00:09:40\n乙村记录仅供乙项目。".encode())
         (folder / "甲.txt").write_bytes("说话人 1 00:03:21\n村名？\n说话人 2 00:03:35\n青何村。".encode())
         (cfg.theory_dir / SUB).mkdir(parents=True)
         with pymupdf.open() as doc:
@@ -72,11 +79,21 @@ def produce(home, outgoing):
         (cfg.theory_dir / (SCAN + ".oxr.md")).write_bytes(
             "## [原书页码 p.11-13 | PDF p.1-3]\n\n柳堤水闸。施工记录。".encode())
         assert not engine.sync_theory().errors and not engine.sync_primary().errors
-        post(client, "confirm", approve(client))
+        version = post(client, "confirm", approve(client))["published_id"]
         scope, items = citation(client)
         assert not items
         assert client.post(API, json=dict(scope, action="confirm", quote="柳堤水闸。",
                                           confirmed=True, page=2, printed="12")).is_success
+        studio = Studio(client, cfg)
+        key = studio.save("甲.txt", "青河村", edition="confirmed", review_version=version)
+        scan = studio.save(SCAN + ".oxr.md", "柳堤水闸。", "theory")
+        topic = studio.call("topics", title="水闸何时竣工？")["id"]
+        for item in (key, scan):
+            studio.call("uses", topic_id=topic, item_id=item, role="限定", statement_rev=1)
+        other = Studio(client, cfg, "Beta")
+        other.save("甲.txt", "乙村记录", edition="original", memo="乙项目私有备注")
+        other.save(SCAN + ".oxr.md", "柳堤水闸。", "theory", memo="乙项目理论备注")
+        Studio(client, cfg, MOUNT).save(REF, "水闸竣工")
         audio = home / "录音"
         audio.mkdir()
         (audio / "示例.mp3").write_bytes(b"synthetic audio bytes")
@@ -86,12 +103,25 @@ def produce(home, outgoing):
             assert z.testzip() is None and not any(n.startswith("external/") for n in z.namelist())
             assert not any(str(home).encode() in z.read(n) for n in z.namelist())
         shutil.copyfile(path, outgoing / path.name)
+        light = run(client, "create", light=True)
+        shutil.copyfile(Path(light["directory"]) / light["name"], outgoing / light["name"])
     print("PASS: synthetic full backup with relative paths, confirmed edition, recording and page 12")
 
 
 def consume(home, incoming):
     original = external(home / "移动硬盘 新位置")
-    archive, = incoming.glob("PaperRAG-*.zip")
+    packages = {}
+    formats = set()
+    for file in incoming.glob("PaperRAG-*.zip"):
+        with ZipFile(file) as z:
+            data = json.loads(z.read("manifest.json"))
+            assert data["light"] not in packages
+            formats.add(data["format"])
+            packages[data["light"]] = file
+    archive = packages[False]
+    assert len(formats) == 1
+    legacy = formats == {"PaperRAG/1"}
+    assert legacy or set(packages) == {False, True}
     config = _write_test_config(home)
     library = backup.default_folder()
     library.mkdir()
@@ -99,6 +129,10 @@ def consume(home, incoming):
     old = load_config(config)
     before = (original / REF).read_bytes()
     with session(config) as (_, client):
+        wrong = external(home / "错误挂载")
+        (wrong / REF).write_bytes("文件同名，但来源不同。".encode())
+        restore(client, {"name": archive.name}, 400, mounts={MOUNT: pick(client, wrong)})
+        assert load_config(config) == old
         result = restore(client, {"name": archive.name}, mounts={MOUNT: pick(client, original)})
         assert result["switched"] and result["sync"]
     with session(config) as (engine, client):
@@ -119,9 +153,78 @@ def consume(home, incoming):
                                               quote=item["quote"])).json()["image"]
         assert not client.post("/api/file/trash", json=dict(kb="primary", project=MOUNT, rel_path=REF)).is_success
         assert before == (original / REF).read_bytes()
+        if not legacy:
+            identities = verify_records(client, cfg)
+            light = packages[True]
+            shutil.copyfile(light, library / light.name)
+            result = restore(client, {"name": light.name}, mounts={MOUNT: pick(client, original)})
+            assert result["switched"] and result["sync"]
+        else:
+            run(client, "previous", confirmed=True)
+            assert load_config(config) == old
+            return
+    with session(config) as (engine, client):
+        assert not engine.sync_theory().errors and not engine.sync_primary().errors
+        assert verify_records(client, engine.config) == identities
+        verify_withdrawals(client, engine.config)
         run(client, "previous", confirmed=True)
-        assert load_config(config) == old
-    print("PASS: foreign backup restored, reopened and resynced, citation, audio, read-only remap, rollback")
+        assert load_config(config).index_dir == cfg.index_dir
+        assert before == (original / REF).read_bytes()
+    with session(config) as (engine, client):
+        assert verify_records(client, engine.config) == identities
+    print("PASS: full + lightweight migration, stable IDs, read-only remap and clean rollback")
+
+
+def verify_records(client, cfg):
+    studio = Studio(client, cfg)
+    data = studio.call("query")
+    assert data["total"] == data["sources"] == 2
+    assert all(item["uses"][0]["role"] == "限定" for item in data["items"])
+    written = studio.call("output/preview")
+    assert {row["quote"] for row in written["rows"]} == {"青河村", "柳堤水闸。"}
+    assert not written["skipped"]
+    page = next(row for row in written["rows"] if row["quote"] == "柳堤水闸。")
+    turn = next(row for row in written["rows"] if row["quote"] == "青河村")
+    assert page["location"] == "原书第 12 页 · PDF 第 2 页 · 人工已核实"
+    assert "00:03:35" in turn["location"] and turn["edition"] == "忠实校对稿"
+    proof = studio.call("resolve", id=turn["id"])["proof"]
+    assert proof["corrected"] == "青河村。" and proof["original"] == "青何村。"
+    other = Studio(client, cfg, "Beta")
+    sibling = other.call("output/preview")["rows"]
+    assert len(sibling) == 2 and {r["quote"] for r in sibling} == {"乙村记录", "柳堤水闸。"}
+    beta = next(r for r in sibling if r["quote"] == "乙村记录")
+    assert "00:09:40" in beta["location"]
+    assert "乙项目" not in str(data)
+    assert not {r["id"] for r in written["rows"]} & {r["id"] for r in sibling}
+    for space, key in ((studio, beta["id"]), (other, page["id"])):
+        assert space.request("resolve", id=key).status_code == 409
+        assert space.request("output/preview", ids=[key]).status_code == 409
+    assert other.request("output/render", ticket=written["ticket"], fmt="md").status_code == 409
+    for fmt in ("md", "docx"):
+        result = studio.request("output/render", ticket=written["ticket"], fmt=fmt)
+        assert result.is_success
+        text = result.content.decode() if fmt == "md" else "\n".join(
+            p.text for p in Document(io.BytesIO(result.content)).paragraphs)
+        assert all(term in text for term in ("青河村", "00:03:35", "柳堤水闸。", page["location"]))
+        assert all(term not in text for term in ("乙村记录", "乙项目", "青何村", "00:09:40", "甲.txt"))
+    mounted, = Studio(client, cfg, MOUNT).call("output/preview")["rows"]
+    assert mounted["quote"] == "水闸竣工"
+    print("PASS: separate same-name transcripts, shared scan, timed turn, PDF 2 / printed 12, Word and Markdown")
+    return {r["id"]: (r["version"], r["location"]) for r in [*written["rows"], *sibling, mounted]}
+
+
+def verify_withdrawals(client, cfg):
+    studio = Studio(client, cfg)
+    before = studio.call("output/preview")
+    scope, items = citation(client)
+    assert client.post(API, json=dict(scope, action="revoke", confirmed=True, token=items[0]["token"])).is_success
+    assert studio.request("output/render", ticket=before["ticket"], fmt="docx").status_code == 409
+    assert [r["quote"] for r in studio.call("output/preview")["rows"]] == ["青河村"]
+    params = {"project": "Alpha", "rel_path": "甲.txt"}
+    post(client, "unconfirm", dict(params, version=post(client, "open", params)["version"]))
+    assert not studio.call("output/preview")["rows"]
+    assert [r["quote"] for r in Studio(client, cfg, "Beta").call("output/preview")["rows"]] == ["乙村记录"]
+    print("PASS: revoke exact page and confirmed edition after migration, reject old preview, preserve sibling")
 
 
 def main():

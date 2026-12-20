@@ -19,7 +19,7 @@ function backupSettings(root) {
         <button id="backup-audio" class="btn btn-xs btn-secondary">选择录音文件夹…</button>
         <span id="backup-audio-path"></span>
       </details>
-      <p class="settings-note">两种备份都含可能敏感的校对原话、标注、词表、缺口、报告与核实引文。备份未加密，请保存在私密位置。模型、接口密钥和定位缓存不随包迁移。</p>
+      <p class="settings-note">两种备份都含可能敏感的校对原话、标注、词表、缺口、报告与核实引文。${window.EvidenceUI?"也含研究摘录、用途和备忘。旧程序无法读取此新版备份。":""}备份未加密，请保存在私密位置。模型、接口密钥和定位缓存不随包迁移。</p>
       <div class="settings-action-row">
         <button class="btn btn-sm btn-primary" id="backup-create">一键备份</button>
         <button class="btn btn-sm btn-ghost" id="backup-reveal">打开文件夹</button>
@@ -159,7 +159,7 @@ function backupSettings(root) {
     const mounts = Object.create(null), sources = Object.create(null);
     const c = info.counts;
     preview.innerHTML = `<p><strong>${info.light ? "轻量" : "完整"}备份</strong> · ${esc(new Date(info.created).toLocaleString())} · 展开约 ${esc(formatBytes(info.size))}</p>
-      <p>${info.projects.length} 个项目 · ${info.files} 个文件 · ${esc(c.review_documents)} 份校对版本 · ${esc(c.doc_annotations)} 条标注 · ${esc(c.scan_citations)} 条引文核验记录</p>
+      <p>${info.projects.length} 个项目 · ${info.files} 个文件 · ${esc(c.review_documents)} 份校对版本 · ${esc(c.doc_annotations)} 条标注 · ${esc(c.scan_citations)} 条引文核验记录${c.evidence_items!=null?" · "+esc(c.evidence_items)+" 条研究摘录 · "+esc(c.evidence_uses)+" 条用途":""}</p>
       <p class="settings-note">${esc(info.projects.join("、"))}</p>
       ${info.light ? '<p class="settings-note">默认从当前双库核对并复制原件。原件在别处可另选目录。</p>' : ""}
       ${info.included.length ? '<p class="settings-note">随包恢复为只读项目　'+esc(info.included.join("、"))+'</p>' : ""}

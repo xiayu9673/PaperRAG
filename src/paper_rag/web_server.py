@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -40,7 +41,8 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from paper_rag import backup, materials, scan_pages
+from paper_rag import backup, materials, scan_pages, evidence_store
+from paper_rag.evidence_routes import Evidence
 from paper_rag.clipper import import_clipped_item, unpacked_clipper_origin, validate_downloads_pdf_path
 from paper_rag.config import (
     MountConflict,
@@ -274,6 +276,7 @@ class _LibraryGate:
         self.state = state
         state["busy"] = False
         state["requests"] = 0
+        self.records_lock = anyio.Lock()
 
     async def __call__(self, scope, receive, send):
         path = scope.get("path", "")
@@ -293,7 +296,12 @@ class _LibraryGate:
         self.state["requests"] += 1
         self.state["busy"] = exclusive
         try:
-            await self.app(scope, receive, send)
+            # Keep a checked export and a simultaneous revoke/move in a defined order.
+            guarded = (path.startswith(("/api/evidence/", "/api/project/", "/api/subkb/")) or
+                       path in ("/api/file/trash", "/api/file/move", "/api/file/scan-citation",
+                                "/api/review/confirm", "/api/review/unconfirm", "/api/review/rebase"))
+            async with self.records_lock if guarded else contextlib.nullcontext():
+                await self.app(scope, receive, send)
         finally:
             self.state["requests"] -= 1
             if exclusive:
@@ -566,6 +574,7 @@ def create_app(
     backup_ticket = None
     task_tracker = TaskTracker()
     review = ReviewCore(active_engine)
+    evidence = Evidence(active_engine, review)
     review_index = ReviewIndex(active_engine, review)
     review_jobs = ReviewJobs(active_engine, review, task_tracker, llm_transport_override)
     batches = SummaryBatch(task_tracker)
@@ -821,9 +830,12 @@ def create_app(
             return Response("工作台的界面文件不完整。请重新解压完整安装包，保留原有配置和知识库。", status_code=500, media_type="text/plain")
         html = index_html.read_text(encoding="utf-8")
         html = html.replace("__CURRENT_LIBRARY__", library["id"])
+        html = html.replace("<!-- evidence-assets -->",
+                            '<link rel="stylesheet" href="/assets/evidence.css">'
+                            '<script src="/assets/evidence.js"></script>')
         if active_engine.config.index_dir.parent.name.startswith("restored-"):
             html = html.replace('data-library="', f'data-recovered="{library["id"]}" data-library="', 1)
-        for asset in ("review.css", "review.js", "citations.js", "backup.js"):
+        for asset in ("review.css", "review.js", "citations.js", "backup.js", "evidence.js", "evidence.css"):
             file = WEB_ASSETS_DIR / asset
             if file.is_file():
                 html = html.replace(f"/assets/{asset}", f"/assets/{asset}?v={file.stat().st_mtime_ns}")
@@ -1175,7 +1187,7 @@ def create_app(
             return _err(exc, action="open")
 
     def _switch_library(path, digest, mounts, progress, sources=None):
-        nonlocal active_engine, owns_engine, review, review_index, review_jobs, batches, diagnoses
+        nonlocal active_engine, owns_engine, review, review_index, review_jobs, batches, diagnoses, evidence
         cfg = active_engine.config
         if path is None:
             target = backup.previous(cfg)
@@ -1208,6 +1220,7 @@ def create_app(
             raise
         active_engine, review, review_index, review_jobs = new_engine, core, index, jobs
         batches, diagnoses, owns_engine = new_batches, new_gaps, True
+        evidence = Evidence(active_engine, review)
         library["id"] = backup.workspace(target)
         task_tracker.clear_recent()
         with contextlib.suppress(Exception):
@@ -1292,6 +1305,25 @@ def create_app(
             logger.warning("Library transfer %s (%s)", action, type(exc).__name__)
             task_tracker.fail_task(tid, msg)
             return _err(msg)
+
+    async def api_evidence(request):
+        action = request.path_params["action"]
+        if action != "bridge" and request.headers.get("x-paperrag-library") != library["id"]:
+            return _err(evidence_store.SCOPE, 409)
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        try:
+            result = await anyio.to_thread.run_sync(evidence.handle, action, body)
+            if isinstance(result, Response):
+                return result
+            return JSONResponse(result, headers={"Cache-Control": "no-store"})
+        except sqlite3.IntegrityError:
+            return _err("关联已存在或已失效，请刷新后核对。", 409)
+        except Exception as exc:
+            if action == "bridge":
+                return _err("授权或记录已变化，请在研究证据中重新核对。", 403)
+            return _err(exc, 409 if isinstance(exc, InputProblem) else 400, action="file")
 
     async def api_review(request):
         return await review_endpoint(active_engine, review, review_index, review_jobs,
@@ -1632,6 +1664,7 @@ def create_app(
                     "SELECT 1 FROM review_documents WHERE project=? AND relative_path=? AND active=1",
                     (project, new_rel)).fetchone():
                 raise InputProblem("目标位置有另一份文稿的校对记录，请先核对，原件没有移动。")
+            evidence_store.check_move(studio._conn, "primary", project, old_rel, new_rel)
             before_stamp = source_stamp(src.stat())
             old_src = str(src.resolve())
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -1706,36 +1739,32 @@ def create_app(
                 if not companions:
                     return JSONResponse(await anyio.to_thread.run_sync(
                         _classify_primary, project, old_rel, target_sub, kind, body.get("ticket")))
+            studio = active_engine.studio_store
+            with studio._lock:
+                evidence_store.check_move(studio._conn, kb, project, old_rel, _canonical_rel_path(dest, root))
             dest_dir.mkdir(parents=True, exist_ok=True)
-            safe_move(src, dest)
-            new_rel = _canonical_rel_path(dest, root)
-            active_engine.studio_store.move_annotation(
-                kb=kb,
-                project=(project if kb == "primary" else ""),
-                old_rel=old_rel,
-                new_rel=new_rel,
-            )
+            paths = [(src, dest)] + [(c, dest_dir / c.name) for c in companions]
+            updates = [(_canonical_rel_path(a, root), _canonical_rel_path(b, root)) for a, b in paths]
+
+            def undo_move(current, previous):
+                if check_unlinked(previous, root).exists():
+                    raise InputProblem("原位置已被占用。请核对原件和配套文件，再重新同步。")
+                safe_move(check_unlinked(current, root), previous)
+
+            with contextlib.ExitStack() as rollback:
+                for source, destination in paths:
+                    if check_unlinked(destination, root).exists():
+                        raise InputProblem("目标位置有同名文件，未覆盖原件。")
+                    safe_move(check_unlinked(source, root), destination)
+                    rollback.callback(undo_move, destination, source)
+                studio.move_annotations(kb, project, updates)
+                rollback.pop_all()
+            new_rel = updates[0][1]
+            moved_companions = [new for old, new in updates[1:]]
             if kb == "primary":
                 review_index.prune()
-            # Clean old index entry so next sync (or immediate sync) stays crisp
-            active_engine.get_store(kb).delete_document_by_source(str(src))
-
-            moved_companions: list[str] = []
-            for comp in companions:
-                comp_dest = dest_dir / comp.name
-                if comp_dest.exists():
-                    continue
-                comp_old_rel = _canonical_rel_path(comp, root)
-                safe_move(comp, comp_dest)
-                comp_new_rel = _canonical_rel_path(comp_dest, root)
-                active_engine.studio_store.move_annotation(
-                    kb=kb,
-                    project=(project if kb == "primary" else ""),
-                    old_rel=comp_old_rel,
-                    new_rel=comp_new_rel,
-                )
-                active_engine.get_store(kb).delete_document_by_source(str(comp))
-                moved_companions.append(comp_new_rel)
+            for source, _ in paths:
+                active_engine.get_store(kb).delete_document_by_source(str(source))
 
             return JSONResponse(
                 {
@@ -2030,6 +2059,9 @@ def create_app(
                 if dst_path.exists() and not is_case_only:
                     return _err("已有同名子库。请换个名称。", 409)
 
+                studio = active_engine.studio_store
+                with studio._lock:
+                    evidence_store.check_move(studio._conn, kb, project, old_sub, new_sub, folder=True)
                 dst_path.parent.mkdir(parents=True, exist_ok=True)
                 if is_case_only:
                     tmp_dir = (
@@ -2256,6 +2288,10 @@ def create_app(
                 if old_proj not in projects:
                     return _err("找不到这个项目。请刷新后重新选择。", 404)
 
+                studio = active_engine.studio_store
+                with studio._lock:
+                    if studio._conn.execute("SELECT 1 FROM evidence_spaces WHERE project=?", (new_proj,)).fetchone():
+                        return _err("目标名称已有研究记录，请换一个名称。", 409)
                 is_external = old_proj in active_engine.config.mounted_primary_projects
                 if is_external:
                     if new_proj in projects or (active_engine.config.primary_dir / new_proj).exists():
@@ -4422,6 +4458,7 @@ def create_app(
             return _err(exc, 400, action="open")
 
     routes = [
+        Route("/api/evidence/{action:path}", api_evidence, methods=["POST"]),
         Route("/", index_page, methods=["GET"]),
         Route("/api/health", api_health, methods=["GET"]),
         Route("/api/overview", api_overview, methods=["GET"]),

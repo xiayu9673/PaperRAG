@@ -20,7 +20,7 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from paper_rag import __version__
+from paper_rag import __version__, evidence_store
 from paper_rag.config import (
     _CONFIG_WRITE_LOCK, _format_toml_key, _overlaps, _SECTION_HEADER_RE, _toml_key_pattern,
     _toml_section_pattern, _validate_and_write_toml, load_config, validate_project_name,
@@ -29,7 +29,8 @@ from paper_rag.feedback import InputProblem
 from paper_rag.indexer import DualKnowledgeEngine, source_stamp, compute_file_sha256
 from paper_rag.platform_utils import check_unlinked
 
-FORMAT = "PaperRAG/1"
+FORMAT = "PaperRAG/2"
+LEGACY = "PaperRAG/1"
 NAME = re.compile(r"PaperRAG-(?:Auto-)?\d{8}-\d{6}-[0-9a-f]{8}\.zip")
 BAD = "备份内容不完整、已损坏或格式不兼容。请重新复制，或选择另一份备份。"
 CHANGED = "备份期间资料或设置发生变化。请等编辑或同步结束后重新备份。"
@@ -38,10 +39,12 @@ SPACE = "可用空间不足。请腾出磁盘空间或选择其他备份位置�
 CHUNK = 1024 * 1024
 MAX_MANIFEST = 64 * CHUNK
 MAX_ROW = 128 * CHUNK
-STUDIO = ("sub_kb_settings", "gap_items", "doc_annotations", "ai_reports", "cleaning_rules",
+STUDIO_V1 = ("sub_kb_settings", "gap_items", "doc_annotations", "ai_reports", "cleaning_rules",
           "cleaning_proposals", "review_documents", "review_trash", "review_jobs", "scan_citations")
+STUDIO = STUDIO_V1 + evidence_store.TABLES
 INDEX = ("meta", "documents", "chunks", "chunks_fts")
 TABLES = {"studio": STUDIO, "theory": INDEX, "primary": INDEX}
+TABLES_V1 = {**TABLES, "studio": STUDIO_V1}
 PATHS = ("theory_dir", "primary_dir", "index_dir")
 
 
@@ -215,11 +218,44 @@ def _records(db, table, allowed, files, mounts, counts):
             record["embedding"] = base64.b64encode(record["embedding"]).decode("ascii")
         elif table == "chunks_fts" and row["rowid"] not in allowed:
             continue
+        if table == "evidence_spaces":
+            record["binding"] = ""
+        if table in evidence_store.TABLES:
+            counts[table] += 1
         if table in ("documents", "scan_citations", "doc_annotations", "review_documents", "gap_items"):
             counts[table] += 1
         payload = (_json(record) + "\n").encode()
         _check(len(payload) <= MAX_ROW, "单条记录太大，无法安全备份。请先单独导出这份记录。")
         yield payload
+
+
+
+def _mounted_evidence(cfg, db, mounts):
+    """References can be saved before the first sync. Verify their files on remap too."""
+    for project, identity in db.execute("SELECT project,binding FROM evidence_spaces"):
+        if project and project not in cfg.resolve_primary_projects():
+            raise InputProblem("研究证据所属项目已离线。请接好原目录再备份。")
+        root = cfg.mounted_primary_projects.get(project)
+        if root is not None and not root.is_dir():
+            continue
+        _check(evidence_store.binding(cfg, project) == identity,
+               "研究项目目录已被替换，请核对原目录后再备份。")
+    for project, rel, suffix, edition in db.execute("""
+            SELECT DISTINCT p.project,s.relative_path,json_extract(i.selector_json,'$.suffix'),i.edition
+            FROM evidence_spaces p JOIN evidence_sources s ON p.id=s.space_id
+            JOIN evidence_items i ON i.source_id=s.id AND i.space_id=p.id WHERE s.kb='primary'"""):
+        if project not in mounts:
+            continue
+        root = cfg.mounted_primary_projects[project]
+        names = [rel]
+        if edition == "scan":
+            names.append(rel[:-4] + suffix)
+        if edition == "snapshot":
+            names.append(rel[:-3] + ".html")
+        for name in names:
+            file = check_unlinked(root / _safe(name), root)
+            if file.is_file():
+                mounts[project][name] = compute_file_sha256(file)
 
 
 def create(cfg, directory, progress, *, light=False, include=(), audio=None, auto=False):
@@ -241,6 +277,7 @@ def create(cfg, directory, progress, *, light=False, include=(), audio=None, aut
     roots = {"theory": cfg.theory_dir, "primary": cfg.primary_dir, "recordings": audio}
     files = {}
     counts = dict(stale=0, documents=0, scan_citations=0, doc_annotations=0, review_documents=0, gap_items=0)
+    counts.update(dict.fromkeys(evidence_store.TABLES, 0))
     mounts = {name: {} for name in cfg.mounted_primary_projects}
     def put(z, name, parts):
         with z.open(name, "w", force_zip64=True) as out:
@@ -275,6 +312,7 @@ def create(cfg, directory, progress, *, light=False, include=(), audio=None, aut
                         if table == "chunks_fts":
                             allowed = {r[0] for r in db.execute("SELECT chunk_id,doc_id FROM chunks") if r[1] in allowed}
                         put(z, f"records/{key}/{table}", _records(db, table, allowed, files, mounts, counts))
+                _mounted_evidence(cfg, stores["studio"], mounts)
                 for name in include:
                     mounts[name] = {}
                 projects = sorted(set(cfg.resolve_primary_projects()))
@@ -299,7 +337,7 @@ def _manifest(z):
     _check(info.file_size <= MAX_MANIFEST)
     data = z.read(info)
     m = json.loads(data)
-    _check(m["format"] == FORMAT and isinstance(m["hashes"], dict) and isinstance(m["mounts"], dict))
+    _check(m["format"] in (FORMAT, LEGACY) and isinstance(m["hashes"], dict) and isinstance(m["mounts"], dict))
     _check(isinstance(m["directories"], list) and isinstance(m["counts"], dict))
     _check(len(z.infolist()) == len(m["hashes"])+1 and set(z.namelist()) == set(m["hashes"]) | {"manifest.json"})
     _check(type(m["original_bytes"]) is int and m["original_bytes"] >= 0)
@@ -307,7 +345,8 @@ def _manifest(z):
     _check(isinstance(m["light"], bool) and isinstance(m["originals"], dict) and isinstance(m["projects"], list))
     _check(isinstance(m["included"], list) and set(m["included"]) <= m["mounts"].keys())
     _check(m["light"] or not m["originals"])
-    records = {f"records/{db}/{t}" for db, tables in TABLES.items()
+    schema = TABLES_V1 if m["format"] == LEGACY else TABLES
+    records = {f"records/{db}/{t}" for db, tables in schema.items()
                if db == "studio" or not m["light"] for t in tables}
     _check(records <= m["hashes"].keys())
     seen = set()
@@ -358,7 +397,7 @@ def inspect(path, progress):
                 populate(path, digest, trial, progress, rehearsal=True)
             finally:
                 trial.close()
-        return dict(digest=digest, version=m["version"], created=m["created"], counts=m["counts"],
+        return dict(digest=digest, format=m["format"], version=m["version"], created=m["created"], counts=m["counts"],
                     mounts=sorted(set(m["mounts"])-set(m["included"])), included=m["included"],
                     size=sum(x.file_size for x in z.infolist()) + (m["original_bytes"] if m["light"] else 0),
                     projects=m["projects"], light=m["light"],
@@ -474,7 +513,8 @@ def populate(path, digest, engine, progress, *, rehearsal=False):
         m, current = _manifest(z)
         _check(current == digest)
         stores = (engine.studio_store, engine.theory_store, engine.primary_store)
-        for (key, tables), store in zip(TABLES.items(), stores, strict=True):
+        schema = TABLES_V1 if m["format"] == LEGACY else TABLES
+        for (key, tables), store in zip(schema.items(), stores, strict=True):
             if m["light"] and key != "studio":
                 skipped.append(key)
                 continue
@@ -485,7 +525,7 @@ def populate(path, digest, engine, progress, *, rehearsal=False):
                     db.execute("DELETE FROM meta")
                 for table in tables:
                     _import_table(z, f"records/{key}/{table}", table, db, engine.config, m, skip, rehearsal)
-                    if table in ("review_documents", "doc_annotations", "gap_items", "scan_citations"):
+                    if table in evidence_store.TABLES or table in ("review_documents", "doc_annotations", "gap_items", "scan_citations"):
                         _check(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == m["counts"][table])
                     if table == "meta":
                         _check(store.get_meta("kb_type") == key)
@@ -494,6 +534,8 @@ def populate(path, digest, engine, progress, *, rehearsal=False):
                             db.execute("DELETE FROM meta WHERE key IN ('embedding_model','embedding_dim')")
                             skip = True
                             skipped.append(key)
+                if key == "studio" and m["format"] == FORMAT:
+                    evidence_store.validate_restore(db, engine.config, m["projects"], rehearsal)
                 if key != "studio" and not skip:
                     _check(not db.execute("SELECT 1 FROM chunks WHERE length(embedding)<>? LIMIT 1",
                                           (4*int(store.get_meta("embedding_dim") or 0),)).fetchone())
