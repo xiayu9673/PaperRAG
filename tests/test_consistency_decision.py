@@ -679,3 +679,29 @@ def test_checks_state_coherence_and_next_action_mapping():
     assert decision.next_action_for("missing") == "gather_evidence"
     assert decision.next_action_for("unparsed") == "human_verify"
     assert decision.next_action_for("confirmed") == "human_confirm"
+
+
+def test_blind_safety_invariants_colloquial_unverified_and_permissive_custody():
+    # Negated / unverified roster checks must never be misread as positive roster membership.
+    u_roster = read(
+        "杏林组首批每户实发两箱肥皂。",
+        "杏林组首批我家实收十盒肥皂。",
+        [(0, "首批每箱装四盒，全部实发无例外。"), (1, "我家只说了实收十盒，没核对在不在名册里。")],
+    )
+    assert u_roster["kind"] == "U"
+    u_batch = read(
+        "南山组所有人无一例外都领到了补贴。",
+        "我未领补贴。",
+        [(0, "南山组本批一律结清，没有例外。"), (1, "我没核实自己属不属于本批。")],
+    )
+    assert u_batch["kind"] == "U"
+    # Permissive custody ("可以暂存") must classify as unverified (not unparsed) so definite R is held.
+    snap, ends, refs = _build_case(
+        "《青山规程》窗口可以暂存相关证明材料。",
+        "我的证明原件在青山窗口留了一周，钥匙在办事员手里。",
+        policy=0,
+    )
+    _, held = _inspect_receipt(
+        snap, ends, refs, kind="R", reason="误把许可条款当禁止", checks=[["custody", "matched", ["L", "R"]]]
+    )
+    assert held["final_kind"] == "U" and held["outcome"] == "missing" and held["semantic_disagreement"] is False

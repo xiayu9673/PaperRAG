@@ -570,7 +570,7 @@ class Judge:
                 refside,
                 "scope",
                 "请核对条款是否明确禁止保管、规定归还或仅说明可以暂存。",
-                state="unparsed",
+                state="unverified",
             )
         elif (
             re.search("原件.{0,8}(?:当场退|就还|退给|已还|即还|已退|当场交还|跟我回家|带走|自己带着)", a)

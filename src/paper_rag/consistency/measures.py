@@ -173,8 +173,11 @@ def amount(main, parts, *, dates=None):
         return ("U", "B", "scope", "平均数或未结清的数量不能排除个体差异，需核实发放范围。", formula)
     if not all(
         ALL.search(t)
-        or re.search(
-            "在册|名册|名单内|原名单|同一批|属于|我也参加|登记表|登记人|登记户|登记册内|名单上有我", t
+        or (
+            re.search(
+                "在册|名册|名单内|原名单|同一批|属于|我也参加|登记表|登记人|登记户|登记册内|名单上有我", t
+            )
+            and not re.search("在不在|属不属于|没核对|未核对|没核实|未核实|不在.{0,6}名", t)
         )
         for t in parts
     ):
