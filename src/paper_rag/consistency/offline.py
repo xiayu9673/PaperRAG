@@ -1,0 +1,113 @@
+"""Verified, self-contained reading copy. No client, network, app or active library is required."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from html import escape
+from pathlib import Path
+
+from paper_rag.evidence_store import check, fingerprint
+
+from .scope import CHOICES, LABELS_PAIR, pair_key
+
+FORMAT = "PaperRAG/consistency/1"
+
+
+def pack(report):
+    body = dict(format=FORMAT, report=report)
+    return dict(**body, checksum=fingerprint(body))
+
+
+def restore(data):
+    check(
+        data["format"] == FORMAT
+        and data["checksum"] == fingerprint(dict(format=FORMAT, report=data["report"])),
+        "回放内容不完整或已变化，请重新导出。",
+    )
+    report = data["report"]
+    snap = report["snapshot"]
+    seen = set()
+    for p in report["pairs"]:
+        check(p["id"] == pair_key(snap, p["ends"]) and p["id"] not in seen and not p["stale"])
+        for e in p["ends"]:
+            u = snap["units"][e["id"]]
+            check(e["id"] in snap["sources"][u["source"]]["units"])
+        seen.add(p["id"])
+    return report
+
+
+def _quote(snap, e):
+    unit = snap["units"][e["id"]]
+    doc = snap["sources"][unit["source"]]
+    meta = " · ".join(
+        [x for x in [doc["title"], doc["label"], unit["speaker"], unit["location"], doc["date"]] if x]
+    )
+    before = unit["text"][: e["start"]]
+    after = unit["text"][e["stop"] :]
+    return f"""<section><small>{escape(meta)}</small>
+    <blockquote>{escape(before)}<mark>{escape(e["exact"])}</mark>{escape(after)}</blockquote>
+    <small>{escape(doc["rel_path"])} · 版本 {escape(doc["version"] or doc["rev"])} · [{e["start"]:d}, {e["stop"]:d})</small></section>"""
+
+
+def html(data):
+    r = restore(data)
+    parts = [
+        """<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'">
+    <title>跨访谈核对 · 离线回放</title><style>
+    body{background:#f7f5f0;color:#1c1917;font:15px/1.75 system-ui,sans-serif;max-width:1050px;margin:auto;padding:24px;overflow-wrap:anywhere}
+    h1{font-size:22px}h2{font-size:16px}article{background:white;padding:14px 20px;margin:18px 0;border-radius:10px}
+    small{color:#57534e}b{color:#115d58}main{display:grid;grid-template-columns:1fr 1fr}
+    section{background:#faf8f4;padding:12px;min-width:0}section+section{background:#edf7f5}
+    blockquote{margin:6px 0;font-size:16px;white-space:pre-wrap}mark{background:#f3c46b}
+    @media(max-width:720px){main{display:block}}@media print{article{break-inside:avoid}}
+    </style><h1>跨访谈核对 · 离线回放</h1>""",
+        f"<b>{escape(r['project'])}　/　{escape(r['label'])}</b><p>建立于 {escape(r['created'])} · 共 {len(r['pairs'])} 对</p>",
+        "<p>本文件为导出当时的选段与意见，已排除当时失效的原话对。文件离线打开后无法跟踪原稿变化，引用前请回工作台核验。位置按码点从 0 起算，不含终点。</p>",
+    ]
+    parts.append(
+        f"<p>本机初筛 {r['summary']['local']:d} 对。以下处理数量为执行时记录，包含后来失效的部分。</p>"
+    )
+    for row in r.get("review_counts", []):
+        parts.append(
+            f"<p>{escape(row['actor'])}　复核 {row['compared']:d} 对，其中 {row['negative']:d} 对未提示问题。</p>"
+        )
+    if r["log"] and r["log"][-1]["type"] not in ("local", "end"):
+        parts.append("<p>最后一轮未取得结束记录，部分判断可能尚未返回。</p>")
+    if not r["pairs"]:
+        parts.append("<p>本次未产生可对读的提示。未比较的材料和遗漏仍需人工核对。</p>")
+    for i, p in enumerate(r["pairs"], 1):
+        decision = CHOICES[p["decision"]["choice"]] if p["decision"] else "待判断"
+        kinds = "、".join(dict.fromkeys(LABELS_PAIR[o["kind"]] for o in p["opinions"]))
+        parts.append(f"<article><h2>{i}　{kinds} · {decision}</h2><main>")
+        parts.extend(_quote(r["snapshot"], e) for e in p["ends"])
+        parts.append("</main>")
+        for o in p["opinions"]:
+            who = {"local": "本机线索", "manual": "手工对读"}.get(o["actor"], o["actor"])
+            parts.append(f"<p><b>{escape(who)} · {LABELS_PAIR[o['kind']]}</b>　{escape(o['reason'])}</p>")
+        for ev in p.get("checks", []):
+            if ev["kind"] == "N":
+                parts.append(f"<p>{escape(ev['actor'])}　在对应选段未提示问题。</p>")
+        for ev in p["decisions"]:
+            parts.append(
+                f"<p><small>{escape(ev['at'])}</small>　{CHOICES[ev['choice']]}　{escape(ev['note'])}</p>"
+            )
+        for ev in p["saved"]:
+            parts.append(f"<p>已存入研究问题　{escape(ev['title'])}　{escape(ev['reason'])}</p>")
+        parts.append("</article>")
+    parts.append(f"<footer>回放摘要　{escape(data['checksum'])}</footer></html>")
+    return "\n".join(parts)
+
+
+def main():
+    cmd = argparse.ArgumentParser(description=__doc__)
+    cmd.add_argument("input", type=Path, help="跨访谈回放 JSON")
+    cmd.add_argument("--out", type=Path, required=True, help="新建离线 HTML")
+    args = cmd.parse_args()
+    try:
+        content = html(json.loads(args.input.read_text("utf-8-sig")))
+        with args.out.open("x", encoding="utf8") as f:
+            f.write(content)
+    except (KeyError, ValueError, OSError, TypeError, IndexError, AttributeError, RecursionError):
+        cmd.error("请核对回放包并选择尚不存在的输出文件。")

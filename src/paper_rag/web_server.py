@@ -99,6 +99,8 @@ from paper_rag.review_core import ReviewCore
 from paper_rag.review_index import ReviewIndex, passage
 from paper_rag.review_jobs import ReviewJobs
 from paper_rag.review_eval.service import Evaluations
+from paper_rag.consistency.service import Consistency
+from paper_rag.consistency.offline import html as consistency_html
 from paper_rag.review_routes import review_endpoint
 from paper_rag.ris_importer import (
     decode_ris_bytes,
@@ -298,7 +300,7 @@ class _LibraryGate:
         self.state["busy"] = exclusive
         try:
             # Keep a checked export and a simultaneous revoke/move in a defined order.
-            guarded = (path.startswith(("/api/evidence/", "/api/review-eval/", "/api/project/", "/api/subkb/")) or
+            guarded = (path.startswith(("/api/evidence/", "/api/review-eval/", "/api/consistency/", "/api/project/", "/api/subkb/")) or
                        path in ("/api/file/trash", "/api/file/move", "/api/file/scan-citation",
                                 "/api/review/confirm", "/api/review/unconfirm", "/api/review/rebase"))
             async with self.records_lock if guarded else contextlib.nullcontext():
@@ -579,6 +581,7 @@ def create_app(
     review_index = ReviewIndex(active_engine, review)
     review_jobs = ReviewJobs(active_engine, review, task_tracker, llm_transport_override)
     evaluations = Evaluations(review, review_jobs, task_tracker)
+    consistency = Consistency(review, review_jobs, task_tracker)
     batches = SummaryBatch(task_tracker)
     diagnoses = GapJobs(active_engine, task_tracker, llm_transport_override)
     clipper_sync_executor = ThreadPoolExecutor(
@@ -840,7 +843,10 @@ def create_app(
         html = html.replace("<!-- review-eval-assets -->",
                             '<link rel="stylesheet" href="/assets/review_eval.css">'
                             '<script src="/assets/review_eval.js"></script>')
-        for asset in ("review_eval.js", "review_eval.css", "review.css", "review.js",
+        html = html.replace("<!-- consistency-assets -->",
+                            '<link rel="stylesheet" href="/assets/consistency.css">'
+                            '<script src="/assets/consistency.js"></script>')
+        for asset in ("consistency.css", "consistency.js", "review_eval.js", "review_eval.css", "review.css", "review.js",
                       "citations.js", "backup.js", "evidence.js", "evidence.css"):
             file = WEB_ASSETS_DIR / asset
             if file.is_file():
@@ -1194,7 +1200,7 @@ def create_app(
 
     def _switch_library(path, digest, mounts, progress, sources=None):
         nonlocal active_engine, owns_engine, review, review_index, review_jobs, batches, diagnoses, evidence
-        nonlocal evaluations
+        nonlocal evaluations, consistency
         cfg = active_engine.config
         if path is None:
             target = backup.previous(cfg)
@@ -1227,6 +1233,7 @@ def create_app(
             raise
         active_engine, review, review_index, review_jobs = new_engine, core, index, jobs
         evaluations = Evaluations(review, review_jobs, task_tracker)
+        consistency = Consistency(review, review_jobs, task_tracker)
         batches, diagnoses, owns_engine = new_batches, new_gaps, True
         evidence = Evidence(active_engine, review)
         library["id"] = backup.workspace(target)
@@ -1332,6 +1339,28 @@ def create_app(
             if action == "bridge":
                 return _err("授权或记录已变化，请在研究证据中重新核对。", 403)
             return _err(exc, 409 if isinstance(exc, InputProblem) else 400, action="file")
+
+    async def api_consistency(request):
+        if request.headers.get("x-paperrag-library") != library["id"]:
+            return _err(evidence_store.SCOPE, 409)
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        action = request.path_params["action"]
+        try:
+            data = await consistency.handle(action, body)
+            headers = {"Cache-Control": "no-store"}
+            if action == "export" and body.get("format") == "html":
+                return Response(
+                    await anyio.to_thread.run_sync(consistency_html, data),
+                    media_type="text/html",
+                    headers={**headers, "Content-Disposition": 'attachment; filename="interview-comparison.html"'},
+                )
+            return JSONResponse(data, headers=headers)
+        except InputProblem as exc:
+            return _err(exc, 409, action="file")
+        except Exception:
+            return _err("未能完成跨访谈核对。请核对选稿、版本和当前项目，已保存的记录仍可回放。", 400)
 
     async def api_review_eval(request):
         if request.headers.get("x-paperrag-library") != library["id"]:
@@ -4536,6 +4565,7 @@ def create_app(
         Route("/api/ai/analyze-gaps", api_ai_analyze_gaps, methods=["POST"]),
         Route("/api/ai/latest-report", api_ai_latest_report, methods=["GET"]),
         Route("/api/review-eval/{action:str}", api_review_eval, methods=["POST"]),
+        Route("/api/consistency/{action:str}", api_consistency, methods=["POST"]),
         Route("/api/review/{action:str}", api_review, methods=["POST"]),
         Route("/api/cleaning/overview", api_cleaning_overview, methods=["GET"]),
         Route("/api/clipper/targets", api_clipper_targets, methods=["GET", "POST"]),
@@ -4593,6 +4623,7 @@ def create_app(
                     stop.set()
         finally:
             await evaluations.close()
+            await consistency.close()
             await review_jobs.close()
             review_index.close()
             await diagnoses.close()

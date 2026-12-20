@@ -5,6 +5,7 @@
   const turns = $("review-segments");
   const queue = $("review-queue");
   const audio = $("review-audio");
+  let comparisonAnchor=null;
   const kinds = {entity:"专名", speaker:"发言人", number:"数字与时间", format:"标点与断句",
     fold:"折叠片段", fact:"事实旁注", listen:"建议回听", text:"文字修正"};
   const names = {original:"原始转录稿", corrected:"忠实校对稿", readable:"易读整理稿", history:"修改记录"};
@@ -74,6 +75,7 @@
   }
 
   function leave() {
+    comparisonAnchor=null;
     window.ReviewEvaluation?.leave();
     selectionButton.classList.add("hidden");
     generation++;
@@ -82,12 +84,12 @@
     requested=null;
     compactFiles=false;
   }
-  window.openReview = (projectName,path,segmentId) => {
+  window.openReview = (projectName,path,segmentId,comparison=null) => {
     if (!projectName) return;
     closeDocDrawer();
     state.selectedProject = projectName;
     localStorage.setItem(SAVED_PROJECT_KEY, projectName);
-    requested = {path,segmentId};
+    requested = {path,segmentId,comparison};
     switchView("cleaning");
   };
 
@@ -128,7 +130,7 @@
         return empty("这个项目还没有访谈稿。支持 Word（.docx）、TXT、Markdown、SRT、VTT 和转写 JSON。政策与档案仅作已核验参考。", true);
       }
       if (!chosen && desired?.path) notice("当前项目里找不到这份访谈稿，请核对文件位置。");
-      await openFile(chosen || files[0], desired?.segmentId);
+      await openFile(chosen || files[0], desired?.segmentId,chosen && desired?.comparison);
     } catch (err) {
       if (current(gen)) {
         resetDoc();
@@ -139,6 +141,7 @@
   }
 
   function resetDoc() {
+    comparisonAnchor=null;
     window.ReviewEvaluation?.leave();
     stopPlayer();
     doc=null; target=""; selected="";
@@ -194,8 +197,9 @@
     $("review-files-toggle").setAttribute("aria-expanded", String(show));
   }
 
-  async function openFile(f, segmentId) {
+  async function openFile(f, segmentId,comparison=null) {
     const gen=++generation;
+    comparisonAnchor=null;
     const change=rel!==f.rel_path || !doc;
     if (change) {
       rel=f.rel_path;
@@ -227,8 +231,26 @@
       $("review-start").disabled=!!doc.stale;
       hide("review-player",!!doc.stale);
       renderFiles();
+      if(comparison && !doc.stale && byId(segmentId)){
+        selected="";target=segmentId;
+        const {source,end,unit}=comparison;
+        const confirmed=source.edition==="confirmed";
+        view=confirmed && doc.confirmed && !doc.dirty ? "corrected":"original";
+        const sameVersion=confirmed ? doc.published_id===source.version && !doc.dirty : !doc.confirmed;
+        if(sameVersion && byId(segmentId)[view]===unit.text &&
+           Array.from(unit.text).slice(end.start,end.stop).join("")===end.exact){
+          comparisonAnchor={document:doc,segmentId,view,end};
+        }
+      }
       renderDocument(true);
       if (!doc.stale && !audio.src) restoreAudio();
+      if(comparison && !doc.stale){
+        if(!comparisonAnchor){
+          notice("当前文稿与核对版不同，未标记原句。请返回跨访谈核对查看冻结版本。");return;
+        }
+        turns.querySelector(".rv-active .rv-body mark")?.scrollIntoView({block:"nearest"});
+        if(comparison.listen)playTurn(byId(segmentId));
+      }
     } catch(err) {
       if (!current(gen)) return;
       resetDoc();
@@ -515,11 +537,13 @@
       <span class="review-caption">已检查 ${doc.checked} / ${doc.total} 段${doc.stale?"":doc.dirty && doc.confirmed?" · 有新修改待确认":doc.confirmed?" · 已用于研究":" · 原稿用于研究"}</span>
       ${doc.proposals.length ? shortBtn('id="review-toggle-queue"',`待核对 ${doc.pending} 条`) : '<span class="review-caption">待核对 0 条</span>'}
       ${!doc.stale && window.ReviewEvaluation ? shortBtn('id="review-evaluate"',window.ReviewEvaluation.label(scope())) : ""}
+      ${window.ConsistencyUI ? shortBtn('id="review-consistency"',window.ConsistencyUI.label(project)) : ""}
     </div>
     <div class="rv-modes" role="group" aria-label="选择文稿版本">
     ${Object.entries(names).filter(([key])=>key!=="history").map(([key,n])=>`
       <button type="button" data-view-mode="${key}" aria-pressed="${key===view}">${n}</button>`).join("")}
     </div>`;
+    $("review-consistency")?.addEventListener("click",()=>window.ConsistencyUI.open(project,rel));
     $("review-evaluate")?.addEventListener("click",()=>window.ReviewEvaluation.open({
       scope:scope(), doc, download, locate(p,action) {
         const s=byId(p.segment_id);
@@ -605,6 +629,14 @@
         const a=active.start,b=a+Array.from(active.original).length;
         if(Number.isInteger(a) && a>=0 && chars.slice(a,b).join("")===active.original)
           text=esc(chars.slice(0,a).join("")) + "<mark>" + esc(active.original) + "</mark>" + esc(chars.slice(b).join(""));
+      }
+      // Loading local audio recalculates timestamps and redraws the visible turns.
+      if(comparisonAnchor?.document===doc && comparisonAnchor.view===view &&
+         comparisonAnchor.segmentId===s.id && target===s.id && !selected && !doc.stale){
+        const {start,stop,exact}=comparisonAnchor.end;
+        const chars=Array.from(s[view]);
+        if(chars.slice(start,stop).join("")===exact)
+          text=esc(chars.slice(0,start).join(""))+"<mark>"+esc(exact)+"</mark>"+esc(chars.slice(stop).join(""));
       }
       const playBtn=canPlay
         ? shortBtn('data-play title="从发言段开头回听"', "▶ "+timestamp(s.start))
@@ -1333,6 +1365,7 @@
     const pos=s.start!=null ? s.start : estimatedTimes.get(s.id)?.start;
     if(pos==null || doc.stale)return;
     if(!objectUrl) { pendingTurn=s;linkBtn.click();return; }
+    if(audio.readyState===0) {pendingTurn=s;return;}
     if(pos>=audio.duration) return notice("本段超出了录音长度，请核对时间码或更换录音。");
     clearLoop();
     audio.currentTime=pos;

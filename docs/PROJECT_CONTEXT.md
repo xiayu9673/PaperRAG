@@ -85,7 +85,7 @@
 
 ## 四、当前归档基线与后续规划
 
-- **跨访谈一致性检查（方案已定，尚未接入工作台）**　[产品和代码调研](interview_consistency/RESEARCH.md) · [对照实验](interview_consistency/README.md) · [开发方案](CROSS_INTERVIEW_PLAN.md)。同项目选稿和双端定位先行，外发须另行授权。原生检索提供线索，整组获准后由 Agent 主动请求可比原话，逐对核实。没有人工决定不能改稿或写入正式证据。
+- **跨访谈一致性检查（P0–P2 首版已接入，未部署或发布）**　[调研](interview_consistency/RESEARCH.md) · [对照实验](interview_consistency/README.md) · [实施和回归](CROSS_INTERVIEW_PLAN.md) · [使用说明](../USAGE.md#跨访谈核对)。清洗页与研究证据共用同项目核对记录。本机选稿、两端定位、版本复验、离线回放可独立使用。Agent 取证和逐对复核另行授权，人工判断后还需单独确认才能转存研究证据。待独立长稿、macOS 与 Windows 验收。不得沿用单稿评测的真实资料授权。
 
 - **访谈稿清洗质量评测（已更新本机，尚未正式发布）**　[评测引擎与离线复算](REVIEW_EVAL_ENGINE.md) · [正式方案](REVIEW_WORKBENCH_PLAN.md) · [评测规程](REVIEW_EVALUATION.md) · [架构实测](REVIEW_ARCHITECTURE_EXPERIMENT.md) · [使用说明](../USAGE.md#访谈稿清洗质量评测本地开发版)。技术验收已通过，开发版沿用 2.2.0，评测不自动审批、改写或进入检索。六组脱敏访谈的两家盲评已封存。人工双标和真实质量验收暂缓，收到 A、B 两份独立终稿后再核对、裁决和计分。[工作日志和待办](CHANGELOG_2026-12-20_v2.2.0.md#五待后续更新内容roadmap)中的下一项开发任务为跨访谈一致性检查。
 

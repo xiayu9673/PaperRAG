@@ -1,0 +1,1051 @@
+[
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 8,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 2,
+      "R": 1,
+      "T": 2,
+      "U": 1,
+      "V": 1
+    },
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [],
+    "path": "offline",
+    "project": "01",
+    "selected": 17,
+    "selection_loss": 0,
+    "target": 8
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 8,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 2,
+      "R": 1,
+      "T": 2,
+      "U": 1,
+      "V": 1
+    },
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [],
+    "path": "offline+qwen",
+    "project": "01",
+    "selected": 37,
+    "selection_loss": 0,
+    "target": 8
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 8,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 2,
+      "R": 1,
+      "T": 2,
+      "U": 1,
+      "V": 1
+    },
+    "incomplete": 0,
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [],
+    "path": "replay Codex",
+    "project": "01",
+    "quotes": 16,
+    "selected": 8,
+    "selection_loss": 0,
+    "target": 8
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 8,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 3,
+      "R": 1,
+      "T": 1,
+      "V": 2
+    },
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [],
+    "path": "offline",
+    "project": "02",
+    "selected": 22,
+    "selection_loss": 0,
+    "target": 8
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 8,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 3,
+      "R": 1,
+      "T": 1,
+      "V": 2
+    },
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [],
+    "path": "offline+qwen",
+    "project": "02",
+    "selected": 40,
+    "selection_loss": 0,
+    "target": 8
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 8,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 3,
+      "R": 1,
+      "T": 1,
+      "V": 2
+    },
+    "incomplete": 0,
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [],
+    "path": "replay Codex",
+    "project": "02",
+    "quotes": 16,
+    "selected": 8,
+    "selection_loss": 0,
+    "target": 8
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 7,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 2,
+      "R": 1,
+      "T": 1,
+      "U": 1,
+      "V": 1
+    },
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [],
+    "path": "offline",
+    "project": "03",
+    "selected": 14,
+    "selection_loss": 0,
+    "target": 7
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 7,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 2,
+      "R": 1,
+      "T": 1,
+      "U": 1,
+      "V": 1
+    },
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [],
+    "path": "offline+qwen",
+    "project": "03",
+    "selected": 36,
+    "selection_loss": 0,
+    "target": 7
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 7,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 2,
+      "R": 1,
+      "T": 1,
+      "U": 1,
+      "V": 1
+    },
+    "incomplete": 0,
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [],
+    "path": "replay Codex",
+    "project": "03",
+    "quotes": 14,
+    "selected": 7,
+    "selection_loss": 0,
+    "target": 7
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 8,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 1,
+      "R": 1,
+      "T": 2,
+      "U": 1,
+      "V": 2
+    },
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [],
+    "path": "offline",
+    "project": "04",
+    "selected": 17,
+    "selection_loss": 0,
+    "target": 8
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 8,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 1,
+      "R": 1,
+      "T": 2,
+      "U": 1,
+      "V": 2
+    },
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [],
+    "path": "offline+qwen",
+    "project": "04",
+    "selected": 34,
+    "selection_loss": 0,
+    "target": 8
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 8,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 1,
+      "R": 1,
+      "T": 2,
+      "U": 1,
+      "V": 2
+    },
+    "incomplete": 0,
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [],
+    "path": "replay Codex",
+    "project": "04",
+    "quotes": 16,
+    "selected": 8,
+    "selection_loss": 0,
+    "target": 8
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 4,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 1,
+      "U": 1,
+      "V": 1
+    },
+    "judgment_loss": 2,
+    "miss_tc": 3,
+    "misses": [
+      [
+        "310~516",
+        "R"
+      ],
+      [
+        "379~518",
+        "C"
+      ],
+      [
+        "441~502",
+        "T"
+      ],
+      [
+        "502~512",
+        "T"
+      ]
+    ],
+    "path": "offline",
+    "project": "05",
+    "selected": 15,
+    "selection_loss": 2,
+    "target": 8
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 4,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 1,
+      "U": 1,
+      "V": 1
+    },
+    "judgment_loss": 4,
+    "miss_tc": 3,
+    "misses": [
+      [
+        "310~516",
+        "R"
+      ],
+      [
+        "379~518",
+        "C"
+      ],
+      [
+        "441~502",
+        "T"
+      ],
+      [
+        "502~512",
+        "T"
+      ]
+    ],
+    "path": "offline+qwen",
+    "project": "05",
+    "selected": 37,
+    "selection_loss": 0,
+    "target": 8
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 7,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 1,
+      "R": 1,
+      "T": 2,
+      "U": 1,
+      "V": 1
+    },
+    "incomplete": 0,
+    "judgment_loss": 1,
+    "miss_tc": 1,
+    "misses": [
+      [
+        "379~518",
+        "C"
+      ]
+    ],
+    "path": "replay Codex",
+    "project": "05",
+    "quotes": 14,
+    "selected": 8,
+    "selection_loss": 0,
+    "target": 8
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 7,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 1,
+      "R": 1,
+      "T": 2,
+      "U": 1,
+      "V": 1
+    },
+    "incomplete": 0,
+    "judgment_loss": 1,
+    "miss_tc": 1,
+    "misses": [
+      [
+        "379~518",
+        "C"
+      ]
+    ],
+    "path": "replay Neon High",
+    "project": "05",
+    "quotes": 14,
+    "selected": 8,
+    "selection_loss": 0,
+    "target": 8
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 6,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 2,
+      "R": 1,
+      "T": 1,
+      "V": 1
+    },
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [
+      [
+        "127~498",
+        "U"
+      ]
+    ],
+    "path": "offline",
+    "project": "06",
+    "selected": 14,
+    "selection_loss": 1,
+    "target": 7
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 7,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 2,
+      "R": 1,
+      "T": 1,
+      "U": 1,
+      "V": 1
+    },
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [],
+    "path": "offline+qwen",
+    "project": "06",
+    "selected": 33,
+    "selection_loss": 0,
+    "target": 7
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 7,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 2,
+      "R": 1,
+      "T": 1,
+      "U": 1,
+      "V": 1
+    },
+    "incomplete": 0,
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [],
+    "path": "replay Codex",
+    "project": "06",
+    "quotes": 14,
+    "selected": 7,
+    "selection_loss": 0,
+    "target": 7
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 7,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 2,
+      "R": 1,
+      "T": 1,
+      "U": 1,
+      "V": 1
+    },
+    "incomplete": 0,
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [],
+    "path": "replay Neon High",
+    "project": "06",
+    "quotes": 14,
+    "selected": 7,
+    "selection_loss": 0,
+    "target": 7
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 7,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 3,
+      "R": 1,
+      "U": 1,
+      "V": 1
+    },
+    "judgment_loss": 1,
+    "miss_tc": 1,
+    "misses": [
+      [
+        "681~781",
+        "T"
+      ]
+    ],
+    "path": "offline",
+    "project": "07",
+    "selected": 17,
+    "selection_loss": 0,
+    "target": 8
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 8,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 3,
+      "R": 1,
+      "T": 1,
+      "U": 1,
+      "V": 1
+    },
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [],
+    "path": "offline+qwen",
+    "project": "07",
+    "selected": 35,
+    "selection_loss": 0,
+    "target": 8
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 8,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 3,
+      "R": 1,
+      "T": 1,
+      "U": 1,
+      "V": 1
+    },
+    "incomplete": 0,
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [],
+    "path": "replay Codex",
+    "project": "07",
+    "quotes": 16,
+    "selected": 8,
+    "selection_loss": 0,
+    "target": 8
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 7,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 3,
+      "R": 1,
+      "U": 1,
+      "V": 1
+    },
+    "incomplete": 0,
+    "judgment_loss": 1,
+    "miss_tc": 1,
+    "misses": [
+      [
+        "681~781",
+        "T"
+      ]
+    ],
+    "path": "replay Neon High",
+    "project": "07",
+    "quotes": 14,
+    "selected": 8,
+    "selection_loss": 0,
+    "target": 8
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 0,
+    "hit_by_kind": {},
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [],
+    "path": "offline",
+    "project": "08",
+    "selected": 16,
+    "selection_loss": 0,
+    "target": 0
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 0,
+    "hit_by_kind": {},
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [],
+    "path": "offline+qwen",
+    "project": "08",
+    "selected": 34,
+    "selection_loss": 0,
+    "target": 0
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 0,
+    "hit_by_kind": {},
+    "incomplete": 0,
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [],
+    "path": "replay Codex",
+    "project": "08",
+    "quotes": 0,
+    "selected": 0,
+    "selection_loss": 0,
+    "target": 0
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 0,
+    "hit_by_kind": {},
+    "incomplete": 0,
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [],
+    "path": "replay Neon High",
+    "project": "08",
+    "quotes": 0,
+    "selected": 0,
+    "selection_loss": 0,
+    "target": 0
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 6,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 2,
+      "R": 1,
+      "U": 1,
+      "V": 1
+    },
+    "judgment_loss": 1,
+    "miss_tc": 2,
+    "misses": [
+      [
+        "140~712",
+        "C"
+      ],
+      [
+        "292~634",
+        "T"
+      ]
+    ],
+    "path": "offline",
+    "project": "09",
+    "selected": 33,
+    "selection_loss": 1,
+    "target": 8
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 7,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 2,
+      "R": 1,
+      "T": 1,
+      "U": 1,
+      "V": 1
+    },
+    "judgment_loss": 1,
+    "miss_tc": 1,
+    "misses": [
+      [
+        "140~712",
+        "C"
+      ]
+    ],
+    "path": "offline+qwen",
+    "project": "09",
+    "selected": 55,
+    "selection_loss": 0,
+    "target": 8
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 8,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 3,
+      "R": 1,
+      "T": 1,
+      "U": 1,
+      "V": 1
+    },
+    "incomplete": 0,
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [],
+    "path": "replay Codex",
+    "project": "09",
+    "quotes": 16,
+    "selected": 9,
+    "selection_loss": 0,
+    "target": 8
+  },
+  {
+    "extra": 1,
+    "extra_by_kind": {
+      "V": 1
+    },
+    "extras": [
+      [
+        "563~932",
+        "V"
+      ]
+    ],
+    "false_tc": 0,
+    "hit": 6,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 1,
+      "T": 2,
+      "U": 1,
+      "V": 1
+    },
+    "judgment_loss": 1,
+    "miss_tc": 1,
+    "misses": [
+      [
+        "237~816",
+        "C"
+      ],
+      [
+        "558~690",
+        "R"
+      ]
+    ],
+    "path": "offline",
+    "project": "10",
+    "selected": 32,
+    "selection_loss": 1,
+    "target": 8
+  },
+  {
+    "extra": 1,
+    "extra_by_kind": {
+      "V": 1
+    },
+    "extras": [
+      [
+        "563~932",
+        "V"
+      ]
+    ],
+    "false_tc": 0,
+    "hit": 6,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 1,
+      "T": 2,
+      "U": 1,
+      "V": 1
+    },
+    "judgment_loss": 2,
+    "miss_tc": 1,
+    "misses": [
+      [
+        "237~816",
+        "C"
+      ],
+      [
+        "558~690",
+        "R"
+      ]
+    ],
+    "path": "offline+qwen",
+    "project": "10",
+    "selected": 55,
+    "selection_loss": 0,
+    "target": 8
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 8,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 2,
+      "R": 1,
+      "T": 2,
+      "U": 1,
+      "V": 1
+    },
+    "incomplete": 0,
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [],
+    "path": "replay Codex",
+    "project": "10",
+    "quotes": 16,
+    "selected": 8,
+    "selection_loss": 0,
+    "target": 8
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 7,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 3,
+      "R": 1,
+      "T": 1,
+      "V": 1
+    },
+    "judgment_loss": 1,
+    "miss_tc": 0,
+    "misses": [
+      [
+        "809~979",
+        "U"
+      ]
+    ],
+    "path": "offline",
+    "project": "11",
+    "selected": 31,
+    "selection_loss": 0,
+    "target": 8
+  },
+  {
+    "extra": 1,
+    "extra_by_kind": {
+      "T": 1
+    },
+    "extras": [
+      [
+        "524~742",
+        "T"
+      ]
+    ],
+    "false_tc": 1,
+    "hit": 8,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 3,
+      "R": 1,
+      "T": 1,
+      "U": 1,
+      "V": 1
+    },
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [],
+    "path": "offline+qwen",
+    "project": "11",
+    "selected": 48,
+    "selection_loss": 0,
+    "target": 8
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 8,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 3,
+      "R": 1,
+      "T": 1,
+      "U": 1,
+      "V": 1
+    },
+    "incomplete": 0,
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [],
+    "path": "replay Codex",
+    "project": "11",
+    "quotes": 16,
+    "selected": 8,
+    "selection_loss": 0,
+    "target": 8
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 5,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 2,
+      "R": 1,
+      "U": 1
+    },
+    "judgment_loss": 3,
+    "miss_tc": 2,
+    "misses": [
+      [
+        "331~542",
+        "T"
+      ],
+      [
+        "414~954",
+        "V"
+      ],
+      [
+        "635~719",
+        "T"
+      ]
+    ],
+    "path": "offline",
+    "project": "12",
+    "selected": 31,
+    "selection_loss": 0,
+    "target": 8
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 5,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 2,
+      "R": 1,
+      "U": 1
+    },
+    "judgment_loss": 3,
+    "miss_tc": 2,
+    "misses": [
+      [
+        "331~542",
+        "T"
+      ],
+      [
+        "414~954",
+        "V"
+      ],
+      [
+        "635~719",
+        "T"
+      ]
+    ],
+    "path": "offline+qwen",
+    "project": "12",
+    "selected": 54,
+    "selection_loss": 0,
+    "target": 8
+  },
+  {
+    "extra": 0,
+    "extra_by_kind": {},
+    "extras": [],
+    "false_tc": 0,
+    "hit": 8,
+    "hit_by_kind": {
+      "A": 1,
+      "C": 2,
+      "R": 1,
+      "T": 2,
+      "U": 1,
+      "V": 1
+    },
+    "incomplete": 1,
+    "judgment_loss": 0,
+    "miss_tc": 0,
+    "misses": [],
+    "path": "replay Codex",
+    "project": "12",
+    "quotes": 16,
+    "selected": 8,
+    "selection_loss": 0,
+    "target": 8
+  }
+]

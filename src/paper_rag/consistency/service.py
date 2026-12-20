@@ -1,0 +1,295 @@
+"""Single-use authorizations and restartable, separately recorded discovery and verification."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import secrets
+import sqlite3
+import time
+from dataclasses import dataclass
+
+from paper_rag.evidence_store import SCOPE, check, fingerprint
+from paper_rag.feedback import InputProblem
+from paper_rag.review_eval import transport
+
+from . import agent, scope
+from .ledger import Ledger, action_scope
+
+log = logging.getLogger(__name__)
+CHANGED = "文稿、范围、客户端或执行进度已变化。请重新预览本轮发送范围。"
+INTERRUPTED = "本轮未完成。请核对模型和连接后重新预览，已核验的批次仍保留。"
+
+
+@dataclass
+class Active:
+    scope: dict
+    plan: agent.Plan
+    task_id: str
+    attempt: str
+    limit: int
+    saved: set
+    count: int = 0
+    stage: str = "准备核对"
+    stopping: bool = False
+    sending: asyncio.Task | None = None
+
+    def stop(self):
+        self.stopping = True
+        if self.sending and self.plan.client.name != "api":
+            self.sending.cancel()
+
+
+class Consistency:
+    def __init__(self, core, jobs, tracker):
+        self.ledger = Ledger(core)
+        self.jobs = jobs
+        self.tracker = tracker
+        self.lock = asyncio.Lock()
+        self.active = None
+        self.task = None
+        self.ticket = None
+
+    def plan(self, body):
+        with self.ledger.store._lock:
+            _, _, snap, local, events = self.ledger.require_current(body)
+        name = body.get("client")
+        model = body.get("model")
+        if name == "antigravity" and not model:
+            model = "gemini-4-neon-high"
+        client = transport.resolve(self.jobs, name, model)
+        return agent.Plan(body, client, snap, local, events)
+
+    def status(self, body):
+        active = self.active
+        if not active or active.scope != action_scope(body):
+            return {"running": False}
+        return dict(
+            running=True,
+            stage=active.stage,
+            stopping=active.stopping,
+            current=active.count,
+            limit=active.limit,
+            completed=len(active.plan.judged),
+            requested=len(active.plan.decisions()),
+        )
+
+    async def handle(self, action, body):
+        if action == "status":
+            return self.status(body)
+        if action not in ("stop", "preview", "start"):
+            reply = await asyncio.to_thread(self.ledger.handle, action, body)
+            if action in ("create", "get"):
+                reply["job"] = self.status(dict(body, run_id=reply["run_id"]))
+            if "report" in reply and action != "export":
+                reply["report"]["job"] = self.status(body)
+            return reply
+        async with self.lock:
+            if action == "stop":
+                check(self.active and self.active.scope == action_scope(body), SCOPE)
+                self.active.stop()
+                return dict(stopping=True)
+            check(not self.active, "已有跨访谈核对正在运行，请先等待或停止该任务。")
+            if action == "preview":
+                plan = await asyncio.to_thread(self.plan, body)
+                token = secrets.token_urlsafe(24)
+                preview = plan.preview()
+                self.ticket = (token, time.monotonic() + 300, action_scope(body), plan)
+                return dict(ticket=token, **preview)
+            check(body.get("confirmed") is True and self.ticket, "请先核对接收方和材料，再确认授权。")
+            t, expiry, expected, old = self.ticket
+            check(
+                t == body.get("ticket") and action_scope(body) == expected and time.monotonic() < expiry,
+                CHANGED,
+            )
+            self.ticket = None
+            plan = await asyncio.to_thread(self.plan, body)
+            check(
+                plan.signature == old.signature and plan.initial == old.initial and plan.client == old.client,
+                CHANGED,
+            )
+            summary = plan.preview()
+            attempt = secrets.token_hex(12)
+            tid = self.tracker.start_task(
+                "consistency", "跨访谈核对", steps=[("compare", "准备核对")]
+            ).task_id
+            active = Active(expected, plan, tid, attempt, summary["requests"], set(plan.saved))
+            self.active = active
+            self.task = asyncio.create_task(self._run(active, summary))
+            return dict(started=True)
+
+    def record(self, active, kind, *, hits=(), **fields):
+        plan = active.plan
+        rid = active.scope["run_id"]
+        common = dict(attempt=active.attempt, signature=plan.signature, actor=plan.actor)
+        with self.ledger.core._transaction():
+            slot = None
+            if kind in ("start", "request", "batch"):
+                rec, row, snap, _, events = self.ledger.read(active.scope)
+                check(
+                    rec.scope["generation"] == row["generation"] and fingerprint(plan.snap) == row["stamp"],
+                    CHANGED,
+                )
+                live, invalid = scope.refresh(self.ledger.core, rec.project, snap)
+                check(not invalid, scope.STALE)
+                latest = {
+                    e["batch_id"] for e in events if e["type"] == "batch" and e["signature"] == plan.signature
+                }
+                check(latest == active.saved, CHANGED)
+                if kind == "batch":
+                    keys = set()
+                    for hit in hits:
+                        scope.verify_ends(snap, hit["ends"], live)
+                        pid = scope.pair_key(snap, hit["ends"])
+                        unique = fingerprint([pid, hit["kind"]])
+                        if unique in plan.accepted or unique in keys:
+                            continue
+                        self.ledger.add_pair(rid, snap, dict(hit, attempt=active.attempt))
+                        keys.add(unique)
+                    fields["accepted"] = sorted(keys)
+                    fields["batch_id"] = fingerprint([active.attempt, fields["key"]])
+                    slot = (
+                        fields["batch_id"] if fields.get("invalid") else plan.signature + ":" + fields["key"]
+                    )
+                for src in live.values():
+                    src.assert_current()
+            if kind in ("request", "batch"):
+                check(not active.stopping, INTERRUPTED)
+            self.ledger.event(rid, kind, slot, **common, **fields)
+            return fields
+
+    async def _run(self, active, summary):
+        plan = active.plan
+        tid = active.task_id
+        status = "error"
+        detail = INTERRUPTED
+        try:
+            await asyncio.to_thread(
+                self.record,
+                active,
+                "start",
+                **{k: v for k, v in summary.items() if k != "fragments"},
+                scope_hash=fingerprint(summary["fragments"]),
+            )
+            while not active.stopping and (todo := plan.pending()):
+                # A new batch is planned only from validated, checkpointed requests.
+                packet = todo[0]
+                check(active.count < active.limit, CHANGED)
+                c = plan.client
+                check(await asyncio.to_thread(transport.resolve, self.jobs, c.name, c.model) == c, CHANGED)
+                if active.stopping:
+                    break
+                active.count += 1
+                step = "主动取证" if packet.stage == "find" else "逐对复核"
+                active.stage = f"{step} · 第 {active.count} 次请求"
+                self.tracker.update_task(
+                    tid,
+                    stage_label=step,
+                    detail=f"已判读 {len(plan.judged)} 对",
+                    current=active.count - 1,
+                    total=active.limit,
+                    percent=100 * (active.count - 1) / active.limit,
+                )
+                fields = dict(
+                    key=packet.key,
+                    stage=packet.stage,
+                    index=active.count,
+                    parts=len(packet.refs),
+                    request=fingerprint(packet.messages()),
+                )
+                await asyncio.to_thread(self.record, active, "request", **fields)
+                if active.stopping:
+                    break
+                start = time.monotonic()
+                meta = {}
+                try:
+                    active.sending = asyncio.create_task(
+                        transport.deliver(c, packet, self.jobs.transport if c.name == "api" else None)
+                    )
+                    try:
+                        raw, meta = await active.sending
+                    except asyncio.CancelledError:
+                        if active.stopping:
+                            break
+                        raise
+                    finally:
+                        active.sending = None
+                    if active.stopping:
+                        break
+                    detail = agent.BROKEN
+                    result, hits = packet.parse(raw)
+                    detail = CHANGED
+                    check(
+                        await asyncio.to_thread(transport.resolve, self.jobs, c.name, c.model) == c, CHANGED
+                    )
+                    if active.stopping:
+                        break
+                    saved = await asyncio.to_thread(
+                        self.record,
+                        active,
+                        "batch",
+                        hits=hits,
+                        **fields,
+                        **meta,
+                        **result,
+                        fetched=len(result.get("requested", [])),
+                        checked=len({tuple(q["edge"]) for q in result.get("judgments", [])}),
+                        rejected=len(result.get("invalid", [])),
+                        elapsed=round(time.monotonic() - start, 3),
+                    )
+                    active.saved.add(saved["batch_id"])
+                    plan.apply(saved)
+                    if saved.get("invalid"):
+                        detail = agent.BAD_QUOTE
+                        break
+                    detail = INTERRUPTED
+                except Exception:
+                    await asyncio.to_thread(
+                        self.record,
+                        active,
+                        "failure",
+                        **fields,
+                        **meta,
+                        detail=detail,
+                        elapsed=round(time.monotonic() - start, 3),
+                    )
+                    raise
+            if active.stopping:
+                status, detail = "stopped", "已停止后续发送。已核验的批次仍保留。"
+            elif not plan.pending():
+                status, detail = "done", f"本轮已完成，模型判读 {len(plan.judged)} 对。请回到跨访谈核对查看。"
+        except asyncio.CancelledError:
+            status, detail = "stopped", "已关闭工作台，未完成部分需重新授权。"
+        except Exception as exc:  # noqa: BLE001 - do not expose client responses or local paths
+            if active.stopping:
+                status, detail = "stopped", "已停止后续发送。已核验的批次仍保留。"
+            elif isinstance(exc, InputProblem) and str(exc) in (scope.STALE, CHANGED, agent.BROKEN):
+                detail = str(exc)
+            log.warning("Comparison interrupted (%s)", type(exc).__name__)
+        finally:
+            try:
+                await asyncio.to_thread(
+                    self.record,
+                    active,
+                    "end",
+                    status=status,
+                    detail=detail,
+                    delivered=len(plan.seen),
+                    judged=len(plan.judged),
+                    requested_count=len(plan.decisions()),
+                    request_count=active.count,
+                )
+            except (sqlite3.Error, ValueError, OSError):
+                status, detail = "error", "项目已移除或记录不可用，核对已停止。"
+            self.active = None
+            if status == "error":
+                self.tracker.fail_task(tid, detail)
+            else:
+                self.tracker.finish_task(tid, summary=detail)
+
+    async def close(self):
+        self.ticket = None
+        if self.active:
+            self.active.stop()
+            self.task.cancel()
+            await asyncio.gather(self.task, return_exceptions=True)

@@ -1,0 +1,515 @@
+/* One project-bound reading surface shared by cleaning and research evidence. */
+(() => {
+  "use strict";
+  const kinds={V:"人名地名异写",A:"机构称谓",T:"事件时间",C:"叙述分歧",R:"规定与执行",U:"依据不足"};
+  const choices={same:"同一对象的不同写法",distinct:"不同对象",compatible:"可以同时成立",conflict:"保留分歧",
+    listen:"待回听",verify:"待查档",ask:"待补访",defer:"暂不处理",undo:"撤销上次判断"};
+  const roles=["待判","支持","反例","限定","背景"];
+  const models={codex:"gpt-6.3-astra",antigravity:"gemini-4-neon-high",claude:"claude-opus-5-5",api:""};
+  const clients={codex:"Codex CLI",antigravity:"Antigravity（反重力）",claude:"Claude Code",api:"已配置的 API"};
+  const modes={agent:"自主配对，再逐对复核",local:"只复核本机候选",union:"自主配对并补入本机候选"};
+  const button=(cmd,label,style="ghost",props="")=>`<button type="button" class="btn btn-sm btn-${style}" data-cross="${cmd}" ${props}>${esc(label)}</button>`;
+  const options=(values,selected)=>Object.entries(values).map(([k,v])=>`<option value="${esc(k)}" ${k===selected?"selected":""}>${esc(v)}</option>`).join("");
+  const brief=(v,n=28)=>Array.from(v).slice(0,n).join("")+(v.length>n?"…":"");
+  const when=v=>new Date(v).toLocaleString("zh-CN",{hour12:false});
+  const mark=(text,start,stop)=>{
+    const letters=Array.from(text);
+    return esc(letters.slice(0,start).join(""))+"<mark>"+esc(letters.slice(start,stop).join(""))+"</mark>"+esc(letters.slice(stop).join(""));
+  };
+  let current=null,back=null;
+  async function open(project,from=""){
+    if(!project || current?.open)return;
+    const d=current=document.createElement("dialog");
+    d.className="cx";d.setAttribute("aria-labelledby","cx-title");
+    const launcher=document.activeElement;
+    const find=key=>d.querySelector("#cx-"+key);
+    const live=()=>current===d && d.open && state.selectedProject===project;
+    let ctx={project}, catalog=null, report=null,pairId="",filter="all",screen="select",timer,busy=false;
+    let grant=null, chosenSources=[],editor=null;
+    d.innerHTML=`<header><div><h2 id="cx-title">跨访谈核对</h2><small>${esc(formatProjectName(project))}</small></div>
+      <div class="cx-tools" id="cx-nav"></div>${button("close","关闭")}</header>
+      <div role="alert" id="cx-error" hidden></div><div role="status" id="cx-status" hidden></div>
+      <div id="cx-main" aria-busy="true"></div>`;
+    document.body.append(d);
+    const main=find("main");
+    d.addEventListener("close",()=>{
+      clearTimeout(timer);
+      if(editor?.open)editor.close();
+      if(current===d)current=null;
+      d.remove();
+      if(launcher?.isConnected)launcher.focus({preventScroll:true});
+    },{once:true});
+    d.showModal();
+    function info(t=""){find("status").textContent=t;find("status").hidden=!t;}
+    function error(t=""){find("error").textContent=t;find("error").hidden=!t;}
+    const send=async(action,extra={})=>{
+      if(!live())throw new Error();
+      const data=await api("/api/consistency/"+action,{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({...ctx,...extra})});
+      if(!live())throw new Error();
+      return data;
+    };
+    async function guard(fn,label=""){
+      if(busy)return;busy=true;error();info(label);main.setAttribute("aria-busy","true");
+      try{await fn();}
+      catch(e){if(live())error(e instanceof StudioProblem?e.message:issueMessage(e));}
+      finally{busy=false;info();main.setAttribute("aria-busy","false")}
+    }
+    function enter(name){
+      screen=name;clearTimeout(timer);grant=null;
+      d.classList.toggle("cx-wide",["pairs","manual"].includes(name));
+      find("nav").innerHTML=`${catalog.runs.length?`<select id="cx-history" aria-label="核对记录">
+        <option value="" disabled ${!report?"selected":""}>查看历史记录</option>${options(Object.fromEntries(
+          catalog.runs.map(r=>[r.id,when(r.created)+"　"+r.label])),report?.run_id)}</select>`:""}
+        ${name==="pairs"?button("new","新建核对","secondary"):report?button("pairs","返回对读","secondary"):""}`;
+      main.scrollTop=0;
+    }
+    async function init(reset=false){
+      catalog=await send("open");
+      ctx={project,space_id:catalog.space_id,generation:catalog.generation};
+      const saved=back?.project===project && back.space===ctx.space_id && !reset?back:null;
+      back=null;
+      if(reset&&report)ctx.run_id=report.run_id;
+      const id=saved?.run || (!reset && catalog.runs[0]?.id);
+      if(id){
+        pairId=saved?.id||"";filter=saved?.filter||"all";
+        load(await send("get",{run_id:id}));
+      }else setup();
+    }
+    function setup(){
+      enter("select");
+      chosenSources=[...catalog.files,...catalog.policies].map(item=>({...item}));
+      if(!catalog.files.length){
+        main.innerHTML=`<div class="cx-empty">当前项目还没有可核对的访谈稿。请先导入或关联资料。</div>`;
+        return;
+      }
+      function file(f,i){
+        const policy=f.edition==="policy";
+        const stateText=f.stale?"原件已变化，请先重新核对":f.confirmed?"确认稿"+(f.dirty?" · 有更新的草稿，本次不用":""):"仅原始转录 · 需手动选取";
+        return `<div class="cx-file" data-row="${i}"><div class="cx-file-line"><label class="cx-check">
+          <input type="checkbox" data-source="${i}" ${f.stale?"disabled":""} ${f.confirmed&&from===f.rel_path?"checked":""}>
+          <span>${esc(f.rel_path)}<small>${policy?"仅用指定片段或页面":stateText}</small>${f.similar?`<small>可能与「${esc(f.similar)}」同源，请核对来源组。</small>`:""}</span></label>
+          ${f.stale?"":button("units",policy?"选择片段":"全部发言段","secondary",`data-index="${i}"`)}</div>
+          ${policy?"":`<div data-config="${i}" class="cx-config" hidden>
+            <label>访谈日期（可选）<input type="date" data-date="${i}"></label>
+            <label>来源组（可选）<input maxlength="80" data-group="${i}" placeholder="同一次访谈的分卷填写相同代号"></label></div>`}</div>`;
+      }
+      main.innerHTML=`<div class="cx-form"><div class="cx-bar"><h3>选择访谈稿</h3><span id="cx-selected"></span></div>
+        <p>至少两份不同来源。同一录音的分卷、重复转录和不同脱敏版请归为同一组。原件不会被改动。</p>
+        ${catalog.read_only?"<p>当前项目只读，核对记录仅写入本机。</p>":""}
+        ${catalog.files.length<2?"<p class='cx-note'>当前项目不足两份访谈，补充材料后再核对。</p>":""}
+        <input type="search" id="cx-search" placeholder="按访谈文件名筛选" aria-label="筛选访谈稿">
+        <div id="cx-docs">${catalog.files.map(file).join("")}</div>
+        <details><summary>政策与档案（${catalog.policies.length}）</summary>
+          ${catalog.policies.map((f,i)=>file(f,i+catalog.files.length)).join("")||"<p>请先同步本项目的「政策与档案」。</p>"}</details>
+        <label class="cx-check"><input type="checkbox" id="cx-terms" checked>本机核对时使用项目和稿内词条</label>
+        <label class="cx-check"><input type="checkbox" id="cx-vector">用本机向量模型补查语义近似段（长稿耗时较久）</label>
+        <label class="cx-field">记录名称（可选）<input id="cx-label" maxlength="100" placeholder="默认使用所选稿件名称"></label></div>
+        <footer><small>本步只在本机运行，使用 Agent 需要另行授权。</small>${button("create","开始本机核对","primary")}</footer>`;
+      updateCount();
+      find("search").focus();
+    }
+    function selection(){
+      return [...d.querySelectorAll("[data-source]:checked")].map(input=>{
+        const i=input.dataset.source,v=chosenSources[i];
+        return {rel_path:v.rel_path,edition:v.edition,version:v.version,digest:v.digest,
+          group:d.querySelector(`[data-group="${i}"]`)?.value||"",date:d.querySelector(`[data-date="${i}"]`)?.value||"",
+          rev:v.rev,units:v.units};
+      });
+    }
+    function updateCount(){
+      const picked=selection(),docs=picked.filter(t=>t.edition!=="policy");
+      find("selected").textContent=`已选 ${docs.length} 份访谈 · ${picked.length-docs.length} 份档案`;
+      d.querySelectorAll("[data-config]").forEach(node=>node.hidden=!d.querySelector(`[data-source="${node.dataset.config}"]`).checked);
+      const bad=picked.some(t=>t.edition==="policy"&&!t.units?.length);
+      const count=new Set(docs.map(t=>t.digest)).size;
+      d.querySelector('[data-cross="create"]').disabled=count<2||bad;
+      if(count<docs.length) find("selected").textContent+=" · 有相同原件";
+    }
+    async function units(i){
+      const f=chosenSources[i],policy=f.edition==="policy";
+      const picked=new Set(f.units||[]);
+      const sub=editor=document.createElement("dialog");
+      sub.className="cx cx-picker";sub.setAttribute("aria-label","选择核对范围");
+      let rev,next=0,loading=false;
+      sub.innerHTML=`<header><h3>${esc(f.rel_path)}</h3></header><div class="cx-form" id="cx-picklist"></div>
+        <footer><small role="status"></small>${button("cancel","取消") + (policy?"":button("full","用整稿"))+button("use","使用已选片段","primary")}</footer>`;
+      const list=sub.querySelector("#cx-picklist"),status=sub.querySelector("small");
+      const use=sub.querySelector('[data-cross="use"]');
+      function count(){status.textContent="已选 "+picked.size+" 段";use.disabled=!picked.size||loading}
+      async function page(){
+        loading=true;count();status.textContent="正在读取…";
+        try{
+          const r=await send("units",{...f,offset:next});
+          if(rev && rev!==r.rev)throw new StudioProblem("版本已变化，请重新选稿。");
+          rev=r.rev;
+          if(f.rev && f.rev!==rev)picked.clear();
+          sub.querySelector('[data-cross="more"]')?.remove();
+          list.insertAdjacentHTML("beforeend",r.units.map(u=>`<label class="cx-check cx-block"><input type="checkbox" data-unit="${u.unit}" ${picked.has(u.unit)?"checked":""} ${!u.text.trim()?"disabled":""}>
+            <span><small>${esc(u.location)}　${esc(u.speaker)}</small>${esc(u.text||"本页无可读文字")}</span></label>`).join(""));
+          next+=r.units.length;if(next<r.total)list.insertAdjacentHTML("beforeend",button("more","继续读取","secondary"));
+          loading=false;count();
+        }catch(e){status.textContent=issueMessage(e);use.disabled=true;}
+      }
+      sub.onchange=e=>{const k=Number(e.target.dataset.unit);if(e.target.checked)picked.add(k);else picked.delete(k);count()};
+      sub.onclick=e=>{
+        const cmd=e.target.closest("button")?.dataset.cross;
+        if(!cmd)return;
+        if(cmd==="more")return page();
+        if(cmd==="use"||cmd==="full"){
+          f.units=cmd==="use"?[...picked].sort((a,b)=>a-b):undefined;
+          f.rev=rev;
+          d.querySelector(`[data-source="${i}"]`).checked=true;
+          d.querySelector(`[data-cross="units"][data-index="${i}"]`).textContent=f.units?"已选 "+picked.size+" 段":"全部发言段";
+          updateCount();
+        }
+        sub.close();
+      };
+      sub.addEventListener("close",()=>sub.remove(),{once:true});
+      document.body.append(sub);sub.showModal();await page();
+    }
+    function load(value){
+      report=value;ctx.run_id=value.run_id;catalog.runs=value.runs;catalog.topics=value.topics;
+      showPairs();
+    }
+    const chosen=()=>report.pairs.find(p=>p.id===pairId);
+    const unit=e=>report.snapshot.units[e.id];
+    const doc=e=>report.snapshot.sources[unit(e).source];
+    const location=e=>`${doc(e).label} · ${unit(e).location}`;
+    function showPairs(){
+      enter("pairs");
+      const s=report.summary,job=report.job||{},last=report.log.at(-1);
+      const stale=Object.keys(report.stale).length;
+      const pending=last && !["local","end"].includes(last.type);
+      const progress=job.running?"正在准备…":pending?"上次核对中断，已提交的结果仍保留。请重新预览后续核。":last?.detail;
+      main.innerHTML=`<div class="cx-bar cx-summary"><div><h3>${esc(report.label)}</h3>
+        <small>${s.units} 段材料 · 本机初筛 ${s.local} 对 · 待判断 ${s.unresolved} 对 · 判断不同 ${s.disagreement} 对</small></div>
+        <div class="cx-tools">${button("manual","手工对读")+button("log","执行记录")+button("export","离线回放")}
+        ${job.running?button("stop","停止发送","secondary"):stale?"":button("agent","语义核对","primary")}</div></div>
+        ${stale?`<p class="cx-note">${stale} 份来源或词条已变化，关联的原话对仅供历史回看。请重新选稿后再发起整组核对。</p>`:""}
+        <p id="cx-progress" class="cx-note" ${progress?"":"hidden"}>${esc(progress||"")}</p>
+        <div class="cx-grid"><aside><select id="cx-filter" aria-label="筛选原话对">${options({all:"全部原话对",open:"待判断",different:"判断不同",stale:"已失效",...kinds},filter)}</select><div id="cx-list"></div></aside>
+        <article id="cx-detail" tabindex="-1"></article></div>`;
+      list();
+      if(job.running)watch();
+    }
+    function matches(p){
+      if(filter==="all")return true;
+      if(filter==="open")return !p.stale&&!p.decision;
+      if(filter==="different")return p.disagreement;
+      if(filter==="stale")return p.stale;
+      return p.opinions.some(o=>o.kind===filter);
+    }
+    function list(){
+      const pairs=report.pairs.filter(matches);
+      if(!pairs.some(p=>p.id===pairId))pairId=pairs[0]?.id||"";
+      const box=find("list");
+      box.innerHTML=pairs.map(p=>`<button type="button" data-pair="${p.id}" aria-pressed="${pairId===p.id}">
+        <small>${esc([...new Set(p.opinions.map(o=>kinds[o.kind]))].join("、"))}${p.disagreement?" · 判断不同":""}</small>
+        <strong>${esc(brief(p.ends[0].exact,22))}</strong><span>${esc(brief(p.ends[1].exact,22))}</span>
+        <small>${p.stale?"历史记录":p.decision?choices[p.decision.choice]:"待判断"}</small></button>`).join("")||"<p>暂无匹配记录</p>";
+      box.querySelector('[aria-pressed="true"]')?.scrollIntoView({block:"nearest"});
+      detail(chosen());
+    }
+    function side(e,i,stale){
+      const s=doc(e),u=unit(e);
+      return `<section><strong>${esc(s.title)}</strong>
+        <small>${esc(location(e))}</small>
+        <small>${esc([u.speaker,s.date,"版本 "+(s.version||s.rev).slice(0,10)].filter(Boolean).join(" · "))}</small>
+        <p>${mark(u.text,e.start,e.stop)}</p>
+        ${stale?"":`<div class="cx-tools">${button("locate","定位来源","secondary",`data-side="${i}"`)}
+          ${u.segment&&u.location.includes("段起")?button("listen","回听","ghost",`data-side="${i}"`):""}
+          ${button("context","上下文","ghost",`data-side="${i}"`)}</div>
+          <div class="cx-context" id="cx-context${i}" hidden></div>`}</section>`;
+    }
+    function detail(p){
+      const box=find("detail");
+      box.scrollTop=0;
+      if(!p){
+        box.innerHTML=report.pairs.length?"<p>没有符合筛选的原话对，请切换筛选条件。</p>":
+          "<h3>当前还没有原话对</h3><p>本机规则可能遗漏不同表述。可手工选两段，或另行授权模型核对。</p>";
+        return;
+      }
+      const names=[...new Set(p.opinions.map(o=>kinds[o.kind]))].join("、");
+      box.innerHTML=`<div class="cx-bar"><h3>${esc(names)}</h3><span>${p.stale?"来源已变化 · 只读":p.decision?choices[p.decision.choice]:"待判断"}</span></div>
+        <div class="cx-quotes">${p.ends.map((e,i)=>side(e,i,p.stale)).join("")}</div>
+        <h4>核对依据</h4>
+        ${p.opinions.map(o=>`<div class="cx-record"><b>${esc(({manual:"手工对读",local:"本机线索"})[o.actor]||o.actor)} · ${kinds[o.kind]}</b>　${esc(o.reason)}</div>`).join("")}
+        ${p.checks.filter(o=>o.kind==="N").map(o=>`<div class="cx-record">${esc(o.actor)} · 已核对涉及这两处的片段，未提示问题。</div>`).join("")}
+        ${p.related.map(id=>{
+          const other=report.pairs.find(q=>q.id===id);
+          const labels=[...new Set(other.opinions.map(o=>kinds[o.kind]))].join("、");
+          return `<button type="button" class="btn btn-sm btn-ghost" data-related="${id}">查看重叠引文 · ${esc(labels)}</button>`;
+        }).join("")}
+        ${p.decisions.length?`<details><summary>判断记录 · ${p.decisions.length} 次</summary>${p.decisions.map(t=>`<p>${when(t.at)}　${choices[t.choice]}　${esc(t.note)}</p>`).join("")}</details>`:""}
+        ${p.saved.map((t,i)=>`<div class="cx-record">存入研究问题　${esc(t.title)} ${button("evidence","查看摘录","ghost",`data-saved="${i}"`)}</div>`).join("")}
+        ${p.stale?"":`<form id="cx-decision">
+          <label class="cx-field">研究者判断<select id="cx-choice">${options(choices,p.decision?.choice||"verify")}</select></label>
+          <label class="cx-field">核对理由<input id="cx-note" maxlength="1000" placeholder="简记依据或需要追问的内容"></label>
+          <button type="submit" class="btn btn-sm btn-secondary">记录判断</button>
+          ${p.decision?button("promote","存入研究证据","secondary"):""}</form>
+          <small>判断只保存在这里，不会改动原话。选「撤销上次判断」可追加撤销记录。</small>`}`;
+    }
+
+    function manual(){
+      enter("manual");
+      const active=Object.entries(report.snapshot.sources).filter(([k])=>!report.stale[k]);
+      const menus=Object.fromEntries(active.map(([k,s])=>[k,s.rel_path]));
+      const one=active.find(([,s])=>s.group),other=active.find(([,s])=>s.group && s.group!==one?.[1].group);
+      if(!one||!other){main.innerHTML='<div class="cx-empty">没有两份可用的不同来源。请返回新建核对。</div>';return}
+      main.innerHTML=`<div class="cx-form">
+        <h3>选两段原话</h3><p>在每侧选择一份材料和一个段落。选中文字可缩小引文，未选文字时使用整段。</p>
+        <div class="cx-compare">${[one[0],other[0]].map((sid,i)=>`<section>
+        <label class="cx-field">${i?"右":"左"}侧材料<select id="cx-doc${i}">${options(menus,sid)}</select></label>
+        <label class="cx-field">位置<select id="cx-unit${i}"></select></label>
+        <textarea readonly rows="6" aria-label="${i?"右":"左"}侧原话" id="cx-text${i}"></textarea>
+        <small id="cx-range${i}"></small></section>`).join("")}</div>
+        <div class="cx-config"><label class="cx-field">待核类型<select id="cx-kind">${options(kinds,"C")}</select></label>
+        <label class="cx-field">核对说明（选填）<input id="cx-pair-note" maxlength="1000"></label></div></div>
+        <footer><small>只添加到本次核对，不影响文稿。</small>${button("add","添加原话对","primary")}</footer>`;
+      for(const i of [0,1]){
+        const docInput=find("doc"+i),unitInput=find("unit"+i),text=find("text"+i);
+        const read=()=>{text.value=report.snapshot.units[unitInput.value].text;text.setSelectionRange(0,0);text.onselect()};
+        const fill=()=>{
+          unitInput.replaceChildren(...report.snapshot.sources[docInput.value].units.map(k=>{
+            const t=report.snapshot.units[k];
+            return new Option(t.location+"　"+brief(t.text),k);
+          }));read();
+        };
+        text.onselect=text.onkeyup=text.onclick=()=>{
+          const q=endpoint(i);
+          find("range"+i).textContent=`第 ${q.start+1} 至 ${q.stop} 字 · ${brief(q.exact,35)}`;
+        };
+        unitInput.onchange=read;docInput.onchange=fill;fill();
+      }
+    }
+    function endpoint(i){
+      const text=find("text"+i);
+      const full=text.selectionStart===text.selectionEnd;
+      const before=full?"":text.value.slice(0,text.selectionStart);
+      const exact=full?text.value:text.value.slice(text.selectionStart,text.selectionEnd);
+      const start=Array.from(before).length;
+      return {id:find("unit"+i).value,exact,start,stop:start+Array.from(exact).length};
+    }
+    function transfer(){
+      const p=chosen();
+      enter("promote");
+      const topics=Object.fromEntries(report.topics.map(t=>[t.id,t.title]));
+      main.innerHTML=`<div class="cx-form"><h3>确认两条摘录的用途</h3>
+        <p>${p.decision.choice==="conflict"?"将保留两条原话，并在同一问题下登记分歧。":"将保存两条原话，不登记为矛盾。"}</p>
+        <label class="cx-field">研究问题或论点<select id="cx-topic">${options({"":"新建研究问题",...topics},"")}</select></label>
+        <label class="cx-field" id="cx-topic-row">新问题名称<input id="cx-name" maxlength="200"></label>
+        ${p.ends.map((e,i)=>`<div class="cx-record"><small>${esc(doc(e).title)} · ${esc(location(e))}</small>
+          <p>${esc(e.exact)}</p><label>用途 <select id="cx-role${i}">${options(Object.fromEntries(roles.map(v=>[v,v])),"待判")}</select></label></div>`).join("")}
+        <label class="cx-field">判断理由<textarea id="cx-reason" maxlength="1000" rows="2">${esc(p.decision.note)}</textarea></label>
+        <small>同一版本、同一位置的摘录将复用。已登记的用途和已有的分歧说明保持不变。</small></div>
+        <footer>${button("pairs","取消")+button("confirm","确认存入研究证据","primary")}</footer>`;
+      find("topic").onchange=()=>find("topic-row").hidden=!!find("topic").value;
+      find("topic").focus();
+    }
+    function log(){
+      enter("log");
+      const names={find:"取证",judge:"复核"};
+      function locations(keys,label){
+        if(!keys.length)return "";
+        return `<details><summary>${label} · ${keys.length} 段</summary>${keys.map(id=>{
+          const e={id};
+          return `<p>${esc(doc(e).title)} · ${esc(unit(e).location)}　${esc(brief(unit(e).text))}</p>`;
+        }).join("")}</details>`;
+      }
+      const stages=report.log.map(t=>{
+        const usage=t.usage?` · 客户端输入 ${t.usage.input_tokens??"未知"}、输出 ${t.usage.output_tokens??"未知"} 词元`:"";
+        const text={local:`本机初筛 ${t.candidates} 对 · 提示 ${t.accepted} 条 · 无效 ${t.rejected} 条`,
+          start:`授权 ${t.recipient} · ${t.model} · ${modes[t.mode]} · ${t.units} 段材料 · 最多 ${t.requests} 次请求`,
+          request:`${names[t.stage]} · 第 ${t.index} 次请求 · ${t.parts} 个片段`,
+          batch:`${names[t.stage]} · ${t.elapsed} 秒 · ${t.stage==="find"?"请求回读 "+t.fetched+" 对":"已核 "+t.checked+" 对 · 引文无效 "+t.rejected+" 条"} · 型号回报 ${t.reported||"未知"}${usage}`,
+          failure:`本批失败 · ${t.detail}${usage}`,
+          end:`${t.detail} · 收到 ${t.delivered} 个片段的回执，纳入复核 ${t.requested_count} 对，已复核 ${t.judged} 对`};
+        return `<div class="cx-record"><small>${when(t.at)}　${esc(t.actor)}</small>${esc(text[t.type])}</div>`;
+      }).join("");
+      main.innerHTML=`<div class="cx-form"><h3>执行记录</h3>
+      <p>选段和核对按本次范围统计。未配对的段落、缺失回执和未提示问题的判断分别留存。没有报警也可能有漏项。</p>
+      ${Object.entries(report.snapshot.sources).map(([k,s])=>`<p>${esc(s.rel_path)} · 选入 ${s.units.length} / ${s.total} 段 · ${esc(s.label)} · ${report.stale[k]?"已失效":"可回查"}</p>`).join("")}
+      ${report.coverage.map(row=>`<div class="cx-record"><b>${esc(row.actor)}</b>
+        <p>收到 ${row.seen} 段的回执，其中 ${row.compared} 段参与逐对复核。判读 ${row.judged} 对，其中 ${row.negative} 对未提示问题。</p>
+        ${locations(row.unpaired,"有片段回执，尚未逐对判读")}${locations(row.unseen,"不在本轮范围或未取得有效回执")}
+        <small>一段可分为多个片段。这里按至少一个片段有回执统计，不能据此推断整段均已核对。</small></div>`).join("")}
+      ${stages}</div>`;
+    }
+    function agent(){
+      enter("agent");
+      const sources=Object.values(report.snapshot.sources);
+      main.innerHTML=`<div class="cx-form"><h3>选择本轮语义核对范围</h3>
+        <label class="cx-field">取证方式<select id="cx-mode">${options(modes,"agent")}</select></label>
+        <small>自主配对会通读全部获准的访谈选段。长稿分批，并用本机近邻补充跨批语境。仅复核本机候选也可能涉及全部选段。</small>
+        <div class="cx-config"><label class="cx-field">接收方<select id="cx-client">${options(clients,"codex")}</select></label>
+        <label class="cx-field" id="cx-model-row">模型<input id="cx-model" value="${models.codex}"></label></div>
+        ${sources.some(s=>s.edition==="policy")?'<label class="cx-check"><input type="checkbox" id="cx-policy">附上本次选定的档案片段</label>':""}
+        ${sources.some(s=>s.terms.length)?'<label class="cx-check"><input type="checkbox" id="cx-share">附上选稿适用的词表映射</label>':""}
+        ${sources.some(s=>s.date)?'<label class="cx-check"><input type="checkbox" id="cx-dates">附上所填访谈日期</label>':""}
+        <p>发言人标签替换为临时代号。正文可能含身份信息，请先完成脱敏并取得授权。不会发送录音、路径、审批历史和其他意见。</p>
+        <div id="cx-permission"></div></div><footer id="cx-send">${button("preview","预览发送范围","primary")}</footer>`;
+    }
+    const config=()=>({mode:find("mode").value,client:find("client").value,model:find("model").value.trim(),
+      policy:!!find("policy")?.checked,share_terms:!!find("share")?.checked,dates:!!find("dates")?.checked});
+    async function preview(){
+      const opt=config();
+      const a=await send("preview",opt);
+      if(!live()||screen!=="agent"||JSON.stringify(opt)!==JSON.stringify(config()))return;
+      grant={...opt,ticket:a.ticket,confirmed:true};
+      const lines=Object.entries(a.fragments).map(([id,length])=>{
+        const [key,offset]=id.split("@"), row=report.snapshot.units[key];
+        return `<p><small>${esc(report.snapshot.sources[row.source].title)}　${esc(row.location)}</small>${esc(Array.from(row.text).slice(+offset,+offset+length).join(""))}</p>`;
+      });
+      find("permission").innerHTML=`<div class="cx-note"><b>${esc(a.recipient)} · ${esc(a.model)}</b>
+        <p>涉及 ${a.units} 段材料，去重后 ${a.chars} 字。${a.discovery?"首阶段取证 "+a.discovery+" 批，复核由取证结果决定。":""}含重复读入最多 ${a.chars_max} 字、${a.requests} 次请求。</p>
+        ${a.unknown?`<p>前次有 ${a.unknown} 个请求未取得回执。重新发送可能再次计费。</p>`:""}
+        ${a.done||a.verified_pairs?`<p>已完成 ${a.done} 批、判读 ${a.verified_pairs} 对，将续核未完成的部分。</p>`:""}
+        <p>${a.currency?`按保存的单价预估约 ${esc(a.currency)} ${a.estimate}，以实际账单为准。`:"使用所选客户端已登录的账户和额度。"}停止后不再发送后续批次，已发内容无法收回。</p>
+        ${a.sources.map(x=>{
+          const doc=report.snapshot.sources[x.id];
+          return `<p>${esc(doc.rel_path)} · ${x.count} 段材料${a.dates&&doc.date?" · "+esc(doc.date):""}</p>
+            ${a.terms&&doc.terms.length?`<p>${doc.terms.map(t=>esc(t.alias+" → "+t.canonical)).join("、")}</p>`:""}`;
+        }).join("")}</div>
+        <details><summary>逐段检查本次授权文字</summary>${lines.join("")}</details>`;
+      find("send").innerHTML=button("start","授权并开始本轮核对","primary");
+      find("send").querySelector("button").focus();
+    }
+    function watch(){
+      clearTimeout(timer);
+      timer=setTimeout(async()=>{
+        if(!live()||screen!=="pairs")return;
+        if(busy)return watch();
+        try{
+          const state=await send("status");
+          if(!live()||screen!=="pairs")return;
+          if(busy)return watch();
+          if(!state.running)return guard(async()=>load(await send("get")));
+          find("progress").textContent=state.stopping?"正在停止后续发送…":`${state.stage} · 已判读 ${state.completed} 对 · 本轮最多 ${state.limit} 次请求`;
+          watch();
+        }catch(e){error(issueMessage(e))}
+      },1100);
+    }
+    function remember(){
+      back={project,space:ctx.space_id,run:ctx.run_id,id:pairId,filter};
+      d.close();
+    }
+    async function returnToSource(index,cmd){
+      const p=chosen(),e=p.ends[index];
+      const target=await send("locate",{pair_id:p.id});
+      const {unit:u,source:s,proof}=target.sides[index];
+      if(cmd==="context"){
+        const box=find("context"+index);
+        box.innerHTML=esc(proof.before)+"<mark>"+esc(e.exact)+"</mark>"+esc(proof.after);
+        box.hidden=!box.hidden;
+        return;
+      }
+      remember();
+      if(s.edition==="policy"){
+        const name=s.rel_path.replace(/\.(?:ocr|oxr)\.md$/i,".pdf");
+        openDocDrawer("primary",project,name,"preview",proof.page||0,null,{evidence:{item:e,proof}});
+      }else window.openReview(project,s.rel_path,u.segment,{unit:u,end:e,source:s,listen:cmd==="listen"});
+    }
+    async function download(format){
+      const response=await fetch("/api/consistency/export",{method:"POST",
+        headers:{"Content-Type":"application/json","X-PaperRAG-Library":document.documentElement.dataset.library},
+        body:JSON.stringify({...ctx,format,confirmed:true})});
+      if(!response.ok)throw requestError(await response.json().catch(()=>null),"POST");
+      const blob=await response.blob();
+      if(!live())return;
+      const link=document.createElement("a");link.href=URL.createObjectURL(blob);
+      link.download="跨访谈核对-"+report.run_id.slice(0,8)+"."+format;link.click();
+      if(!window.paperRagNativeDownloads)setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+    }
+    async function execute(cmd,el){
+      if(cmd==="new")return init(true);
+      if(cmd==="pairs")return load(await send("get"));
+      if(cmd==="units")return units(Number(el.dataset.index));
+      if(cmd==="create"){
+        const selected=selection();
+        if(selected.some(i=>i.edition==="policy"&&!i.units?.length))throw new StudioProblem("请选择允许核对的档案片段。");
+        const r=await send("create",{sources:selected,terms:find("terms").checked,vector:find("vector").checked,label:find("label").value});
+        pairId="";filter="all";return load(r);
+      }
+      if(cmd==="manual")return manual();
+      if(cmd==="add"){
+        const data=await send("pair",{ends:[endpoint(0),endpoint(1)],kind:find("kind").value,note:find("pair-note").value});
+        pairId=data.pair_id;filter="all";return load(data.report);
+      }
+      if(cmd==="promote")return transfer();
+      if(cmd==="confirm"){
+        const p=chosen(),topic=catalog.topics.find(t=>t.id===find("topic").value);
+        const data=await send("promote",{pair_id:p.id,revision:p.decisions.length,confirmed:true,title:find("name").value,
+          topic_id:topic?.id,statement_rev:topic?.statement_rev,reason:find("reason").value,roles:[0,1].map(i=>find("role"+i).value)});
+        load(data.report);
+        if(state.activeView==="evidence")window.EvidenceUI.enter();
+        return;
+      }
+      if(cmd==="evidence"){
+        const saved=chosen().saved[+el.dataset.saved];remember();
+        window.EvidenceUI.fromComparison(saved.topic,saved.items[0]);return;
+      }
+      if(["context","locate","listen"].includes(cmd))return returnToSource(+el.dataset.side,cmd);
+      if(cmd==="agent")return agent();
+      if(cmd==="preview")return preview();
+      if(cmd==="start"&&grant){
+        await send("start",grant);return load(await send("get"));
+      }
+      if(cmd==="stop"){
+        await send("stop");return load(await send("get"));
+      }
+      if(cmd==="log")return log();
+      if(cmd==="export"){
+        enter("export");
+        main.innerHTML=`<div class="cx-form"><h3>导出离线回放</h3>
+        <p>导出执行统计、仍有效的原话对、所在段落与判断记录。包含材料名称、片段、匿名化前的原发言标签和核对意见，未加密。请保存到获准的私密目录。</p>
+        <p>HTML 可直接离线打开，JSON 可用独立回放命令核验。标准备份暂不含这些记录。</p></div>
+        <footer>${button("json","保存 JSON","secondary")+button("html","保存 HTML","primary")}</footer>`;return;
+      }
+      if(["html","json"].includes(cmd))return download(cmd);
+    }
+    d.onclick=e=>{
+      const b=e.target.closest("button");if(!b)return;
+      if(b.dataset.cross==="close")return d.close();
+      if(busy)return;
+      if(b.dataset.related){
+        filter="all";find("filter").value=filter;
+        pairId=b.dataset.related;list();find("detail").focus({preventScroll:true});
+      }
+      if(b.dataset.pair){pairId=b.dataset.pair;list();find("detail").focus({preventScroll:true})}
+      if(b.dataset.cross)guard(()=>execute(b.dataset.cross,b),
+        ({create:"正在本机核对选稿和出处…",new:"正在刷新项目…",start:"正在重新核对授权和版本…",preview:"正在生成发送预览…"})[b.dataset.cross]);
+    };
+    d.oninput=e=>{
+      if(e.target===find("search")){
+        const q=e.target.value.trim().toLowerCase();
+        find("docs").querySelectorAll("[data-row]").forEach(x=>x.hidden=!chosenSources[x.dataset.row].rel_path.toLowerCase().includes(q));
+      }
+      if(screen==="agent"&&grant){
+        grant=null;find("permission").innerHTML="";find("send").innerHTML=button("preview","预览发送范围","primary");
+      }
+    };
+    d.onchange=e=>{
+      if(e.target===find("history")){
+        pairId="";filter="all";guard(async()=>load(await send("get",{run_id:e.target.value})),"正在核对文稿版本…");
+      }
+      if(e.target===find("filter")){filter=e.target.value;list()}
+      if(e.target.hasAttribute("data-source"))updateCount();
+      if(e.target===find("client")){
+        find("model").value=models[e.target.value];
+        find("model-row").hidden=e.target.value==="api";
+      }
+    };
+    d.onsubmit=e=>{
+      e.preventDefault();
+      if(e.target===find("decision"))guard(async()=>{
+        const p=chosen();
+        const data=await send("decision",{pair_id:p.id,revision:p.decisions.length,choice:find("choice").value,note:find("note").value});
+        load(data.report);
+        find("detail").focus({preventScroll:true});
+      });
+    };
+    await guard(()=>init(),"正在读取本项目的访谈稿…");
+  }
+  window.ConsistencyUI={open,label:project=>back?.project===project?"返回跨访谈核对":"跨访谈核对"};
+})();

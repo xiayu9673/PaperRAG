@@ -239,7 +239,9 @@
     leave();
     const seq=sequence;
     view.innerHTML=`<header class="view-header"><div><div class="breadcrumb">${esc(projectName(project))}</div>
-      <h1>研究证据</h1></div><div class="header-actions">${btn("new","新建问题","secondary")}
+      <h1>研究证据</h1></div><div class="header-actions">
+      ${project && window.ConsistencyUI?btn("consistency",window.ConsistencyUI.label(project)):""}
+      ${btn("new","新建问题","secondary")}
       ${btn("write","写作预览","primary")}</div></header>
       <div class="ev-toolbar"><select id="ev-topic" aria-label="研究问题和论点"></select>
       <input type="search" id="ev-search" aria-label="搜索摘录" placeholder="搜原句、主题或备忘" maxlength="256">
@@ -254,6 +256,7 @@
       if(seq!==sequence||!active())return;
       if(!reset && opened.space_id!==scope.space_id){filters={};selected="";}
       scope=scopeOf(opened);
+      if(by("consistency"))by("consistency").onclick=()=>window.ConsistencyUI.open(project);
       topics=opened.topics;
       by("search").value=filters.q || "";
       by("new").disabled=by("write").disabled=false;
@@ -712,6 +715,7 @@
   $("view-cleaning").prepend(back);
 
   window.EvidenceUI={
+    fromComparison(topic,id){literatureOnly=false;jump({filters:{topic_id:topic},id});},
     attach,capture,enter,leave,
     updateNav(){ $("nav-evidence").classList.toggle("active",active()); },
     detach(){ by("drawer")?.remove(); },
