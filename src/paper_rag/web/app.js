@@ -1065,6 +1065,9 @@ function selectPrimaryProject(projectName, opts = {}) {
     }
   } else if (state.activeView === "browser" && state.browserScope.kb === "primary") {
     openBrowserScope("primary", state.selectedProject, "", opts);
+  } else if (state.activeView === "evidence") {
+    window.EvidenceUI?.enter();
+    if (changed && opts.recordHistory !== false) pushNavHistory();
   } else if (state.activeView === "cleaning") {
     refreshCleaningView();
     if (changed && opts.recordHistory !== false) pushNavHistory();
@@ -1123,6 +1126,8 @@ async function refreshOverview() {
     await refreshBrowserView();
   } else if (state.activeView === "search") {
     syncSearchSelectors();
+  } else if (state.activeView === "evidence") {
+    await window.EvidenceUI?.enter();
   } else if (state.activeView === "cleaning") {
     await refreshCleaningView();
   }
@@ -1235,6 +1240,7 @@ function renderSidebar() {
   $("nav-dashboard").classList.toggle("active", state.activeView === "dashboard");
   $("nav-search").classList.toggle("active", state.activeView === "search");
   $("nav-cleaning")?.classList.toggle("active", state.activeView === "cleaning");
+  window.EvidenceUI?.updateNav();
 
   // Theory tree
   const tTree = $("theory-tree");
@@ -1377,6 +1383,7 @@ function describeNavSnapshot(snap) {
   }
   if (snap.view === "search") return "文献与资料检索";
   if (snap.view === "cleaning") return "一手资料清洗工作台";
+  if (snap.view === "evidence") return "研究证据";
   const sc = snap.browserScope || {};
   const rootLabel = sc.kb === "theory" ? "理论文献库" : formatProjectName(sc.project);
   const subLabel =
@@ -1397,7 +1404,7 @@ function sameNavSnapshot(a, b) {
       (sa.sub_kb || "") === (sb.sub_kb || "")
     );
   }
-  if (a.view === "dashboard" || a.view === "cleaning") {
+  if (a.view === "dashboard" || a.view === "cleaning" || a.view === "evidence") {
     return (a.selectedProject || "") === (b.selectedProject || "");
   }
   return true;
@@ -1617,10 +1624,13 @@ async function navigateHistory(delta) {
 function switchView(viewName, opts = {}) {
   if (state.activeView === "cleaning" && viewName !== "cleaning") window.ReviewUI?.leave();
   state.activeView = viewName;
+  window.EvidenceUI?.switchTo(viewName);
   if (viewName !== "browser") {
     state.browserReqSeq += 1;
   }
-  ["dashboard", "browser", "search", "cleaning"].forEach((v) => {
+  const views = ["dashboard", "browser", "search", "cleaning"];
+  if (window.EvidenceUI) views.push("evidence");
+  views.forEach((v) => {
     $(`view-${v}`).classList.toggle("hidden", v !== viewName);
     $(`view-${v}`).classList.toggle("active", v === viewName);
   });
@@ -1635,6 +1645,8 @@ function switchView(viewName, opts = {}) {
       handleSearchScopeChange();
     }
     $("search-query-input").focus();
+  } else if (viewName === "evidence") {
+    window.EvidenceUI?.enter();
   } else if (viewName === "cleaning") {
     refreshCleaningView();
   }
@@ -2090,7 +2102,7 @@ function renderFileTable() {
       const trashName = getPlatformUi().trash_name;
       const restoreHint=kb==="primary" && isTextMaterial(rel)
         ? " 本机将保留标注、各版校对记录、校时、旧摘要和单稿词条。还原相同文件到原项目原位置后同步即可恢复。删除整个项目会清除这些记录。" : "";
-      if (!await confirmAction("移除资料", `「${rel}」和关联的识别稿或快照将一起移入${trashName}。${restoreHint}`, `移入${trashName}`)) return;
+      if (!await confirmAction("移除资料", `「${rel}」和关联的识别稿或快照将一起移入${trashName}。${restoreHint}${window.EvidenceUI?" 研究摘录会留在本机并停用旧出处。":""}`, `移入${trashName}`)) return;
       btn.disabled = true;
       try {
         const resp = await api("/api/file/trash", {
@@ -2299,6 +2311,7 @@ function renderFocus(pane, doc, hit) {
 
 async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfPage = 0, hit = null, options = null) {
   const reqSeq = ++state.drawerReqSeq;
+  window.EvidenceUI?.detach();
   // Immediately open drawer with filename & lightweight loading state to avoid blank delay or stale content
   $("btn-drawer-clean")?.classList.add("hidden");
   state.drawerReturnHit = options?.returnHit || null;
@@ -2548,6 +2561,7 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
         ? "preview"
         : defaultTab;
     setDrawerTab(effectiveTab);
+    window.EvidenceUI?.attach(doc,hit,options);
     $("drawer-backdrop").classList.remove("hidden");
     $("doc-drawer").classList.remove("hidden");
   } catch (err) {
@@ -2567,6 +2581,7 @@ function closeDocDrawer() {
   $("drawer-backdrop").classList.add("hidden");
   $("doc-drawer").classList.add("hidden");
   state.drawerDoc = null;
+  window.EvidenceUI?.onClose();
 }
 
 function setDrawerTab(tab) {
@@ -7052,6 +7067,7 @@ async function restoreStudioPosition() {
   if (!snap) return;
   history.replaceState(null, "");
   if (snap.view === "search") switchView("search");
+  if (snap.view === "evidence" && window.EvidenceUI) switchView("evidence");
   const exists = project => state.overview?.primary?.projects?.some(p=>p.project===project);
   if (snap.view === "cleaning" && exists(snap.selectedProject)) {
     window.openReview(snap.selectedProject, snap.review?.path, snap.review?.segmentId);

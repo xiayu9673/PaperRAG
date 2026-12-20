@@ -1,4 +1,4 @@
-# 个人rag知识库 Clipper 2.1.2（Chrome / Edge 扩展）
+# 个人rag知识库 Clipper 2.2.0（Chrome / Edge 扩展）
 
 从工作台显示的目录加载插件即可直连本机，无需配对码。从 v1.0.4 升级时，先在原目录运行新版安装脚本，再分别重新加载 Chrome 和 Edge 中的插件。
 

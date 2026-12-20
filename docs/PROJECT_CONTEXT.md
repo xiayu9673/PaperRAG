@@ -85,7 +85,7 @@
 
 ## 四、当前归档基线与后续规划
 
-- **v2.2.0 研究证据管理工作台（规划）**　[开发方案与验收](EVIDENCE_WORKBENCH.md) · [九款产品与六个开源实现调研](EVIDENCE_RESEARCH.md) · [合成材料交互样例](EVIDENCE_DEMO.html)。先验证索引重建后仍能回到同一原句，来源或确认稿变化后停用旧引文。再开发按问题组织、反例对照、Word 与 Markdown 导出和按项目只读 MCP。尚未接入应用。
+- **[v2.2.0 研究证据管理工作台](CHANGELOG_2026-12-20_v2.2.0.md)（已更新本机，尚未发布）**　[方案与验收](EVIDENCE_WORKBENCH.md) · [产品及源码调研](EVIDENCE_RESEARCH.md) · [独立交互样例](EVIDENCE_DEMO.html) · [已接入工作台的操作说明](../USAGE.md#研究证据工作台v220-本地开发中)。`evidence_store.py` 管理 Studio 六表及项目内关系，`evidence_resolver.py` 重读原件与确认版本，`evidence_routes.py` 处理本机操作和授权，`evidence_output.py` 统一出口，`evidence_mcp.py` 提供独立只读连接。新包格式 `PaperRAG/2`，可读旧包。独立候选 39581f0 的[双平台验收](https://github.com/xiayu9673/PaperRAG/actions/runs/50569393811)和两种合成备份双向交换均通过。本机已更新，保留升级前副本。下一阶段先建立获准的脱敏访谈评测集，再做跨访谈一致性与本机半自动脱敏。
 - **[v2.1.2 测试分支](CHANGELOG_2026-12-19_v2.1.2.md)**　ranking.py 管理完整片段评分、问题分段与低频词补查。store.py 只在既定范围内提供候选，校对稿继续通过 ReviewIndex 过滤。短期复用问题向量和相同批次的精排分数。[本机检索评测](RETRIEVAL_EVALUATION.md)可复核证据排名。scan_pages.py 管理影印页缓存和按原句保存的独立核验记录。核验记录需匹配两份源文件内容和原片段。
 - **v2.1.1**　Windows 优先使用 WebView2 原生窗口，支持自动回退和 -CompatBrowser 手动选择。安装向导、桌面和开始菜单读取相同的模式选择。
 - **v2.1.0**　发布界面精修、字幕与转写 JSON、无时间码回听与打点校准、MCP 确认稿读取、助手接入与批次影印页定位。两平台测试覆盖工作台和浏览器采集，真实机构权限与付费账号另行验收。

@@ -1,0 +1,487 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>研究证据 · 村级代办 · PaperRAG 设计演示</title>
+<style>
+:root {
+  --bg-canvas: #f7f5f0;
+  --bg-sidebar: #efece4;
+  --bg-surface: #ffffff;
+  --bg-hover: rgba(28, 25, 23, .055);
+  --border: rgba(28, 25, 23, .10);
+  --control-edge: #8c8880;
+  --ink: #1c1917;
+  --ink-secondary: #57534e;
+  --ink-muted: #6b655f;
+  --theory: #3b668c;
+  --theory-strong: #2f5475;
+  --theory-soft: #edf3f8;
+  --primary: #b45309;
+  --primary-strong: #92400e;
+  --cleaning: #0f766e;
+  --mark-bg: #f9ebc3;
+  --veil: rgba(28, 25, 23, .27);
+  --shadow-card: 0 1px 2px rgba(28, 25, 23, .045), 0 4px 14px rgba(28, 25, 23, .03);
+  --shadow-modal: 0 8px 20px rgba(28, 25, 23, .10), 0 24px 48px rgba(28, 25, 23, .14);
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-title: 16px;
+  --text-page: 22px;
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-serif: "Songti SC", "STSong", "Noto Serif SC", Georgia, serif;
+  --pane-pad: clamp(16px, 2vw, 28px);
+}
+* { box-sizing: border-box; }
+body, p, h1, h2, h3, blockquote, ul { margin: 0; }
+body {
+  background: var(--bg-canvas);
+  color: var(--ink);
+  font: var(--text-base)/1.6 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+h1, h3 { font-size: var(--text-title); line-height: 1.45; }
+h2 { font-size: var(--text-page); line-height: 1.4; }
+button, select, textarea { color: inherit; background: var(--bg-surface); font: inherit; }
+button, select, label:has(input) { cursor: pointer; }
+button {
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 5px 8px;
+  min-height: 32px;
+  font-weight: 500;
+  text-align: left;
+  transition: background-color 160ms ease, color 160ms ease;
+}
+button:hover { background: var(--bg-hover); }
+select, textarea {
+  border: 1px solid var(--control-edge);
+  border-radius: var(--radius-sm);
+  padding: 5px 9px;
+  min-height: 32px;
+}
+select { font-size: var(--text-sm); }
+textarea { display: block; width: 100%; line-height: 1.75; padding: 8px 12px; resize: vertical; min-height: 68px; }
+:focus-visible { outline: 2px solid var(--theory); outline-offset: 2px; }
+[hidden] { display: none; }
+svg { flex: none; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.row, .between { display: flex; align-items: center; gap: 8px; }
+.between { justify-content: space-between; flex-wrap: wrap; }
+.subtle { color: var(--ink-muted); font-size: var(--text-sm); }
+.link { color: var(--theory-strong); font-size: var(--text-sm); }
+.launch { background: var(--theory); color: var(--bg-surface); padding: 8px 15px; white-space: nowrap; }
+.launch:hover { background: var(--theory-strong); }
+.wrap { max-width: 1160px; margin-inline: auto; padding-inline: clamp(14px, 3vw, 34px); }
+header { border-bottom: 1px solid var(--border); background: var(--bg-sidebar); }
+header .wrap { padding-block: 14px; }
+header svg { width: 21px; height: 21px; color: var(--theory-strong); }
+.project { color: var(--ink-secondary); }
+.project::before { content: "/"; margin: 0 12px 0 4px; color: var(--ink-muted); }
+.question { margin: 28px 0 16px; }
+#claims { display: flex; gap: 26px; }
+#claims button { padding: 10px 3px 12px; border-radius: 0; color: var(--ink-secondary); }
+#claims [aria-pressed=true] { color: var(--theory-strong); box-shadow: inset 0 -3px var(--theory); }
+#claims strong { margin-right: 8px; }
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 44%) minmax(0, 1fr);
+  border-radius: 0 var(--radius-md) var(--radius-md) var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-card);
+}
+.collection { border-right: 1px solid var(--border); }
+.collection-head { padding: 14px var(--pane-pad); }
+#count { font-size: var(--text-sm); color: var(--ink-muted); margin-left: 8px; font-weight: 400; }
+ul { list-style: none; padding: 0; }
+.entry {
+  display: grid;
+  width: 100%;
+  padding: 19px var(--pane-pad);
+  gap: 8px;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  font-weight: 400;
+}
+.entry:focus-visible { outline-offset: -3px; }
+.entry[aria-pressed=true] { background: var(--theory-soft); box-shadow: inset 3px 0 var(--theory); }
+.source { color: var(--ink-secondary); font-size: var(--text-sm); }
+.source svg { color: var(--primary); }
+.entry-text { font-size: var(--text-title); }
+.relation { color: var(--ink-secondary); font-size: var(--text-sm); font-weight: 600; }
+[data-role=支持] { color: var(--cleaning); }
+[data-role=反例] { color: var(--primary-strong); }
+[data-role=限定] { color: var(--theory-strong); }
+.warning { color: var(--primary-strong); }
+#detail { padding: 14px var(--pane-pad) 18px; }
+#detail .link { margin-right: -8px; }
+#location { margin-top: 2px; }
+blockquote { font: 600 var(--text-page)/1.7 var(--font-serif); padding: 18px 0; }
+.fields { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.fields label, .note, .links-label { font-weight: 600; }
+.fields select { min-width: 94px; }
+.note { display: block; margin: 14px 0 6px; }
+.related { margin-top: 20px; border-top: 1px solid var(--border); padding-top: 13px; }
+.links-label { margin-bottom: 5px; }
+.use { width: 100%; display: flex; align-items: baseline; gap: 10px; padding: 6px 0; font-size: var(--text-sm); }
+.use .relation { margin-left: auto; flex: none; }
+.use strong { flex: none; }
+button.use { color: var(--theory-strong); }
+button.use:hover { text-decoration: underline; text-underline-offset: 3px; }
+.current { color: var(--ink-muted); font-size: var(--text-xs); }
+#empty, #emptyDetail { padding: 42px var(--pane-pad); color: var(--ink-secondary); }
+#empty .link { margin-top: 8px; margin-left: -8px; }
+#simulation { padding-block: 14px; font-size: var(--text-sm); color: var(--ink-secondary); }
+#simulation input { width: 16px; height: 16px; margin: 0; accent-color: var(--theory); }
+#simulation label { padding-block: 4px; }
+#simulation .row { gap: 7px; }
+#backToList { display: none; }
+dialog {
+  width: min(620px, calc(100vw - 28px));
+  max-width: none;
+  max-height: 88vh;
+  border-radius: var(--radius-md);
+  border: 0;
+  box-shadow: var(--shadow-modal);
+  color: var(--ink);
+  padding: 0 var(--pane-pad);
+}
+dialog[open] { display: flex; flex-direction: column; }
+dialog::backdrop { background: var(--veil); }
+.dialog-head, #dialogFoot { flex: none; }
+.dialog-head { padding-block: 14px; border-bottom: 1px solid var(--border); }
+.dialog-head button { margin-right: -8px; }
+#dialogBody { overflow: auto; padding: 16px 0; }
+.reading { font: var(--text-title)/1.85 var(--font-serif); margin: 4px 0 0; }
+.reading mark { color: inherit; background: var(--mark-bg); }
+.turn + .turn { margin-top: 18px; }
+.summary { color: var(--ink-muted); font-size: var(--text-sm); margin-top: 4px; }
+.preview-item { padding-top: 16px; }
+.preview-item + .preview-item { border-top: 1px solid var(--border); margin-top: 16px; }
+.reason { margin-top: 6px; white-space: pre-wrap; }
+.omitted { margin-top: 18px; color: var(--primary-strong); font-size: var(--text-sm); }
+#dialogFoot:not(:empty) { border-top: 1px solid var(--border); }
+#dialogFoot #simStatus { display: none; }
+@media (max-width: 960px) {
+  .question { margin: 18px 0 10px; }
+  .workspace { grid-template-columns: minmax(0, 45%) minmax(0, 1fr); }
+  .entry { padding-block: 17px; }
+  .use { gap: 6px; }
+}
+@media (max-width: 760px) {
+  .workspace { display: block; }
+  .collection { border: 0; }
+  #detail { border-top: 1px solid var(--border); }
+  #emptyDetail { display: none; }
+  #backToList { display: block; margin: 0 0 6px -8px; }
+  #claims { gap: 12px; align-items: stretch; }
+  #claims button { flex: 1; padding: 8px 4px; font-size: var(--text-sm); text-wrap: balance; }
+  #claims strong { display: block; }
+  .entry { padding-block: 13px; gap: 4px; }
+  .question h2, blockquote { font-size: var(--text-title); }
+  .question { gap: 10px; }
+  .launch { font-size: var(--text-sm); padding: 7px 10px; }
+  header .wrap { padding-block: 10px; gap: 4px 8px; }
+  #simulation { padding-block: 10px; gap: 4px; }
+  .collection-head { padding-block: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  button { transition: none; }
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap between">
+    <div class="row">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6C8 3 5 3 2 4v15c3-1 6-1 10 2 4-3 7-3 10-2V4c-3-1-6-1-10 2v15M16 8h3m-3 4h3"/></svg>
+      <h1>研究证据</h1><span class="project">村级代办</span>
+    </div>
+    <span class="subtle">设计演示 · 合成材料 · 刷新还原</span>
+  </div>
+</header>
+<main class="wrap">
+  <div class="question between">
+    <h2>设代办点后，村民还要跑几趟？</h2>
+    <button class="launch row" id="preview" aria-haspopup="dialog">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h10l4 4v14H5zM14 3v5h5M9 12h6m-6 4h4"/></svg>
+      写作预览
+    </button>
+  </div>
+  <div id="claims" role="group" aria-label="切换论点">
+    <button data-claim="A"><strong>论点 A</strong><span>设点后，所有人最多跑一次</span></button>
+    <button data-claim="B"><strong>论点 B</strong><span>设点后，村民平均跑得更少</span></button>
+  </div>
+  <div class="workspace">
+    <section class="collection" aria-label="原文摘录">
+      <div class="collection-head between">
+        <h3>原文摘录<span id="count" role="status"></span></h3>
+        <select id="filter" aria-label="按用途筛选"><option value="">全部用途</option></select>
+      </div>
+      <ul id="entries"></ul>
+      <div id="empty" hidden>
+        <p>本论点下还没有这种用途的摘录。</p>
+        <button class="link" id="clear">查看全部用途</button>
+      </div>
+    </section>
+    <section id="detail" aria-labelledby="source">
+      <button class="link" id="backToList">← 返回摘录列表</button>
+      <div class="between">
+        <h3 id="source"></h3>
+        <button class="link" id="context" aria-haspopup="dialog">查看上下文 →</button>
+      </div>
+      <p class="subtle" id="location"></p>
+      <blockquote id="quote"></blockquote>
+      <div class="fields">
+        <label for="role">用途</label><select id="role"></select>
+        <span class="subtle" id="scope" role="status"></span>
+      </div>
+      <label class="note" for="note">判断理由</label>
+      <textarea id="note" rows="2" autocomplete="off" spellcheck="false" placeholder="写下这段材料能说明什么，还有哪些局限"></textarea>
+      <div class="related">
+        <p class="links-label">这条摘录用于哪些论点？</p>
+        <div id="uses"></div>
+      </div>
+    </section>
+    <div id="emptyDetail" hidden>选择摘录后，可在这里查看原文和判断理由。</div>
+  </div>
+  <div id="simulationHome">
+    <div class="between" id="simulation">
+      <label class="row"><input type="checkbox" autocomplete="off" id="revoked">模拟撤销影印页核验</label>
+      <span id="simStatus" role="status"></span>
+    </div>
+  </div>
+</main>
+<dialog id="reader" aria-labelledby="dialogTitle">
+  <div class="dialog-head between">
+    <h3 id="dialogTitle"></h3>
+    <button class="link" id="close" autofocus>← 返回摘录</button>
+  </div>
+  <div id="dialogBody" tabindex="0"></div>
+  <div id="dialogFoot"></div>
+</dialog>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const excerpt = {
+  yi: {
+    name: "访谈乙", version: "忠实校对稿", quote: "补材料又跑了两趟。", location: "发言段 12 · 00:08:14",
+    before: ["发言段 11 · 00:08:06 · 访谈员", "村里设代办点以后，这次办低保，你去镇上跑了几趟？"],
+    after: ["发言段 13 · 00:08:18 · 受访者乙", "先说缺个复印件，后来又让我回去拿户口本。"]
+  },
+  jia: {
+    name: "访谈甲", version: "原始转录", quote: "材料齐了，我只去过一次。", location: "发言段 7 · 00:04:36",
+    before: ["发言段 6 · 00:04:29 · 访谈员", "村里设代办点以后，这次办低保，你去镇上跑了几趟？"],
+    after: ["发言段 8 · 00:04:43 · 受访者甲", "办好了以后，村里就给我捎过来了。"]
+  },
+  policy: {
+    name: "扫描政策", quote: "材料齐全的，原则上一次办结。", location: "PDF 第 14 页 · 原书第 12 页",
+    before: ["第四条 · 受理", "村级代办点按事项清单受理申请。"],
+    after: ["第六条 · 补正", "申请材料不齐全的，应一次告知需要补正的内容。"]
+  }
+};
+// 同一条摘录可以有多种用途。编辑判断只改动它和当前论点之间的联系。
+const uses = {
+  A: {
+    yi: { role: "反例", note: "乙光是补材料就跑了两趟，已经超出“最多一次”的范围。" },
+    jia: { role: "支持", note: "甲在材料齐全时一次办成。这支持其中一种情形，不能单凭这一例推及所有人。" },
+    policy: { role: "限定", note: "文件写明了材料齐全的条件。“一次办结”也未必等于村民只跑一趟。" }
+  },
+  B: {
+    yi: { role: "限定", note: "个别经历不足以判断均值。还需要比较设点前后同类事项的办理次数。" },
+    policy: { role: "背景", note: "文件说明代办点的办事要求，未提供实际跑动次数的统计。" }
+  }
+};
+const claims = [...$("claims").querySelectorAll("button")];
+const claimName = key => claims.find(b => b.dataset.claim === key).querySelector("span").textContent;
+let claim = "A", selected = "yi";
+const unavailable = id => id === "policy" && $("revoked").checked;
+const locationText = id => unavailable(id) ? "影印页核验已撤销" : excerpt[id].location;
+const sourceType = id => id === "policy" ? (unavailable(id) ? "识别稿" : "人工已核实") : excerpt[id].version;
+const citation = id => [excerpt[id].name, sourceType(id), locationText(id)].join(" · ");
+const current = () => uses[claim][selected];
+const roles = ["支持", "反例", "限定", "背景", "待判"];
+for (const role of roles) {
+  $("filter").add(new Option(role));
+  $("role").add(new Option(role));
+}
+
+function node(tag, className, text) {
+  const el = document.createElement(tag);
+  el.className = className;
+  el.textContent = text;
+  return el;
+}
+
+function roleLabel(role) {
+  const el = node("span", "relation", role);
+  el.dataset.role = role;
+  return el;
+}
+
+function sourceIcon(id) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  const path = document.createElementNS(svg.namespaceURI, "path");
+  path.setAttribute("d", id === "policy"
+    ? "M5 3h10l4 4v14H5zM14 3v5h5M9 12h6m-6 4h4"
+    : "M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 10v1a7 7 0 0 0 14 0v-1M12 18v4m-4 0h8");
+  svg.append(path);
+  return svg;
+}
+
+function renderEntries() {
+  const ids = Object.keys(uses[claim]).filter(id => !$("filter").value || uses[claim][id].role === $("filter").value);
+  if (!ids.includes(selected)) selected = ids[0];
+  $("count").textContent = ids.length + " 条";
+  $("entries").replaceChildren();
+  $("empty").hidden = !!ids.length;
+  $("detail").hidden = !ids.length;
+  $("emptyDetail").hidden = !!ids.length;
+  for (const id of ids) {
+    const li = document.createElement("li");
+    const entry = node("button", "entry", "");
+    entry.dataset.id = id;
+    entry.setAttribute("aria-pressed", id === selected);
+    const line = node("span", "between", "");
+    const source = node("span", "row source", "");
+    source.append(sourceIcon(id), excerpt[id].name);
+    line.append(source, roleLabel(uses[claim][id].role));
+    entry.append(line, node("span", "entry-text", excerpt[id].quote),
+      node("span", unavailable(id) ? "subtle warning" : "subtle", locationText(id)));
+    entry.onclick = () => {
+      selected = id;
+      showSelection();
+      if (matchMedia("(max-width: 760px)").matches) {
+        $("detail").scrollIntoView({ block: "start" });
+        $("backToList").focus({ preventScroll: true });
+      }
+    };
+    li.append(entry);
+    $("entries").append(li);
+  }
+}
+
+function showSelection() {
+  for (const row of $("entries").querySelectorAll("button"))
+    row.setAttribute("aria-pressed", row.dataset.id === selected);
+  if (!selected) return;
+  $("source").textContent = excerpt[selected].name;
+  $("location").textContent = sourceType(selected) + " · " + locationText(selected);
+  $("quote").textContent = "“" + excerpt[selected].quote + "”";
+  $("role").value = current().role;
+  $("note").value = current().note;
+  $("scope").textContent = "修改仅对论点 " + claim + " 生效";
+  $("uses").replaceChildren();
+  for (const key of Object.keys(uses)) {
+    const link = uses[key][selected];
+    if (!link) continue;
+    const here = key === claim;
+    const use = node(here ? "div" : "button", "use", "");
+    use.append(node("strong", "", key), node("span", "", claimName(key)));
+    if (here) use.append(node("span", "current", "当前"));
+    else {
+      use.append("→");
+      use.onclick = () => {
+        activateClaim(key);
+        $("role").focus();
+      };
+    }
+    use.append(roleLabel(link.role));
+    $("uses").append(use);
+  }
+}
+
+function activateClaim(key) {
+  claim = key;
+  for (const button of claims)
+    button.setAttribute("aria-pressed", button.dataset.claim === claim);
+  $("filter").value = "";
+  renderEntries();
+  showSelection();
+}
+
+function updateSimulation() {
+  $("simStatus").textContent = unavailable("policy")
+    ? "扫描政策已从两个论点的写作预览中排除。"
+    : "扫描政策已由人工核实，可用于写作预览。";
+  renderEntries();
+  showSelection();
+  if ($("reader").open) renderPreview();
+}
+
+for (const button of claims) button.onclick = () => activateClaim(button.dataset.claim);
+$("filter").onchange = () => { renderEntries(); showSelection(); };
+$("clear").onclick = () => { activateClaim(claim); $("filter").focus(); };
+$("backToList").onclick = () => {
+  $("entries").querySelector('[aria-pressed="true"]').focus();
+  $("claims").scrollIntoView({ block: "start" });
+};
+$("role").onchange = () => {
+  current().role = $("role").value;
+  const reset = $("filter").value && $("filter").value !== current().role;
+  if (reset) $("filter").value = "";
+  renderEntries();
+  showSelection();
+  if (reset) $("scope").textContent = "已更新论点 " + claim + "，已显示全部用途";
+};
+$("note").oninput = () => { current().note = $("note").value; };
+$("revoked").onchange = updateSimulation;
+$("context").onclick = () => {
+  const item = excerpt[selected];
+  $("dialogTitle").textContent = item.name + " · " + sourceType(selected);
+  $("dialogBody").replaceChildren();
+  const middle = selected === "policy" ? "第五条 · 办结" : "受访者" + item.name.slice(-1);
+  const passages = [item.before, [locationText(selected) + " · " + middle, item.quote], item.after];
+  passages.forEach(([meta, text], index) => {
+    const section = node("section", "turn", "");
+    const body = node("p", "reading", "");
+    body.append(index === 1 ? node("mark", "", text) : text);
+    section.append(node("p", "subtle", meta), body);
+    $("dialogBody").append(section);
+  });
+  $("reader").showModal();
+  $("dialogBody").scrollTop = 0;
+};
+
+function renderPreview() {
+  const ids = Object.keys(uses[claim]).filter(id => !unavailable(id));
+  const body = $("dialogBody");
+  $("dialogTitle").textContent = "写作预览";
+  body.replaceChildren(node("h3", "", "论点 " + claim + "　" + claimName(claim)),
+    node("p", "summary", "本论点全部用途 · 纳入 " + ids.length + " 条摘录"));
+  for (const id of ids) {
+    const link = uses[claim][id];
+    const article = node("article", "preview-item", "");
+    const heading = node("p", "row", "");
+    heading.append(roleLabel(link.role), node("span", "subtle", citation(id)));
+    article.append(heading, node("p", "reading", "“" + excerpt[id].quote + "”"));
+    if (link.note.trim()) article.append(node("p", "reason", "判断理由　" + link.note));
+    body.append(article);
+  }
+  if (unavailable("policy")) body.append(node("p", "omitted", "已排除扫描政策。影印页核验已撤销，重新核实后才能引用。"));
+}
+$("preview").onclick = () => {
+  renderPreview();
+  $("dialogFoot").append($("simulation"));
+  $("reader").showModal();
+  $("dialogBody").scrollTop = 0;
+};
+$("close").onclick = () => $("reader").close();
+$("reader").onclose = () => {
+  if (!$("reader").open) $("simulationHome").append($("simulation"));
+};
+$("revoked").checked = false;
+activateClaim("A");
+updateSimulation();
+</script>
+</body>
+</html>

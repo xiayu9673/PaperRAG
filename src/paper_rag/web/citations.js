@@ -71,6 +71,14 @@ function showCheckedQuotes(section, hit, record, open) {
         <button class="btn btn-xs btn-secondary copy-quote">复制核实引文及出处</button>
         <button class="btn btn-xs btn-ghost edit-quote">查看或修改</button>
         <button class="btn btn-xs btn-ghost revoke-quote">撤销核验</button>`;
+      if (window.EvidenceUI) {
+        const save=document.createElement("button");
+        save.className="btn btn-xs btn-ghost save-quote";
+        save.type="button";
+        save.textContent="保存摘录";
+        save.onclick=()=>window.EvidenceUI.capture(hit,item.quote,item.token);
+        row.querySelector(".copy-quote").after(save);
+      }
       row.querySelector(".copy-quote").onclick = async () => {
         try { await copyScanQuote(hit, record, item); }
         catch (err) { notice.textContent = issueMessage(err); }
@@ -91,7 +99,7 @@ function showCheckedQuotes(section, hit, record, open) {
   render();
 }
 
-function scanControls(pane, doc, page, {returnHit: hit, record, suggestion, editing, locationResult}) {
+function scanControls(pane, doc, page, {returnHit: hit, record, suggestion, editing, locationResult, initialQuote}) {
   const box = document.createElement("form");
   box.className = "scan-controls";
   const range = record.first === record.last ? "识别稿标注页" : "仅有批次范围";
@@ -111,7 +119,7 @@ function scanControls(pane, doc, page, {returnHit: hit, record, suggestion, edit
     <div role="status" class="reading-notice"></div>`;
   pane.prepend(box);
   const quote = box.querySelector("textarea");
-  quote.value = editing?.quote || quoteAt(record.text, hit.phrase);
+  quote.value = editing?.quote || initialQuote || quoteAt(record.text, hit.phrase);
   quote.title = "可删去前后文，只保留本页能够核实的连续原句";
   box.elements.printed.value = editing?.printed || "";
   const notice = box.querySelector(".reading-notice");

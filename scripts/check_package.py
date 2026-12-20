@@ -14,6 +14,8 @@ def check_review_files(archive: ZipFile, root: str, platform: str) -> None:
     src = Path("src/paper_rag")
     files = {src / (name + ".py") for name in _MODULES}
     files.update(src.glob("review_*.py"))
+    files.update(src.glob("evidence_*.py"))
+    files.update(src / "web" / name for name in ("evidence.js", "evidence.css"))
     files.update(src / path for path in ("web/backup.js", "web/citations.js", "web/review.js", "web/review.css", "web/app.js", "web/index.html",
                                                  "web/styles.css", "skills/paper-rag-review/SKILL.md"))
     files.update(Path("browser_extension") / path for path in (
