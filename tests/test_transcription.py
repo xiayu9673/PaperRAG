@@ -15,7 +15,7 @@ from starlette.testclient import TestClient
 
 from paper_rag import backup
 from paper_rag.feedback import InputProblem
-from paper_rag.transcription import audio, filetrans, ledger, qwen, service
+from paper_rag.transcription import audio, crosscheck, doubao, filetrans, hunyuan, ledger, qwen, service
 from paper_rag.web_server import create_app
 from tests.test_review_core import review  # noqa: F401
 
@@ -1005,3 +1005,205 @@ def test_segment_retranscribe_and_usage_ledger_risks(review, monkeypatch):
         rec_row = usage["by_recording"][0]
         assert rec_row["runs"] == 2 and rec_row["segment_runs"] == 1
         assert usage["risk_count"] >= 1 and any("累计已发起 2 次" in r for r in rec_row["risks"])
+
+
+def test_hunyuan_tc3_signing_and_clip_verification(monkeypatch):
+    monkeypatch.setattr(hunyuan, "POLL_INTERVAL", 0.01)
+    actions = []
+    poll_count = [0]
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        act = req.headers["x-tc-action"]
+        actions.append(act)
+        assert req.headers["authorization"].startswith("TC3-HMAC-SHA256 Credential=AKID_TEST_1234/")
+        assert "/asr/tc3_request, SignedHeaders=content-type;host;x-tc-action, Signature=" in req.headers["authorization"]
+        body = json.loads(req.content)
+        if act == "CreateRecTask":
+            assert body["EngineModelType"] == "Hy-ASR-3.0"
+            assert body["SourceType"] == 1 and body["FilterPunc"] == 0 and body["SpeakerDiarization"] == 1
+            return httpx.Response(200, json={"Response": {"Data": {"TaskId": 987654}}})
+        if act == "DescribeTaskStatus":
+            assert body["TaskId"] == 987654
+            poll_count[0] += 1
+            if poll_count[0] == 1:
+                return httpx.Response(200, json={"Response": {"Data": {"Status": 1}}})
+            return httpx.Response(200, json={"Response": {"Data": {
+                "Status": 2,
+                "AudioDuration": 2.0,
+                "ResultDetail": [
+                    {"FinalSentence": "我们村里有这回事。", "StartMs": 100, "EndMs": 1400, "SpeakerId": 0},
+                ],
+            }}})
+        raise AssertionError(act)
+
+    res = asyncio.run(hunyuan.verify_clip(
+        recording(2), "AKID_TEST_1234", "SEC_KEY_TEST_9999",
+        speakers=True, offset_ms=1000, duration_ms=2000,
+        transport=httpx.MockTransport(handler),
+    ))
+    assert actions == ["CreateRecTask", "DescribeTaskStatus", "DescribeTaskStatus"]
+    assert res["provider"] == "hunyuan" and res["text"] == "我们村里有这回事。"
+    assert res["turns"][0]["start_ms"] == 1100 and res["turns"][0]["speaker"] == "混元说话人 0"
+
+    with pytest.raises(InputProblem, match="5 MB"):
+        asyncio.run(hunyuan.verify_clip(b"x" * (hunyuan.MAX_WAV_BYTES + 1), "AKID_TEST_1234", "SEC_KEY_TEST_9999"))
+
+
+def test_doubao_flash_api_and_unpunctuated_verbatim_preservation():
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert req.headers["x-api-key"] == "db_secret_key_12345"
+        assert req.headers["x-api-resource-id"] == "volc.seedasr.auc"
+        assert req.headers["x-api-sequence"] == "-1"
+        body = json.loads(req.content)
+        assert body["audio"]["format"] == "wav" and body["request"]["show_utterances"] is True
+        return httpx.Response(200, headers={"X-Api-Status-Code": "20000000"}, json={
+            "result": {"text": "我们村里没这回事总共二十户", "utterances": []},
+            "audio_info": {"duration": 2000},
+        })
+
+    res = asyncio.run(doubao.verify_clip(
+        recording(2), "db_secret_key_12345",
+        offset_ms=1000, duration_ms=2000,
+        transport=httpx.MockTransport(handler),
+    ))
+    assert res["provider"] == "doubao" and res["text"] == "我们村里没这回事总共二十户"
+    diag = crosscheck.inspect_structure(res["text"], res["turns"])
+    assert diag["raw_text"] == "我们村里没这回事总共二十户"
+    assert not diag["has_punctuation"] and not diag["has_timestamps"]
+
+
+def test_crosscheck_diff_classification_alignment_and_anti_majority_vote():
+    hy_res = {
+        "provider": "hunyuan",
+        "label": "混元 Hy ASR 3.0",
+        "model": "Hy-ASR-3.0",
+        "text": "我们村里有这回事，总共三十户。",
+        "turns": [{"text": "我们村里有这回事，总共三十户。", "speaker": "混元说话人 0", "start_ms": 1100, "end_ms": 2800, "timing": "sentence"}],
+        "usage": {"duration": 2},
+    }
+    db_res = {
+        "provider": "doubao",
+        "label": "豆包录音文件识别 2.0",
+        "model": "volc.seedasr.auc",
+        "text": "我们村里没这回事总共二十户",
+        "turns": [{"text": "我们村里没这回事总共二十户", "speaker": "", "start_ms": None, "end_ms": None, "timing": "unlocated"}],
+        "usage": {"duration": 2},
+    }
+    report = crosscheck.align_and_diff(
+        baseline_text="我们村里没这回事，总共二十户。",
+        baseline_speaker="说话人 0",
+        start_ms=1000,
+        end_ms=3000,
+        provider_results=[hy_res, db_res],
+    )
+    assert report["policy"] == "human_decision_required"
+    assert "winner" not in report
+    by_prov = {m["provider"]: m for m in report["models"]}
+    assert by_prov["doubao"]["diff"]["kind"] == "punctuation_only"
+    assert by_prov["doubao"]["raw_text"] == "我们村里没这回事总共二十户"
+    assert not by_prov["doubao"]["diagnostics"]["has_punctuation"]
+    assert by_prov["hunyuan"]["diff"]["kind"] == "substantive"
+    assert "涉及否定词或语气反转" in by_prov["hunyuan"]["diff"]["risk_flags"]
+    assert "涉及数字、日期或数量" in by_prov["hunyuan"]["diff"]["risk_flags"]
+    assert report["summary"]["substantive_count"] == 1 and report["summary"]["punctuation_only_count"] == 1
+
+
+def test_crosscheck_independent_auth_scoped_assistant_and_ledger(review, monkeypatch):
+    monkeypatch.delenv("TENCENTCLOUD_SECRET_ID", raising=False)
+    monkeypatch.delenv("TENCENTCLOUD_SECRET_KEY", raising=False)
+    monkeypatch.delenv("VOLCENGINE_ASR_API_KEY", raising=False)
+
+    # Enable configured LLM in test engine config with a mock transport
+    from paper_rag.config import LlmConfig
+    review.engine.config.llm = LlmConfig(
+        provider="deepseek",
+        base_url="https://api.deepseek.com/v1",
+        api_key="llm_test_key_never_leak",
+        model="deepseek-chat",
+    )
+
+    llm_calls = []
+    def mock_llm(**kwargs):
+        llm_calls.append(kwargs)
+        return "重点回听「没/有」与「二十/三十」两处发音，请以原音为准。"
+
+    async def mock_hy(wav, sid, skey, *, speakers=False, offset_ms=0, duration_ms=0, transport=None):
+        assert sid == "AKID_HY_TEST01" and skey == "HY_SECRET_TEST01"
+        return {
+            "provider": "hunyuan", "label": "混元 Hy ASR 3.0", "model": hunyuan.MODEL,
+            "offset_ms": offset_ms, "duration_ms": duration_ms,
+            "text": "我们村里有这回事，总共三十户。",
+            "turns": [{"text": "我们村里有这回事，总共三十户。", "speaker": "", "start_ms": offset_ms + 100, "end_ms": offset_ms + 1800, "timing": "sentence"}],
+            "usage": {"duration": 2},
+        }
+
+    async def mock_db(wav, api_key, *, resource_id=doubao.DEFAULT_RESOURCE_ID, speakers=False, offset_ms=0, duration_ms=0, transport=None):
+        assert api_key == "DB_SECRET_TEST01"
+        return {
+            "provider": "doubao", "label": "豆包录音文件识别 2.0", "model": resource_id,
+            "offset_ms": offset_ms, "duration_ms": duration_ms,
+            "text": "我们村里没这回事总共二十户",
+            "turns": [{"text": "我们村里没这回事总共二十户", "speaker": "", "start_ms": None, "end_ms": None, "timing": "unlocated"}],
+            "usage": {"duration": 2},
+        }
+
+    monkeypatch.setattr(hunyuan, "verify_clip", mock_hy)
+    monkeypatch.setattr(doubao, "verify_clip", mock_db)
+
+    app = create_app(engine=review.engine, llm_transport_override=mock_llm)
+    with TestClient(app, headers={"X-PaperRAG-Library": backup.workspace(review.engine.config)}) as client:
+        # Configuring Qwen does NOT configure Hunyuan or Doubao
+        s = client.post(BASE + "configure", json={"provider": "qwen", "workspace": "ws-1", "key": "qwen_only_key"}).json()
+        assert s["key_configured"] and not s["hunyuan"]["configured"] and not s["doubao"]["configured"]
+
+        # Configure Hunyuan and Doubao independently in session memory
+        s2 = client.post(BASE + "configure", json={"provider": "hunyuan", "secret_id": "AKID_HY_TEST01", "secret_key": "HY_SECRET_TEST01"}).json()
+        assert s2["hunyuan"]["configured"] and s2["hunyuan"]["session"] and not s2["doubao"]["configured"]
+        s3 = client.post(BASE + "configure", json={"provider": "doubao", "api_key": "DB_SECRET_TEST01", "resource_id": "volc.seedasr.auc"}).json()
+        assert s3["doubao"]["configured"] and s3["doubao"]["session"]
+
+        wav = recording(4)
+        cp = client.post(
+            BASE + "crosscheck-preview",
+            data={
+                "project": "甲", "rel_path": "01_访谈转录/稿.json", "segment_id": "S000001",
+                "start_ms": "1000", "end_ms": "3000",
+                "baseline_text": "我们村里没这回事，总共二十户。",
+                "baseline_speaker": "说话人 0",
+                "providers": json.dumps(["hunyuan", "doubao"]),
+                "speakers": "0",
+            },
+            files={"recording": ("原音.wav", wav, "audio/wav")},
+        ).json()
+        assert len(cp["providers"]) == 2
+        # Missing separate provider authorization rejected
+        assert client.post(BASE + "crosscheck-start", json={
+            "project": "甲", "token": cp["token"], "confirmed": True, "authorized_providers": ["hunyuan"],
+        }).is_error
+        res = client.post(BASE + "crosscheck-start", json={
+            "project": "甲", "token": cp["token"], "confirmed": True, "authorized_providers": ["hunyuan", "doubao"],
+        }).json()
+        assert res["report"]["summary"]["substantive_count"] == 1
+        assert res["report"]["summary"]["punctuation_only_count"] == 1
+        assert not llm_calls  # Assistant is NEVER called automatically!
+
+        # Scoped assistant preview & explicit run
+        ap = client.post(BASE + "crosscheck-assist-preview", json={
+            "project": "甲", "check_token": res["check_token"],
+            "include_context": True, "context_before": "前一句问村里情况。", "context_after": "后一句继续聊。",
+        }).json()
+        assert "前一句问村里情况" in ap["authorized_text"] and "三十户" in ap["authorized_text"]
+        assert "HY_SECRET_TEST01" not in ap["authorized_text"] and "DB_SECRET_TEST01" not in ap["authorized_text"]
+        assert client.post(BASE + "crosscheck-assist-run", json={
+            "project": "甲", "assist_token": ap["assist_token"], "confirmed": False,
+        }).is_error
+        ans = client.post(BASE + "crosscheck-assist-run", json={
+            "project": "甲", "assist_token": ap["assist_token"], "confirmed": True,
+        }).json()
+        assert "二十/三十" in ans["advice"] and ans["policy"] == "human_decision_required"
+        assert len(llm_calls) == 1 and "禁止按模型票数" in llm_calls[0]["messages"][0]["content"]
+
+        # Usage ledger records both Hunyuan and Doubao distinctly
+        usage = client.post(BASE + "usage", json={"project": "甲"}).json()
+        models = {m["model"] for m in usage["by_model"]}
+        assert hunyuan.MODEL in models and "volc.seedasr.auc" in models

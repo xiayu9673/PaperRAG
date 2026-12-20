@@ -9,7 +9,7 @@ import httpx
 from playwright.sync_api import expect
 
 from paper_rag.review_core import ReviewCore
-from paper_rag.transcription import audio, filetrans, qwen
+from paper_rag.transcription import audio, doubao, filetrans, hunyuan, qwen
 from tests.browser_research_e2e import main
 from tests.test_transcription import recording, event, _policy_payload, _filetrans_result
 
@@ -254,6 +254,53 @@ def exercise(page, engine, base, _requests):
             # Original text preserved while proposal is queued
             expect(loc("#review-segments")).to_contain_text("整段方言第一句")
             expect(loc("#review-queue")).to_contain_text("局部重转含热词：邓州")
+
+            # Phase 4 E2E: multi-model cross-check (Hunyuan + Doubao), punctuation vs substantive
+            # diff, scoped assistant review, and manual researcher decision.
+            async def mock_hy(wav, sid, skey, *, speakers=False, offset_ms=0, duration_ms=0, transport=None):
+                return {
+                    "provider": "hunyuan", "label": "混元 Hy ASR 3.0", "model": hunyuan.MODEL,
+                    "offset_ms": offset_ms, "duration_ms": duration_ms,
+                    "text": "整段方言没有第一句。",
+                    "turns": [{"text": "整段方言没有第一句。", "speaker": "混元说话人 0", "start_ms": offset_ms + 100, "end_ms": offset_ms + 2000, "timing": "sentence"}],
+                    "usage": {"duration": 2},
+                }
+
+            async def mock_db(wav, api_key, *, resource_id=doubao.DEFAULT_RESOURCE_ID, speakers=False, offset_ms=0, duration_ms=0, transport=None):
+                return {
+                    "provider": "doubao", "label": "豆包录音文件识别 2.0", "model": resource_id,
+                    "offset_ms": offset_ms, "duration_ms": duration_ms,
+                    "text": "整段方言第一句",
+                    "turns": [{"text": "整段方言第一句", "speaker": "", "start_ms": None, "end_ms": None, "timing": "unlocated"}],
+                    "usage": {"duration": 2},
+                }
+
+            with patch.object(hunyuan, "verify_clip", mock_hy), patch.object(doubao, "verify_clip", mock_db):
+                loc(".rv-turn [data-retranscribe]").first.click()
+                expect(seg_form).to_be_visible()
+                seg_form.locator('[data-seg-tab="crosscheck"]').click()
+                seg_form.locator('input[name="provider"][value="hunyuan"]').check()
+                seg_form.locator('input[name="provider"][value="doubao"]').check()
+                seg_form.locator("[type=submit]").click()
+                expect(seg_form).to_contain_text("禁止按模型票数自动改稿")
+                seg_form.locator("[name=hunyuan_id]").fill("AKID_E2E_0001")
+                seg_form.locator("[name=hunyuan_key]").fill("HY_E2E_SECRET_01")
+                seg_form.locator("[name=doubao_key]").fill("DB_E2E_SECRET_01")
+                seg_form.locator("[type=submit]").click()
+                expect(seg_form).to_contain_text("实质分歧")
+                expect(seg_form).to_contain_text("涉及否定词或语气反转")
+                expect(seg_form).to_contain_text("仅标点或断句差异")
+                expect(seg_form).to_contain_text("无标点原话（已保留）")
+                seg_form.locator("[data-assist-preview]").click()
+                expect(seg_form).to_contain_text("整段方言没有第一句")
+                seg_form.locator("[name=verified_text]").fill("整段方言第一句（回听核实）。")
+                seg_form.locator("[data-cc-apply]").click()
+                expect(seg_form).to_have_count(0)
+                expect(loc("#review-queue")).to_contain_text("1 / 2")
+                loc("#review-queue").get_by_role("button", name="下一条").click()
+                expect(loc("#review-queue")).to_contain_text("整段方言第一句（回听核实）")
+                assert not page.evaluate("Object.values(localStorage).join('').includes('HY_E2E_SECRET_01')")
+                assert not page.evaluate("Object.values(localStorage).join('').includes('DB_E2E_SECRET_01')")
 
             # Open transcription modal: check cost/usage ledger & run 2-file batch
             entry.click()

@@ -597,18 +597,19 @@
       }});
   }
 
-  function retranscribe({project, relPath, segment, file, duration, onApplyProposal, onAddListenNote}){
+  function retranscribe({project, relPath, segment, file, duration, contextBefore="", contextAfter="", onApplyProposal, onAddListenNote}){
     const startSec=segment.start!=null ? segment.start : 0;
     const endSec=segment.end!=null && segment.end>startSec
       ? segment.end
       : Math.min(Number.isFinite(duration) && duration>0 ? duration : startSec+15, startSec+15);
-    let segPlan=null, sending=false;
+    let segPlan=null, ccPlan=null, checkToken="", assistToken="", sending=false, activeTab="qwen";
     const release=()=>{
-      const token=segPlan?.token;
-      segPlan=null;
-      if(token && !sending)post("cancel-preview",{token}).catch(()=>{});
+      for(const tok of [segPlan?.token, ccPlan?.token, checkToken, assistToken]){
+        if(tok && !sending)post("cancel-preview",{token:tok}).catch(()=>{});
+      }
+      segPlan=null;ccPlan=null;checkToken="";assistToken="";
     };
-    openModal(`局部重新识别 · ${segment.location}`,
+    openModal(`局部重转与多模型核验 · ${segment.location}`,
       '<form id="segment-asr-form" class="modal-form rv-form" autocomplete="off"><div role="status">正在读取项目词表与设置…</div></form>',
       root=>{
         const form=root.querySelector("form");
@@ -618,6 +619,22 @@
           form.innerHTML=html;
           root.scrollTop=0;
           find("[data-close]").onclick=closeModal;
+        }
+        function tabBar(data){
+          return `<div class="asr-tabs" role="group" aria-label="核验方式">
+            <button type="button" class="btn btn-xs btn-secondary" data-seg-tab="qwen" aria-pressed="${activeTab==="qwen"}">千问局部重转</button>
+            <button type="button" class="btn btn-xs btn-secondary" data-seg-tab="crosscheck" aria-pressed="${activeTab==="crosscheck"}">多模型交叉核验（混元 / 豆包）</button>
+          </div>`;
+        }
+        function bindTabs(data){
+          form.querySelectorAll("[data-seg-tab]").forEach(btn=>btn.onclick=()=>{
+            const next=btn.dataset.segTab;
+            if(next===activeTab)return;
+            release();
+            activeTab=next;
+            if(activeTab==="qwen")showRangeForm(data);
+            else showCrossCheckForm(data);
+          });
         }
         async function setup(){
           try{
@@ -632,6 +649,7 @@
         }
         function showRangeForm(data){
           frame(`
+            ${tabBar(data)}
             <div class="rv-sample">${esc(segment.original)}</div>
             <div class="asr-grid">
               <label>开始时间<input name="start" required value="${esc(clock(Math.round(startSec*1000)))}" placeholder="00:00:00" /></label>
@@ -648,6 +666,7 @@
             ${renderHotwordPicker(data.glossary, [])}
             <small>只截取所选时间段（最多 220 秒）发送给千问重新识别。结果仅用于对照，不会自动改写原稿。</small>
             <div class="modal-footer">${close}<button type="submit" class="btn btn-primary">核对时段与费用</button></div>`);
+          bindTabs(data);
           const getHotwords=wireHotwordPicker(form, (data.glossary||[]).length);
           form.onsubmit=async e=>{
             e.preventDefault();
@@ -674,6 +693,212 @@
               btn.disabled=false;btn.textContent="核对时段与费用";
               fieldIssue(form,err);
             }
+          };
+        }
+        function showCrossCheckForm(data){
+          frame(`
+            ${tabBar(data)}
+            <div class="rv-sample">${esc(segment.original)}</div>
+            <div class="asr-grid">
+              <label>开始时间<input name="start" required value="${esc(clock(Math.round(startSec*1000)))}" placeholder="00:00:00" /></label>
+              <label>结束时间<input name="end" required value="${esc(clock(Math.round(endSec*1000)))}" placeholder="00:00:15" /></label>
+            </div>
+            <div class="asr-compare-box">
+              <label class="asr-hotword-item"><input type="checkbox" name="provider" value="hunyuan" />单独授权 腾讯混元 Hy ASR 3.0（≤ 150 秒 / 5 MB）</label>
+              <label class="asr-hotword-item"><input type="checkbox" name="provider" value="doubao" />单独授权 豆包录音文件识别 2.0（≤ 220 秒 / 10 MB）</label>
+              <label class="asr-hotword-item"><input type="checkbox" name="speakers" />请求核验模型返回说话人标签（如支持）</label>
+            </div>
+            <small>各核验模型独立授权，不继承千问转写或文字清洗授权。结果仅用于时间/发言人对齐与差异定位，禁止按模型票数自动改稿。</small>
+            <div class="modal-footer">${close}<button type="submit" class="btn btn-primary">核对核验范围</button></div>`);
+          bindTabs(data);
+          form.onsubmit=async e=>{
+            e.preventDefault();
+            const sMs=parseClockMs(form.elements.start.value);
+            const eMs=parseClockMs(form.elements.end.value);
+            if(sMs==null || eMs==null || eMs<=sMs)return fieldIssue(form,new StudioProblem("请填写有效的起止时间（如 00:01:12），结束时间须晚于开始时间。"));
+            const providers=[...form.querySelectorAll('input[name="provider"]:checked')].map(el=>el.value);
+            if(!providers.length)return fieldIssue(form,new StudioProblem("请至少勾选一个核验模型（混元 Hy ASR 3.0 或豆包 2.0）。"));
+            const btn=find('[type="submit"]');
+            btn.disabled=true;btn.textContent="正在截取核验片段…";
+            const body=new FormData();
+            body.append("project",project);
+            body.append("rel_path",relPath);
+            body.append("segment_id",segment.id);
+            body.append("start_ms",String(sMs));
+            body.append("end_ms",String(eMs));
+            body.append("baseline_text",segment.original || "");
+            body.append("baseline_speaker",segment.speaker || "");
+            body.append("providers",JSON.stringify(providers));
+            body.append("speakers",form.elements.speakers.checked ? "1" : "0");
+            body.append("recording",file);
+            try{
+              ccPlan=await api(base+"crosscheck-preview",{method:"POST",body});
+              if(!form.isConnected)return release();
+              showCrossCheckConfirm(data);
+            }catch(err){
+              btn.disabled=false;btn.textContent="核对核验范围";
+              fieldIssue(form,err);
+            }
+          };
+        }
+        function showCrossCheckConfirm(data){
+          const p=ccPlan;
+          const rangeLabel=`${clock(p.start_ms)} – ${clock(p.end_ms)}`;
+          const provBlocks=p.providers.map(pr=>{
+            if(pr.id==="hunyuan"){
+              return `<div class="asr-compare-card">
+                <strong>${esc(pr.label)}（${esc(pr.model)}）</strong>
+                <span>${esc(pr.endpoint)}</span>
+                <div class="asr-grid">
+                  <label>腾讯云 SecretId<input name="hunyuan_id" autocomplete="off" spellcheck="false" ${pr.configured?"":"required"} placeholder="${pr.configured?"留空使用后台已配置密钥":"仅本次核验使用"}" /></label>
+                  <label>腾讯云 SecretKey<input type="password" name="hunyuan_key" autocomplete="off" spellcheck="false" ${pr.configured?"":"required"} placeholder="${pr.configured?"留空使用后台已配置密钥":"仅本次核验使用"}" /></label>
+                </div>
+              </div>`;
+            }
+            return `<div class="asr-compare-card">
+              <strong>${esc(pr.label)}（${esc(pr.model)}）</strong>
+              <span>${esc(pr.endpoint)}</span>
+              <div class="asr-grid">
+                <label>豆包语音 API Key<input type="password" name="doubao_key" autocomplete="off" spellcheck="false" ${pr.configured?"":"required"} placeholder="${pr.configured?"留空使用后台已配置密钥":"仅本次核验使用"}" /></label>
+                <label>资源 ID<input name="doubao_resource" autocomplete="off" spellcheck="false" value="${esc(pr.resource_id || "volc.seedasr.auc")}" /></label>
+              </div>
+            </div>`;
+          }).join("");
+          frame(`
+            <div class="asr-summary">
+              <span>核验时段</span><b>${esc(segment.location)} · ${esc(rangeLabel)}</b>
+              <span>核验模型</span><b>${esc(p.providers.map(x=>x.label).join("、"))}</b>
+            </div>
+            <div class="rv-callout">仅发送 ${esc(rangeLabel)} 这一段音频至上述获准服务，各自独立计费（以各云平台账单为准）。${esc(p.policy_notice)}</div>
+            <div class="asr-compare-box">${provBlocks}</div>
+            <div class="modal-footer">${close}<button type="button" class="btn btn-secondary" data-back>返回</button>
+              <button type="submit" class="btn btn-primary">确认外发并交叉核验</button></div>`);
+          find("[data-back]").onclick=()=>{release();showCrossCheckForm(data);};
+          form.onsubmit=async e=>{
+            e.preventDefault();
+            if(sending || !ccPlan)return;
+            sending=true;
+            const btn=find('[type="submit"]');
+            btn.disabled=find("[data-back]").disabled=true;
+            btn.textContent="正在跨模型核验…";
+            try{
+              const res=await post("crosscheck-start",{
+                project,
+                token:p.token,
+                confirmed:true,
+                authorized_providers:p.providers.map(x=>x.id),
+                hunyuan_id:form.elements.hunyuan_id?.value || "",
+                hunyuan_key:form.elements.hunyuan_key?.value || "",
+                doubao_key:form.elements.doubao_key?.value || "",
+                doubao_resource:form.elements.doubao_resource?.value || "",
+              });
+              ccPlan=null;
+              checkToken=res.check_token;
+              if(!form.isConnected)return;
+              showCrossCheckResult(res, rangeLabel, data);
+            }catch(err){
+              if(form.isConnected){
+                btn.disabled=find("[data-back]").disabled=false;
+                btn.textContent="确认外发并交叉核验";
+                fieldIssue(form,err);
+              }
+            }finally{sending=false;}
+          };
+        }
+        function showCrossCheckResult(res, rangeLabel, data){
+          const r=res.report;
+          const errHtml=(res.errors||[]).map(e=>`<div class="rv-callout">${esc(e.label)} 未返回结果：${esc(e.error)}</div>`).join("");
+          const cards=r.models.map(m=>{
+            const d=m.diagnostics;
+            const flags=[
+              d.has_punctuation ? "含原始标点" : "无标点原话（已保留）",
+              d.has_speakers ? "含说话人" : "无说话人",
+              d.has_boundaries ? `断句 ${d.turn_count} 处` : "未断句",
+              d.has_timestamps ? "含时间戳" : "无时间戳",
+            ];
+            const spansHtml=m.diff.kind==="substantive"
+              ? `<div class="asr-diff-spans"><strong>实质分歧位置</strong>：${m.diff.spans.map(s=>`「${esc(s.base || "∅")}」vs「${esc(s.other || "∅")}」`).join("；")}${m.diff.risk_flags.length?`<small>风险提示：${esc(m.diff.risk_flags.join("、"))}</small>`:""}</div>`
+              : "";
+            return `<div class="asr-compare-card">
+              <span><strong>${esc(m.label)}</strong> · ${esc(m.diff.label)}${m.speaker_diverged?" · 说话人切分存在差异":""}</span>
+              <div>${esc(m.raw_text)}</div>
+              <div class="asr-diag-row">${flags.map(f=>`<span>${esc(f)}</span>`).join("")}</div>
+              ${spansHtml}
+            </div>`;
+          }).join("");
+          const timelineRows=r.aligned_rows.map(row=>{
+            const ts=row.start_ms!=null ? `${clock(row.start_ms)}–${clock(row.end_ms || row.start_ms)}` : "无时间码";
+            return `<div class="asr-batch-row"><span><strong>${esc(row.label)}</strong>${row.speaker?` · ${esc(row.speaker)}`:""} · ${esc(ts)}</span><div>${esc(row.text)}</div></div>`;
+          }).join("");
+          const hasCtx=Boolean(contextBefore || contextAfter);
+          frame(`
+            <div class="rv-callout">${esc(r.policy_notice)}</div>
+            ${errHtml}
+            <div class="asr-compare-box">
+              <div class="asr-compare-card"><span>当前原稿（保持不变）</span><div>${esc(r.baseline.text)}</div></div>
+              ${cards}
+            </div>
+            <details><summary>按时间与发言人对齐（${r.aligned_rows.length} 条）</summary><div class="asr-batch-list">${timelineRows}</div></details>
+            <div class="asr-compare-card" data-assist-area>
+              <span>智能助手差异复核（可选，仅发送获准差异原句，不自动改稿）</span>
+              ${hasCtx ? '<label class="asr-hotword-item"><input type="checkbox" name="include_context" />附带前后各 1 句上下文</label>' : ""}
+              <div class="asr-verifier-actions">
+                <button type="button" class="btn btn-xs btn-secondary" data-assist-preview>预览发送给智能助手的差异内容</button>
+              </div>
+              <div data-assist-body></div>
+            </div>
+            <label>研究者回听后最终确认的文字（仅采纳时提交为待核对建议，原稿不变）
+              <textarea name="verified_text" rows="2">${esc(r.baseline.text)}</textarea>
+            </label>
+            <div class="modal-footer">${close}
+              <button type="button" class="btn btn-secondary" data-cc-note>存为回听旁注</button>
+              <button type="button" class="btn btn-primary" data-cc-apply>采纳为修改建议</button>
+            </div>`);
+          const assistBody=find("[data-assist-body]");
+          const assistBtn=find("[data-assist-preview]");
+          assistBtn.onclick=async()=>{
+            assistBtn.disabled=true;
+            try{
+              const inc=Boolean(form.elements.include_context?.checked);
+              const ap=await post("crosscheck-assist-preview",{
+                project,
+                check_token:checkToken,
+                include_context:inc,
+                context_before:inc ? contextBefore : "",
+                context_after:inc ? contextAfter : "",
+              });
+              assistToken=ap.assist_token;
+              if(!form.isConnected)return;
+              assistBody.innerHTML=`<pre class="asr-pre">${esc(ap.authorized_text)}</pre>
+                <small>${ap.llm_configured ? `将仅把以上文本发送给已配置的 ${esc(ap.llm_provider)} / ${esc(ap.llm_model)}。不发送整篇访谈和音频。` : "尚未在「扩展与设置 → AI 模型接口」配置可用助手。"}</small>
+                ${ap.llm_configured ? '<div class="asr-verifier-actions"><button type="button" class="btn btn-xs btn-primary" data-assist-run>确认发送差异给智能助手</button></div>' : ""}`;
+              const runBtn=assistBody.querySelector("[data-assist-run]");
+              if(runBtn){
+                runBtn.onclick=async()=>{
+                  runBtn.disabled=true;runBtn.textContent="助手正在核对分歧…";
+                  try{
+                    const ans=await post("crosscheck-assist-run",{project,assist_token:assistToken,confirmed:true});
+                    assistToken="";
+                    if(!form.isConnected)return;
+                    assistBody.innerHTML=`<div class="asr-pre">${esc(ans.advice)}</div><small>以上提示来自 ${esc(ans.model)}，请结合原音回听自行决定最终文字。</small>`;
+                  }catch(err){
+                    runBtn.disabled=false;runBtn.textContent="确认发送差异给智能助手";
+                    fieldIssue(form,err);
+                  }
+                };
+              }
+            }catch(err){fieldIssue(form,err);}
+            finally{assistBtn.disabled=false;}
+          };
+          const modelNames=r.models.map(m=>m.label).join(" / ");
+          find("[data-cc-note]").onclick=()=>{
+            const summary=r.models.map(m=>`${m.label}（${m.diff.label}）：${m.raw_text}`).join("；");
+            onAddListenNote(summary, rangeLabel, {model:modelNames, crosscheck:true}, form);
+          };
+          find("[data-cc-apply]").onclick=()=>{
+            const finalText=(form.elements.verified_text.value || "").trim();
+            if(!finalText)return fieldIssue(form,new StudioProblem("请填写经回听确认后的文字。"));
+            onApplyProposal(finalText, rangeLabel, {model:modelNames, crosscheck:true}, form);
           };
         }
         function showConfirm(data){
@@ -821,6 +1046,35 @@
       <small>只保留在当前资料库的后台内存中，重启后台或切换资料库后清除。保存时不联网。开始转写前会单独确认录音范围、热词和费用。</small>
       <div role="status">正在读取本机设置…</div>
       <div data-settings-usage></div>
+      <details data-verifier-settings>
+        <summary>多模型交叉核验独立密钥（混元 Hy ASR 3.0 / 豆包 2.0，按需配置）</summary>
+        <div class="asr-verifier-pane">
+          <div class="asr-verifier-block">
+            <strong>腾讯混元 Hy ASR 3.0</strong>
+            <div class="asr-grid">
+              <label>SecretId<input name="hy_id" autocomplete="off" spellcheck="false" placeholder="腾讯云 SecretId" /></label>
+              <label>SecretKey<input type="password" name="hy_key" autocomplete="off" spellcheck="false" placeholder="腾讯云 SecretKey" /></label>
+            </div>
+            <div class="asr-verifier-actions">
+              <button class="btn btn-xs btn-secondary" type="button" data-hy-save>保存混元密钥</button>
+              <button class="btn btn-xs btn-ghost" type="button" data-hy-clear hidden>清除混元密钥</button>
+              <small data-hy-status></small>
+            </div>
+          </div>
+          <div class="asr-verifier-block">
+            <strong>豆包录音文件识别 2.0</strong>
+            <div class="asr-grid">
+              <label>API Key<input type="password" name="db_key" autocomplete="off" spellcheck="false" placeholder="火山引擎 X-Api-Key" /></label>
+              <label>资源 ID<input name="db_res" autocomplete="off" spellcheck="false" placeholder="volc.seedasr.auc" /></label>
+            </div>
+            <div class="asr-verifier-actions">
+              <button class="btn btn-xs btn-secondary" type="button" data-db-save>保存豆包密钥</button>
+              <button class="btn btn-xs btn-ghost" type="button" data-db-clear hidden>清除豆包密钥</button>
+              <small data-db-status></small>
+            </div>
+          </div>
+        </div>
+      </details>
       <div class="modal-footer">
         <button class="btn btn-ghost" type="button" data-clear hidden>清除本次密钥</button>
         <button class="btn btn-ghost" type="button" data-check-usage>核对费用与用量</button>
@@ -831,8 +1085,19 @@
     const clear=form.querySelector("[data-clear]"),status=form.querySelector('[role="status"]');
     const go=form.querySelector("[data-open]"),usageBtn=form.querySelector("[data-check-usage]");
     const usageBox=form.querySelector("[data-settings-usage]");
+    const hySave=form.querySelector("[data-hy-save]"),hyClear=form.querySelector("[data-hy-clear]"),hyStatus=form.querySelector("[data-hy-status]");
+    const dbSave=form.querySelector("[data-db-save]"),dbClear=form.querySelector("[data-db-clear]"),dbStatus=form.querySelector("[data-db-status]");
+    function renderProviderStatus(data){
+      const hy=data.hunyuan || {};
+      hyClear.hidden=!hy.session;
+      hyStatus.textContent=hy.session?`已保存至本次后台（${hy.secret_id_hint || "内存"}）`:hy.configured?"已读取后台环境变量。":"未配置（核验时也可临时填写）。";
+      const db=data.doubao || {};
+      dbClear.hidden=!db.session;
+      form.elements.db_res.value=db.resource_id || "volc.seedasr.auc";
+      dbStatus.textContent=db.session?"已保存至本次后台。":db.configured?"已读取后台环境变量。":"未配置（核验时也可临时填写）。";
+    }
     async function apply(body){
-      save.disabled=clear.disabled=go.disabled=true;
+      save.disabled=clear.disabled=go.disabled=hySave.disabled=hyClear.disabled=dbSave.disabled=dbClear.disabled=true;
       form.querySelector(".field-issue")?.remove();
       try{
         const data=await post(body?"configure":"settings",body || {});
@@ -842,9 +1107,20 @@
         form.elements.key.placeholder=data.key_configured?"已配置，填写新密钥可替换":"输入同一业务空间的密钥";
         clear.hidden=!data.session;
         status.textContent=data.session?"已保存至本次后台，尚未联网验证。":data.key_configured?"已设置后台环境密钥。":"尚未配置。也可以在转写确认页只为这次任务填写。";
+        renderProviderStatus(data);
       }catch(err){status.textContent="";fieldIssue(form,err);}
-      finally{save.disabled=clear.disabled=go.disabled=false;}
+      finally{save.disabled=clear.disabled=go.disabled=hySave.disabled=hyClear.disabled=dbSave.disabled=dbClear.disabled=false;}
     }
+    hySave.onclick=async()=>{
+      await apply({provider:"hunyuan",secret_id:form.elements.hy_id.value,secret_key:form.elements.hy_key.value});
+      form.elements.hy_id.value="";form.elements.hy_key.value="";
+    };
+    hyClear.onclick=()=>apply({provider:"hunyuan",clear:true});
+    dbSave.onclick=async()=>{
+      await apply({provider:"doubao",api_key:form.elements.db_key.value,resource_id:form.elements.db_res.value});
+      form.elements.db_key.value="";
+    };
+    dbClear.onclick=()=>apply({provider:"doubao",clear:true});
     usageBtn.onclick=async()=>{
       const proj=state.selectedProject;
       if(!state.overview?.primary?.projects?.some(p=>!p.read_only && p.project===proj))

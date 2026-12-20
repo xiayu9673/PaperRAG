@@ -928,12 +928,17 @@
     if("retranscribe" in b) {
       const file=links.get(currentAudioKey);
       if(!file) return notice("请先在上方重新关联本机录音。");
+      const idx=doc.segments.findIndex(item=>item.id===s.id);
+      const contextBefore=idx>0 ? (doc.segments[idx-1].original || "") : "";
+      const contextAfter=idx>=0 && idx+1<doc.segments.length ? (doc.segments[idx+1].original || "") : "";
       return window.TranscriptionUI?.retranscribe?.({
         project,
         relPath: rel,
         segment: s,
         file,
         duration: audio.duration,
+        contextBefore,
+        contextAfter,
         onApplyProposal: (suggestion, rangeLabel, meta, formEl) =>
           mutate("propose", {
             segment_id: s.id,
@@ -941,14 +946,14 @@
             target: "corrected",
             original: s.original,
             suggestion,
-            reason: `局部重转对照（${rangeLabel}）`,
+            reason: `${meta.crosscheck ? "多模型核验后人工确认" : "局部重转对照"}（${rangeLabel}）`,
             evidence: `${meta.model}${meta.hotwords?.length ? ` · 热词 ${meta.hotwords.length} 个` : ""}`,
           }, {target: s.id, filter: "pending"}, formEl),
         onAddListenNote: (text, rangeLabel, meta, formEl) =>
           mutate("propose", {
             segment_id: s.id,
             type: "listen",
-            reason: `局部重转（${rangeLabel}）：${text}`,
+            reason: `${meta.crosscheck ? "多模型核验" : "局部重转"}（${rangeLabel}）：${text}`,
             evidence: `${meta.model}${meta.hotwords?.length ? ` · 热词 ${meta.hotwords.length} 个` : ""}`,
           }, {target: s.id}, formEl),
       });

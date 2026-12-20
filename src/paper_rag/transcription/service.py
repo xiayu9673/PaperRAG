@@ -20,7 +20,7 @@ from paper_rag.materials import validate_kind
 from paper_rag.platform_utils import check_unlinked, write_recognition
 from paper_rag.review_text import parse_transcript_json
 
-from . import audio, filetrans, ledger, qwen
+from . import audio, crosscheck, doubao, filetrans, hunyuan, ledger, qwen
 
 EXPIRED = "录音预览已过期或项目已变动。请重新选择录音，核对范围。"
 CACHE = ".paper-rag-transcription"
@@ -420,6 +420,46 @@ class SegmentDraft:
 
 
 @dataclass
+class CrossCheckDraft:
+    wav: bytes
+    project: str
+    rel_path: str
+    segment_id: str
+    recording_name: str
+    audio_sha256: str
+    start_ms: int
+    end_ms: int
+    baseline_text: str
+    baseline_speaker: str
+    providers: list[str]
+    speakers: bool
+    root_id: tuple
+    expires: float = field(default_factory=lambda: time.monotonic() + TTL)
+
+    @property
+    def duration_ms(self) -> int:
+        return self.end_ms - self.start_ms
+
+
+@dataclass
+class CrossCheckSession:
+    project: str
+    rel_path: str
+    segment_id: str
+    report: dict
+    root_id: tuple
+    expires: float = field(default_factory=lambda: time.monotonic() + TTL)
+
+
+@dataclass
+class AssistDraft:
+    project: str
+    payload: dict
+    root_id: tuple
+    expires: float = field(default_factory=lambda: time.monotonic() + TTL)
+
+
+@dataclass
 class BatchItem:
     index: int
     name: str
@@ -558,18 +598,24 @@ class BatchDraft:
 
 
 class Transcriptions:
-    def __init__(self, engine, tracker, sanitize_folder, safe_name, create_unique, directory_picker=None):
+    def __init__(self, engine, tracker, sanitize_folder, safe_name, create_unique, directory_picker=None, llm_transport=None):
         self.engine, self.tracker = engine, tracker
         self.sanitize_folder, self.safe_name, self.create_unique = sanitize_folder, safe_name, create_unique
         self.directory_picker = directory_picker
+        self.llm_transport = llm_transport
         self.previews: dict[str, Draft] = {}
         self.segment_previews: dict[str, SegmentDraft] = {}
+        self.crosscheck_previews: dict[str, CrossCheckDraft] = {}
+        self.crosscheck_sessions: dict[str, CrossCheckSession] = {}
+        self.assist_previews: dict[str, AssistDraft] = {}
         self.batch_previews: dict[str, BatchDraft] = {}
         self.running: dict[str, Draft] = {}
         self.running_batches: dict[str, BatchDraft] = {}
         self.workers = set()
         self.preparing = False
         self.session_workspace = self.session_key = ""
+        self.session_hy_id = self.session_hy_key = ""
+        self.session_db_key = self.session_db_resource = ""
 
     def _root(self, project: str) -> Path:
         self.engine.reload_config_if_changed()
@@ -604,22 +650,70 @@ class Transcriptions:
         env_space = os.environ.get("DASHSCOPE_WORKSPACE_ID", "").strip()
         return os.environ.get("DASHSCOPE_API_KEY", "").strip() if env_space in ("", workspace) else ""
 
+    def _hunyuan_creds(self) -> tuple[str, str]:
+        if self.session_hy_id and self.session_hy_key:
+            return self.session_hy_id, self.session_hy_key
+        return (
+            os.environ.get("TENCENTCLOUD_SECRET_ID", "").strip(),
+            os.environ.get("TENCENTCLOUD_SECRET_KEY", "").strip(),
+        )
+
+    def _doubao_creds(self) -> tuple[str, str]:
+        if self.session_db_key:
+            return self.session_db_key, self.session_db_resource or doubao.DEFAULT_RESOURCE_ID
+        return (
+            os.environ.get("VOLCENGINE_ASR_API_KEY", "").strip(),
+            os.environ.get("VOLCENGINE_ASR_RESOURCE_ID", "").strip() or doubao.DEFAULT_RESOURCE_ID,
+        )
+
     def _settings(self) -> dict:
         space = self.session_workspace or os.environ.get("DASHSCOPE_WORKSPACE_ID", "").strip()
         if space.lower().startswith("sk-"):
             space = ""
-        return dict(workspace=space, session=bool(self.session_workspace), key_configured=bool(self._key(space)))
+        hy_id, hy_key = self._hunyuan_creds()
+        db_key, db_res = self._doubao_creds()
+        return dict(
+            workspace=space,
+            session=bool(self.session_workspace),
+            key_configured=bool(self._key(space)),
+            hunyuan={
+                "configured": bool(hy_id and hy_key),
+                "session": bool(self.session_hy_id),
+                "secret_id_hint": (hy_id[:4] + "…" + hy_id[-3:]) if len(hy_id) >= 8 else "",
+            },
+            doubao={
+                "configured": bool(db_key),
+                "session": bool(self.session_db_key),
+                "resource_id": db_res,
+            },
+        )
 
     def _configure(self, data: dict) -> dict:
-        if data.get("clear") is True:
-            self.session_workspace = self.session_key = ""
+        provider = str(data.get("provider") or "qwen").strip().lower()
+        if provider == "qwen":
+            if data.get("clear") is True:
+                self.session_workspace = self.session_key = ""
+            else:
+                space = str(data.get("workspace", "")).strip()
+                qwen.endpoint(space)
+                key = data.get("key")
+                if not isinstance(key, str) or not re.fullmatch(r"[!-~]{1,512}", key.strip()):
+                    raise InputProblem("请填写北京地域的千问 API Key。", "key")
+                self.session_workspace, self.session_key = space, key.strip()
+        elif provider == "hunyuan":
+            if data.get("clear") is True:
+                self.session_hy_id = self.session_hy_key = ""
+            else:
+                sid, skey = hunyuan._validate_credentials(data.get("secret_id", ""), data.get("secret_key", ""))
+                self.session_hy_id, self.session_hy_key = sid, skey
+        elif provider == "doubao":
+            if data.get("clear") is True:
+                self.session_db_key = self.session_db_resource = ""
+            else:
+                dkey, dres = doubao._validate_credentials(data.get("api_key", ""), data.get("resource_id", ""))
+                self.session_db_key, self.session_db_resource = dkey, dres
         else:
-            space = str(data.get("workspace", "")).strip()
-            qwen.endpoint(space)
-            key = data.get("key")
-            if not isinstance(key, str) or not re.fullmatch(r"[!-~]{1,512}", key.strip()):
-                raise InputProblem("请填写北京地域的千问 API Key。", "key")
-            self.session_workspace, self.session_key = space, key.strip()
+            raise InputProblem("请选择支持的语音服务提供商。")
         # A saved preview must not silently start against another account.
         self.clear()
         return self._settings()
@@ -773,6 +867,11 @@ class Transcriptions:
         batch = self.batch_previews.pop(token, None)
         if batch:
             batch.close_audio()
+
+    def _drop_crosscheck(self, token: str) -> None:
+        self.crosscheck_previews.pop(token, None)
+        self.crosscheck_sessions.pop(token, None)
+        self.assist_previews.pop(token, None)
 
     def _build_draft(
         self,
@@ -1392,6 +1491,254 @@ class Transcriptions:
         task.add_done_callback(self.workers.discard)
         return {"task_id": tid, "batch_id": batch.batch_id}
 
+    async def _crosscheck_preview(self, request) -> dict:
+        if self.preparing or len(self.crosscheck_previews) >= 3:
+            raise InputProblem("本机正在准备多模型核验片段。请稍后再试。")
+        self.preparing = True
+        try:
+            length = int(request.headers.get("content-length", "0"))
+            if length <= 0:
+                raise InputProblem("无法确认本机录音的大小。请重新关联录音后再试。")
+            if length > audio.MAX_BYTES + 65536:
+                raise InputProblem("多模型核验所选录音超过 512 MB。请先在本机裁切后再试。")
+            async with request.form(max_files=1, max_fields=18) as form:
+                item = form.get("recording")
+                if not getattr(item, "filename", None):
+                    raise InputProblem("请先在清洗页关联本机录音。")
+                project = str(form.get("project", ""))
+                root = self._root(project)
+                rel_path = str(form.get("rel_path", "")).strip()
+                segment_id = str(form.get("segment_id", "")).strip()
+                if not rel_path or not segment_id:
+                    raise InputProblem("缺少目标发言位置，请重新打开多模型核验。")
+                raw_provs = form.get("providers", "[]")
+                try:
+                    parsed_provs = json.loads(raw_provs) if isinstance(raw_provs, str) else raw_provs
+                except ValueError:
+                    raise InputProblem("请至少选择一个核验模型（混元 Hy ASR 3.0 或豆包 2.0）。") from None
+                if not isinstance(parsed_provs, list):
+                    raise InputProblem("请至少选择一个核验模型（混元 Hy ASR 3.0 或豆包 2.0）。")
+                providers = []
+                for p in parsed_provs:
+                    ps = str(p).strip().lower()
+                    if ps not in ("hunyuan", "doubao"):
+                        raise InputProblem("仅支持混元 Hy ASR 3.0 或豆包录音文件识别 2.0 作为交叉核验模型。")
+                    if ps not in providers:
+                        providers.append(ps)
+                if not providers:
+                    raise InputProblem("请至少勾选一个核验模型（混元 Hy ASR 3.0 或豆包 2.0）。")
+                speakers = str(form.get("speakers", "")).strip().lower() in ("1", "true", "yes", "on")
+                baseline_text = str(form.get("baseline_text", "")).strip()
+                baseline_speaker = str(form.get("baseline_speaker", "")).strip()
+                try:
+                    start_ms = int(round(float(form.get("start_ms", -1))))
+                    end_ms = int(round(float(form.get("end_ms", -1))))
+                except (TypeError, ValueError):
+                    raise InputProblem("请填写有效的起止时间。") from None
+                suffix = Path(item.filename).suffix.lower()
+                wav, sha256, clamped_end = await anyio.to_thread.run_sync(
+                    audio.extract_clip, item.file, suffix, start_ms, end_ms
+                )
+                if "hunyuan" in providers and (len(wav) > hunyuan.MAX_WAV_BYTES or (clamped_end - start_ms) > hunyuan.MAX_CLIP_SECONDS * 1000):
+                    raise InputProblem(f"混元 Hy ASR 3.0 单次片段核验最多支持 {hunyuan.MAX_CLIP_SECONDS} 秒（5 MB），请缩小时间范围。")
+                cc = CrossCheckDraft(
+                    wav=wav,
+                    project=project,
+                    rel_path=rel_path,
+                    segment_id=segment_id,
+                    recording_name=Path(item.filename).name,
+                    audio_sha256=sha256,
+                    start_ms=start_ms,
+                    end_ms=clamped_end,
+                    baseline_text=baseline_text,
+                    baseline_speaker=baseline_speaker,
+                    providers=providers,
+                    speakers=speakers,
+                    root_id=_stamp(root),
+                )
+            token = secrets.token_urlsafe(32)
+            self.crosscheck_previews[token] = cc
+            asyncio.get_running_loop().call_later(TTL, self._drop_crosscheck, token)
+            settings = self._settings()
+            prov_info = []
+            for p in cc.providers:
+                if p == "hunyuan":
+                    prov_info.append({
+                        "id": "hunyuan",
+                        "label": "腾讯混元 Hy ASR 3.0",
+                        "model": hunyuan.MODEL,
+                        "endpoint": hunyuan.ENDPOINT,
+                        "configured": settings["hunyuan"]["configured"],
+                    })
+                else:
+                    prov_info.append({
+                        "id": "doubao",
+                        "label": "豆包录音文件识别 2.0",
+                        "model": settings["doubao"]["resource_id"],
+                        "endpoint": doubao.ENDPOINT,
+                        "configured": settings["doubao"]["configured"],
+                        "resource_id": settings["doubao"]["resource_id"],
+                    })
+            return {
+                "token": token,
+                "project": cc.project,
+                "rel_path": cc.rel_path,
+                "segment_id": cc.segment_id,
+                "start_ms": cc.start_ms,
+                "end_ms": cc.end_ms,
+                "duration_ms": cc.duration_ms,
+                "speakers": cc.speakers,
+                "providers": prov_info,
+                "policy_notice": crosscheck.POLICY_NOTICE,
+            }
+        finally:
+            self.preparing = False
+
+    async def _crosscheck_start(self, project: str, token: str, data: dict) -> dict:
+        cc = self.crosscheck_previews.get(token)
+        if not cc or cc.expires <= time.monotonic() or cc.project != project:
+            raise InputProblem(EXPIRED)
+        if data.get("confirmed") is not True:
+            raise InputProblem("请先确认本次外发片段范围并分别授权所选核验模型。")
+        auth_provs = data.get("authorized_providers")
+        if not isinstance(auth_provs, list) or sorted(set(str(x) for x in auth_provs)) != sorted(cc.providers):
+            raise InputProblem("请逐一确认授权所有已勾选的核验模型，未获单独授权的模型不会发送音频。")
+        root = self._check_root(project, cc.root_id)
+
+        hy_id = hy_key = ""
+        db_key = db_res = ""
+        if "hunyuan" in cc.providers:
+            env_id, env_key = self._hunyuan_creds()
+            hy_id = str(data.get("hunyuan_id") or "").strip() or env_id
+            hy_key = str(data.get("hunyuan_key") or "").strip() or env_key
+            hunyuan._validate_credentials(hy_id, hy_key)
+        if "doubao" in cc.providers:
+            env_db_key, env_db_res = self._doubao_creds()
+            db_key = str(data.get("doubao_key") or "").strip() or env_db_key
+            db_res = str(data.get("doubao_resource") or "").strip() or env_db_res
+            doubao._validate_credentials(db_key, db_res)
+
+        self.crosscheck_previews.pop(token, None)
+        provider_results: list[dict] = []
+        errors: list[dict] = []
+
+        for prov in cc.providers:
+            try:
+                if prov == "hunyuan":
+                    res = await hunyuan.verify_clip(
+                        cc.wav, hy_id, hy_key,
+                        speakers=cc.speakers, offset_ms=cc.start_ms, duration_ms=cc.duration_ms,
+                    )
+                else:
+                    res = await doubao.verify_clip(
+                        cc.wav, db_key, resource_id=db_res,
+                        speakers=cc.speakers, offset_ms=cc.start_ms, duration_ms=cc.duration_ms,
+                    )
+                provider_results.append(res)
+                await anyio.to_thread.run_sync(
+                    lambda r=res, p=prov: ledger.append_entry(
+                        root, kind="segment", recording_name=cc.recording_name, audio_sha256=cc.audio_sha256,
+                        duration_ms=cc.duration_ms, range_ms=[cc.start_ms, cc.end_ms],
+                        engine=p, model=r["model"], mode="speakers" if cc.speakers else "dialect",
+                        hotword_count=0, requests_planned=1, requests_sent=1,
+                        estimate_cny=[0.0, 0.0], usage=r.get("usage") or {}, status="done",
+                    )
+                )
+            except Exception as exc:
+                msg = str(exc) if isinstance(exc, InputProblem) else explain(exc, "save")
+                errors.append({
+                    "provider": prov,
+                    "label": "腾讯混元 Hy ASR 3.0" if prov == "hunyuan" else "豆包录音文件识别 2.0",
+                    "error": msg,
+                })
+                await anyio.to_thread.run_sync(
+                    lambda p=prov, m=msg: ledger.append_entry(
+                        root, kind="segment", recording_name=cc.recording_name, audio_sha256=cc.audio_sha256,
+                        duration_ms=cc.duration_ms, range_ms=[cc.start_ms, cc.end_ms],
+                        engine=p, model=hunyuan.MODEL if p == "hunyuan" else db_res,
+                        mode="speakers" if cc.speakers else "dialect",
+                        hotword_count=0, requests_planned=1, requests_sent=1,
+                        estimate_cny=[0.0, 0.0], usage={}, status="error",
+                        risk="跨模型核验请求未返回完整答复，请核对对应云平台账单。",
+                    )
+                )
+
+        if not provider_results:
+            raise InputProblem("所选核验模型均未返回结果：" + "；".join(f"{e['label']}（{e['error']}）" for e in errors))
+
+        report = crosscheck.align_and_diff(
+            baseline_text=cc.baseline_text,
+            baseline_speaker=cc.baseline_speaker,
+            start_ms=cc.start_ms,
+            end_ms=cc.end_ms,
+            provider_results=provider_results,
+        )
+        check_token = secrets.token_urlsafe(32)
+        self.crosscheck_sessions[check_token] = CrossCheckSession(
+            project=cc.project,
+            rel_path=cc.rel_path,
+            segment_id=cc.segment_id,
+            report=report,
+            root_id=cc.root_id,
+        )
+        asyncio.get_running_loop().call_later(TTL, self._drop_crosscheck, check_token)
+        llm_cfg = self.engine.config.llm
+        return {
+            "check_token": check_token,
+            "report": report,
+            "errors": errors,
+            "llm_configured": llm_cfg.is_configured,
+            "llm_model": llm_cfg.model if llm_cfg.is_configured else "",
+        }
+
+    def _crosscheck_assist_preview(self, project: str, data: dict) -> dict:
+        check_token = str(data.get("check_token") or "")
+        sess = self.crosscheck_sessions.get(check_token)
+        if not sess or sess.expires <= time.monotonic() or sess.project != project:
+            raise InputProblem("多模型核验对照会话已过期，请重新发起核验。")
+        self._check_root(project, sess.root_id)
+        include_ctx = data.get("include_context") is True
+        ctx_b = str(data.get("context_before") or "") if include_ctx else ""
+        ctx_a = str(data.get("context_after") or "") if include_ctx else ""
+        payload = crosscheck.build_assistant_payload(
+            sess.report, context_before=ctx_b, context_after=ctx_a,
+        )
+        assist_token = secrets.token_urlsafe(32)
+        self.assist_previews[assist_token] = AssistDraft(
+            project=project,
+            payload=payload,
+            root_id=sess.root_id,
+        )
+        asyncio.get_running_loop().call_later(TTL, self._drop_crosscheck, assist_token)
+        self.engine.reload_config_if_changed()
+        llm_cfg = self.engine.config.llm
+        return {
+            "assist_token": assist_token,
+            "authorized_text": payload["authorized_text"],
+            "divergent_models": payload["divergent_models"],
+            "includes_context": payload["includes_context"],
+            "has_substantive_divergence": sess.report["summary"]["has_substantive_divergence"],
+            "llm_configured": llm_cfg.is_configured,
+            "llm_provider": llm_cfg.provider,
+            "llm_model": llm_cfg.model,
+            "policy_notice": crosscheck.POLICY_NOTICE,
+        }
+
+    async def _crosscheck_assist_run(self, project: str, data: dict) -> dict:
+        token = str(data.get("assist_token") or "")
+        draft = self.assist_previews.get(token)
+        if not draft or draft.expires <= time.monotonic() or draft.project != project:
+            raise InputProblem("智能助手复核预览已过期，请重新核对发送范围。")
+        if data.get("confirmed") is not True:
+            raise InputProblem("请先确认只将所列差异原句与上下文发送给智能助手。")
+        self._check_root(project, draft.root_id)
+        self.assist_previews.pop(token, None)
+        self.engine.reload_config_if_changed()
+        cfg = self.engine.config.llm
+        return await anyio.to_thread.run_sync(
+            lambda: crosscheck.run_assistant_review(cfg, draft.payload, transport_fn=self.llm_transport)
+        )
+
     async def handle(self, request, library: str):
         if (request.headers.get("x-paperrag-library") != library or
                 (request.client and request.client.host not in ("testclient", "127.0.0.1", "::1"))):
@@ -1401,6 +1748,8 @@ class Transcriptions:
             result = await self._preview(request)
         elif action == "segment-preview":
             result = await self._segment_preview(request)
+        elif action == "crosscheck-preview":
+            result = await self._crosscheck_preview(request)
         elif action == "batch-preview":
             result = await self._batch_upload_preview(request)
         else:
@@ -1457,10 +1806,17 @@ class Transcriptions:
                 self._drop(token)
                 self._drop_segment(token)
                 self._drop_batch(token)
+                self._drop_crosscheck(token)
             elif action == "start":
                 result = self._start(project, token, data)
             elif action == "segment-start":
                 result = await self._segment_start(project, token, data)
+            elif action == "crosscheck-start":
+                result = await self._crosscheck_start(project, token, data)
+            elif action == "crosscheck-assist-preview":
+                result = self._crosscheck_assist_preview(project, data)
+            elif action == "crosscheck-assist-run":
+                result = await self._crosscheck_assist_run(project, data)
             elif action == "stop":
                 tid = str(data.get("task_id", ""))
                 if tid in self.running_batches:
@@ -1954,10 +2310,15 @@ class Transcriptions:
             self._drop_segment(token)
         for token in list(self.batch_previews):
             self._drop_batch(token)
+        self.crosscheck_previews.clear()
+        self.crosscheck_sessions.clear()
+        self.assist_previews.clear()
 
     def switch(self, engine) -> None:
         self.clear()
         self.session_workspace = self.session_key = ""
+        self.session_hy_id = self.session_hy_key = ""
+        self.session_db_key = self.session_db_resource = ""
         self.engine = engine
 
     async def close(self) -> None:

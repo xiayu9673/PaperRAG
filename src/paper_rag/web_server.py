@@ -312,6 +312,8 @@ class _LibraryGate:
                 "/api/transcription/batch-start",
                 "/api/transcription/batch-discard",
                 "/api/transcription/segment-start",
+                "/api/transcription/crosscheck-start",
+                "/api/transcription/crosscheck-assist-run",
             )
             async with self.records_lock if guarded else contextlib.nullcontext():
                 await self.app(scope, receive, send)
@@ -606,6 +608,7 @@ def create_app(
         active_engine, task_tracker, _sanitize_sub_kb,
         _safe_filename, _open_unique_file_exclusive,
         directory_picker=directory_picker_override or pick_local_directory_native,
+        llm_transport=llm_transport_override,
     )
     clipper_sync_executor = ThreadPoolExecutor(
         max_workers=2,
