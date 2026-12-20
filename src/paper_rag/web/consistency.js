@@ -6,7 +6,8 @@
     listen:"待回听",verify:"待查档",ask:"待补访",defer:"暂不处理",undo:"撤销上次判断"};
   const purposes={question:"提问与答句",identity:"身份与履历",event:"同一事项",stage:"动作与阶段",measure:"口径与单位",scope:"适用范围",date:"生效与时间",exception:"例外与附则",custody:"保管和控制"};
   const findings={...kinds,N:"可并存或已排除"};
-  const states={supported:"有可比依据",missing:"尚缺证据",excluded:"可分别成立",na:"未见直接线索"};
+  const states={supported:"有可比依据",missing:"尚缺证据",excluded:"可分别成立",contradicted:"证据有分歧",unrecognized:"本机未独立核实",na:"未见直接线索"};
+  const condNames={identity:"人物",appointment:"任次",stage:"事件阶段与时间",policy:"政策条款"};
   const activeRefs=p=>(p?.supports||[]).filter(r=>!r.withdrawn&&!r.stale);
   const opinionLabels=p=>[...new Set(p.opinions.filter(o=>!o.invalid).map(o=>findings[o.kind]))].join("、")||"历史意见";
   const roles=["待判","支持","反例","限定","背景"];
@@ -228,7 +229,7 @@
     }
     function side(e,i,stale){
       const s=doc(e),u=unit(e);
-      return `<section><strong>${esc(s.title)}</strong>
+      return `<section data-quote-side="${i?"R":"L"}" tabindex="-1"><strong>${esc(s.title)}</strong>
         <small>${esc(location(e))}</small>
         <small>${esc([u.speaker,s.date,"版本 "+(s.version||s.rev).slice(0,10)].filter(Boolean).join(" · "))}</small>
         <p>${mark(u.text,e.start,e.stop)}</p>
@@ -239,6 +240,18 @@
     }
     const sideName=(p,r)=>p.ends[0].id===r.target?"左侧":"右侧";
     const basisText=(p,e)=>(e.depends||[]).map(id=>"补证 "+(p.supports.findIndex(r=>r.id===id)+1)).join("、");
+    const hasV3=()=>Array.isArray(report?.protocols)&&report.protocols.includes("focus-3");
+    const isFocusProtocol=proto=>proto==="focus-2"||proto==="focus-3";
+    function evidenceLinks(items,p){
+      if(!items?.length)return "";
+      return `<div class="cx-jumps">${items.map(ev=>{
+        const isMain=ev.source_role==="main"||!ev.ref_id;
+        const supIdx=ev.ref_id?p.supports.findIndex(r=>r.id===ev.ref_id):-1;
+        const label=supIdx>=0?`补证 ${supIdx+1}`:`${sides[ev.side]||"原话"}主引`;
+        const attrs=`data-jump-side="${esc(ev.side||"L")}"${supIdx>=0?` data-jump-ref="${esc(ev.ref_id)}"`:""}`;
+        return button("jump-evidence",`${label} · ${brief(ev.exact||ev.fact||"",20)}`,"ghost",attrs);
+      }).join("")}</div>`;
+    }
     function linkedEvidence(p){
       if(p.stale)return "";
       const a=p.assessment;
@@ -246,20 +259,46 @@
         recipient:"收款方",basis:"统计口径",issuer:"条款地点",locations:"业务地点",duration:"条款时间",trigger:"业务时间",exceptions:"例外",subject:"对象",limits:"界限",actions:"动作"};
       const present=v=>Array.isArray(v)?v.map(present).filter(Boolean).join("、"):v?.word?v.word+"（"+v.start+" 至 "+v.end+"）":typeof v==="string"?v:"";
       const basis={person:"每人",house:"每户",pre:"税前",post:"税后",month:"按月",week:"按周",year:"按年",quarter:"按季",day:"按日",total:"累计"};
-      const values=c=>Object.entries(c.values).map(([k,v])=>{
+      const values=c=>Object.entries(c.values||{}).map(([k,v])=>{
         if(!fields[k]||!present(v))return "";
         const cell=t=>k==="basis"?t.map(x=>basis[x]||x).join("、"):present(t);
         const text=c.name!=="政策"&&v.length===2?["左侧","右侧"].map((title,i)=>title+" "+(cell(v[i])||"未识别")).join("　"):present(v);
         return `<small>${fields[k]}　${esc(text)}</small>`;
       }).join("");
+      const conds=Array.isArray(a.conditions)?a.conditions:null;
+      const idCond=conds?.find(c=>c.key==="identity");
+      const unknownIdentityNote=a.status==="excluded"&&idCond?.details?.person_relation==="unknown"
+        ?'<small>人物身份尚未确定，当前仅按任次或事项分别成立，未合并人物。</small>':"";
+      const conditionRows=conds
+        ?conds.map(c=>`<div class="cx-record"><b>${esc(condNames[c.key]||c.name)} · ${states[c.status]||c.status}</b>　${esc(c.reason)}${evidenceLinks(c.evidence,p)}</div>`).join("")
+        :a.criteria.map(c=>`<div class="cx-record"><b>${esc(c.name)} · ${states[c.status]||c.status}</b>　${esc(c.reason)}${values(c)}</div>`).join("");
+      const conflictItems=[
+        ...(conds?conds.filter(c=>c.status==="contradicted"||c.counter_evidence?.length):[]),
+      ];
+      const dissentingOps=p.opinions.filter(o=>!o.invalid&&(o.semantic_disagreement||o.focus3?.conflict?.length));
+      const conflictBlock=(conflictItems.length||dissentingOps.length)?`<details><summary>有分歧的依据</summary>
+        ${conflictItems.map(c=>`<div class="cx-record"><b>${esc(condNames[c.key]||c.name)} · 证据有分歧</b>　${esc(c.reason)}${evidenceLinks([...(c.evidence||[]),...(c.counter_evidence||[])],p)}</div>`).join("")}
+        ${dissentingOps.map(o=>`<div class="cx-record"><b>${esc(o.actor)} · ${findings[o.reported_kind]||findings[o.kind]}</b>　${esc(o.adjudication?.outcome?.override_reason||o.local_reason||o.reason)}
+          ${(o.focus3?.conflict||[]).map(cf=>`<small>反证（${sides[cf.side]||""}）　${esc(cf.anchor?.exact||"")}　${esc(cf.note||"")}</small>`).join("")}</div>`).join("")}
+        </details>`:"";
+      const missingConds=(conds||[]).filter(c=>c.status==="missing"&&c.gap);
+      const todoBlock=(missingConds.length||(p.hints||[]).length)?`<details><summary>还要查什么</summary>
+        ${missingConds.map(c=>`<div class="cx-record"><div class="cx-bar"><b>${esc(condNames[c.key]||c.name)} · 优先核查${sides[c.gap.priority_side]||"两侧"}</b>
+          <div class="cx-tools">${button("seek-side","补查这一侧","secondary",`data-side="${esc(c.gap.priority_side==="B"?"L":c.gap.priority_side)}" data-purpose="${esc(c.gap.purpose)}"`)}
+          ${button("note-local-gap","记为缺证","ghost",`data-side="${esc(c.gap.priority_side==="B"?"L":c.gap.priority_side)}" data-purpose="${esc(c.gap.purpose)}" data-cause="${esc(c.gap.cause)}"`)}</div></div>
+          <small>${esc(c.gap.detail||c.reason)}</small></div>`).join("")}
+        ${(p.hints||[]).map(g=>`<small>${sides[g.side]} · ${purposes[g.purpose]}　${esc(g.reason)}</small>`).join("")}</details>`:"";
       return `<div class="cx-basis">
         <div class="cx-bar"><strong>${esc(a.reason)}</strong><div class="cx-tools">
         ${scoped()?button("new-gap","记录缺证"):""}${button("attach","关联补证","secondary")}${report.job?.running?"":button("target","仅复核这一对","secondary")}</div></div>
+        ${unknownIdentityNote}
         ${gapBox(p)}
         <details><summary>查看可比条件</summary>
-        ${(p.hints||[]).map(g=>`<small>${sides[g.side]} · ${purposes[g.purpose]}　${esc(g.reason)}</small>`).join("")}${a.criteria.map(c=>`<div class="cx-record"><b>${esc(c.name)} · ${states[c.status]}</b>　${esc(c.reason)}${values(c)}</div>`).join("")}
-        <small>这些是文字线索，需核对身份与适用范围。没有识别出字段不代表明确否定。</small></details>
-        ${p.supports.map((r,i)=>`<section class="cx-record"><div class="cx-bar"><b>补证 ${i+1} · ${sideName(p,r)} · ${purposes[r.purpose]}${r.required?" · 必要":""}${r.origin==="agent"?" · 助手回引":""}</b>
+        ${conditionRows}
+        <small>这些是本机核对线索，需核对身份与适用范围。未识别出字段不代表明确否定。</small></details>
+        ${conflictBlock}
+        ${todoBlock}
+        ${p.supports.map((r,i)=>`<section class="cx-record" data-support-id="${esc(r.id)}" tabindex="-1"><div class="cx-bar"><b>补证 ${i+1} · ${sideName(p,r)} · ${purposes[r.purpose]}${r.required?" · 必要":""}${r.origin==="agent"?" · 助手回引":""}</b>
           <div class="cx-tools">${r.withdrawn?"已撤回":(r.stale?"来源已变化":button("ref-locate","定位补证","ghost",`data-ref="${i}"`)) + button("unlink","撤回","ghost",`data-ref="${i}"`)}</div></div>
           <small>${esc(doc(r.anchor).title)} · ${esc(doc(r.anchor).label)} · ${esc(r.citation.location)} · 第 ${r.anchor.start+1} 至 ${r.anchor.stop} 字</small>
           <p>${esc(r.anchor.exact)}</p></section>`).join("")}
@@ -280,7 +319,8 @@
         ${linkedEvidence(p)}
         <h4>核对依据</h4>
         ${p.opinions.map((o,n)=>`<div class="cx-record"><b>${esc(({manual:"手工对读",local:"本机线索",basis:"补证核对"})[o.actor]||o.actor)} · ${findings[o.kind]}${o.invalid?" · 依据已失效，仅供回看":""}</b>　${esc(o.reason)}
-          ${proposed(p,o,n)}${o.semantic_disagreement&&o.protocol!=="focus-2"?`<small>判断有分歧 · 助手给出${findings[o.reported_kind]}，本机提示${esc(o.local_reason)}</small>`:""}${o.incomplete?`<small>复核返回「${findings[o.reported_kind]}」，缺少可核实的条件，本机保留待核。</small>`:""}
+          ${proposed(p,o,n)}${o.semantic_disagreement&&!isFocusProtocol(o.protocol)?`<small>判断有分歧 · 助手给出${findings[o.reported_kind]}，本机提示${esc(o.local_reason)}</small>`:""}${o.incomplete?`<small>复核返回「${findings[o.reported_kind]}」，缺少可核实的条件，本机保留待核。</small>`:""}
+          ${o.adjudication?.status==="unrecorded"&&!isFocusProtocol(o.protocol)?`<small>历史记录，未留存逐条件判别明细。</small>`:""}
           ${o.witness?`<small>主引　${o.witness.map(e=>esc(e.exact)).join(" ／ ")}</small>`:""}
           ${o.depends?.length?`<small>依据　${basisText(p,o)}</small>`:""}</div>`).join("")}
         ${readingLog(p)}
@@ -360,21 +400,50 @@
       if(o.invalid||!reading||reading.invalid)return "";
       const more=!reading.more&&!reading.changed&&reading.mode==="excerpt"&&needed?.request&&
         !p.readings.some(v=>v.verified&&v.previous===reading.id);
+      const adj=o.adjudication;
+      const out=adj?.version===1?adj.outcome:null;
+      const alreadyRechecked=p.readings.some(v=>v.verified&&v.recheck_of===reading.id);
+      const canRecheck=hasV3()&&out?.recheck_recommended&&!reading.recheck_of&&!alreadyRechecked&&!reading.changed&&!report.job?.running;
+      const f3Conds=(o.focus3?.conditions||[]).map(c=>`<small>${esc(condNames[c.facet]||c.facet)} · ${esc(c.note)}${evidenceLinks(c.locations,p)}</small>`).join("");
       return `${o.semantic_disagreement?`<p>判断有分歧 · 助手认为“${findings[o.reported_kind]}”。本机提示“${esc(o.local_reason)}”</p>`:""}
+        ${out?.changed&&out.override_reason?`<small>末步说明：${esc(out.override_reason)}</small>`:""}
+        ${out&&out.local_verified===false?`<small>本机未独立核实，保留带出处的助手建议，请对照原话确认。</small>`:""}
+        ${out?.peer_agreement===true?`<small>独立复核与首次意见一致，仍须人工确认。</small>`:""}
+        ${out?.peer_agreement===false?`<small>独立复核与首次意见不一致，已保留待人工裁决。</small>`:""}
+        ${adj?.status==="unrecorded"?`<small>历史记录，未留存逐条件判别明细。</small>`:""}
+        ${f3Conds}
         ${needed?`<div class="cx-bar"><strong>${esc(gapText(needed))}</strong><div class="cx-tools">${button("note-gap","记为缺证","ghost",`data-op="${n}"`)}
         ${more?(needed.side==="B"?["L","R"]: [needed.side]).map(side=>button("follow",needed.side==="B"?"补查"+sides[side]:"查看补查申请","secondary",`data-op="${n}" data-side="${side}"`)).join(""):""}</div></div>`:""}
         ${(o.proposals||[]).map((ref,index)=>`<p>${sideName(p,ref)} · ${purposes[ref.purpose]} · ${esc(ref.citation.location)}<br>${esc(ref.anchor.exact)}
           ${ref.adopted?"已关联":button("adopt","核对后关联","secondary",`data-op="${n}" data-proposal="${index}"`)}</p>`).join("")}
-        <small>${reading.projected?"核准代号稿":"选定原文"} · ${reading.mode==="full"?"两端完整选段":reading.more?"定向补查":"限定节选"} · 已核验回执 · 引用 ${reading.cited} 条</small>
-        ${!reading.changed&&!report.job?.running?button("peer","另请助手独立复核","ghost",`data-op="${n}"`):""}`;
+        <small>${reading.projected?"核准代号稿":"选定原文"} · ${reading.mode==="full"?"两端完整选段":reading.more?"定向补查":"限定节选"}${reading.recheck_of?" · 独立定向复核":""} · 已核验回执 · 引用 ${reading.cited} 条</small>
+        <div class="cx-tools">${canRecheck?button("recheck","发起独立定向复核","secondary",`data-op="${n}"`):""}${!reading.changed&&!report.job?.running?button("peer","另请助手独立复核","ghost",`data-op="${n}"`):""}</div>`;
     }
     async function gapAction(action,b){
       const p=chosen(),g=p.gaps[+b.dataset.gap],o=p.opinions[+b.dataset.op];
       if(action==="new-gap")return gapEditor();
       if(action==="note-gap")return gapEditor(null,false,o.gap);
+      if(action==="note-local-gap")return gapEditor(null,false,{side:b.dataset.side||"L",purpose:b.dataset.purpose||"stage",cause:b.dataset.cause||"insufficient"});
+      if(action==="seek-side")return attach({side:b.dataset.side||"L",purpose:b.dataset.purpose||"stage"});
       if(action==="resolve-gap"||action==="drop-gap")return gapEditor(g,action==="drop-gap");
       if(action==="seek")return attach(g);
       if(action==="adopt")return attach(null,o.proposals[+b.dataset.proposal]);
+      if(action==="recheck"){
+        const r=p.readings.find(q=>q.id===o.reading_id);
+        await focused(null,null,!!report.vector,r);
+        if(!live()||screen!=="agent")return;
+        find("client").value=r.client==="codex"?"antigravity":"codex";
+        find("model").value=models[find("client").value];
+        find("projected").checked=r.projected;
+        find("supplement").value=r.mode;
+        for(const node of main.querySelectorAll("[data-share-ref]"))node.checked=r.support_ids.includes(node.dataset.shareRef);
+        for(const node of main.querySelectorAll("[data-candidate]")){
+          const candidate=fullList.options[+node.dataset.candidate];
+          node.checked=r.ranges.some(x=>x.id===candidate.id&&x.start===candidate.start&&x.stop===candidate.stop);
+        }
+        refreshMode();
+        return;
+      }
       if(action==="peer"){
         const r=p.readings.find(q=>q.id===o.reading_id);
         await focused();
@@ -551,7 +620,7 @@
       ${stages}</div>`;
     }
 
-    let fullList=null,prior=null,session=null,authorization=0;
+    let fullList=null,prior=null,recheckTarget=null,session=null,authorization=0;
     const privateCall=(action,extra={})=>api("/api/privacy/"+action,{method:"POST",cache:"no-store",
       headers:{"Content-Type":"application/json"},body:JSON.stringify({...ctx,...extra})});
     function lockVault(){
@@ -562,13 +631,13 @@
     function versionTwo(){
       return scoped()&&targeted&&["excerpt","full"].includes(find("supplement")?.value);
     }
-    async function focused(previous=null,hint=null,semantic=!!report.vector){
+    async function focused(previous=null,hint=null,semantic=!!report.vector,recheckOf=null){
       const p=chosen();
       if(!p||p.stale)return;
       const supplement=previous?{side:hint.side==="B"?"L":hint.side,purpose:hint.purpose,more:true,previous:previous.id}:{};
       const data=await send("suggest",{...revision(p),semantic,...supplement});
       if(data.basis_revision!==p.basis_revision||data.gap_revision!==p.gap_revision)return load(await send("get"));
-      prior=previous;fullList=data;
+      prior=previous;recheckTarget=recheckOf;fullList=data;
       agent(true);
       const method=find("supplement");
       method.value="excerpt";
@@ -584,7 +653,11 @@
         }
       }
       const host=find("focus");
-      host.innerHTML=`<label class="cx-check"><input type="checkbox" id="cx-projected" ${previous?.projected?"checked":""} ${previous?"disabled":""}>仅提交已核准的代号稿</label>
+      const v3Checked=Boolean(recheckOf||(previous?.protocol==="focus-3"));
+      const v3Disabled=Boolean(recheckOf||previous);
+      host.innerHTML=`${recheckOf?'<p class="cx-note">本次为独立定向复核：使用新编号发送获准范围，不附带首次复核结论。仍有分歧或未返回时转交人工。</p>':""}
+        ${hasV3()?`<label class="cx-check"><input type="checkbox" id="cx-structured" ${v3Checked?"checked":""} ${v3Disabled?"disabled":""}>采用逐条件结构化复核（focus-3）</label>`:""}
+        <label class="cx-check"><input type="checkbox" id="cx-projected" ${previous?.projected||recheckOf?.projected?"checked":""} ${previous||recheckOf?"disabled":""}>仅提交已核准的代号稿</label>
         <div id="cx-unlock" hidden><p>使用已核准的访谈副本，不能混入原稿、未核准段落或政策档案。口令仅在本机解锁。</p>
         <label class="cx-field">口令保护时填写，系统凭据可留空<input type="password" id="cx-password" autocomplete="off"></label></div>
         <div id="cx-shortlist">
@@ -595,7 +668,7 @@
           <span><b>${esc(candidateLabel(v))}</b>　${esc(v.why.join("、"))}<small>${esc(location(v))}</small>${esc(v.exact)}</span></label>`).join("")||"<p>没有可新增的候选。可手工关联，或回到原文检查是否还缺选段。</p>"}</div>
         <p id="cx-entire" hidden>本次将交给接收方两端稿件在本轮选定的全部正文，包含主句上下文。未选段落、其他稿件和录音不发送。超过容量时请缩小范围。</p>`;
       const more=host.querySelector('[data-cross="deep-focus"]');
-      if(more)more.onclick=()=>guard(()=>focused(previous,hint,true),"正在本机语义补查…");
+      if(more)more.onclick=()=>guard(()=>focused(previous,hint,true,recheckOf),"正在本机语义补查…");
       refreshMode();
     }
     function refreshMode(){
@@ -614,10 +687,12 @@
     async function focusConfig(){
       const p=chosen();
       const mode=find("supplement").value,masked=find("projected").checked;
-      const cfg={...revision(p),protocol:"focus-2",mode:"local",reading:mode,projected:masked,
+      const protocol=hasV3()&&find("structured")?.checked?"focus-3":"focus-2";
+      const cfg={...revision(p),protocol,mode:"local",reading:mode,projected:masked,
         policy:!!find("policy")?.checked,client:find("client").value,model:find("model").value.trim(),
         support_ids:[...main.querySelectorAll("[data-share-ref]:checked")].map(i=>i.dataset.shareRef),
         request_limit:find("limit").value?Number(find("limit").value):null};
+      if(recheckTarget&&protocol==="focus-3")cfg.recheck_of=recheckTarget.id;
       if(!cfg.model&&cfg.client!=="api")throw new StudioProblem("请填写本轮模型名称。");
       if(mode==="excerpt"){
         cfg.catalog_id=fullList.id;
@@ -650,7 +725,7 @@
       const payload=JSON.parse(a.messages[1].content), at=Object.fromEntries(a.positions.map(t=>[t.code,t]));
       const lines=[["L","L",...payload.main.L],["R","R",...payload.main.R],...payload.rows];
       find("permission").innerHTML=`<div class="cx-note"><b>${esc(a.recipient)} · ${esc(a.model)}</b>
-        <p>${a.projected?"仅核准代号稿":"选定原文"} · ${a.reading==="full"?"两端完整选段":a.more?"定向补查":"限定节选"} · ${a.units} 段 · 正文累计 ${a.chars} 字 · 1 次请求</p>
+        <p>${a.projected?"仅核准代号稿":"选定原文"} · ${a.reading==="full"?"两端完整选段":a.more?"定向补查":"限定节选"}${a.recheck?" · 独立定向复核":""} · ${a.units} 段 · 正文累计 ${a.chars} 字 · 1 次请求</p>
         ${a.omitted?`<p>已排除副本中跳过的 ${a.omitted} 段。</p>`:""}
         ${a.blocked.length?`<p>本轮保留待核。${a.blocked.map(g=>esc(gapText(g))).join("。")}</p>`:""}
         ${a.unknown?`<p>上次提交未取得可用结果，重发可能再次计费。</p>`:""}
@@ -778,7 +853,20 @@
         const r=await send("create",{sources:selected,terms:find("terms").checked,vector:find("vector").checked,label:find("label").value});
         pairId="";filter="all";return load(r);
       }
-      if(["new-gap","note-gap","resolve-gap","drop-gap","seek","gap","satisfy","retract","adopt","follow","peer"].includes(cmd))return gapAction(cmd,el);
+      if(["new-gap","note-gap","note-local-gap","seek-side","resolve-gap","drop-gap","seek","gap","satisfy","retract","adopt","follow","peer","recheck"].includes(cmd))return gapAction(cmd,el);
+      if(cmd==="jump-evidence"){
+        const target=el.dataset.jumpRef
+          ?main.querySelector(`[data-support-id="${CSS.escape(el.dataset.jumpRef)}"]`)
+          :main.querySelector(`[data-quote-side="${CSS.escape(el.dataset.jumpSide||"L")}"]`);
+        if(target){
+          target.scrollIntoView({block:"nearest"});
+          target.focus({preventScroll:true});
+          target.classList.remove("cx-flash");
+          void target.offsetWidth;
+          target.classList.add("cx-flash");
+        }
+        return;
+      }
       if(cmd==="manual")return manual();
       if(cmd==="attach")return attach();
       if(cmd==="link"){
@@ -817,7 +905,7 @@
         window.EvidenceUI.fromComparison(saved.topic,saved.items[0]);return;
       }
       if(["context","locate","listen"].includes(cmd))return returnToSource(+el.dataset.side,cmd);
-      if(cmd==="agent"){prior=fullList=null;return agent()}
+      if(cmd==="agent"){prior=recheckTarget=fullList=null;return agent()}
       if(cmd==="target")return scoped()?focused():agent(true);
       if(cmd==="preview")return preview();
       if(cmd==="start"&&grant){

@@ -13,7 +13,7 @@ from paper_rag.evidence_store import SCOPE, check, fingerprint
 from paper_rag.feedback import InputProblem
 from paper_rag.review_eval import transport
 
-from . import agent, comparison, focused, gaps, review, scope, support
+from . import agent, comparison, decision, focused, gaps, review, scope, support
 from .ledger import Ledger, action_scope
 
 log = logging.getLogger(__name__)
@@ -66,7 +66,7 @@ class Consistency:
             raise
 
     def _plan(self, body):
-        if body.get("protocol") == focused.PROTOCOL:
+        if body.get("protocol") in focused.PROTOCOLS:
             name = body.get("client")
             model = body.get("model") or ("gemini-4-neon-high" if name == "antigravity" else "")
             client = transport.resolve(self.jobs, name, model)
@@ -223,21 +223,28 @@ class Consistency:
                         )
                         if unique in plan.accepted or unique in keys:
                             continue
+                        req = gaps.index(events)[pid]
                         if reader:
                             scope.verify_ends(snap, hit["witness"], live)
                             if dedicated:
                                 focused.bind(self.ledger, active, hit, cited, live, fields)
                             else:
-                                self.bind(rid, snap, pid, histories[pid], cited, hit, live)
-                        req = gaps.index(events)[pid]
-                        if req:
-                            hit["requirements"] = gaps.binding(req)
-                            if gaps.state_for(req, set(hit.get("depends", [])))[0]:
-                                hit.setdefault("reported_kind", hit["kind"])
-                                hit.update(kind="U", incomplete=True, reason=gaps.REQUIRED)
-                                for judgment in fields.get("judgments", []):
-                                    if set(judgment["ids"]) == {e["id"] for e in hit["ends"]}:
-                                        judgment["kind"] = "U"
+                                self.bind(
+                                    rid,
+                                    snap,
+                                    pid,
+                                    histories[pid],
+                                    cited,
+                                    hit,
+                                    live,
+                                    project=rec.project,
+                                    attempt=active.attempt,
+                                    gap_revision=len(req),
+                                    requirements=gaps.binding(req),
+                                )
+                        decision.apply_required_gaps(
+                            hit, req, hit.get("depends", []), fields.get("judgments", [])
+                        )
                         if hit.get("semantic_disagreement"):
                             for judgment in fields.get("judgments", []):
                                 if set(judgment["ids"]) == {e["id"] for e in hit["ends"]}:
@@ -256,7 +263,21 @@ class Consistency:
             self.ledger.event(rid, kind, slot, **common, **fields)
             return fields
 
-    def bind(self, rid, snap, pid, history, cited, hit, live):
+    def bind(
+        self,
+        rid,
+        snap,
+        pid,
+        history,
+        cited,
+        hit,
+        live,
+        *,
+        project="",
+        attempt="",
+        gap_revision=0,
+        requirements=0,
+    ):
         refs = []
         for opt in cited:
             old = next(
@@ -289,20 +310,35 @@ class Consistency:
                 self.ledger.event(rid, "link", pair_id=pid, ref=r)
                 history.append(dict(type="link", ref=r))
                 refs.append(r)
-        assessment = comparison.assess(snap, hit["ends"], refs)
-        hit.update(depends=[r["id"] for r in refs], assessment=assessment, protocol=review.PROTOCOL)
-        if (hit["kind"] in ("T", "R", "C") and assessment["status"] in ("missing", "excluded")) or (
-            hit["kind"] == "N"
-            and assessment["status"] == "missing"
-            and assessment["criteria"][2]["status"] == "missing"
-            and any(
-                snap["sources"][snap["units"][e["id"]]["source"]]["edition"] == "policy" for e in hit["ends"]
-            )
-        ):
-            if not hit.get("incomplete"):
-                hit.setdefault("reported_kind", hit["kind"])
-                hit.setdefault("reported_reason", hit["reason"])
-                hit.update(kind="U", semantic_disagreement=True, local_reason=assessment["reason"])
+        verdict = decision.adjudicate_cited1(
+            snap,
+            hit["ends"],
+            refs,
+            reported_kind=hit.get("reported_kind", hit["kind"]),
+            reported_reason=hit.get("reported_reason", hit["reason"]),
+            current_kind=hit["kind"],
+            current_reason=hit["reason"],
+            incomplete=bool(hit.get("incomplete")),
+            binding={
+                "project": project,
+                "run_id": rid,
+                "pair_id": pid,
+                "attempt": attempt,
+                "basis_revision": len(history),
+                "gap_revision": gap_revision,
+                "requirements": requirements,
+            },
+        )
+        hit.update(
+            depends=[r["id"] for r in refs],
+            assessment=verdict["assessment"],
+            protocol=review.PROTOCOL,
+            adjudication=verdict["adjudication"],
+        )
+        if verdict["semantic_disagreement"] and not hit.get("incomplete"):
+            hit.setdefault("reported_kind", hit["kind"])
+            hit.setdefault("reported_reason", hit["reason"])
+            hit.update(kind="U", semantic_disagreement=True, local_reason=verdict["local_reason"])
 
     async def _run(self, active, summary):
         plan = active.plan

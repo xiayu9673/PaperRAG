@@ -9,7 +9,7 @@ from pathlib import Path
 
 from paper_rag.evidence_store import check, fingerprint
 
-from . import gaps, support
+from . import decision as adjudication_mod, gaps, support
 from .scope import CHOICES, LABELS_PAIR, pair_key
 
 LEGACY = "PaperRAG/consistency/1"
@@ -77,6 +77,8 @@ def restore(data):
                     )
                 check(not row.get("invalid") and set(row.get("depends", [])) <= ids, support.INVALID)
                 check(row.get("pair_id", p["id"]) == p["id"])
+                if "adjudication" in row:
+                    adjudication_mod.validate_exported_adjudication(row["adjudication"], row, ids, snap)
             check(set((p.get("assessment") or {}).get("depends", [])) == ids)
             from .ledger import current_choice
 
@@ -171,6 +173,16 @@ def html(data):
             parts.append(f"<p><b>{escape(who)} · {labels[o['kind']]}</b>　{escape(o['reason'])}{deps(o)}</p>")
             if o.get("incomplete"):
                 parts.append(f"<small>助手返回 {labels[o['reported_kind']]}，依据不足，保留待核。</small>")
+            adj = o.get("adjudication")
+            if isinstance(adj, dict):
+                if adj.get("status") == "unrecorded":
+                    parts.append("<small>末步判别记录：未记录</small>")
+                elif adj.get("version") == adjudication_mod.VERSION:
+                    out = adj["outcome"]
+                    if out.get("changed") and out.get("override_reason"):
+                        parts.append(f"<small>末步调整　{escape(out['override_reason'])}</small>")
+                    elif not out.get("local_verified"):
+                        parts.append("<small>本机未独立核实，保留带出处的助手建议。</small>")
             if o.get("witness"):
                 parts.append(
                     "<small>复核主引　" + " ／ ".join(escape(e["exact"]) for e in o["witness"]) + "</small>"

@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from paper_rag.evidence_store import ROLES, Records, check, encode, fingerprint, string
 from paper_rag.feedback import InputProblem
 
-from . import comparison, focused, gaps, retrieval, scope, support
+from . import comparison, decision, focused, gaps, retrieval, review, scope, support
 
 MISSING = "这份核对记录不属于当前项目或已被清理，请重新打开。"
 SCHEMA = (
@@ -285,11 +285,33 @@ class Ledger:
                 focused.validate_history(
                     it, readings[it["id"]], snap, row["id"], live, {r["id"] for r in refs}, approvals, export
                 )
+                for op in it["opinions"]:
+                    if op.get("protocol") == review.PROTOCOL and "adjudication" not in op:
+                        op["adjudication"] = decision.unrecorded_marker()
                 choice = current_choice(it["decisions"])
                 it["must_review"] = bool(choice and choice.get("invalid"))
                 it["decision"] = None if it["must_review"] else choice
                 if export:
                     support.export_pair(it, body.get("include_supports") is True)
+                    allowed_ids = {r["id"] for r in it["supports"]}
+                    allowed_sources = {snap["units"][e["id"]]["source"] for e in it["ends"]} | {
+                        r["binding"]["source"] for r in it["supports"]
+                    }
+                    for op in it["opinions"]:
+                        if "adjudication" in op and op.get("protocol") not in focused.PROTOCOLS:
+                            op["adjudication"] = decision.redact_adjudication(
+                                op["adjudication"],
+                                allowed_depends=allowed_ids,
+                                allowed_sources=allowed_sources,
+                                restrict_detail=False,
+                            )
+                        elif "adjudication" in op and op.get("protocol") in focused.PROTOCOLS:
+                            op["adjudication"] = decision.redact_adjudication(
+                                op["adjudication"],
+                                allowed_depends=allowed_ids,
+                                allowed_sources=allowed_sources,
+                                restrict_detail=bool(op.get("read_support") or op["reason"] == "定向复核详情仅在本机可见。"),
+                            )
                     it["decision"] = current_choice(it["decisions"])
                     refs = it["supports"]
                 it["assessment"] = comparison.assess(snap, it["ends"], refs) if not it["stale"] else None
@@ -376,6 +398,7 @@ class Ledger:
                     )
                 data.update(
                     retrieval_protocol=focused.PROTOCOL,
+                    protocols=list(focused.PROTOCOLS),
                     stale=stale,
                     topics=rec.topics(),
                     runs=self.runs(rec),

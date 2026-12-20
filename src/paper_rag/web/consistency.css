@@ -122,6 +122,10 @@ dialog.cx {
 .cx .cx-record .cx-tools { flex-wrap:wrap; }
 .cx .cx-record small { overflow-wrap:anywhere; }
 .cx .cx-basis .cx-bar strong { overflow-wrap:anywhere; }
+.cx .cx-jumps { display:flex; flex-wrap:wrap; gap:4px 6px; margin-top:4px; }
+.cx .cx-jumps .btn { font-size:12px; padding:2px 6px; min-height:24px; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cx .cx-flash { outline:2px solid var(--cleaning); outline-offset:-2px; transition:outline-color 180ms ease; }
+@media(prefers-reduced-motion:reduce) { .cx .cx-flash { transition:none; } }
 @media(max-width:650px){
  .cx .cx-options { grid-template-columns:minmax(0,1fr); }
  .cx .cx-summary .cx-tools { flex-wrap:wrap; }
