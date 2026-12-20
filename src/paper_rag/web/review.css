@@ -111,7 +111,7 @@
 .rv-callout { color:var(--ink-secondary); }
 .rv-warning { color:var(--primary); }
 .rv-sample { max-height:152px; overflow:auto; white-space:pre-wrap; }
-#review-player { background:white; padding:10px 14px; border-radius:12px; border:1px solid var(--border); gap:10px; }
+#review-player { background:var(--bg-surface); padding:10px 14px; border-radius:12px; border:1px solid var(--border); gap:10px; }
 #review-playback { flex:1; min-width:0; }
 #review-player .mono { font-size:12px; font-variant-numeric:tabular-nums; }
 #review-seek { flex:1; min-width:78px; accent-color:var(--cleaning); height:5px; cursor:pointer; }

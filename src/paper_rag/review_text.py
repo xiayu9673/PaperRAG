@@ -521,6 +521,8 @@ def parse_transcript_json(text: str) -> list[dict]:
     if any(str(item.get("role", "")).strip().lower() in role_only for item in entries):
         raise InputProblem("这份 JSON 更像会话记录，请选择带发言人或时间码的转写文件。")
     unit = _json_unit(data)
+    generated = isinstance(data, dict) and isinstance(data.get("source"), dict) and bool(
+        data["source"].get("audio_sha256") and data["source"].get("clips"))
     raw_records: list[dict] = []
     for item in entries:
         body = ""
@@ -544,7 +546,7 @@ def parse_transcript_json(text: str) -> list[dict]:
                 speaker = _format_speaker(item[k])
                 if speaker:
                     break
-        if not speaker:
+        if not speaker and not generated:
             extracted, rest = _extract_inline_speaker(body)
             if extracted and rest:
                 speaker, body = extracted, rest
@@ -566,10 +568,11 @@ def parse_transcript_json(text: str) -> list[dict]:
             "original": body,
             "start": _json_seconds(s_val, s_key, unit),
             "end": _json_seconds(e_val, e_key, unit),
+            "timing": item.get("timing") if generated else None,
             "speaker_field": any(_format_speaker(item.get(k)) for k in _SPEAKER_KEYS),
         })
 
-    if not any(r["speaker_field"] or r["start"] is not None for r in raw_records):
+    if not generated and not any(r["speaker_field"] or r["start"] is not None for r in raw_records):
         raise InputProblem(
             "这份 JSON 里没有读到有效的转录文字（支持 Whisper、通义听悟、飞书妙记、讯飞听见及标准分段 JSON）。"
         )
@@ -579,6 +582,7 @@ def parse_transcript_json(text: str) -> list[dict]:
         start_sec, end_sec = rec["start"], rec["end"]
         turns.append({
             "id": f"S{idx:06d}",
+            **({"source_timing": rec["timing"]} if rec["timing"] in ("clip", "word", "sentence", "unlocated") else {}),
             "speaker": rec["speaker"],
             "start": start_sec,
             "original": rec["original"],

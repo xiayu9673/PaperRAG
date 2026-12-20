@@ -1,4 +1,4 @@
-/* PaperRAG interview review. Audio never leaves the browser. */
+/* Transcript review and local playback. Only the separate transcription dialog can send audio. */
 (() => {
   "use strict";
   const layout = $("review-layout");
@@ -109,6 +109,7 @@
     $("review-breadcrumb").textContent = project ? "一手资料库 / " + formatProjectName(project) : "一手资料库";
     $("review-glossary").disabled=!project;
     hide("review-import",!writable());
+    hide("review-transcribe",!writable());
     $("review-history").disabled=!project;
     $("review-history").textContent="执行记录";
     notice("");
@@ -649,6 +650,8 @@
         <div class="rv-line rv-meta">
           <span class="rv-speaker">${esc(speaker)}</span>
           ${playBtn}
+          ${s.source_timing==="clip" && !s.calibrated ? "<span>仅定位到片段开头，请回听校准</span>" : ""}
+          ${s.source_timing==="unlocated" && !s.calibrated ? "<span>未返回可靠时间码，请回听核对</span>" : ""}
           <span>${esc(s.location)}</span>
           ${s.checked?'<span class="rv-verified">已检查</span>':""}
         </div>
@@ -664,6 +667,7 @@
           ${shortBtn("data-edit","提出修改",doc.stale)}
           ${shortBtn("data-time","时间码",doc.stale)}
           ${audioReady && !doc.stale ? shortBtn('data-mark-here title="将当前录音播放位置设为本段开始时间"',"打点校准") : ""}
+          ${audioReady && !doc.stale && window.TranscriptionUI?.retranscribe ? shortBtn('data-retranscribe title="截取存疑时段单独重新识别，保留原稿对照"',"局部重转") : ""}
           ${shortBtn("data-evidence","查找依据",doc.stale)}
           ${shortBtn("data-check",s.checked?"撤销检查":"标记已检查",doc.stale)}
           ${window.EvidenceUI && (view==="original" || view==="corrected" && doc.confirmed && !doc.dirty)
@@ -921,6 +925,39 @@
     if("edit" in b) return propose(s);
     if("time" in b) return editTime(s);
     if("markHere" in b) return markHere(s);
+    if("retranscribe" in b) {
+      const file=links.get(currentAudioKey);
+      if(!file) return notice("请先在上方重新关联本机录音。");
+      const idx=doc.segments.findIndex(item=>item.id===s.id);
+      const contextBefore=idx>0 ? (doc.segments[idx-1].original || "") : "";
+      const contextAfter=idx>=0 && idx+1<doc.segments.length ? (doc.segments[idx+1].original || "") : "";
+      return window.TranscriptionUI?.retranscribe?.({
+        project,
+        relPath: rel,
+        segment: s,
+        file,
+        duration: audio.duration,
+        contextBefore,
+        contextAfter,
+        onApplyProposal: (suggestion, rangeLabel, meta, formEl) =>
+          mutate("propose", {
+            segment_id: s.id,
+            type: "text",
+            target: "corrected",
+            original: s.original,
+            suggestion,
+            reason: `${meta.crosscheck ? "多模型核验后人工确认" : "局部重转对照"}（${rangeLabel}）`,
+            evidence: `${meta.model}${meta.hotwords?.length ? ` · 热词 ${meta.hotwords.length} 个` : ""}`,
+          }, {target: s.id, filter: "pending"}, formEl),
+        onAddListenNote: (text, rangeLabel, meta, formEl) =>
+          mutate("propose", {
+            segment_id: s.id,
+            type: "listen",
+            reason: `${meta.crosscheck ? "多模型核验" : "局部重转"}（${rangeLabel}）：${text}`,
+            evidence: `${meta.model}${meta.hotwords?.length ? ` · 热词 ${meta.hotwords.length} 个` : ""}`,
+          }, {target: s.id}, formEl),
+      });
+    }
     if("evidence" in b) return findEvidence(s);
     if("check" in b) return mutate("check",{segment_id:s.id,checked:!s.checked},{target:s.id});
     if("excerpt" in b) {
@@ -1255,6 +1292,7 @@
     repeat.textContent="段落循环";
   }
   function stopPlayer(){
+    clearFollow();
     pendingTurn=null;
     estimatedTimes=new Map();
     clearLoop();
@@ -1267,6 +1305,7 @@
     audio.load();
     bar.value=0;
     hide("review-playback");
+    hide("review-follow");
     hide("review-audio-note",false);
     audioNote.textContent=audioHint;
     linkBtn.textContent="关联录音";
@@ -1275,6 +1314,12 @@
   async function restoreAudio() {
     const key=audioKey();
     if(links.has(key)) return attach(links.get(key),key);
+    const original=window.TranscriptionUI?.takeFile(project,rel,doc.source_digest);
+    if(original){
+      attach(original,key);
+      try {localStorage.setItem(await storageKey(key),await audioHash(original));} catch {}
+      return;
+    }
     try {
       const known=localStorage.getItem(await storageKey(key));
       if(known && audioKey()===key && !objectUrl) {
@@ -1326,6 +1371,7 @@
       links.delete(key);
       storageKey(key).then(id=>localStorage.removeItem(id)).catch(()=>{});
     }
+    window.TranscriptionUI?.forget(proj);
     if(project===proj) stopPlayer();
   }
   $("review-unlink").onclick=()=>{
@@ -1343,6 +1389,7 @@
     notice("");
     recomputeEstimates();
     if(doc && !doc.stale) renderDocument(false);
+    hide("review-follow", !doc?.segments.some(s=>s.source_timing && s.start!=null));
     if (pendingTurn) {
       const s=pendingTurn;
       pendingTurn=null;
@@ -1374,10 +1421,57 @@
     target=s.id;
     playAudio();
   }
+  const follow=$("review-follow");
+  let playing=null, sequence=[], priorSegments=null;
+  function clearFollow(){
+    playing?.removeAttribute("aria-current");
+    playing=null;
+    sequence=[];
+    priorSegments=null;
+  }
+  function followTurn(){
+    if(!doc || doc.stale || follow.classList.contains("hidden") || follow.getAttribute("aria-pressed")!=="true"
+       || !objectUrl || isModalOpen() || saving || window.getSelection()?.toString()) return;
+    if(priorSegments!==doc.segments){
+      priorSegments=doc.segments;
+      sequence=doc.segments.filter(s=>s.start!=null && !s.time_warning).sort((a,b)=>a.start-b.start);
+    }
+    let left=0,right=sequence.length;
+    while(left<right){
+      const mid=(left+right)>>1;
+      if(sequence[mid].start<=audio.currentTime) left=mid+1;
+      else right=mid;
+    }
+    const s=sequence[left-1];
+    if(!s || (s.end!=null && audio.currentTime>=s.end)){
+      playing?.removeAttribute("aria-current");
+      playing=null;
+      return;
+    }
+    if(playing?.isConnected && playing.dataset.segment===s.id)return;
+    playing?.removeAttribute("aria-current");
+    const selector=`[data-segment="${s.id}"]`;
+    if(!turns.querySelector(selector)){
+      target=s.id;
+      renderDocument(true);
+    }
+    playing=turns.querySelector(selector);
+    if(playing){
+      playing.setAttribute("aria-current","time");
+      if(playing.offsetTop<turns.scrollTop || playing.offsetTop+playing.offsetHeight>turns.scrollTop+turns.clientHeight)
+        turns.scrollTop=Math.max(0,playing.offsetTop-24);
+    }
+  }
+  follow.onclick=()=>{
+    const on=follow.getAttribute("aria-pressed")!=="true";
+    follow.setAttribute("aria-pressed",String(on));
+    if(on)followTurn();else clearFollow();
+  };
   function tick(){
     if(loop && audio.currentTime>=loop.end) audio.currentTime=loop.start;
     $("review-clock").textContent=timestamp(audio.currentTime,false)+" / "+timestamp(audio.duration,false);
     bar.value=audio.currentTime;
+    followTurn();
   }
   audio.ontimeupdate=tick;
   audio.onplay=()=>{$("review-play").textContent="暂停";};
@@ -1390,7 +1484,7 @@
   $("review-rate").onchange=e=>{audio.playbackRate=Number(e.target.value);};
   repeat.onclick=()=>{
     if (loop) return clearLoop();
-    const s=byId(target);
+    const s=byId(playing?.isConnected ? playing.dataset.segment : target);
     if(s?.start==null || s.end==null || s.start>=s.end || s.end>audio.duration || s.time_warning)
       return notice("请先选中一段发言，核对开始和结束时间后再循环。");
     playTurn(s);
