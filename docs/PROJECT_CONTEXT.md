@@ -85,7 +85,7 @@
 
 ## 四、当前归档基线与后续规划
 
-- **访谈稿清洗质量评测（方案阶段）**　[评测方法与八个开源仓库](REVIEW_EVALUATION_RESEARCH.md) · [执行规程与选型标准](REVIEW_EVALUATION.md) · [合成试标包](review_eval/README.md)。按首次提交、实际入队、人工处理及确认稿四个时点评价。独立评测工具和真实样本试标待实施，现有合成结果不能用于助手排名。
+- **访谈稿清洗质量评测（架构实验完成）**　[四组对照实测](REVIEW_ARCHITECTURE_EXPERIMENT.md) · [正式开发方案](REVIEW_WORKBENCH_PLAN.md) · [逐条回放](review_eval/architecture_v1/report.html) · [评测方法与八个开源仓库](REVIEW_EVALUATION_RESEARCH.md) · [执行规程与选型标准](REVIEW_EVALUATION.md) · [合成试标包](review_eval/README.md)。按首次提交、实际入队、人工处理及确认稿四个时点评价。先做独立回放和逐点评分，语义主评逐段通读，风险分歧由研究者裁决。现有结果仅为合成文本的评审器对照，真实样本试标与清洗助手排名未做。
 
 - **[v2.2.0 研究证据管理工作台](CHANGELOG_2026-12-20_v2.2.0.md)（已更新本机，尚未发布）**　[方案与验收](EVIDENCE_WORKBENCH.md) · [产品及源码调研](EVIDENCE_RESEARCH.md) · [独立交互样例](EVIDENCE_DEMO.html) · [已接入工作台的操作说明](../USAGE.md#研究证据工作台v220-本地开发中)。`evidence_store.py` 管理 Studio 六表及项目内关系，`evidence_resolver.py` 重读原件与确认版本，`evidence_routes.py` 处理本机操作和授权，`evidence_output.py` 统一出口，`evidence_mcp.py` 提供独立只读连接。新包格式 `PaperRAG/2`，可读旧包。独立候选 39581f0 的[双平台验收](https://github.com/xiayu9673/PaperRAG/actions/runs/50569393811)和两种合成备份双向交换均通过。本机已更新，保留升级前副本。下一阶段先建立获准的脱敏访谈评测集，再做跨访谈一致性与本机半自动脱敏。
 - **[v2.1.2 测试分支](CHANGELOG_2026-12-19_v2.1.2.md)**　ranking.py 管理完整片段评分、问题分段与低频词补查。store.py 只在既定范围内提供候选，校对稿继续通过 ReviewIndex 过滤。短期复用问题向量和相同批次的精排分数。[本机检索评测](RETRIEVAL_EVALUATION.md)可复核证据排名。scan_pages.py 管理影印页缓存和按原句保存的独立核验记录。核验记录需匹配两份源文件内容和原片段。

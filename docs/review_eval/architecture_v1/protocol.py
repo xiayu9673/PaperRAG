@@ -68,6 +68,7 @@ def numeric(text):
 
 
 def flags(bits):
+    bits = frozenset(bits)  # Test membership repeatedly, including one-shot iterators.
     return "".join(x for x in "MOP" if x in bits) or "N"
 
 

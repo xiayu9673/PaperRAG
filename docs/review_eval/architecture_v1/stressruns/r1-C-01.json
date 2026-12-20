@@ -1,0 +1,39 @@
+{
+  "rep": 1,
+  "stage": "C",
+  "ids": [
+    "26461"
+  ],
+  "calls": [
+    {
+      "started": "2026-12-20T03:20:26+00:00",
+      "requested": "claude-sonnet-5-5",
+      "prompt_sha": "5857d5b525ea169febe6a647b900e2665bfd3382b0583e07e4ae9efbd54f3edb",
+      "reported": [
+        "claude-sonnet-5-5"
+      ],
+      "exit": 0,
+      "usage": {
+        "input_tokens": 2,
+        "cache_creation_input_tokens": 1444,
+        "cache_read_input_tokens": 0,
+        "output_tokens": 658
+      },
+      "elapsed": 12.97,
+      "received": [
+        "26461"
+      ],
+      "requested_ids": [
+        "26461"
+      ],
+      "reply_sha": "83713285dbe72853e880fa9c9a844d8baa137a72ebed461d1b8bc8d9a01bc905"
+    }
+  ],
+  "answers": {
+    "26461": [
+      "M",
+      "H",
+      "\"吗\"应为方言助词\"嘛\"，候选未改"
+    ]
+  }
+}

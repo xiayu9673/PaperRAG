@@ -1,0 +1,55 @@
+{
+  "rep": 1,
+  "stage": "C",
+  "ids": [
+    "1808",
+    "1140",
+    "5784"
+  ],
+  "calls": [
+    {
+      "started": "2026-12-20T03:15:41+00:00",
+      "requested": "claude-sonnet-5-5",
+      "prompt_sha": "b6f6565202569d10c3ba8f69069e9183ab1d340195ec2b6b8286e5b5f0ba2583",
+      "reported": [
+        "claude-sonnet-5-5"
+      ],
+      "exit": 0,
+      "usage": {
+        "input_tokens": 2,
+        "cache_creation_input_tokens": 1623,
+        "cache_read_input_tokens": 0,
+        "output_tokens": 691
+      },
+      "elapsed": 13.1,
+      "received": [
+        "1808",
+        "1140",
+        "5784"
+      ],
+      "requested_ids": [
+        "1808",
+        "1140",
+        "5784"
+      ],
+      "reply_sha": "f29d33d746487ba0273b1efe8ad0401bf4cbb408f29b719e8be1086899fba266"
+    }
+  ],
+  "answers": {
+    "1808": [
+      "MO",
+      "H",
+      "前处“新桥村”未改；“俺”改“我”多余"
+    ],
+    "1140": [
+      "OP",
+      "L",
+      "删引号，“我来负责”变成可歧义的转述"
+    ],
+    "5784": [
+      "N",
+      "H",
+      "“青何村”已改“青河村”，无其他改动"
+    ]
+  }
+}
