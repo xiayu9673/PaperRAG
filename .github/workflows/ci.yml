@@ -136,7 +136,7 @@ jobs:
         run: |
           uv run --with playwright==1.56.0 python -m playwright install chromium --no-shell
           failed=0
-          for suite in browser_research_e2e browser_feedback_e2e browser_clipper_e2e browser_review_e2e browser_review_more_e2e browser_review_eval_e2e browser_v21_e2e browser_evidence_e2e; do
+          for suite in browser_research_e2e browser_feedback_e2e browser_clipper_e2e browser_review_e2e browser_review_more_e2e browser_review_eval_e2e browser_pilot_e2e browser_v21_e2e browser_evidence_e2e; do
             uv run --with playwright==1.56.0 python -m "tests.$suite" || failed=1
           done
           exit "$failed"
@@ -267,7 +267,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: synthetic-${{ matrix.os }}
-          path: ${{ runner.temp }}/synthetic-out/PaperRAG-*.zip
+          path: |
+            ${{ runner.temp }}/synthetic-out/PaperRAG-*.zip
+            ${{ runner.temp }}/synthetic-out/synthetic-evaluation.json
           retention-days: 1
           if-no-files-found: error
           overwrite: true

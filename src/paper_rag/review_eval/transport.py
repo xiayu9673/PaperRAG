@@ -6,6 +6,8 @@ import asyncio
 import json
 import os
 import re
+import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,7 +19,99 @@ from paper_rag.review_jobs import MAX_OUTPUT
 
 from .align import encode, require
 
-DEFAULTS = {"codex": "gpt-6.3-astra", "claude": "claude-opus-5-5"}
+DEFAULTS = {"codex": "gpt-6.3-astra", "claude": "claude-opus-5-5", "antigravity": "gemini-4-neon-xhigh"}
+
+
+def _agy_executable():
+    """Use the user's CLI or a signed Google app helper. Never search arbitrary temporary folders."""
+    if exe := review_agent._cli("antigravity"):
+        return exe
+    if sys.platform == "darwin":
+        candidate = Path("/Applications/Gemini.app/Contents/Helpers/agy")
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            result = subprocess.run(
+                [
+                    "/usr/bin/codesign",
+                    "--verify",
+                    "--strict",
+                    '-R=anchor apple generic and certificate leaf[subject.OU] = "EQHXZ8M8AV"',
+                    str(candidate),
+                ],
+                capture_output=True,
+                check=False,
+                timeout=10,
+            )
+            if result.returncode == 0:
+                return str(candidate)
+    return None
+
+
+def _agy_args(model):
+    # No cleaning bridge, commands, shared conversations or local tools in a blinded reading.
+    denied = [
+        "read_file",
+        "write_file",
+        "command",
+        "unsandboxed",
+        "read_url",
+        "execute_url",
+        "download_url",
+        "mcp",
+    ]
+    policy = {
+        "allowNonWorkspaceAccess": False,
+        "toolPermission": "request-review",
+        "permissions": {"deny": [action + "(*)" for action in denied]},
+    }
+    return [
+        "--no-server",
+        "--model",
+        model,
+        "--sandbox",
+        "--settings",
+        encode(policy),
+        "--disable-slash-commands",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--print-timeout",
+        "1080s",
+    ]
+
+
+def _agy_answer(client, raw):
+    """Accept one completed text turn. Never trust a model name embedded in assistant text."""
+    result = None
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        event = json.loads(line)
+        require(isinstance(event, dict) and result is None)
+        kind = event.get("event")
+        if kind == "step_update":
+            step = event["step_update"]
+            require(
+                not step.get("tool_name")
+                and not step.get("tool_call")
+                and step.get("step_type")
+                in ("user_input", "model_response", "planner_response", "thinking", "assistant", "model")
+            )
+        elif kind == "result":
+            result = event["result"]
+            require(
+                result.get("status") in ("SUCCESS", "DONE", "OK", "COMPLETED")
+                and not result.get("error")
+                and result.get("num_turns") == 1
+                and isinstance(result.get("response"), str)
+            )
+            reported = result.get("model_id") or result.get("model")
+            require(not reported or reported == client.model, "客户端回报的模型与授权选择不符。")
+            usage = review_agent.usage_event("antigravity", line)
+        else:
+            require(kind in ("init", "conversation_started", "turn_started", "session_start"))
+    require(result is not None)
+    return result["response"], {"usage": usage, "reported": reported or None}
 
 
 @dataclass(frozen=True, repr=False)
@@ -58,6 +152,12 @@ def resolve(jobs, client, model):
         isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}", model),
         "请填写完整的模型名称。",
     )
+    if client == "antigravity":
+        require(model.startswith("gemini-"), "请填写 Antigravity 中的 Gemini 模型标识。")
+        exe = _agy_executable()
+        require(exe, "未检测到 Antigravity CLI。请先安装 agy 并登录。")
+        stat = Path(exe).stat()
+        return Client(client, model, "Google Antigravity CLI", exe, config=(stat.st_size, stat.st_mtime_ns))
     exe = review_agent._cli(client)
     require(exe, "未检测到所选命令行客户端。请安装并登录，或改用已配置的接口。")
     if client == "codex":
@@ -94,6 +194,8 @@ def _api(client, messages, transport):
 
 
 def _command(client):
+    if client.name == "antigravity":
+        return [client.executable, *_agy_args(client.model)]
     if client.name == "codex":
         return [
             client.executable,
@@ -115,6 +217,7 @@ def _command(client):
             client.model,
             "-",
         ]
+    require(client.name == "claude")
     return [
         client.executable,
         "-p",
@@ -139,6 +242,8 @@ def _command(client):
 
 
 def _answer(client, raw):
+    if client.name == "antigravity":
+        return _agy_answer(client, raw)
     if client.name == "claude":
         obj = json.loads(raw)
         require(not obj.get("is_error") and client.model in obj.get("modelUsage", {}))
@@ -162,6 +267,8 @@ async def deliver(client, packet, transport):
     if client.name == "api":
         return await asyncio.to_thread(_api, client, messages, transport)
     prompt = "\n\n".join(m["content"] for m in messages).encode()
+    if client.name == "antigravity":
+        prompt = (encode({"event": "user", "message": {"content": prompt.decode()}}) + "\n").encode()
     with tempfile.TemporaryDirectory(prefix="paper-eval-") as cwd:
         proc = await asyncio.create_subprocess_exec(
             *_command(client),
@@ -172,7 +279,9 @@ async def deliver(client, packet, transport):
             stderr=asyncio.subprocess.DEVNULL,
         )
         try:
-            raw, _ = await asyncio.wait_for(proc.communicate(prompt), timeout=240)
+            raw, _ = await asyncio.wait_for(
+                proc.communicate(prompt), timeout=1110 if client.name == "antigravity" else 240
+            )
         finally:
             if proc.returncode is None:
                 proc.kill()

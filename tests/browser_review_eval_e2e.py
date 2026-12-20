@@ -116,6 +116,9 @@ def exercise(page, engine, base, requests):
     )
     assert res.ok
     button("review").click()
+    loc("#qe-client").select_option("antigravity")
+    expect(loc("#qe-model")).to_have_value("gemini-4-neon-xhigh")
+    assert not requests
     loc("#qe-client").select_option("api")
     button("preview").click()
     expect(loc("#qe-consent")).to_contain_text("本次发送 3 段")

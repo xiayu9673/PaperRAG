@@ -64,6 +64,7 @@ class Evaluations:
         self.tickets = {}
         self.running = None
         self.task = None
+        self.cli_delivery = None
         self.stopping = False
 
     def _plan(self, body):
@@ -119,6 +120,8 @@ class Evaluations:
                 await asyncio.to_thread(self.store.handle, "get", body)
                 require(self.running == body["run_id"], "本次评审已结束。")
                 self.stopping = True
+                if self.cli_delivery:
+                    self.cli_delivery.cancel()
                 return {"stopping": True}
             require(not self.running, "已有评测正在进行，请等待结束或先停止。")
             clock = time.monotonic()
@@ -193,7 +196,18 @@ class Evaluations:
                 start = time.monotonic()
                 meta = {}
                 try:
-                    raw, meta = await transport.deliver(plan.client, batch, self.jobs.transport)
+                    if plan.client.name == "api":
+                        raw, meta = await transport.deliver(plan.client, batch, self.jobs.transport)
+                    else:
+                        self.cli_delivery = asyncio.create_task(transport.deliver(plan.client, batch, None))
+                        try:
+                            raw, meta = await self.cli_delivery
+                        except asyncio.CancelledError:
+                            if self.stopping:
+                                break
+                            raise
+                        finally:
+                            self.cli_delivery = None
                     if self.stopping:
                         break
                     detail = INVALID

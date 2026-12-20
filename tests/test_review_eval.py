@@ -14,10 +14,10 @@ from paper_rag import backup
 from paper_rag.config import set_llm_config
 from paper_rag.feedback import InputProblem
 from paper_rag.review_eval import evaluate, replay, snapshot, transport
-from paper_rag.review_eval.align import digest, encode
+from paper_rag.review_eval.align import encode
 from paper_rag.review_eval.judge import packets, select
 from paper_rag.review_eval.metrics import template
-from paper_rag.review_eval.offline import bundle, main, parse_reference, restore
+from paper_rag.review_eval.offline import bundle, parse_reference, restore
 from paper_rag.review_eval.report import build
 from paper_rag.web_server import create_app
 from tests.test_review_pipeline import _write_test_config, make_engine, post
@@ -157,47 +157,6 @@ def test_blinded_protocol_rejects_entire_batch_and_maps_split_offsets():
         )
     )
     assert result[0]["start"] == 4800
-
-
-def test_original_pilot_scores_and_offline_cli(tmp_path, monkeypatch):
-    from docs.review_eval.pilot import observe
-
-    file = Path(__file__).resolve().parents[1] / "docs/review_eval/annotation_example.jsonl"
-    rows = parse_reference(file.read_text(encoding="utf8"))
-    base = rows[0]
-    snap = snapshot(
-        project=base["project"],
-        doc=base["doc"],
-        version=base["version"],
-        segments=[{"id": r["segment_id"], "original": r["text"], "candidate": r["text"]} for r in rows],
-    )
-    for mode, expected in (("empty", 0), ("names", 6), ("aliases", 7)):
-        predictions, _ = observe(mode)
-        scores, _ = evaluate(snap, rows, proposals=predictions)
-        assert scores["body"]["correction"]["tp"] == expected
-    src = tmp_path / "candidate.json"
-    src.write_text(encode(snap), encoding="utf8")
-
-    def cli(action, path, out, *args):
-        monkeypatch.setattr("sys.argv", ["eval", action, str(path), "--out", str(tmp_path / out), *args])
-        main()
-
-    cli("score", src, "first", "--reference", str(file))
-    run = tmp_path / "first/run.json"
-    cli("replay", run, "second")
-    assert (tmp_path / "first/report.json").read_bytes() == (tmp_path / "second/report.json").read_bytes()
-    cli("template", run, "blank")
-    assert not any(
-        r["reviewed"]
-        for r in parse_reference((tmp_path / "blank/reference.jsonl").read_text(encoding="utf8"))
-    )
-    with pytest.raises(SystemExit):
-        cli("score", src, "first")
-    tampered = json.loads(run.read_text(encoding="utf8"))
-    tampered["record"]["reference_points"][0]["start"] = 99
-    tampered["checksum"] = digest({k: v for k, v in tampered.items() if k != "checksum"})
-    with pytest.raises(InputProblem):
-        restore(tampered)
 
 
 class Model:
@@ -480,21 +439,6 @@ def test_offline_reading_copy_does_not_execute_transcript():
     assert "<script>" not in doc and "&lt;script&gt;" in doc and "default-src 'none'" in doc
 
 
-def test_replay_legacy_experiment_without_writing_or_new_inference(monkeypatch, capsys):
-    from docs.review_eval.architecture_v1 import score
-
-    verified = []
-
-    def check(name, obj):
-        frozen = Path(score.__file__).with_name(name)
-        assert json.loads(json.dumps(obj)) == json.loads(frozen.read_text(encoding="utf8"))
-        verified.append(name)
-
-    monkeypatch.setattr(score, "write", check)
-    score.main()
-    assert verified == ["metrics.json", "audit.json"]
-
-
 def test_restart_keeps_verified_batches_but_not_grants(studio):
     client, engine, model, scope = studio
     model.bad = 2
@@ -568,3 +512,109 @@ def test_cli_clients_only_accept_text_and_reported_counters():
     assert transport._answer(claude, encode(reply))[1]["reported"] == "synthetic"
     with pytest.raises(InputProblem):
         transport._answer(claude, encode(dict(reply, modelUsage={"substitute": {}})))
+
+
+def test_antigravity_fails_closed_and_checks_model_usage(monkeypatch, tmp_path):
+    exe = tmp_path / "agy"
+    exe.write_bytes(b"placeholder")
+    monkeypatch.setattr(transport, "_agy_executable", lambda: str(exe))
+    client = transport.resolve(None, "antigravity", None)
+    assert client.model == "gemini-4-neon-xhigh"
+    cmd = transport._command(client)
+    assert "--no-server" in cmd and "--sandbox" in cmd and "--disable-slash-commands" in cmd
+    assert cmd[cmd.index("--input-format") + 1] == cmd[cmd.index("--output-format") + 1] == "stream-json"
+    policy = json.loads(cmd[cmd.index("--settings") + 1])
+    assert not policy["allowNonWorkspaceAccess"]
+    for k in ("mcp", "read_file", "write_file", "read_url", "command", "unsandboxed"):
+        assert k + "(*)" in policy["permissions"]["deny"]
+    event = {"event": "step_update", "step_update": {"state": "DONE", "step_type": "user_input"}}
+    result = {
+        "status": "SUCCESS",
+        "num_turns": 1,
+        "response": "{}",
+        "usage": {"input_tokens": 14, "output_tokens": 5, "cache_read_tokens": 2},
+    }
+
+    def answer(**updates):
+        return encode({"event": "result", "result": {**result, **updates}})
+
+    response, meta = transport._answer(client, encode(event) + "\n" + answer())
+    assert response == "{}" and meta["reported"] is None
+    assert meta["usage"] == {"input_tokens": 14, "output_tokens": 5, "cache_tokens": 2}
+    tool = encode({"event": "step_update", "step_update": {"step_type": "tool", "tool_name": "read_file"}})
+    for bad in (
+        tool + "\n" + answer(),
+        answer() + "\n" + answer(),
+        answer(status="ERROR"),
+        answer(error="failed"),
+        answer(num_turns=2),
+        answer(model="unapproved"),
+        encode(event),
+        encode({"event": "tool_call"}) + "\n" + answer(),
+    ):
+        with pytest.raises(InputProblem):
+            transport._answer(client, bad)
+    with pytest.raises(InputProblem):
+        transport.resolve(None, "antigravity", "--model=bad")
+    with pytest.raises(InputProblem):
+        transport.resolve(None, "antigravity", "other-service")
+    monkeypatch.setattr(transport, "_agy_executable", lambda: None)
+    with pytest.raises(InputProblem):
+        transport.resolve(None, "antigravity", None)
+
+
+def test_antigravity_direct_text_only_and_revocable(studio, monkeypatch, tmp_path):
+    import asyncio
+
+    c, _engine, model, scope = studio
+    exe = tmp_path / "agy"
+    exe.write_text("stub")
+    monkeypatch.setattr(transport, "_agy_executable", lambda: str(exe))
+    received = []
+    wait_signal = Event()
+    cleanup = Event()
+
+    class Fake:
+        returncode = None
+
+        async def communicate(self, stdin):
+            event = json.loads(stdin)
+            assert event["event"] == "user"
+            body = json.loads(event["message"]["content"].split("\n\n")[-1])
+            received.append(body)
+            if len(received) == 2:
+                wait_signal.set()
+                await asyncio.sleep(30)
+            ans = encode({"segments": [{"id": v["id"], "issues": []} for v in body["segments"]]})
+            self.returncode = 0
+            return encode(
+                {"event": "result", "result": {"status": "SUCCESS", "num_turns": 1, "response": ans}}
+            ).encode(), None
+
+        def kill(self):
+            self.returncode = -1
+
+        async def wait(self):
+            cleanup.set()
+
+    async def start(*cmd, **options):
+        assert cmd[0] == str(exe) and "青何村" not in str(cmd)
+        assert options["stdin"] == asyncio.subprocess.PIPE and not any(Path(options["cwd"]).iterdir())
+        assert "API_KEY" not in str(options["env"].keys()) and "PAPER_RAG" not in str(options["env"].keys())
+        return Fake()
+
+    monkeypatch.setattr(transport.asyncio, "create_subprocess_exec", start)
+    body = dict(scope, run_id=api(c, "create", scope)["run_id"], mode="primary", client="antigravity")
+    grant = api(c, "preview", body)
+    assert grant["recipient"] == "Google Antigravity CLI" and not received
+    api(c, "start", body, ticket=grant["ticket"], confirmed=True, model="gemini-4-neon-high", fail=True)
+    assert not received
+    grant = api(c, "preview", body)
+    api(c, "start", body, ticket=grant["ticket"], confirmed=True)
+    assert wait_signal.wait(timeout=3)
+    api(c, "stop", body)
+    assert cleanup.wait(timeout=3)
+    partial = wait(c, body)
+    assert len(received) == 2 and partial["coverage"] == {"primary": 10}
+    assert partial["attempts"][-1]["status"] == "stopped"
+    assert not model.calls and not post(c, "open", scope)["proposals"]

@@ -8,7 +8,7 @@
   const choices={listen:"待回听",check:"待查证",keep:"保留原话",revise:"需要修订",clear:"撤回判断"};
   const editions={draft:"忠实草稿",published:"已确认忠实稿",original:"原始转录",candidate:"单条待核建议",readable:"易读整理稿"};
   const modes={primary:"逐段主评",targeted:"定向复核",full:"全稿复核"};
-  const defaults={codex:"gpt-6.3-astra",claude:"claude-opus-5-5",api:""};
+  const defaults={codex:"gpt-6.3-astra",claude:"claude-opus-5-5",antigravity:"gemini-4-neon-xhigh",api:""};
   const at=s=>new Date(s).toLocaleString("zh-CN",{hour12:false});
   const cut=(s,n=24)=>Array.from(s || "").slice(0,n).join("")+(Array.from(s || "").length>n?"…":"");
   const opts=(values,selected)=>Object.entries(values).map(([key,value])=>
@@ -276,7 +276,7 @@
       main.innerHTML=`<div class="qe-form"><h3>${second?"独立复核":"语义主评"}</h3>
         <label>检查范围<select id="qe-mode">${opts(second?{targeted:"定向复核 · 疑点段和约一成未报警段",full:"全稿复核 · 全部发言段"}:
           {primary:"全稿主评 · 包括未改段"},previous?.mode)}</select></label>
-        <label>接收方<select id="qe-client">${opts({codex:"Codex CLI",claude:"Claude Code",api:"工作台已配置的 API"},client)}</select></label>
+        <label>接收方<select id="qe-client">${opts({codex:"Codex CLI",antigravity:"Antigravity（反重力）",claude:"Claude Code",api:"工作台已配置的 API"},client)}</select></label>
         <label id="qe-model-row" ${client==="api"?"hidden":""}>模型<input id="qe-model" value="${esc(previous?.model || defaults[client])}"></label>
         <p>${second?"请选另一个模型，独立阅读后再比较分歧。":"请尽量选择不同于清洗助手的评审模型。"}${previous?"继续同一轮时，只发送未完成的批次。":""}</p>
         <p class="qe-caption">发送所选片段的原文、候选文字、发言人和折叠状态。同批片段可互作语境，定向复核的片段可能不相邻。不发送录音、词表、评分参照、路径或其他评审意见。</p>
