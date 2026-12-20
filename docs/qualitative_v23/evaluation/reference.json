@@ -1,0 +1,482 @@
+{
+  "A4008": {
+    "family": "relay",
+    "truth": "R"
+  },
+  "A7332": {
+    "family": "person",
+    "truth": "N"
+  },
+  "A5568": {
+    "family": "relay",
+    "truth": "R"
+  },
+  "A8274": {
+    "family": "cost",
+    "truth": "U"
+  },
+  "A1776": {
+    "family": "rule",
+    "truth": "U"
+  },
+  "A2479": {
+    "family": "past",
+    "truth": "U"
+  },
+  "A9931": {
+    "family": "person",
+    "truth": "N"
+  },
+  "A2752": {
+    "family": "rumor",
+    "truth": "U"
+  },
+  "A9628": {
+    "family": "choice",
+    "truth": "U"
+  },
+  "A5608": {
+    "family": "cost",
+    "truth": "U"
+  },
+  "A6532": {
+    "family": "repair",
+    "truth": "R"
+  },
+  "A8190": {
+    "family": "person",
+    "truth": "U"
+  },
+  "A2006": {
+    "family": "person",
+    "truth": "N"
+  },
+  "A7596": {
+    "family": "other",
+    "truth": "X"
+  },
+  "A1093": {
+    "family": "other",
+    "truth": "X"
+  },
+  "A9128": {
+    "family": "relay",
+    "truth": "R"
+  },
+  "A3916": {
+    "family": "person",
+    "truth": "N"
+  },
+  "A3101": {
+    "family": "repair",
+    "truth": "U"
+  },
+  "A9819": {
+    "family": "cost",
+    "truth": "R"
+  },
+  "A5275": {
+    "family": "rumor",
+    "truth": "U"
+  },
+  "A3764": {
+    "family": "choice",
+    "truth": "U"
+  },
+  "A3054": {
+    "family": "person",
+    "truth": "U"
+  },
+  "A4794": {
+    "family": "rule",
+    "truth": "U"
+  },
+  "A5515": {
+    "family": "cost",
+    "truth": "U"
+  },
+  "A3330": {
+    "family": "person",
+    "truth": "N"
+  },
+  "A8288": {
+    "family": "relay",
+    "truth": "U"
+  },
+  "A9845": {
+    "family": "repair",
+    "truth": "R"
+  },
+  "A1963": {
+    "family": "past",
+    "truth": "U"
+  },
+  "A2446": {
+    "family": "other",
+    "truth": "X"
+  },
+  "A3200": {
+    "family": "other",
+    "truth": "X"
+  },
+  "A2040": {
+    "family": "person",
+    "truth": "N"
+  },
+  "A2613": {
+    "family": "relay",
+    "truth": "R"
+  },
+  "A9652": {
+    "family": "repair",
+    "truth": "U"
+  },
+  "A3622": {
+    "family": "choice",
+    "truth": "U"
+  },
+  "A9627": {
+    "family": "past",
+    "truth": "U"
+  },
+  "A5359": {
+    "family": "rule",
+    "truth": "U"
+  },
+  "A8448": {
+    "family": "person",
+    "truth": "N"
+  },
+  "A9587": {
+    "family": "cost",
+    "truth": "U"
+  },
+  "A7051": {
+    "family": "rumor",
+    "truth": "U"
+  },
+  "A3793": {
+    "family": "person",
+    "truth": "U"
+  },
+  "A5437": {
+    "family": "relay",
+    "truth": "R"
+  },
+  "A5920": {
+    "family": "person",
+    "truth": "N"
+  },
+  "A2461": {
+    "family": "repair",
+    "truth": "R"
+  },
+  "A1458": {
+    "family": "other",
+    "truth": "X"
+  },
+  "A9116": {
+    "family": "other",
+    "truth": "X"
+  },
+  "A3432": {
+    "family": "relay",
+    "truth": "U"
+  },
+  "A7323": {
+    "family": "person",
+    "truth": "N"
+  },
+  "A5748": {
+    "family": "choice",
+    "truth": "R"
+  },
+  "A8958": {
+    "family": "rumor",
+    "truth": "U"
+  },
+  "A5606": {
+    "family": "repair",
+    "truth": "U"
+  },
+  "A6806": {
+    "family": "person",
+    "truth": "R"
+  },
+  "A9215": {
+    "family": "cost",
+    "truth": "U"
+  },
+  "A9171": {
+    "family": "rule",
+    "truth": "U"
+  },
+  "A1629": {
+    "family": "person",
+    "truth": "N"
+  },
+  "A6495": {
+    "family": "past",
+    "truth": "U"
+  },
+  "A9045": {
+    "family": "relay",
+    "truth": "R"
+  },
+  "A6900": {
+    "family": "cost",
+    "truth": "U"
+  },
+  "A9639": {
+    "family": "choice",
+    "truth": "U"
+  },
+  "A5543": {
+    "family": "other",
+    "truth": "X"
+  },
+  "A8818": {
+    "family": "other",
+    "truth": "X"
+  },
+  "B9208": {
+    "family": "access",
+    "truth": "R"
+  },
+  "B7403": {
+    "family": "exclusion",
+    "truth": "N"
+  },
+  "B5025": {
+    "family": "response",
+    "truth": "R"
+  },
+  "B7446": {
+    "family": "rule",
+    "truth": "U"
+  },
+  "B1824": {
+    "family": "silence",
+    "truth": "R"
+  },
+  "B1977": {
+    "family": "past",
+    "truth": "U"
+  },
+  "B6558": {
+    "family": "access",
+    "truth": "U"
+  },
+  "B4135": {
+    "family": "proxy",
+    "truth": "R"
+  },
+  "B2492": {
+    "family": "exclusion",
+    "truth": "N"
+  },
+  "B1135": {
+    "family": "rumor",
+    "truth": "U"
+  },
+  "B2989": {
+    "family": "response",
+    "truth": "U"
+  },
+  "B7851": {
+    "family": "rule",
+    "truth": "U"
+  },
+  "B1542": {
+    "family": "silence",
+    "truth": "U"
+  },
+  "B9194": {
+    "family": "other",
+    "truth": "X"
+  },
+  "B9244": {
+    "family": "other",
+    "truth": "X"
+  },
+  "B2487": {
+    "family": "access",
+    "truth": "R"
+  },
+  "B9499": {
+    "family": "exclusion",
+    "truth": "N"
+  },
+  "B7864": {
+    "family": "silence",
+    "truth": "R"
+  },
+  "B3100": {
+    "family": "proxy",
+    "truth": "U"
+  },
+  "B1574": {
+    "family": "response",
+    "truth": "R"
+  },
+  "B2556": {
+    "family": "past",
+    "truth": "U"
+  },
+  "B4493": {
+    "family": "rule",
+    "truth": "U"
+  },
+  "B9491": {
+    "family": "exclusion",
+    "truth": "N"
+  },
+  "B3096": {
+    "family": "rumor",
+    "truth": "U"
+  },
+  "B9916": {
+    "family": "access",
+    "truth": "U"
+  },
+  "B7207": {
+    "family": "exclusion",
+    "truth": "N"
+  },
+  "B5509": {
+    "family": "proxy",
+    "truth": "R"
+  },
+  "B1612": {
+    "family": "response",
+    "truth": "U"
+  },
+  "B2202": {
+    "family": "other",
+    "truth": "X"
+  },
+  "B3804": {
+    "family": "other",
+    "truth": "X"
+  },
+  "B4760": {
+    "family": "access",
+    "truth": "R"
+  },
+  "B4764": {
+    "family": "proxy",
+    "truth": "R"
+  },
+  "B9860": {
+    "family": "exclusion",
+    "truth": "N"
+  },
+  "B6912": {
+    "family": "rule",
+    "truth": "U"
+  },
+  "B9050": {
+    "family": "silence",
+    "truth": "U"
+  },
+  "B5495": {
+    "family": "response",
+    "truth": "R"
+  },
+  "B7027": {
+    "family": "past",
+    "truth": "U"
+  },
+  "B7086": {
+    "family": "rumor",
+    "truth": "U"
+  },
+  "B2543": {
+    "family": "exclusion",
+    "truth": "N"
+  },
+  "B6374": {
+    "family": "access",
+    "truth": "R"
+  },
+  "B8750": {
+    "family": "response",
+    "truth": "U"
+  },
+  "B7684": {
+    "family": "proxy",
+    "truth": "U"
+  },
+  "B8176": {
+    "family": "exclusion",
+    "truth": "N"
+  },
+  "B4014": {
+    "family": "other",
+    "truth": "X"
+  },
+  "B8402": {
+    "family": "other",
+    "truth": "X"
+  },
+  "B1516": {
+    "family": "access",
+    "truth": "R"
+  },
+  "B1532": {
+    "family": "exclusion",
+    "truth": "N"
+  },
+  "B7108": {
+    "family": "response",
+    "truth": "R"
+  },
+  "B7359": {
+    "family": "rule",
+    "truth": "U"
+  },
+  "B6750": {
+    "family": "proxy",
+    "truth": "U"
+  },
+  "B8706": {
+    "family": "rumor",
+    "truth": "U"
+  },
+  "B3495": {
+    "family": "silence",
+    "truth": "R"
+  },
+  "B8027": {
+    "family": "exclusion",
+    "truth": "N"
+  },
+  "B7691": {
+    "family": "past",
+    "truth": "U"
+  },
+  "B8878": {
+    "family": "access",
+    "truth": "U"
+  },
+  "B8006": {
+    "family": "response",
+    "truth": "U"
+  },
+  "B6417": {
+    "family": "proxy",
+    "truth": "R"
+  },
+  "B4327": {
+    "family": "silence",
+    "truth": "U"
+  },
+  "B8865": {
+    "family": "other",
+    "truth": "X"
+  },
+  "B4690": {
+    "family": "other",
+    "truth": "X"
+  }
+}
