@@ -211,6 +211,9 @@ class ReviewIndex:
                 hit.segment_id = hit.section
                 hit.section = "忠实校对稿"
                 tokens.append(corrected_tokens.get(hit.chunk_id, ""))
+            if options.get("focus") is not None:
+                # The collector now sees the final segment and publication IDs.
+                return hits + corrected
             return _merge_candidates(hits + corrected, tokens, options["query"], options.get("mode","hybrid"),
                                      self.engine.config.retrieval, options["top_k"], options.get("reserve"))
 

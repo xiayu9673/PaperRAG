@@ -2738,6 +2738,7 @@ def create_app(
             if kb == "all":
                 fetch_k = recall_size(top_k, active_engine.config.reranker.candidate_multiplier) if use_rr_expected else top_k
                 reserve = [] if use_rr_expected else None
+                followups = {} if use_rr_expected else None
                 t_th: dict[str, Any] = {}
                 t_pr: dict[str, Any] = {}
                 theory_hits = active_engine.search_theory(
@@ -2750,7 +2751,7 @@ def create_app(
                     exact_phrase=exact_phrase,
                     rerank=False,
                     progress_cb=_search_cb,
-                    timing_out=t_th, reserve=reserve,
+                    timing_out=t_th, reserve=reserve, followups=followups,
                 )
                 if cancelled.is_set():
                     return []
@@ -2767,7 +2768,7 @@ def create_app(
                     exact_phrase=exact_phrase,
                     rerank=False,
                     progress_cb=_search_cb,
-                    timing_out=t_pr, reserve=reserve,
+                    timing_out=t_pr, reserve=reserve, followups=followups,
                 )
                 merged = [*theory_hits, *primary_hits]
                 merged.sort(
@@ -2794,7 +2795,7 @@ def create_app(
                     return merged[:top_k]
                 rerank_start = time.perf_counter()
                 ranked = active_engine._apply_rerank(
-                    query, merged, top_k, _search_cb, reserve=reserve, mode=mode,
+                    query, merged, top_k, _search_cb, reserve=reserve, mode=mode, followups=followups,
                     preview=preview, cancelled=cancelled, stats=timing_info,
                 )
                 timing_info.update(

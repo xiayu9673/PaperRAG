@@ -104,3 +104,116 @@ def combine(pools, top_k):
         ranked.extend(pool[:top_k])
     ranked.sort(key=lambda h: -h.rerank_score)
     return ranked[:top_k]
+
+
+# One additional native batch per library, only for weak results.
+FOCUS_LIMIT = BATCH_SIZE
+FOCUS_POOL = 50 + FOCUS_LIMIT
+MAX_TERM_HITS = 128
+FOCUS_CUTOFF = 0.50
+
+
+def query_parts(query):
+    """Return short alternative views, not generated answers or expanded keywords."""
+    import re
+    import jieba
+
+    plain = query.strip(" ?!。？！\n")
+    words = [w for w in jieba.lcut(plain) if len(w) > 1 and w.isalnum()]
+    terms = list(dict.fromkeys(words))[:12]
+    english = re.findall("[A-Za-z0-9]+", plain)
+    if len(english) >= 8 and not re.search("[\u4e00-\u9fff]", plain):
+        parts = [" ".join(english[:6]), " ".join(english[-6:])]
+    elif len(words) >= 5:
+        clauses = [s.strip() for s in re.split(r"[，。？！：、；,;?!\n:]+", plain) if len(s.strip()) >= 5]
+        parts = [" ".join(words[-3:]), clauses[-1] if len(clauses) > 1 else " ".join(words[:3])]
+    else:
+        parts = []
+    return terms, list(dict.fromkeys(p for p in parts if p != plain and len(p) <= 160))
+
+
+def passage_key(hit):
+    # Raw and corrected indexes can reuse row IDs. The corrected index also
+    # contains overlapping chunks for a single turn.
+    return (hit.kb, hit.project, hit.relative_path, hit.review_version,
+            hit.segment_id if hit.review_version else hit.chunk_index)
+
+
+class Focus:
+    """Merge alternative views only after both stores apply the edition and scope filters."""
+
+    def __init__(self, terms, vectors):
+        self.terms = terms
+        self.vectors = vectors
+        self.groups = {}
+        self.counts = {}
+
+    def collect(self, key, count, entries):
+        self.counts[key] = self.counts.get(key, 0) + count
+        self.groups.setdefault(key, []).extend(entries)
+
+    def choose(self, previous):
+        seen = {passage_key(h) for h in previous}
+        result = []
+
+        def take(group):
+            for _, hit in sorted(self.groups.get(group, ()), key=lambda pair: -pair[0]):
+                key = passage_key(hit)
+                if key in seen:
+                    continue
+                seen.add(key)
+                result.append(hit)
+                break
+
+        # Give distinct, selective terms a chance. A term alone can never
+        # promote a result: all proposals still face the full original query.
+        for term in sorted(self.terms, key=lambda t: self.counts.get(t, 0)):
+            if 0 < self.counts.get(term, 0) <= MAX_TERM_HITS:
+                take(term)
+            if len(result) == FOCUS_LIMIT:
+                return result
+        while len(result) < FOCUS_LIMIT:
+            prior = len(result)
+            for i in range(len(self.vectors)):
+                take(i)
+                if len(result) == FOCUS_LIMIT:
+                    return result
+            if len(result) == prior:
+                break
+        return result
+
+
+def recall_focus(search, query, vector, mode, previous, encode, check, **filters):
+    """Run through the original scoped store. Never bypass ReviewIndex to fill the tail."""
+    if filters.get("exact_phrase") or mode not in ("hybrid", "semantic"):
+        return []
+    terms, parts = query_parts(query)
+    if mode != "hybrid":
+        terms = []
+    if not parts and len(terms) < 2:
+        return []
+    vectors = []
+    for part in parts:
+        check()
+        vectors.append(0.4 * vector + 0.6 * encode(part))
+    check()
+    focus = Focus(terms, vectors)
+    search(query=query, mode="semantic", query_vec=vector, focus=focus, **filters)
+    return focus.choose(previous)
+
+
+def finish_weak(ranked, focused, top_k, mode):
+    """Conservative promotion. Keep the original query's best evidence protected."""
+    if mode == "semantic" and ranked[0].rerank_score < 0.05:
+        # Near-zero cross-encoder scores are noisy. Preserve the original
+        # vector ranking as a prior instead of deciding by tiny score gaps.
+        ranked.sort(key=lambda h: -h.rerank_score * h.score)
+    if focused:
+        # A single promotion across both libraries. Require a clear lead
+        # over the cutoff, including when the base scores are almost zero.
+        best = max(focused, key=lambda h: h.rerank_score)
+        floor = ranked[top_k - 1].rerank_score if len(ranked) >= top_k else 0
+        if best.rerank_score > max(0.025, 2 * floor, 0.15 * ranked[0].rerank_score):
+            pos = next((i for i, h in enumerate(ranked) if h.rerank_score < best.rerank_score), len(ranked))
+            ranked.insert(pos, best)
+    return ranked[:top_k]

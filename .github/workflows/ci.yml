@@ -247,3 +247,52 @@ jobs:
             exit 1
           }
           Write-Host "install.ps1 syntax OK"
+
+  export-fixture:
+    name: Create synthetic backup (${{ matrix.os }})
+    if: startsWith(github.ref, 'refs/heads/codex/release-')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: "1"
+      HF_HUB_OFFLINE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --python 3.12 --frozen
+      - run: uv run --frozen python -m tests.portable_backup produce "${{ runner.temp }}/synthetic-out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-${{ matrix.os }}
+          path: ${{ runner.temp }}/synthetic-out/PaperRAG-*.zip
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  import-fixture:
+    name: Restore ${{ matrix.source }} backup on ${{ matrix.os }}
+    needs: export-fixture
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            source: macos-latest
+          - os: macos-latest
+            source: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      HF_HUB_OFFLINE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --python 3.12 --frozen
+      - uses: actions/download-artifact@v4
+        with:
+          name: synthetic-${{ matrix.source }}
+          path: ${{ runner.temp }}/synthetic-in
+      - run: uv run --frozen python -m tests.portable_backup consume "${{ runner.temp }}/synthetic-in"

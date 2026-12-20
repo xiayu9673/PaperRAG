@@ -132,39 +132,53 @@ def encode(folder, cache, corpus, questions):
         model.unload()
 
 
+def build_stores(folder, corpus, vectors, stack):
+    docs = defaultdict(list)
+    for row in corpus:
+        docs[row["kb"], row["doc"]].append(row)
+    root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=folder)))
+    stores = {kb: stack.enter_context(closing(KnowledgeBaseStore(root/(kb+".db"), kb)))
+              for kb in ("theory", "primary")}
+    for (kb, doc), rows in docs.items():
+        # Opaque document keys, no artificial title or answer terms in the lexical index.
+        stores[kb].upsert_document(
+            source_path=str(doc), relative_path=str(doc), file_hash="", file_mtime=0,
+            title="", author="", topic="", project="", page_count=0, warnings=[],
+            chunks=[TextChunk(r["id"], r["text"], "", r["loc"]) for r in rows],
+            embeddings=vectors[[r["id"] for r in rows]],
+        )
+    return stores
+
+
+def retrieve(stores, question, vector):
+    pool, reserve = [], []
+    for kb, store in stores.items():
+        if question["kb"] in ("all", kb):
+            pool.extend(store.search(question["query"], mode=question["mode"], top_k=30,
+                                     query_vec=vector, reserve=reserve))
+    pool.sort(key=lambda h: -h.score)
+    return pool, reserve
+
+
+def snapshot(hits):
+    return [{k: getattr(h, k) for k in (
+        "doc_id", "chunk_index", "score", "vector_score", "bm25_rank", "vector_rank"
+    )} for h in hits]
+
+
 def prepare(folder, cache, corpus, questions):
     encode(folder, cache, corpus, questions)
     vectors = np.load(folder/"vectors.npy", mmap_mode="r")
     queries = np.load(folder/"queries.npy")
-    docs = defaultdict(list)
-    for row in corpus:
-        docs[row["kb"], row["doc"]].append(row)
     with ExitStack() as stack:
-        root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=folder)))
-        stores = {kb: stack.enter_context(closing(KnowledgeBaseStore(root/(kb+".db"), kb)))
-                  for kb in ("theory", "primary")}
-        for (kb, doc), rows in docs.items():
-            # Opaque document keys, no artificial title or answer terms in the lexical index.
-            stores[kb].upsert_document(
-                source_path=str(doc), relative_path=str(doc), file_hash="", file_mtime=0,
-                title="", author="", topic="", project="", page_count=0, warnings=[],
-                chunks=[TextChunk(r["id"], r["text"], "", r["loc"]) for r in rows],
-                embeddings=vectors[[r["id"] for r in rows]],
-            )
+        stores = build_stores(folder, corpus, vectors, stack)
         results = []
         for q, vector in zip(questions, queries, strict=True):
-            pool, reserve = [], []
-            for kb, store in stores.items():
-                if q["kb"] in ("all", kb):
-                    pool.extend(store.search(q["query"], mode=q["mode"], top_k=30, query_vec=vector, reserve=reserve))
-            pool.sort(key=lambda h: -h.score)
-            def snapshot(hits):
-                return [{k: getattr(h, k) for k in (
-                    "doc_id", "chunk_index", "score", "vector_score", "bm25_rank", "vector_rank"
-                )} for h in hits]
+            pool, reserve = retrieve(stores, q, vector)
             results.append(dict(id=q["id"], hits=snapshot(pool), reserve=snapshot(reserve)))
     save(folder/"recall.jsonl", results)
     manifest = {f: digest(folder/f) for f in ("corpus.jsonl", "questions.jsonl", "recall.jsonl")}
+    manifest.update({f: digest(folder/f) for f in ("queries.npy", "vectors.npy")})
     (folder/"recall.json").write_text(json.dumps(manifest))
 
 
@@ -235,13 +249,16 @@ def reference(model, query, hits):
     return ranked[:10]
 
 
-def measure(folder, cache, corpus, questions, label, split, use_reference):
+def measure(folder, cache, corpus, questions, label, split, use_reference, live_recall=False):
     import onnxruntime
     from paper_rag.model_cache import bge_cache_files, fastembed_cache_dir
 
     manifest = json.loads((folder/"recall.json").read_text())
     if any(digest(folder/f) != manifest[f] for f in ("corpus.jsonl", "questions.jsonl", "recall.jsonl")):
         raise ValueError("问题、片段或候选已改变，请重新评测。")
+    if live_recall and any(not (folder/f).is_file() or digest(folder/f) != manifest.get(f)
+                           for f in ("queries.npy", "vectors.npy")):
+        raise ValueError("请在新的评测目录先运行 prepare，确保问题与语料向量匹配。")
     pools = records(folder/"recall.jsonl")
     if [r["id"] for r in pools] != [q["id"] for q in questions]:
         raise ValueError("候选与问题顺序不一致。")
@@ -250,28 +267,48 @@ def measure(folder, cache, corpus, questions, label, split, use_reference):
     name = folder/f"{label}-{split}.jsonl"
     model = LocalReranker(cache_dir=cache, idle_unload_seconds=0)
     try:
-        with closing(sqlite3.connect(folder/"batch-scores.db")) as conn:
+        with ExitStack() as stack, closing(sqlite3.connect(folder/"batch-scores.db")) as conn:
+            if live_recall:
+                queries = np.load(folder/"queries.npy")
+                stores = build_stores(folder, corpus, np.load(folder/"vectors.npy", mmap_mode="r"), stack)
+                embedder = LocalEmbedder(cache_dir=cache, idle_unload_seconds=0)
+                stack.callback(embedder.unload)
             scorer = BatchReplay(model, conn, identity)
             output = []
-            for q, entry in zip(questions, pools, strict=True):
+            for i, (q, entry) in enumerate(zip(questions, pools, strict=True)):
                 if q["split"] != split:
                     continue
                 for probe in ([False, True] if q["category"] == "challenge" else [False]):
-                    pool = restore(corpus, entry["hits"])
-                    if probe:
-                        pool = stress(corpus, pool, q["gold"][0])
-                    reserve = [] if probe else restore(corpus, entry.get("reserve", []))
+                    followups = {}
+                    focused = []
+                    runner = RankingRunner(scorer)
+                    if live_recall and not probe:
+                        vector = queries[i]
+                        pool, reserve = retrieve(stores, q, vector)
+                        if snapshot(pool) != entry["hits"] or snapshot(reserve) != entry["reserve"]:
+                            raise ValueError("本次首轮候选与准备阶段不同，请检查模型和程序版本。")
+                        runner.embedder = embedder
+                        for kb, store in stores.items():
+                            if q["kb"] in ("all", kb):
+                                followups[kb] = trace_focus(runner._focus_callback(
+                                    store.search, q["query"], vector, q["mode"]), focused)
+                    else:
+                        pool = restore(corpus, entry["hits"])
+                        if probe:
+                            pool = stress(corpus, pool, q["gold"][0])
+                        reserve = [] if probe else restore(corpus, entry.get("reserve", []))
                     if use_reference:
                         result = reference(scorer, q["query"], pool)
                     else:
-                        # The production scorer has no need to open or create a personal library.
-                        runner = RankingRunner(scorer)
-                        result = runner.rank(q["query"], pool, 10, mode=q["mode"], reserve=reserve)
+                        result = runner.rank(q["query"], pool, 10, mode=q["mode"], reserve=reserve,
+                                             followups=followups)
+                    extra = reserve + focused
                     output.append(dict(id=q["id"], category=q["category"], probe=probe, gold=q["gold"],
                                        recall=[h.chunk_index for h in pool],
-                                       expanded=[h.chunk_index for h in reserve if h.rerank_score is not None],
-                                       scored=[h.chunk_index for h in pool + reserve if h.rerank_score is not None],
-                                       ranked=[h.chunk_index for h in result]))
+                                       expanded=[h.chunk_index for h in extra if h.rerank_score is not None],
+                                       scored=[h.chunk_index for h in pool + extra if h.rerank_score is not None],
+                                       ranked=[h.chunk_index for h in result],
+                                       **({"focused": [h.chunk_index for h in focused]} if live_recall else {})))
                     if len(output) % 10 == 0:
                         save(name, output)
                         print(label, split, len(output), "live", scorer.live, "replay", scorer.reused, flush=True)
@@ -283,12 +320,23 @@ def measure(folder, cache, corpus, questions, label, split, use_reference):
         model.unload()
 
 
+def trace_focus(recall, output):
+    def trace(previous, check):
+        hits = recall(previous, check)
+        output.extend(hits)
+        return hits
+    return trace
+
+
 class RankingRunner:
+    _focus_callback = DualKnowledgeEngine._focus_callback
+    _compute_query_vec_with_progress = DualKnowledgeEngine._compute_query_vec_with_progress
     rank = DualKnowledgeEngine._apply_rerank
 
     def __init__(self, scorer):
         self.reranker = scorer
         self._scores = Memo(2048)
+        self._vectors = Memo(64)
 
 
 def main():
@@ -298,7 +346,10 @@ def main():
     parser.add_argument("--models", required=True, type=Path)
     parser.add_argument("--label", default="current")
     parser.add_argument("--split", choices=("dev", "test"), default="dev")
+    parser.add_argument("--live-recall", action="store_true", help="重建检索库并允许按问题重点补查")
     args = parser.parse_args()
+    if args.live_recall and args.action != "current":
+        parser.error("仅 current 支持 --live-recall。")
     if not re.fullmatch("[A-Za-z0-9_-]+", args.label):
         parser.error("请使用字母、数字、下划线或短横线命名评测。")
     os.environ["HF_HUB_OFFLINE"] = "1"
@@ -311,7 +362,7 @@ def main():
     if args.action == "prepare":
         prepare(folder, models, corpus, questions)
     else:
-        measure(folder, models, corpus, questions, args.label, args.split, args.action == "reference")
+        measure(folder, models, corpus, questions, args.label, args.split, args.action == "reference", args.live_recall)
 
 
 if __name__ == "__main__":
