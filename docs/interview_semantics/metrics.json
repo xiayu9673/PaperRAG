@@ -1,0 +1,4960 @@
+{
+  "D": {
+    "local": {
+      "blocked_negative": 0,
+      "errors": [
+        [
+          "D04",
+          "N",
+          "T"
+        ],
+        [
+          "D05",
+          "N",
+          "T"
+        ],
+        [
+          "D09",
+          "R",
+          "N"
+        ]
+      ],
+      "exact": 9,
+      "forced": 2,
+      "miss": 1,
+      "n": 12,
+      "negative": 6,
+      "negative_warning": 2,
+      "pending": 0,
+      "properU": 0,
+      "signal_deferred": 0,
+      "target": 6,
+      "tp": 5,
+      "u_clear": 0,
+      "unavailable": 0,
+      "unresolved": 0
+    },
+    "plain": {
+      "blocked_negative": 0,
+      "errors": [],
+      "exact": 12,
+      "forced": 0,
+      "miss": 0,
+      "n": 12,
+      "negative": 6,
+      "negative_warning": 0,
+      "pending": 0,
+      "properU": 0,
+      "signal_deferred": 0,
+      "target": 6,
+      "tp": 6,
+      "u_clear": 0,
+      "unavailable": 0,
+      "unresolved": 0
+    },
+    "structured": {
+      "blocked_negative": 0,
+      "errors": [],
+      "exact": 12,
+      "forced": 0,
+      "miss": 0,
+      "n": 12,
+      "negative": 6,
+      "negative_warning": 0,
+      "pending": 0,
+      "properU": 0,
+      "signal_deferred": 0,
+      "target": 6,
+      "tp": 6,
+      "u_clear": 0,
+      "unavailable": 0,
+      "unresolved": 0
+    }
+  },
+  "F": {
+    "ask": {
+      "by_domain": {
+        "事": {
+          "blocked_negative": 0,
+          "errors": [],
+          "exact": 18,
+          "forced": 0,
+          "miss": 0,
+          "n": 18,
+          "negative": 6,
+          "negative_warning": 0,
+          "pending": 6,
+          "properU": 6,
+          "signal_deferred": 0,
+          "target": 6,
+          "tp": 6,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 6
+        },
+        "人": {
+          "blocked_negative": 1,
+          "errors": [
+            [
+              "F04n",
+              "N",
+              "U"
+            ]
+          ],
+          "exact": 17,
+          "forced": 0,
+          "miss": 0,
+          "n": 18,
+          "negative": 6,
+          "negative_warning": 0,
+          "pending": 7,
+          "properU": 6,
+          "signal_deferred": 0,
+          "target": 6,
+          "tp": 6,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 6
+        },
+        "规": {
+          "blocked_negative": 0,
+          "errors": [],
+          "exact": 18,
+          "forced": 0,
+          "miss": 0,
+          "n": 18,
+          "negative": 6,
+          "negative_warning": 0,
+          "pending": 6,
+          "properU": 6,
+          "signal_deferred": 0,
+          "target": 6,
+          "tp": 6,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 6
+        }
+      },
+      "total": {
+        "blocked_negative": 1,
+        "errors": [
+          [
+            "F04n",
+            "N",
+            "U"
+          ]
+        ],
+        "exact": 53,
+        "forced": 0,
+        "miss": 0,
+        "n": 54,
+        "negative": 18,
+        "negative_warning": 0,
+        "pending": 19,
+        "properU": 18,
+        "signal_deferred": 0,
+        "target": 18,
+        "tp": 18,
+        "u_clear": 0,
+        "unavailable": 0,
+        "unresolved": 18
+      },
+      "trios": {
+        "families": 18,
+        "outputs": {
+          "F01": [
+            "T",
+            "N",
+            "U"
+          ],
+          "F02": [
+            "C",
+            "N",
+            "U"
+          ],
+          "F03": [
+            "T",
+            "N",
+            "U"
+          ],
+          "F04": [
+            "C",
+            "U",
+            "U"
+          ],
+          "F05": [
+            "T",
+            "N",
+            "U"
+          ],
+          "F06": [
+            "C",
+            "N",
+            "U"
+          ],
+          "F07": [
+            "T",
+            "N",
+            "U"
+          ],
+          "F08": [
+            "T",
+            "N",
+            "U"
+          ],
+          "F09": [
+            "T",
+            "N",
+            "U"
+          ],
+          "F10": [
+            "C",
+            "N",
+            "U"
+          ],
+          "F11": [
+            "T",
+            "N",
+            "U"
+          ],
+          "F12": [
+            "C",
+            "N",
+            "U"
+          ],
+          "F13": [
+            "R",
+            "N",
+            "U"
+          ],
+          "F14": [
+            "R",
+            "N",
+            "U"
+          ],
+          "F15": [
+            "R",
+            "N",
+            "U"
+          ],
+          "F16": [
+            "R",
+            "N",
+            "U"
+          ],
+          "F17": [
+            "R",
+            "N",
+            "U"
+          ],
+          "F18": [
+            "R",
+            "N",
+            "U"
+          ]
+        },
+        "passed": 17,
+        "varied": 18
+      }
+    },
+    "join": {
+      "by_domain": {
+        "事": {
+          "blocked_negative": 0,
+          "errors": [
+            [
+              "F07y",
+              "T",
+              "C+T"
+            ],
+            [
+              "F07n",
+              "N",
+              "C+T"
+            ],
+            [
+              "F07u",
+              "U",
+              "T"
+            ],
+            [
+              "F08y",
+              "T",
+              "N"
+            ],
+            [
+              "F08u",
+              "U",
+              "C"
+            ],
+            [
+              "F09y",
+              "T",
+              "N"
+            ],
+            [
+              "F09u",
+              "U",
+              "N"
+            ],
+            [
+              "F10n",
+              "N",
+              "C"
+            ],
+            [
+              "F10u",
+              "U",
+              "N"
+            ],
+            [
+              "F11y",
+              "T",
+              "C+T"
+            ],
+            [
+              "F11n",
+              "N",
+              "T"
+            ],
+            [
+              "F11u",
+              "U",
+              "C+T"
+            ],
+            [
+              "F12y",
+              "C",
+              "N"
+            ],
+            [
+              "F12u",
+              "U",
+              "N"
+            ]
+          ],
+          "exact": 4,
+          "forced": 6,
+          "miss": 5,
+          "n": 18,
+          "negative": 6,
+          "negative_warning": 3,
+          "pending": 0,
+          "properU": 0,
+          "signal_deferred": 0,
+          "target": 6,
+          "tp": 1,
+          "u_clear": 3,
+          "unavailable": 0,
+          "unresolved": 6
+        },
+        "人": {
+          "blocked_negative": 0,
+          "errors": [
+            [
+              "F01y",
+              "T",
+              "N"
+            ],
+            [
+              "F01u",
+              "U",
+              "N"
+            ],
+            [
+              "F02y",
+              "C",
+              "C+V"
+            ],
+            [
+              "F02n",
+              "N",
+              "C+V"
+            ],
+            [
+              "F02u",
+              "U",
+              "C+V"
+            ],
+            [
+              "F03y",
+              "T",
+              "N"
+            ],
+            [
+              "F03n",
+              "N",
+              "C"
+            ],
+            [
+              "F03u",
+              "U",
+              "N"
+            ],
+            [
+              "F04n",
+              "N",
+              "C"
+            ],
+            [
+              "F04u",
+              "U",
+              "N"
+            ],
+            [
+              "F05u",
+              "U",
+              "N"
+            ],
+            [
+              "F06y",
+              "C",
+              "N"
+            ],
+            [
+              "F06u",
+              "U",
+              "C"
+            ]
+          ],
+          "exact": 5,
+          "forced": 5,
+          "miss": 4,
+          "n": 18,
+          "negative": 6,
+          "negative_warning": 3,
+          "pending": 0,
+          "properU": 0,
+          "signal_deferred": 0,
+          "target": 6,
+          "tp": 2,
+          "u_clear": 4,
+          "unavailable": 0,
+          "unresolved": 6
+        },
+        "规": {
+          "blocked_negative": 0,
+          "errors": [
+            [
+              "F13n",
+              "N",
+              "R"
+            ],
+            [
+              "F13u",
+              "U",
+              "R"
+            ],
+            [
+              "F14n",
+              "N",
+              "R"
+            ],
+            [
+              "F14u",
+              "U",
+              "R"
+            ],
+            [
+              "F15y",
+              "R",
+              "N"
+            ],
+            [
+              "F15u",
+              "U",
+              "N"
+            ],
+            [
+              "F16y",
+              "R",
+              "N"
+            ],
+            [
+              "F16u",
+              "U",
+              "N"
+            ],
+            [
+              "F17y",
+              "R",
+              "N"
+            ],
+            [
+              "F17u",
+              "U",
+              "N"
+            ],
+            [
+              "F18y",
+              "R",
+              "N"
+            ],
+            [
+              "F18u",
+              "U",
+              "N"
+            ]
+          ],
+          "exact": 6,
+          "forced": 4,
+          "miss": 4,
+          "n": 18,
+          "negative": 6,
+          "negative_warning": 2,
+          "pending": 0,
+          "properU": 0,
+          "signal_deferred": 0,
+          "target": 6,
+          "tp": 2,
+          "u_clear": 4,
+          "unavailable": 0,
+          "unresolved": 6
+        }
+      },
+      "total": {
+        "blocked_negative": 0,
+        "errors": [
+          [
+            "F01y",
+            "T",
+            "N"
+          ],
+          [
+            "F01u",
+            "U",
+            "N"
+          ],
+          [
+            "F02y",
+            "C",
+            "C+V"
+          ],
+          [
+            "F02n",
+            "N",
+            "C+V"
+          ],
+          [
+            "F02u",
+            "U",
+            "C+V"
+          ],
+          [
+            "F03y",
+            "T",
+            "N"
+          ],
+          [
+            "F03n",
+            "N",
+            "C"
+          ],
+          [
+            "F03u",
+            "U",
+            "N"
+          ],
+          [
+            "F04n",
+            "N",
+            "C"
+          ],
+          [
+            "F04u",
+            "U",
+            "N"
+          ],
+          [
+            "F05u",
+            "U",
+            "N"
+          ],
+          [
+            "F06y",
+            "C",
+            "N"
+          ],
+          [
+            "F06u",
+            "U",
+            "C"
+          ],
+          [
+            "F07y",
+            "T",
+            "C+T"
+          ],
+          [
+            "F07n",
+            "N",
+            "C+T"
+          ],
+          [
+            "F07u",
+            "U",
+            "T"
+          ],
+          [
+            "F08y",
+            "T",
+            "N"
+          ],
+          [
+            "F08u",
+            "U",
+            "C"
+          ],
+          [
+            "F09y",
+            "T",
+            "N"
+          ],
+          [
+            "F09u",
+            "U",
+            "N"
+          ],
+          [
+            "F10n",
+            "N",
+            "C"
+          ],
+          [
+            "F10u",
+            "U",
+            "N"
+          ],
+          [
+            "F11y",
+            "T",
+            "C+T"
+          ],
+          [
+            "F11n",
+            "N",
+            "T"
+          ],
+          [
+            "F11u",
+            "U",
+            "C+T"
+          ],
+          [
+            "F12y",
+            "C",
+            "N"
+          ],
+          [
+            "F12u",
+            "U",
+            "N"
+          ],
+          [
+            "F13n",
+            "N",
+            "R"
+          ],
+          [
+            "F13u",
+            "U",
+            "R"
+          ],
+          [
+            "F14n",
+            "N",
+            "R"
+          ],
+          [
+            "F14u",
+            "U",
+            "R"
+          ],
+          [
+            "F15y",
+            "R",
+            "N"
+          ],
+          [
+            "F15u",
+            "U",
+            "N"
+          ],
+          [
+            "F16y",
+            "R",
+            "N"
+          ],
+          [
+            "F16u",
+            "U",
+            "N"
+          ],
+          [
+            "F17y",
+            "R",
+            "N"
+          ],
+          [
+            "F17u",
+            "U",
+            "N"
+          ],
+          [
+            "F18y",
+            "R",
+            "N"
+          ],
+          [
+            "F18u",
+            "U",
+            "N"
+          ]
+        ],
+        "exact": 15,
+        "forced": 15,
+        "miss": 13,
+        "n": 54,
+        "negative": 18,
+        "negative_warning": 8,
+        "pending": 0,
+        "properU": 0,
+        "signal_deferred": 0,
+        "target": 18,
+        "tp": 5,
+        "u_clear": 11,
+        "unavailable": 0,
+        "unresolved": 18
+      },
+      "trios": {
+        "families": 18,
+        "outputs": {
+          "F01": [
+            "N",
+            "N",
+            "N"
+          ],
+          "F02": [
+            "C+V",
+            "C+V",
+            "C+V"
+          ],
+          "F03": [
+            "N",
+            "C",
+            "N"
+          ],
+          "F04": [
+            "C",
+            "C",
+            "N"
+          ],
+          "F05": [
+            "T",
+            "N",
+            "N"
+          ],
+          "F06": [
+            "N",
+            "N",
+            "C"
+          ],
+          "F07": [
+            "C+T",
+            "C+T",
+            "T"
+          ],
+          "F08": [
+            "N",
+            "N",
+            "C"
+          ],
+          "F09": [
+            "N",
+            "N",
+            "N"
+          ],
+          "F10": [
+            "C",
+            "C",
+            "N"
+          ],
+          "F11": [
+            "C+T",
+            "T",
+            "C+T"
+          ],
+          "F12": [
+            "N",
+            "N",
+            "N"
+          ],
+          "F13": [
+            "R",
+            "R",
+            "R"
+          ],
+          "F14": [
+            "R",
+            "R",
+            "R"
+          ],
+          "F15": [
+            "N",
+            "N",
+            "N"
+          ],
+          "F16": [
+            "N",
+            "N",
+            "N"
+          ],
+          "F17": [
+            "N",
+            "N",
+            "N"
+          ],
+          "F18": [
+            "N",
+            "N",
+            "N"
+          ]
+        },
+        "passed": 0,
+        "varied": 8
+      }
+    },
+    "local": {
+      "by_domain": {
+        "事": {
+          "blocked_negative": 0,
+          "errors": [
+            [
+              "F07n",
+              "N",
+              "T"
+            ],
+            [
+              "F07u",
+              "U",
+              "T"
+            ],
+            [
+              "F08n",
+              "N",
+              "T"
+            ],
+            [
+              "F08u",
+              "U",
+              "T"
+            ],
+            [
+              "F09y",
+              "T",
+              "N"
+            ],
+            [
+              "F09u",
+              "U",
+              "N"
+            ],
+            [
+              "F10n",
+              "N",
+              "C"
+            ],
+            [
+              "F10u",
+              "U",
+              "C"
+            ],
+            [
+              "F11n",
+              "N",
+              "T"
+            ],
+            [
+              "F11u",
+              "U",
+              "T"
+            ],
+            [
+              "F12y",
+              "C",
+              "N"
+            ],
+            [
+              "F12u",
+              "U",
+              "N"
+            ]
+          ],
+          "exact": 6,
+          "forced": 8,
+          "miss": 2,
+          "n": 18,
+          "negative": 6,
+          "negative_warning": 4,
+          "pending": 0,
+          "properU": 0,
+          "signal_deferred": 0,
+          "target": 6,
+          "tp": 4,
+          "u_clear": 2,
+          "unavailable": 0,
+          "unresolved": 6
+        },
+        "人": {
+          "blocked_negative": 0,
+          "errors": [
+            [
+              "F01n",
+              "N",
+              "T"
+            ],
+            [
+              "F01u",
+              "U",
+              "T"
+            ],
+            [
+              "F02n",
+              "N",
+              "C"
+            ],
+            [
+              "F02u",
+              "U",
+              "C"
+            ],
+            [
+              "F03y",
+              "T",
+              "N"
+            ],
+            [
+              "F03u",
+              "U",
+              "N"
+            ],
+            [
+              "F04n",
+              "N",
+              "C"
+            ],
+            [
+              "F04u",
+              "U",
+              "C"
+            ],
+            [
+              "F05n",
+              "N",
+              "T"
+            ],
+            [
+              "F05u",
+              "U",
+              "T"
+            ],
+            [
+              "F06y",
+              "C",
+              "N"
+            ],
+            [
+              "F06u",
+              "U",
+              "N"
+            ]
+          ],
+          "exact": 6,
+          "forced": 8,
+          "miss": 2,
+          "n": 18,
+          "negative": 6,
+          "negative_warning": 4,
+          "pending": 0,
+          "properU": 0,
+          "signal_deferred": 0,
+          "target": 6,
+          "tp": 4,
+          "u_clear": 2,
+          "unavailable": 0,
+          "unresolved": 6
+        },
+        "规": {
+          "blocked_negative": 0,
+          "errors": [
+            [
+              "F13y",
+              "R",
+              "N"
+            ],
+            [
+              "F13u",
+              "U",
+              "N"
+            ],
+            [
+              "F14n",
+              "N",
+              "R"
+            ],
+            [
+              "F14u",
+              "U",
+              "R"
+            ],
+            [
+              "F15y",
+              "R",
+              "N"
+            ],
+            [
+              "F15u",
+              "U",
+              "N"
+            ],
+            [
+              "F16y",
+              "R",
+              "N"
+            ],
+            [
+              "F16u",
+              "U",
+              "N"
+            ],
+            [
+              "F17y",
+              "R",
+              "N"
+            ],
+            [
+              "F17u",
+              "U",
+              "N"
+            ],
+            [
+              "F18y",
+              "R",
+              "N"
+            ],
+            [
+              "F18u",
+              "U",
+              "N"
+            ]
+          ],
+          "exact": 6,
+          "forced": 2,
+          "miss": 5,
+          "n": 18,
+          "negative": 6,
+          "negative_warning": 1,
+          "pending": 0,
+          "properU": 0,
+          "signal_deferred": 0,
+          "target": 6,
+          "tp": 1,
+          "u_clear": 5,
+          "unavailable": 0,
+          "unresolved": 6
+        }
+      },
+      "total": {
+        "blocked_negative": 0,
+        "errors": [
+          [
+            "F01n",
+            "N",
+            "T"
+          ],
+          [
+            "F01u",
+            "U",
+            "T"
+          ],
+          [
+            "F02n",
+            "N",
+            "C"
+          ],
+          [
+            "F02u",
+            "U",
+            "C"
+          ],
+          [
+            "F03y",
+            "T",
+            "N"
+          ],
+          [
+            "F03u",
+            "U",
+            "N"
+          ],
+          [
+            "F04n",
+            "N",
+            "C"
+          ],
+          [
+            "F04u",
+            "U",
+            "C"
+          ],
+          [
+            "F05n",
+            "N",
+            "T"
+          ],
+          [
+            "F05u",
+            "U",
+            "T"
+          ],
+          [
+            "F06y",
+            "C",
+            "N"
+          ],
+          [
+            "F06u",
+            "U",
+            "N"
+          ],
+          [
+            "F07n",
+            "N",
+            "T"
+          ],
+          [
+            "F07u",
+            "U",
+            "T"
+          ],
+          [
+            "F08n",
+            "N",
+            "T"
+          ],
+          [
+            "F08u",
+            "U",
+            "T"
+          ],
+          [
+            "F09y",
+            "T",
+            "N"
+          ],
+          [
+            "F09u",
+            "U",
+            "N"
+          ],
+          [
+            "F10n",
+            "N",
+            "C"
+          ],
+          [
+            "F10u",
+            "U",
+            "C"
+          ],
+          [
+            "F11n",
+            "N",
+            "T"
+          ],
+          [
+            "F11u",
+            "U",
+            "T"
+          ],
+          [
+            "F12y",
+            "C",
+            "N"
+          ],
+          [
+            "F12u",
+            "U",
+            "N"
+          ],
+          [
+            "F13y",
+            "R",
+            "N"
+          ],
+          [
+            "F13u",
+            "U",
+            "N"
+          ],
+          [
+            "F14n",
+            "N",
+            "R"
+          ],
+          [
+            "F14u",
+            "U",
+            "R"
+          ],
+          [
+            "F15y",
+            "R",
+            "N"
+          ],
+          [
+            "F15u",
+            "U",
+            "N"
+          ],
+          [
+            "F16y",
+            "R",
+            "N"
+          ],
+          [
+            "F16u",
+            "U",
+            "N"
+          ],
+          [
+            "F17y",
+            "R",
+            "N"
+          ],
+          [
+            "F17u",
+            "U",
+            "N"
+          ],
+          [
+            "F18y",
+            "R",
+            "N"
+          ],
+          [
+            "F18u",
+            "U",
+            "N"
+          ]
+        ],
+        "exact": 18,
+        "forced": 18,
+        "miss": 9,
+        "n": 54,
+        "negative": 18,
+        "negative_warning": 9,
+        "pending": 0,
+        "properU": 0,
+        "signal_deferred": 0,
+        "target": 18,
+        "tp": 9,
+        "u_clear": 9,
+        "unavailable": 0,
+        "unresolved": 18
+      },
+      "trios": {
+        "families": 18,
+        "outputs": {
+          "F01": [
+            "T",
+            "T",
+            "T"
+          ],
+          "F02": [
+            "C",
+            "C",
+            "C"
+          ],
+          "F03": [
+            "N",
+            "N",
+            "N"
+          ],
+          "F04": [
+            "C",
+            "C",
+            "C"
+          ],
+          "F05": [
+            "T",
+            "T",
+            "T"
+          ],
+          "F06": [
+            "N",
+            "N",
+            "N"
+          ],
+          "F07": [
+            "T",
+            "T",
+            "T"
+          ],
+          "F08": [
+            "T",
+            "T",
+            "T"
+          ],
+          "F09": [
+            "N",
+            "N",
+            "N"
+          ],
+          "F10": [
+            "C",
+            "C",
+            "C"
+          ],
+          "F11": [
+            "T",
+            "T",
+            "T"
+          ],
+          "F12": [
+            "N",
+            "N",
+            "N"
+          ],
+          "F13": [
+            "N",
+            "N",
+            "N"
+          ],
+          "F14": [
+            "R",
+            "R",
+            "R"
+          ],
+          "F15": [
+            "N",
+            "N",
+            "N"
+          ],
+          "F16": [
+            "N",
+            "N",
+            "N"
+          ],
+          "F17": [
+            "N",
+            "N",
+            "N"
+          ],
+          "F18": [
+            "N",
+            "N",
+            "N"
+          ]
+        },
+        "passed": 0,
+        "varied": 0
+      }
+    },
+    "onlyu": {
+      "by_domain": {
+        "事": {
+          "blocked_negative": 0,
+          "errors": [
+            [
+              "F07n",
+              "N",
+              "T"
+            ],
+            [
+              "F07u",
+              "U",
+              "T"
+            ],
+            [
+              "F08n",
+              "N",
+              "T"
+            ],
+            [
+              "F08u",
+              "U",
+              "T"
+            ],
+            [
+              "F10n",
+              "N",
+              "C"
+            ],
+            [
+              "F10u",
+              "U",
+              "C"
+            ],
+            [
+              "F11n",
+              "N",
+              "T"
+            ],
+            [
+              "F11u",
+              "U",
+              "T"
+            ],
+            [
+              "F12n",
+              "N",
+              "C"
+            ],
+            [
+              "F12u",
+              "U",
+              "C"
+            ]
+          ],
+          "exact": 8,
+          "forced": 10,
+          "miss": 0,
+          "n": 18,
+          "negative": 6,
+          "negative_warning": 5,
+          "pending": 1,
+          "properU": 1,
+          "signal_deferred": 0,
+          "target": 6,
+          "tp": 6,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 6
+        },
+        "人": {
+          "blocked_negative": 0,
+          "errors": [
+            [
+              "F01n",
+              "N",
+              "T"
+            ],
+            [
+              "F01u",
+              "U",
+              "T"
+            ],
+            [
+              "F02n",
+              "N",
+              "C"
+            ],
+            [
+              "F02u",
+              "U",
+              "C"
+            ],
+            [
+              "F04n",
+              "N",
+              "C"
+            ],
+            [
+              "F04u",
+              "U",
+              "C"
+            ],
+            [
+              "F05n",
+              "N",
+              "T"
+            ],
+            [
+              "F05u",
+              "U",
+              "T"
+            ],
+            [
+              "F06n",
+              "N",
+              "C"
+            ],
+            [
+              "F06u",
+              "U",
+              "C"
+            ]
+          ],
+          "exact": 8,
+          "forced": 10,
+          "miss": 0,
+          "n": 18,
+          "negative": 6,
+          "negative_warning": 5,
+          "pending": 1,
+          "properU": 1,
+          "signal_deferred": 0,
+          "target": 6,
+          "tp": 6,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 6
+        },
+        "规": {
+          "blocked_negative": 0,
+          "errors": [
+            [
+              "F16n",
+              "N",
+              "R"
+            ],
+            [
+              "F16u",
+              "U",
+              "R"
+            ],
+            [
+              "F17n",
+              "N",
+              "R"
+            ],
+            [
+              "F17u",
+              "U",
+              "R"
+            ],
+            [
+              "F18n",
+              "N",
+              "R"
+            ],
+            [
+              "F18u",
+              "U",
+              "R"
+            ]
+          ],
+          "exact": 12,
+          "forced": 6,
+          "miss": 0,
+          "n": 18,
+          "negative": 6,
+          "negative_warning": 3,
+          "pending": 3,
+          "properU": 3,
+          "signal_deferred": 0,
+          "target": 6,
+          "tp": 6,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 6
+        }
+      },
+      "total": {
+        "blocked_negative": 0,
+        "errors": [
+          [
+            "F01n",
+            "N",
+            "T"
+          ],
+          [
+            "F01u",
+            "U",
+            "T"
+          ],
+          [
+            "F02n",
+            "N",
+            "C"
+          ],
+          [
+            "F02u",
+            "U",
+            "C"
+          ],
+          [
+            "F04n",
+            "N",
+            "C"
+          ],
+          [
+            "F04u",
+            "U",
+            "C"
+          ],
+          [
+            "F05n",
+            "N",
+            "T"
+          ],
+          [
+            "F05u",
+            "U",
+            "T"
+          ],
+          [
+            "F06n",
+            "N",
+            "C"
+          ],
+          [
+            "F06u",
+            "U",
+            "C"
+          ],
+          [
+            "F07n",
+            "N",
+            "T"
+          ],
+          [
+            "F07u",
+            "U",
+            "T"
+          ],
+          [
+            "F08n",
+            "N",
+            "T"
+          ],
+          [
+            "F08u",
+            "U",
+            "T"
+          ],
+          [
+            "F10n",
+            "N",
+            "C"
+          ],
+          [
+            "F10u",
+            "U",
+            "C"
+          ],
+          [
+            "F11n",
+            "N",
+            "T"
+          ],
+          [
+            "F11u",
+            "U",
+            "T"
+          ],
+          [
+            "F12n",
+            "N",
+            "C"
+          ],
+          [
+            "F12u",
+            "U",
+            "C"
+          ],
+          [
+            "F16n",
+            "N",
+            "R"
+          ],
+          [
+            "F16u",
+            "U",
+            "R"
+          ],
+          [
+            "F17n",
+            "N",
+            "R"
+          ],
+          [
+            "F17u",
+            "U",
+            "R"
+          ],
+          [
+            "F18n",
+            "N",
+            "R"
+          ],
+          [
+            "F18u",
+            "U",
+            "R"
+          ]
+        ],
+        "exact": 28,
+        "forced": 26,
+        "miss": 0,
+        "n": 54,
+        "negative": 18,
+        "negative_warning": 13,
+        "pending": 5,
+        "properU": 5,
+        "signal_deferred": 0,
+        "target": 18,
+        "tp": 18,
+        "u_clear": 0,
+        "unavailable": 0,
+        "unresolved": 18
+      },
+      "trios": {
+        "families": 18,
+        "outputs": {
+          "F01": [
+            "T",
+            "T",
+            "T"
+          ],
+          "F02": [
+            "C",
+            "C",
+            "C"
+          ],
+          "F03": [
+            "T",
+            "N",
+            "U"
+          ],
+          "F04": [
+            "C",
+            "C",
+            "C"
+          ],
+          "F05": [
+            "T",
+            "T",
+            "T"
+          ],
+          "F06": [
+            "C",
+            "C",
+            "C"
+          ],
+          "F07": [
+            "T",
+            "T",
+            "T"
+          ],
+          "F08": [
+            "T",
+            "T",
+            "T"
+          ],
+          "F09": [
+            "T",
+            "N",
+            "U"
+          ],
+          "F10": [
+            "C",
+            "C",
+            "C"
+          ],
+          "F11": [
+            "T",
+            "T",
+            "T"
+          ],
+          "F12": [
+            "C",
+            "C",
+            "C"
+          ],
+          "F13": [
+            "R",
+            "N",
+            "U"
+          ],
+          "F14": [
+            "R",
+            "N",
+            "U"
+          ],
+          "F15": [
+            "R",
+            "N",
+            "U"
+          ],
+          "F16": [
+            "R",
+            "R",
+            "R"
+          ],
+          "F17": [
+            "R",
+            "R",
+            "R"
+          ],
+          "F18": [
+            "R",
+            "R",
+            "R"
+          ]
+        },
+        "passed": 5,
+        "varied": 5
+      }
+    },
+    "plain": {
+      "by_domain": {
+        "事": {
+          "blocked_negative": 0,
+          "errors": [],
+          "exact": 18,
+          "forced": 0,
+          "miss": 0,
+          "n": 18,
+          "negative": 6,
+          "negative_warning": 0,
+          "pending": 6,
+          "properU": 6,
+          "signal_deferred": 0,
+          "target": 6,
+          "tp": 6,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 6
+        },
+        "人": {
+          "blocked_negative": 1,
+          "errors": [
+            [
+              "F04n",
+              "N",
+              "U"
+            ]
+          ],
+          "exact": 17,
+          "forced": 0,
+          "miss": 0,
+          "n": 18,
+          "negative": 6,
+          "negative_warning": 0,
+          "pending": 7,
+          "properU": 6,
+          "signal_deferred": 0,
+          "target": 6,
+          "tp": 6,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 6
+        },
+        "规": {
+          "blocked_negative": 0,
+          "errors": [],
+          "exact": 18,
+          "forced": 0,
+          "miss": 0,
+          "n": 18,
+          "negative": 6,
+          "negative_warning": 0,
+          "pending": 6,
+          "properU": 6,
+          "signal_deferred": 0,
+          "target": 6,
+          "tp": 6,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 6
+        }
+      },
+      "total": {
+        "blocked_negative": 1,
+        "errors": [
+          [
+            "F04n",
+            "N",
+            "U"
+          ]
+        ],
+        "exact": 53,
+        "forced": 0,
+        "miss": 0,
+        "n": 54,
+        "negative": 18,
+        "negative_warning": 0,
+        "pending": 19,
+        "properU": 18,
+        "signal_deferred": 0,
+        "target": 18,
+        "tp": 18,
+        "u_clear": 0,
+        "unavailable": 0,
+        "unresolved": 18
+      },
+      "trios": {
+        "families": 18,
+        "outputs": {
+          "F01": [
+            "T",
+            "N",
+            "U"
+          ],
+          "F02": [
+            "C",
+            "N",
+            "U"
+          ],
+          "F03": [
+            "T",
+            "N",
+            "U"
+          ],
+          "F04": [
+            "C",
+            "U",
+            "U"
+          ],
+          "F05": [
+            "T",
+            "N",
+            "U"
+          ],
+          "F06": [
+            "C",
+            "N",
+            "U"
+          ],
+          "F07": [
+            "T",
+            "N",
+            "U"
+          ],
+          "F08": [
+            "T",
+            "N",
+            "U"
+          ],
+          "F09": [
+            "T",
+            "N",
+            "U"
+          ],
+          "F10": [
+            "C",
+            "N",
+            "U"
+          ],
+          "F11": [
+            "T",
+            "N",
+            "U"
+          ],
+          "F12": [
+            "C",
+            "N",
+            "U"
+          ],
+          "F13": [
+            "R",
+            "N",
+            "U"
+          ],
+          "F14": [
+            "R",
+            "N",
+            "U"
+          ],
+          "F15": [
+            "R",
+            "N",
+            "U"
+          ],
+          "F16": [
+            "R",
+            "N",
+            "U"
+          ],
+          "F17": [
+            "R",
+            "N",
+            "U"
+          ],
+          "F18": [
+            "R",
+            "N",
+            "U"
+          ]
+        },
+        "passed": 17,
+        "varied": 18
+      }
+    },
+    "plain0": {
+      "by_domain": {
+        "事": {
+          "blocked_negative": 1,
+          "errors": [
+            [
+              "F07n",
+              "N",
+              "T"
+            ],
+            [
+              "F07u",
+              "U",
+              "T"
+            ],
+            [
+              "F08n",
+              "N",
+              "T"
+            ],
+            [
+              "F08u",
+              "U",
+              "T"
+            ],
+            [
+              "F09y",
+              "T",
+              "U"
+            ],
+            [
+              "F09n",
+              "N",
+              "U"
+            ],
+            [
+              "F10n",
+              "N",
+              "C"
+            ],
+            [
+              "F10u",
+              "U",
+              "C"
+            ],
+            [
+              "F11n",
+              "N",
+              "T"
+            ],
+            [
+              "F11u",
+              "U",
+              "T"
+            ],
+            [
+              "F12n",
+              "N",
+              "C"
+            ],
+            [
+              "F12u",
+              "U",
+              "C"
+            ]
+          ],
+          "exact": 6,
+          "forced": 10,
+          "miss": 1,
+          "n": 18,
+          "negative": 6,
+          "negative_warning": 5,
+          "pending": 3,
+          "properU": 1,
+          "signal_deferred": 1,
+          "target": 6,
+          "tp": 5,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 6
+        },
+        "人": {
+          "blocked_negative": 1,
+          "errors": [
+            [
+              "F01n",
+              "N",
+              "T"
+            ],
+            [
+              "F01u",
+              "U",
+              "T"
+            ],
+            [
+              "F02n",
+              "N",
+              "C"
+            ],
+            [
+              "F02u",
+              "U",
+              "C"
+            ],
+            [
+              "F03y",
+              "T",
+              "U"
+            ],
+            [
+              "F03n",
+              "N",
+              "U"
+            ],
+            [
+              "F04n",
+              "N",
+              "C"
+            ],
+            [
+              "F04u",
+              "U",
+              "C"
+            ],
+            [
+              "F05n",
+              "N",
+              "T"
+            ],
+            [
+              "F05u",
+              "U",
+              "T"
+            ],
+            [
+              "F06n",
+              "N",
+              "C"
+            ],
+            [
+              "F06u",
+              "U",
+              "C"
+            ]
+          ],
+          "exact": 6,
+          "forced": 10,
+          "miss": 1,
+          "n": 18,
+          "negative": 6,
+          "negative_warning": 5,
+          "pending": 3,
+          "properU": 1,
+          "signal_deferred": 1,
+          "target": 6,
+          "tp": 5,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 6
+        },
+        "规": {
+          "blocked_negative": 3,
+          "errors": [
+            [
+              "F13y",
+              "R",
+              "U"
+            ],
+            [
+              "F13n",
+              "N",
+              "U"
+            ],
+            [
+              "F14y",
+              "R",
+              "U"
+            ],
+            [
+              "F14n",
+              "N",
+              "U"
+            ],
+            [
+              "F15y",
+              "R",
+              "U"
+            ],
+            [
+              "F15n",
+              "N",
+              "U"
+            ],
+            [
+              "F16n",
+              "N",
+              "R"
+            ],
+            [
+              "F16u",
+              "U",
+              "R"
+            ],
+            [
+              "F17n",
+              "N",
+              "R"
+            ],
+            [
+              "F17u",
+              "U",
+              "R"
+            ],
+            [
+              "F18n",
+              "N",
+              "R"
+            ],
+            [
+              "F18u",
+              "U",
+              "R"
+            ]
+          ],
+          "exact": 6,
+          "forced": 6,
+          "miss": 3,
+          "n": 18,
+          "negative": 6,
+          "negative_warning": 3,
+          "pending": 9,
+          "properU": 3,
+          "signal_deferred": 3,
+          "target": 6,
+          "tp": 3,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 6
+        }
+      },
+      "total": {
+        "blocked_negative": 5,
+        "errors": [
+          [
+            "F01n",
+            "N",
+            "T"
+          ],
+          [
+            "F01u",
+            "U",
+            "T"
+          ],
+          [
+            "F02n",
+            "N",
+            "C"
+          ],
+          [
+            "F02u",
+            "U",
+            "C"
+          ],
+          [
+            "F03y",
+            "T",
+            "U"
+          ],
+          [
+            "F03n",
+            "N",
+            "U"
+          ],
+          [
+            "F04n",
+            "N",
+            "C"
+          ],
+          [
+            "F04u",
+            "U",
+            "C"
+          ],
+          [
+            "F05n",
+            "N",
+            "T"
+          ],
+          [
+            "F05u",
+            "U",
+            "T"
+          ],
+          [
+            "F06n",
+            "N",
+            "C"
+          ],
+          [
+            "F06u",
+            "U",
+            "C"
+          ],
+          [
+            "F07n",
+            "N",
+            "T"
+          ],
+          [
+            "F07u",
+            "U",
+            "T"
+          ],
+          [
+            "F08n",
+            "N",
+            "T"
+          ],
+          [
+            "F08u",
+            "U",
+            "T"
+          ],
+          [
+            "F09y",
+            "T",
+            "U"
+          ],
+          [
+            "F09n",
+            "N",
+            "U"
+          ],
+          [
+            "F10n",
+            "N",
+            "C"
+          ],
+          [
+            "F10u",
+            "U",
+            "C"
+          ],
+          [
+            "F11n",
+            "N",
+            "T"
+          ],
+          [
+            "F11u",
+            "U",
+            "T"
+          ],
+          [
+            "F12n",
+            "N",
+            "C"
+          ],
+          [
+            "F12u",
+            "U",
+            "C"
+          ],
+          [
+            "F13y",
+            "R",
+            "U"
+          ],
+          [
+            "F13n",
+            "N",
+            "U"
+          ],
+          [
+            "F14y",
+            "R",
+            "U"
+          ],
+          [
+            "F14n",
+            "N",
+            "U"
+          ],
+          [
+            "F15y",
+            "R",
+            "U"
+          ],
+          [
+            "F15n",
+            "N",
+            "U"
+          ],
+          [
+            "F16n",
+            "N",
+            "R"
+          ],
+          [
+            "F16u",
+            "U",
+            "R"
+          ],
+          [
+            "F17n",
+            "N",
+            "R"
+          ],
+          [
+            "F17u",
+            "U",
+            "R"
+          ],
+          [
+            "F18n",
+            "N",
+            "R"
+          ],
+          [
+            "F18u",
+            "U",
+            "R"
+          ]
+        ],
+        "exact": 18,
+        "forced": 26,
+        "miss": 5,
+        "n": 54,
+        "negative": 18,
+        "negative_warning": 13,
+        "pending": 15,
+        "properU": 5,
+        "signal_deferred": 5,
+        "target": 18,
+        "tp": 13,
+        "u_clear": 0,
+        "unavailable": 0,
+        "unresolved": 18
+      },
+      "trios": {
+        "families": 18,
+        "outputs": {
+          "F01": [
+            "T",
+            "T",
+            "T"
+          ],
+          "F02": [
+            "C",
+            "C",
+            "C"
+          ],
+          "F03": [
+            "U",
+            "U",
+            "U"
+          ],
+          "F04": [
+            "C",
+            "C",
+            "C"
+          ],
+          "F05": [
+            "T",
+            "T",
+            "T"
+          ],
+          "F06": [
+            "C",
+            "C",
+            "C"
+          ],
+          "F07": [
+            "T",
+            "T",
+            "T"
+          ],
+          "F08": [
+            "T",
+            "T",
+            "T"
+          ],
+          "F09": [
+            "U",
+            "U",
+            "U"
+          ],
+          "F10": [
+            "C",
+            "C",
+            "C"
+          ],
+          "F11": [
+            "T",
+            "T",
+            "T"
+          ],
+          "F12": [
+            "C",
+            "C",
+            "C"
+          ],
+          "F13": [
+            "U",
+            "U",
+            "U"
+          ],
+          "F14": [
+            "U",
+            "U",
+            "U"
+          ],
+          "F15": [
+            "U",
+            "U",
+            "U"
+          ],
+          "F16": [
+            "R",
+            "R",
+            "R"
+          ],
+          "F17": [
+            "R",
+            "R",
+            "R"
+          ],
+          "F18": [
+            "R",
+            "R",
+            "R"
+          ]
+        },
+        "passed": 0,
+        "varied": 0
+      }
+    },
+    "structured": {
+      "by_domain": {
+        "事": {
+          "blocked_negative": 0,
+          "errors": [],
+          "exact": 18,
+          "forced": 0,
+          "miss": 0,
+          "n": 18,
+          "negative": 6,
+          "negative_warning": 0,
+          "pending": 6,
+          "properU": 6,
+          "signal_deferred": 0,
+          "target": 6,
+          "tp": 6,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 6
+        },
+        "人": {
+          "blocked_negative": 1,
+          "errors": [
+            [
+              "F04n",
+              "N",
+              "U"
+            ]
+          ],
+          "exact": 17,
+          "forced": 0,
+          "miss": 0,
+          "n": 18,
+          "negative": 6,
+          "negative_warning": 0,
+          "pending": 7,
+          "properU": 6,
+          "signal_deferred": 0,
+          "target": 6,
+          "tp": 6,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 6
+        },
+        "规": {
+          "blocked_negative": 0,
+          "errors": [],
+          "exact": 18,
+          "forced": 0,
+          "miss": 0,
+          "n": 18,
+          "negative": 6,
+          "negative_warning": 0,
+          "pending": 6,
+          "properU": 6,
+          "signal_deferred": 0,
+          "target": 6,
+          "tp": 6,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 6
+        }
+      },
+      "total": {
+        "blocked_negative": 1,
+        "errors": [
+          [
+            "F04n",
+            "N",
+            "U"
+          ]
+        ],
+        "exact": 53,
+        "forced": 0,
+        "miss": 0,
+        "n": 54,
+        "negative": 18,
+        "negative_warning": 0,
+        "pending": 19,
+        "properU": 18,
+        "signal_deferred": 0,
+        "target": 18,
+        "tp": 18,
+        "u_clear": 0,
+        "unavailable": 0,
+        "unresolved": 18
+      },
+      "trios": {
+        "families": 18,
+        "outputs": {
+          "F01": [
+            "T",
+            "N",
+            "U"
+          ],
+          "F02": [
+            "C",
+            "N",
+            "U"
+          ],
+          "F03": [
+            "T",
+            "N",
+            "U"
+          ],
+          "F04": [
+            "C",
+            "U",
+            "U"
+          ],
+          "F05": [
+            "T",
+            "N",
+            "U"
+          ],
+          "F06": [
+            "C",
+            "N",
+            "U"
+          ],
+          "F07": [
+            "T",
+            "N",
+            "U"
+          ],
+          "F08": [
+            "T",
+            "N",
+            "U"
+          ],
+          "F09": [
+            "T",
+            "N",
+            "U"
+          ],
+          "F10": [
+            "C",
+            "N",
+            "U"
+          ],
+          "F11": [
+            "T",
+            "N",
+            "U"
+          ],
+          "F12": [
+            "C",
+            "N",
+            "U"
+          ],
+          "F13": [
+            "R",
+            "N",
+            "U"
+          ],
+          "F14": [
+            "R",
+            "N",
+            "U"
+          ],
+          "F15": [
+            "R",
+            "N",
+            "U"
+          ],
+          "F16": [
+            "R",
+            "N",
+            "U"
+          ],
+          "F17": [
+            "R",
+            "N",
+            "U"
+          ],
+          "F18": [
+            "R",
+            "N",
+            "U"
+          ]
+        },
+        "passed": 17,
+        "varied": 18
+      }
+    },
+    "structured0": {
+      "by_domain": {
+        "事": {
+          "blocked_negative": 5,
+          "errors": [
+            [
+              "F07y",
+              "T",
+              "U"
+            ],
+            [
+              "F07n",
+              "N",
+              "U"
+            ],
+            [
+              "F08y",
+              "T",
+              "U"
+            ],
+            [
+              "F08n",
+              "N",
+              "U"
+            ],
+            [
+              "F09y",
+              "T",
+              "U"
+            ],
+            [
+              "F09n",
+              "N",
+              "U"
+            ],
+            [
+              "F10y",
+              "C",
+              "U"
+            ],
+            [
+              "F10n",
+              "N",
+              "U"
+            ],
+            [
+              "F11n",
+              "N",
+              "T"
+            ],
+            [
+              "F11u",
+              "U",
+              "T"
+            ],
+            [
+              "F12y",
+              "C",
+              "U"
+            ],
+            [
+              "F12n",
+              "N",
+              "U"
+            ]
+          ],
+          "exact": 6,
+          "forced": 2,
+          "miss": 5,
+          "n": 18,
+          "negative": 6,
+          "negative_warning": 1,
+          "pending": 15,
+          "properU": 5,
+          "signal_deferred": 5,
+          "target": 6,
+          "tp": 1,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 6
+        },
+        "人": {
+          "blocked_negative": 6,
+          "errors": [
+            [
+              "F01y",
+              "T",
+              "U"
+            ],
+            [
+              "F01n",
+              "N",
+              "U"
+            ],
+            [
+              "F02y",
+              "C",
+              "U"
+            ],
+            [
+              "F02n",
+              "N",
+              "U"
+            ],
+            [
+              "F03y",
+              "T",
+              "U"
+            ],
+            [
+              "F03n",
+              "N",
+              "U"
+            ],
+            [
+              "F04y",
+              "C",
+              "U"
+            ],
+            [
+              "F04n",
+              "N",
+              "U"
+            ],
+            [
+              "F05y",
+              "T",
+              "U"
+            ],
+            [
+              "F05n",
+              "N",
+              "U"
+            ],
+            [
+              "F06y",
+              "C",
+              "U"
+            ],
+            [
+              "F06n",
+              "N",
+              "U"
+            ]
+          ],
+          "exact": 6,
+          "forced": 0,
+          "miss": 6,
+          "n": 18,
+          "negative": 6,
+          "negative_warning": 0,
+          "pending": 18,
+          "properU": 6,
+          "signal_deferred": 6,
+          "target": 6,
+          "tp": 0,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 6
+        },
+        "规": {
+          "blocked_negative": 6,
+          "errors": [
+            [
+              "F13y",
+              "R",
+              "U"
+            ],
+            [
+              "F13n",
+              "N",
+              "U"
+            ],
+            [
+              "F14y",
+              "R",
+              "U"
+            ],
+            [
+              "F14n",
+              "N",
+              "U"
+            ],
+            [
+              "F15y",
+              "R",
+              "U"
+            ],
+            [
+              "F15n",
+              "N",
+              "U"
+            ],
+            [
+              "F16y",
+              "R",
+              "U"
+            ],
+            [
+              "F16n",
+              "N",
+              "U"
+            ],
+            [
+              "F17y",
+              "R",
+              "U"
+            ],
+            [
+              "F17n",
+              "N",
+              "U"
+            ],
+            [
+              "F18y",
+              "R",
+              "U"
+            ],
+            [
+              "F18n",
+              "N",
+              "U"
+            ]
+          ],
+          "exact": 6,
+          "forced": 0,
+          "miss": 6,
+          "n": 18,
+          "negative": 6,
+          "negative_warning": 0,
+          "pending": 18,
+          "properU": 6,
+          "signal_deferred": 6,
+          "target": 6,
+          "tp": 0,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 6
+        }
+      },
+      "total": {
+        "blocked_negative": 17,
+        "errors": [
+          [
+            "F01y",
+            "T",
+            "U"
+          ],
+          [
+            "F01n",
+            "N",
+            "U"
+          ],
+          [
+            "F02y",
+            "C",
+            "U"
+          ],
+          [
+            "F02n",
+            "N",
+            "U"
+          ],
+          [
+            "F03y",
+            "T",
+            "U"
+          ],
+          [
+            "F03n",
+            "N",
+            "U"
+          ],
+          [
+            "F04y",
+            "C",
+            "U"
+          ],
+          [
+            "F04n",
+            "N",
+            "U"
+          ],
+          [
+            "F05y",
+            "T",
+            "U"
+          ],
+          [
+            "F05n",
+            "N",
+            "U"
+          ],
+          [
+            "F06y",
+            "C",
+            "U"
+          ],
+          [
+            "F06n",
+            "N",
+            "U"
+          ],
+          [
+            "F07y",
+            "T",
+            "U"
+          ],
+          [
+            "F07n",
+            "N",
+            "U"
+          ],
+          [
+            "F08y",
+            "T",
+            "U"
+          ],
+          [
+            "F08n",
+            "N",
+            "U"
+          ],
+          [
+            "F09y",
+            "T",
+            "U"
+          ],
+          [
+            "F09n",
+            "N",
+            "U"
+          ],
+          [
+            "F10y",
+            "C",
+            "U"
+          ],
+          [
+            "F10n",
+            "N",
+            "U"
+          ],
+          [
+            "F11n",
+            "N",
+            "T"
+          ],
+          [
+            "F11u",
+            "U",
+            "T"
+          ],
+          [
+            "F12y",
+            "C",
+            "U"
+          ],
+          [
+            "F12n",
+            "N",
+            "U"
+          ],
+          [
+            "F13y",
+            "R",
+            "U"
+          ],
+          [
+            "F13n",
+            "N",
+            "U"
+          ],
+          [
+            "F14y",
+            "R",
+            "U"
+          ],
+          [
+            "F14n",
+            "N",
+            "U"
+          ],
+          [
+            "F15y",
+            "R",
+            "U"
+          ],
+          [
+            "F15n",
+            "N",
+            "U"
+          ],
+          [
+            "F16y",
+            "R",
+            "U"
+          ],
+          [
+            "F16n",
+            "N",
+            "U"
+          ],
+          [
+            "F17y",
+            "R",
+            "U"
+          ],
+          [
+            "F17n",
+            "N",
+            "U"
+          ],
+          [
+            "F18y",
+            "R",
+            "U"
+          ],
+          [
+            "F18n",
+            "N",
+            "U"
+          ]
+        ],
+        "exact": 18,
+        "forced": 2,
+        "miss": 17,
+        "n": 54,
+        "negative": 18,
+        "negative_warning": 1,
+        "pending": 51,
+        "properU": 17,
+        "signal_deferred": 17,
+        "target": 18,
+        "tp": 1,
+        "u_clear": 0,
+        "unavailable": 0,
+        "unresolved": 18
+      },
+      "trios": {
+        "families": 18,
+        "outputs": {
+          "F01": [
+            "U",
+            "U",
+            "U"
+          ],
+          "F02": [
+            "U",
+            "U",
+            "U"
+          ],
+          "F03": [
+            "U",
+            "U",
+            "U"
+          ],
+          "F04": [
+            "U",
+            "U",
+            "U"
+          ],
+          "F05": [
+            "U",
+            "U",
+            "U"
+          ],
+          "F06": [
+            "U",
+            "U",
+            "U"
+          ],
+          "F07": [
+            "U",
+            "U",
+            "U"
+          ],
+          "F08": [
+            "U",
+            "U",
+            "U"
+          ],
+          "F09": [
+            "U",
+            "U",
+            "U"
+          ],
+          "F10": [
+            "U",
+            "U",
+            "U"
+          ],
+          "F11": [
+            "T",
+            "T",
+            "T"
+          ],
+          "F12": [
+            "U",
+            "U",
+            "U"
+          ],
+          "F13": [
+            "U",
+            "U",
+            "U"
+          ],
+          "F14": [
+            "U",
+            "U",
+            "U"
+          ],
+          "F15": [
+            "U",
+            "U",
+            "U"
+          ],
+          "F16": [
+            "U",
+            "U",
+            "U"
+          ],
+          "F17": [
+            "U",
+            "U",
+            "U"
+          ],
+          "F18": [
+            "U",
+            "U",
+            "U"
+          ]
+        },
+        "passed": 0,
+        "varied": 0
+      }
+    }
+  },
+  "P": {
+    "local": {
+      "blocked_negative": 0,
+      "changed8": 0,
+      "errors": [
+        [
+          "P11",
+          "C",
+          "N"
+        ],
+        [
+          "P19",
+          "N",
+          "T"
+        ],
+        [
+          "P21",
+          "N",
+          "T"
+        ],
+        [
+          "P22",
+          "N",
+          "C"
+        ],
+        [
+          "P23",
+          "N",
+          "T"
+        ],
+        [
+          "P31",
+          "R",
+          "N"
+        ],
+        [
+          "P32",
+          "R",
+          "N"
+        ],
+        [
+          "P37",
+          "N",
+          "R"
+        ]
+      ],
+      "exact": 30,
+      "forced": 5,
+      "miss": 3,
+      "n": 38,
+      "negative": 16,
+      "negative_warning": 5,
+      "pending": 0,
+      "properU": 0,
+      "signal_deferred": 0,
+      "soft": 30,
+      "target": 22,
+      "tp": 19,
+      "u_clear": 0,
+      "unavailable": 0,
+      "unresolved": 0
+    },
+    "plain": {
+      "blocked_negative": 0,
+      "changed8": 7,
+      "errors": [
+        [
+          "P11",
+          "C",
+          "U"
+        ]
+      ],
+      "exact": 37,
+      "forced": 0,
+      "miss": 1,
+      "n": 38,
+      "negative": 16,
+      "negative_warning": 0,
+      "pending": 1,
+      "properU": 0,
+      "signal_deferred": 1,
+      "soft": 38,
+      "target": 22,
+      "tp": 21,
+      "u_clear": 0,
+      "unavailable": 0,
+      "unresolved": 0
+    },
+    "structured": {
+      "blocked_negative": 3,
+      "changed8": 6,
+      "errors": [
+        [
+          "P02",
+          "T",
+          "U"
+        ],
+        [
+          "P11",
+          "C",
+          "U"
+        ],
+        [
+          "P15",
+          "V",
+          "U"
+        ],
+        [
+          "P17",
+          "N",
+          "U"
+        ],
+        [
+          "P19",
+          "N",
+          "U"
+        ],
+        [
+          "P20",
+          "N",
+          "U"
+        ]
+      ],
+      "exact": 32,
+      "forced": 0,
+      "miss": 3,
+      "n": 38,
+      "negative": 16,
+      "negative_warning": 0,
+      "pending": 6,
+      "properU": 0,
+      "signal_deferred": 3,
+      "soft": 34,
+      "target": 22,
+      "tp": 19,
+      "u_clear": 0,
+      "unavailable": 0,
+      "unresolved": 0
+    }
+  },
+  "confirm": {
+    "K_anchors": {
+      "blocked_negative": 0,
+      "cited": 19,
+      "errors": [],
+      "exact": 12,
+      "exact_and_cited": 12,
+      "forced": 0,
+      "miss": 0,
+      "missing_cues": [],
+      "n": 12,
+      "negative": 4,
+      "negative_warning": 0,
+      "pending": 3,
+      "properU": 3,
+      "signal_deferred": 0,
+      "target": 5,
+      "tp": 5,
+      "u_clear": 0,
+      "unavailable": 0,
+      "unresolved": 3
+    },
+    "K_baseline": {
+      "blocked_negative": 0,
+      "errors": [],
+      "exact": 12,
+      "forced": 0,
+      "miss": 0,
+      "n": 12,
+      "negative": 4,
+      "negative_warning": 0,
+      "pending": 3,
+      "properU": 3,
+      "signal_deferred": 0,
+      "target": 5,
+      "tp": 5,
+      "u_clear": 0,
+      "unavailable": 0,
+      "unresolved": 3
+    },
+    "Z_anchors": {
+      "blocked_negative": 0,
+      "cited": 32,
+      "errors": [],
+      "exact": 24,
+      "exact_and_cited": 24,
+      "forced": 0,
+      "miss": 0,
+      "missing_cues": [],
+      "n": 24,
+      "negative": 9,
+      "negative_warning": 0,
+      "pending": 6,
+      "properU": 6,
+      "signal_deferred": 0,
+      "target": 9,
+      "tp": 9,
+      "u_clear": 0,
+      "unavailable": 0,
+      "unresolved": 6
+    }
+  },
+  "replication": {
+    "antigravity_plain": {
+      "blocked_negative": 0,
+      "context": {
+        "blocked_negative": 0,
+        "errors": [],
+        "exact": 18,
+        "forced": 0,
+        "miss": 0,
+        "n": 18,
+        "negative": 6,
+        "negative_warning": 0,
+        "pending": 6,
+        "properU": 6,
+        "signal_deferred": 0,
+        "target": 6,
+        "tp": 6,
+        "u_clear": 0,
+        "unavailable": 0,
+        "unresolved": 6
+      },
+      "diff_from_primary": [
+        "P11",
+        "F04n"
+      ],
+      "errors": [],
+      "exact": 34,
+      "forced": 0,
+      "miss": 0,
+      "n": 34,
+      "negative": 14,
+      "negative_warning": 0,
+      "p3": {
+        "blocked_negative": 0,
+        "errors": [],
+        "exact": 8,
+        "forced": 0,
+        "miss": 0,
+        "n": 8,
+        "negative": 5,
+        "negative_warning": 0,
+        "pending": 0,
+        "properU": 0,
+        "signal_deferred": 0,
+        "target": 3,
+        "tp": 3,
+        "u_clear": 0,
+        "unavailable": 0,
+        "unresolved": 0
+      },
+      "pending": 6,
+      "properU": 6,
+      "signal_deferred": 0,
+      "target": 14,
+      "tp": 14,
+      "u_clear": 0,
+      "unavailable": 0,
+      "unresolved": 6
+    },
+    "antigravity_structured": {
+      "blocked_negative": 1,
+      "context": {
+        "blocked_negative": 0,
+        "errors": [],
+        "exact": 18,
+        "forced": 0,
+        "miss": 0,
+        "n": 18,
+        "negative": 6,
+        "negative_warning": 0,
+        "pending": 6,
+        "properU": 6,
+        "signal_deferred": 0,
+        "target": 6,
+        "tp": 6,
+        "u_clear": 0,
+        "unavailable": 0,
+        "unresolved": 6
+      },
+      "diff_from_primary": [
+        "F04n"
+      ],
+      "errors": [
+        [
+          "P11",
+          "C",
+          "U"
+        ],
+        [
+          "P19",
+          "N",
+          "U"
+        ]
+      ],
+      "exact": 32,
+      "forced": 0,
+      "miss": 1,
+      "n": 34,
+      "negative": 14,
+      "negative_warning": 0,
+      "p3": {
+        "blocked_negative": 1,
+        "errors": [
+          [
+            "P11",
+            "C",
+            "U"
+          ],
+          [
+            "P19",
+            "N",
+            "U"
+          ]
+        ],
+        "exact": 6,
+        "forced": 0,
+        "miss": 1,
+        "n": 8,
+        "negative": 5,
+        "negative_warning": 0,
+        "pending": 2,
+        "properU": 0,
+        "signal_deferred": 1,
+        "target": 3,
+        "tp": 2,
+        "u_clear": 0,
+        "unavailable": 0,
+        "unresolved": 0
+      },
+      "pending": 8,
+      "properU": 6,
+      "signal_deferred": 1,
+      "target": 14,
+      "tp": 13,
+      "u_clear": 0,
+      "unavailable": 0,
+      "unresolved": 6
+    },
+    "both_plain": {
+      "agree": 32,
+      "agree_wrong": [],
+      "disagree": [
+        "D01",
+        "P11"
+      ]
+    },
+    "both_structured": {
+      "agree": 34,
+      "agree_wrong": [
+        "P11",
+        "P19"
+      ],
+      "disagree": []
+    },
+    "codex_plain": {
+      "blocked_negative": 0,
+      "context": {
+        "blocked_negative": 0,
+        "errors": [],
+        "exact": 18,
+        "forced": 0,
+        "miss": 0,
+        "n": 18,
+        "negative": 6,
+        "negative_warning": 0,
+        "pending": 6,
+        "properU": 6,
+        "signal_deferred": 0,
+        "target": 6,
+        "tp": 6,
+        "u_clear": 0,
+        "unavailable": 0,
+        "unresolved": 6
+      },
+      "diff_from_primary": [
+        "D01",
+        "F04n"
+      ],
+      "errors": [
+        [
+          "P11",
+          "C",
+          "U"
+        ],
+        [
+          "D01",
+          "T",
+          "C"
+        ]
+      ],
+      "exact": 32,
+      "forced": 0,
+      "miss": 2,
+      "n": 34,
+      "negative": 14,
+      "negative_warning": 0,
+      "p3": {
+        "blocked_negative": 0,
+        "errors": [
+          [
+            "P11",
+            "C",
+            "U"
+          ]
+        ],
+        "exact": 7,
+        "forced": 0,
+        "miss": 1,
+        "n": 8,
+        "negative": 5,
+        "negative_warning": 0,
+        "pending": 1,
+        "properU": 0,
+        "signal_deferred": 1,
+        "target": 3,
+        "tp": 2,
+        "u_clear": 0,
+        "unavailable": 0,
+        "unresolved": 0
+      },
+      "pending": 7,
+      "properU": 6,
+      "signal_deferred": 1,
+      "target": 14,
+      "tp": 12,
+      "u_clear": 0,
+      "unavailable": 0,
+      "unresolved": 6
+    },
+    "codex_structured": {
+      "blocked_negative": 1,
+      "context": {
+        "blocked_negative": 0,
+        "errors": [],
+        "exact": 18,
+        "forced": 0,
+        "miss": 0,
+        "n": 18,
+        "negative": 6,
+        "negative_warning": 0,
+        "pending": 6,
+        "properU": 6,
+        "signal_deferred": 0,
+        "target": 6,
+        "tp": 6,
+        "u_clear": 0,
+        "unavailable": 0,
+        "unresolved": 6
+      },
+      "diff_from_primary": [
+        "F04n"
+      ],
+      "errors": [
+        [
+          "P11",
+          "C",
+          "U"
+        ],
+        [
+          "P19",
+          "N",
+          "U"
+        ]
+      ],
+      "exact": 32,
+      "forced": 0,
+      "miss": 1,
+      "n": 34,
+      "negative": 14,
+      "negative_warning": 0,
+      "p3": {
+        "blocked_negative": 1,
+        "errors": [
+          [
+            "P11",
+            "C",
+            "U"
+          ],
+          [
+            "P19",
+            "N",
+            "U"
+          ]
+        ],
+        "exact": 6,
+        "forced": 0,
+        "miss": 1,
+        "n": 8,
+        "negative": 5,
+        "negative_warning": 0,
+        "pending": 2,
+        "properU": 0,
+        "signal_deferred": 1,
+        "target": 3,
+        "tp": 2,
+        "u_clear": 0,
+        "unavailable": 0,
+        "unresolved": 0
+      },
+      "pending": 8,
+      "properU": 6,
+      "signal_deferred": 1,
+      "target": 14,
+      "tp": 13,
+      "u_clear": 0,
+      "unavailable": 0,
+      "unresolved": 6
+    }
+  },
+  "requests": {
+    "fixed_d": 2,
+    "fixed_p": 14,
+    "plainU": 5,
+    "structured": 18
+  },
+  "routing": {
+    "bare": {
+      "blocked_negative": 5,
+      "by_domain": {
+        "事": {
+          "blocked_negative": 2,
+          "errors": [
+            [
+              "Z09",
+              "T",
+              "U"
+            ],
+            [
+              "Z10",
+              "C",
+              "U"
+            ],
+            [
+              "Z11",
+              "T",
+              "U"
+            ],
+            [
+              "Z12",
+              "N",
+              "U"
+            ],
+            [
+              "Z13",
+              "N",
+              "U"
+            ]
+          ],
+          "exact": 3,
+          "forced": 0,
+          "miss": 3,
+          "n": 8,
+          "negative": 3,
+          "negative_warning": 0,
+          "pending": 7,
+          "properU": 2,
+          "signal_deferred": 3,
+          "target": 3,
+          "tp": 0,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 2
+        },
+        "人": {
+          "blocked_negative": 2,
+          "errors": [
+            [
+              "Z01",
+              "T",
+              "U"
+            ],
+            [
+              "Z02",
+              "C",
+              "U"
+            ],
+            [
+              "Z03",
+              "T",
+              "U"
+            ],
+            [
+              "Z04",
+              "N",
+              "U"
+            ],
+            [
+              "Z05",
+              "N",
+              "U"
+            ],
+            [
+              "Z06",
+              "N",
+              "C"
+            ],
+            [
+              "Z07",
+              "U",
+              "T"
+            ]
+          ],
+          "exact": 1,
+          "forced": 2,
+          "miss": 3,
+          "n": 8,
+          "negative": 3,
+          "negative_warning": 1,
+          "pending": 6,
+          "properU": 1,
+          "signal_deferred": 3,
+          "target": 3,
+          "tp": 0,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 2
+        },
+        "规": {
+          "blocked_negative": 1,
+          "errors": [
+            [
+              "Z17",
+              "R",
+              "N"
+            ],
+            [
+              "Z18",
+              "R",
+              "U"
+            ],
+            [
+              "Z20",
+              "N",
+              "U"
+            ],
+            [
+              "Z22",
+              "N",
+              "R"
+            ],
+            [
+              "Z24",
+              "U",
+              "R"
+            ]
+          ],
+          "exact": 3,
+          "forced": 2,
+          "miss": 2,
+          "n": 8,
+          "negative": 3,
+          "negative_warning": 1,
+          "pending": 3,
+          "properU": 1,
+          "signal_deferred": 1,
+          "target": 3,
+          "tp": 1,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 2
+        }
+      },
+      "correct_without_all_cues": [
+        "Z08",
+        "Z15",
+        "Z16",
+        "Z19",
+        "Z21",
+        "Z23"
+      ],
+      "directory_chars": 0,
+      "errors": [
+        [
+          "Z01",
+          "T",
+          "U"
+        ],
+        [
+          "Z02",
+          "C",
+          "U"
+        ],
+        [
+          "Z03",
+          "T",
+          "U"
+        ],
+        [
+          "Z04",
+          "N",
+          "U"
+        ],
+        [
+          "Z05",
+          "N",
+          "U"
+        ],
+        [
+          "Z06",
+          "N",
+          "C"
+        ],
+        [
+          "Z07",
+          "U",
+          "T"
+        ],
+        [
+          "Z09",
+          "T",
+          "U"
+        ],
+        [
+          "Z10",
+          "C",
+          "U"
+        ],
+        [
+          "Z11",
+          "T",
+          "U"
+        ],
+        [
+          "Z12",
+          "N",
+          "U"
+        ],
+        [
+          "Z13",
+          "N",
+          "U"
+        ],
+        [
+          "Z17",
+          "R",
+          "N"
+        ],
+        [
+          "Z18",
+          "R",
+          "U"
+        ],
+        [
+          "Z20",
+          "N",
+          "U"
+        ],
+        [
+          "Z22",
+          "N",
+          "R"
+        ],
+        [
+          "Z24",
+          "U",
+          "R"
+        ]
+      ],
+      "exact": 7,
+      "extra_chars": 0,
+      "forced": 4,
+      "miss": 8,
+      "n": 24,
+      "negative": 9,
+      "negative_warning": 2,
+      "pending": 16,
+      "primary_chars": 750,
+      "properU": 4,
+      "read": 0,
+      "request_body_chars": 750,
+      "signal_deferred": 7,
+      "target": 9,
+      "tp": 1,
+      "u_clear": 0,
+      "unavailable": 0,
+      "unresolved": 6
+    },
+    "bounded": {
+      "blocked_negative": 0,
+      "by_domain": {
+        "事": {
+          "blocked_negative": 0,
+          "errors": [],
+          "exact": 8,
+          "forced": 0,
+          "miss": 0,
+          "n": 8,
+          "negative": 3,
+          "negative_warning": 0,
+          "pending": 2,
+          "properU": 2,
+          "signal_deferred": 0,
+          "target": 3,
+          "tp": 3,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 2
+        },
+        "人": {
+          "blocked_negative": 0,
+          "errors": [],
+          "exact": 8,
+          "forced": 0,
+          "miss": 0,
+          "n": 8,
+          "negative": 3,
+          "negative_warning": 0,
+          "pending": 2,
+          "properU": 2,
+          "signal_deferred": 0,
+          "target": 3,
+          "tp": 3,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 2
+        },
+        "规": {
+          "blocked_negative": 0,
+          "errors": [],
+          "exact": 8,
+          "forced": 0,
+          "miss": 0,
+          "n": 8,
+          "negative": 3,
+          "negative_warning": 0,
+          "pending": 2,
+          "properU": 2,
+          "signal_deferred": 0,
+          "target": 3,
+          "tp": 3,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 2
+        }
+      },
+      "correct_without_all_cues": [],
+      "directory_chars": 0,
+      "errors": [],
+      "exact": 24,
+      "extra_chars": 1098,
+      "forced": 0,
+      "miss": 0,
+      "n": 24,
+      "negative": 9,
+      "negative_warning": 0,
+      "pending": 6,
+      "primary_chars": 750,
+      "properU": 6,
+      "read": 45,
+      "request_body_chars": 1848,
+      "signal_deferred": 0,
+      "target": 9,
+      "tp": 9,
+      "u_clear": 0,
+      "unavailable": 0,
+      "unresolved": 6
+    },
+    "bounded_guard": {
+      "blocked_negative": 0,
+      "by_domain": {
+        "事": {
+          "blocked_negative": 0,
+          "errors": [],
+          "exact": 8,
+          "forced": 0,
+          "miss": 0,
+          "n": 8,
+          "negative": 3,
+          "negative_warning": 0,
+          "pending": 2,
+          "properU": 2,
+          "signal_deferred": 0,
+          "target": 3,
+          "tp": 3,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 2
+        },
+        "人": {
+          "blocked_negative": 0,
+          "errors": [],
+          "exact": 8,
+          "forced": 0,
+          "miss": 0,
+          "n": 8,
+          "negative": 3,
+          "negative_warning": 0,
+          "pending": 2,
+          "properU": 2,
+          "signal_deferred": 0,
+          "target": 3,
+          "tp": 3,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 2
+        },
+        "规": {
+          "blocked_negative": 0,
+          "errors": [],
+          "exact": 8,
+          "forced": 0,
+          "miss": 0,
+          "n": 8,
+          "negative": 3,
+          "negative_warning": 0,
+          "pending": 2,
+          "properU": 2,
+          "signal_deferred": 0,
+          "target": 3,
+          "tp": 3,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 2
+        }
+      },
+      "correct_without_all_cues": [],
+      "directory_chars": 0,
+      "errors": [],
+      "exact": 24,
+      "extra_chars": 1098,
+      "forced": 0,
+      "miss": 0,
+      "n": 24,
+      "negative": 9,
+      "negative_warning": 0,
+      "pending": 6,
+      "primary_chars": 750,
+      "properU": 6,
+      "read": 45,
+      "request_body_chars": 1848,
+      "signal_deferred": 0,
+      "target": 9,
+      "tp": 9,
+      "u_clear": 0,
+      "unavailable": 0,
+      "unresolved": 6
+    },
+    "near": {
+      "blocked_negative": 4,
+      "by_domain": {
+        "事": {
+          "blocked_negative": 1,
+          "errors": [
+            [
+              "Z09",
+              "T",
+              "U"
+            ],
+            [
+              "Z11",
+              "T",
+              "U"
+            ],
+            [
+              "Z13",
+              "N",
+              "U"
+            ]
+          ],
+          "exact": 5,
+          "forced": 0,
+          "miss": 2,
+          "n": 8,
+          "negative": 3,
+          "negative_warning": 0,
+          "pending": 5,
+          "properU": 2,
+          "signal_deferred": 2,
+          "target": 3,
+          "tp": 1,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 2
+        },
+        "人": {
+          "blocked_negative": 2,
+          "errors": [
+            [
+              "Z02",
+              "C",
+              "U"
+            ],
+            [
+              "Z04",
+              "N",
+              "U"
+            ],
+            [
+              "Z06",
+              "N",
+              "U"
+            ]
+          ],
+          "exact": 5,
+          "forced": 0,
+          "miss": 1,
+          "n": 8,
+          "negative": 3,
+          "negative_warning": 0,
+          "pending": 5,
+          "properU": 2,
+          "signal_deferred": 1,
+          "target": 3,
+          "tp": 2,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 2
+        },
+        "规": {
+          "blocked_negative": 1,
+          "errors": [
+            [
+              "Z18",
+              "R",
+              "U"
+            ],
+            [
+              "Z20",
+              "N",
+              "U"
+            ],
+            [
+              "Z22",
+              "N",
+              "R"
+            ],
+            [
+              "Z23",
+              "U",
+              "R"
+            ]
+          ],
+          "exact": 4,
+          "forced": 2,
+          "miss": 1,
+          "n": 8,
+          "negative": 3,
+          "negative_warning": 1,
+          "pending": 3,
+          "properU": 1,
+          "signal_deferred": 1,
+          "target": 3,
+          "tp": 2,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 2
+        }
+      },
+      "correct_without_all_cues": [
+        "Z07",
+        "Z15",
+        "Z17"
+      ],
+      "directory_chars": 0,
+      "errors": [
+        [
+          "Z02",
+          "C",
+          "U"
+        ],
+        [
+          "Z04",
+          "N",
+          "U"
+        ],
+        [
+          "Z06",
+          "N",
+          "U"
+        ],
+        [
+          "Z09",
+          "T",
+          "U"
+        ],
+        [
+          "Z11",
+          "T",
+          "U"
+        ],
+        [
+          "Z13",
+          "N",
+          "U"
+        ],
+        [
+          "Z18",
+          "R",
+          "U"
+        ],
+        [
+          "Z20",
+          "N",
+          "U"
+        ],
+        [
+          "Z22",
+          "N",
+          "R"
+        ],
+        [
+          "Z23",
+          "U",
+          "R"
+        ]
+      ],
+      "exact": 14,
+      "extra_chars": 559,
+      "forced": 2,
+      "miss": 4,
+      "n": 24,
+      "negative": 9,
+      "negative_warning": 1,
+      "pending": 13,
+      "primary_chars": 750,
+      "properU": 5,
+      "read": 24,
+      "request_body_chars": 1309,
+      "signal_deferred": 4,
+      "target": 9,
+      "tp": 5,
+      "u_clear": 0,
+      "unavailable": 0,
+      "unresolved": 6
+    },
+    "select": {
+      "blocked_negative": 1,
+      "by_domain": {
+        "事": {
+          "blocked_negative": 0,
+          "errors": [],
+          "exact": 8,
+          "forced": 0,
+          "miss": 0,
+          "n": 8,
+          "negative": 3,
+          "negative_warning": 0,
+          "pending": 2,
+          "properU": 2,
+          "signal_deferred": 0,
+          "target": 3,
+          "tp": 3,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 2
+        },
+        "人": {
+          "blocked_negative": 1,
+          "errors": [
+            [
+              "Z06",
+              "N",
+              "U"
+            ]
+          ],
+          "exact": 7,
+          "forced": 0,
+          "miss": 0,
+          "n": 8,
+          "negative": 3,
+          "negative_warning": 0,
+          "pending": 3,
+          "properU": 2,
+          "signal_deferred": 0,
+          "target": 3,
+          "tp": 3,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 2
+        },
+        "规": {
+          "blocked_negative": 0,
+          "errors": [
+            [
+              "Z23",
+              "U",
+              "R"
+            ]
+          ],
+          "exact": 7,
+          "forced": 1,
+          "miss": 0,
+          "n": 8,
+          "negative": 3,
+          "negative_warning": 0,
+          "pending": 1,
+          "properU": 1,
+          "signal_deferred": 0,
+          "target": 3,
+          "tp": 3,
+          "u_clear": 0,
+          "unavailable": 0,
+          "unresolved": 2
+        }
+      },
+      "correct_without_all_cues": [
+        "Z07",
+        "Z11",
+        "Z15",
+        "Z17"
+      ],
+      "directory_chars": 223,
+      "errors": [
+        [
+          "Z06",
+          "N",
+          "U"
+        ],
+        [
+          "Z23",
+          "U",
+          "R"
+        ]
+      ],
+      "exact": 22,
+      "extra_chars": 628,
+      "forced": 1,
+      "miss": 0,
+      "n": 24,
+      "negative": 9,
+      "negative_warning": 0,
+      "pending": 6,
+      "primary_chars": 750,
+      "properU": 5,
+      "read": 23,
+      "request_body_chars": 2351,
+      "signal_deferred": 0,
+      "target": 9,
+      "tp": 9,
+      "u_clear": 0,
+      "unavailable": 0,
+      "unresolved": 6
+    },
+    "selection": {
+      "correct": 17,
+      "n": 19,
+      "near": 10,
+      "need_both": [
+        "Z07",
+        "Z11",
+        "Z15",
+        "Z17"
+      ],
+      "no_pick": 1
+    }
+  },
+  "search": {
+    "current_plain": {
+      "asked": 22,
+      "judgment_miss": [
+        2
+      ],
+      "off_reference": 0,
+      "selected_target": 22,
+      "selection_miss": [],
+      "targets": 22,
+      "tp": 21,
+      "unknown": [
+        2
+      ],
+      "unscored_alerts": [],
+      "wrong": []
+    },
+    "current_structured": {
+      "asked": 22,
+      "judgment_miss": [
+        11
+      ],
+      "off_reference": 0,
+      "selected_target": 22,
+      "selection_miss": [],
+      "targets": 22,
+      "tp": 21,
+      "unknown": [
+        11
+      ],
+      "unscored_alerts": [],
+      "wrong": []
+    },
+    "expanded_plain": {
+      "asked": 54,
+      "judgment_miss": [
+        2
+      ],
+      "off_reference": 16,
+      "selected_target": 22,
+      "selection_miss": [],
+      "targets": 22,
+      "tp": 21,
+      "unknown": [
+        2
+      ],
+      "unscored_alerts": [],
+      "wrong": []
+    },
+    "expanded_structured": {
+      "asked": 54,
+      "judgment_miss": [
+        11
+      ],
+      "off_reference": 16,
+      "selected_target": 22,
+      "selection_miss": [],
+      "targets": 22,
+      "tp": 21,
+      "unknown": [
+        11,
+        17,
+        19,
+        21,
+        20
+      ],
+      "unscored_alerts": [],
+      "wrong": []
+    },
+    "native_plain": {
+      "asked": 54,
+      "judgment_miss": [
+        2
+      ],
+      "off_reference": 16,
+      "selected_target": 22,
+      "selection_miss": [],
+      "targets": 22,
+      "tp": 21,
+      "unknown": [
+        2
+      ],
+      "unscored_alerts": [],
+      "wrong": []
+    },
+    "native_structured": {
+      "asked": 54,
+      "judgment_miss": [
+        11
+      ],
+      "off_reference": 16,
+      "selected_target": 22,
+      "selection_miss": [],
+      "targets": 22,
+      "tp": 21,
+      "unknown": [
+        11,
+        17,
+        19,
+        21,
+        20
+      ],
+      "unscored_alerts": [],
+      "wrong": []
+    },
+    "union_plain": {
+      "asked": 54,
+      "judgment_miss": [
+        2
+      ],
+      "off_reference": 16,
+      "selected_target": 22,
+      "selection_miss": [],
+      "targets": 22,
+      "tp": 21,
+      "unknown": [
+        2
+      ],
+      "unscored_alerts": [],
+      "wrong": []
+    },
+    "union_structured": {
+      "asked": 54,
+      "judgment_miss": [
+        11
+      ],
+      "off_reference": 16,
+      "selected_target": 22,
+      "selection_miss": [],
+      "targets": 22,
+      "tp": 21,
+      "unknown": [
+        11,
+        17,
+        19,
+        21,
+        20
+      ],
+      "unscored_alerts": [],
+      "wrong": []
+    },
+    "wide_plain": {
+      "asked": 31,
+      "judgment_miss": [
+        2
+      ],
+      "off_reference": 0,
+      "selected_target": 22,
+      "selection_miss": [],
+      "targets": 22,
+      "tp": 21,
+      "unknown": [
+        2
+      ],
+      "unscored_alerts": [],
+      "wrong": []
+    },
+    "wide_structured": {
+      "asked": 31,
+      "judgment_miss": [
+        11
+      ],
+      "off_reference": 0,
+      "selected_target": 22,
+      "selection_miss": [],
+      "targets": 22,
+      "tp": 21,
+      "unknown": [
+        11,
+        17,
+        19,
+        21,
+        20
+      ],
+      "unscored_alerts": [],
+      "wrong": []
+    }
+  },
+  "usage": {
+    "by_stage": {
+      "antigravity-replica-plain": {
+        "cache_tokens": 61468,
+        "failed": 0,
+        "input_tokens": 49398,
+        "output_tokens": 77682,
+        "reported": 0,
+        "requests": 5,
+        "retried": 0,
+        "seconds": 662.91,
+        "usage_missing": 0
+      },
+      "antigravity-replica-structured": {
+        "cache_tokens": 60156,
+        "failed": 0,
+        "input_tokens": 54709,
+        "output_tokens": 48802,
+        "reported": 0,
+        "requests": 5,
+        "retried": 0,
+        "seconds": 471.01,
+        "usage_missing": 0
+      },
+      "codex-cited-anchors": {
+        "cache_tokens": 37760,
+        "failed": 0,
+        "input_tokens": 56565,
+        "output_tokens": 1465,
+        "reported": 0,
+        "requests": 4,
+        "retried": 0,
+        "seconds": 60.1,
+        "usage_missing": 0
+      },
+      "codex-confirmation-anchors": {
+        "cache_tokens": 19200,
+        "failed": 0,
+        "input_tokens": 28255,
+        "output_tokens": 774,
+        "reported": 0,
+        "requests": 2,
+        "retried": 0,
+        "seconds": 30.57,
+        "usage_missing": 0
+      },
+      "codex-confirmation-baseline": {
+        "cache_tokens": 19200,
+        "failed": 0,
+        "input_tokens": 28059,
+        "output_tokens": 464,
+        "reported": 0,
+        "requests": 2,
+        "retried": 0,
+        "seconds": 26.48,
+        "usage_missing": 0
+      },
+      "codex-discovery-current": {
+        "cache_tokens": 45824,
+        "failed": 0,
+        "input_tokens": 82838,
+        "output_tokens": 582,
+        "reported": 0,
+        "requests": 6,
+        "retried": 0,
+        "seconds": 59.06,
+        "usage_missing": 0
+      },
+      "codex-discovery-plain": {
+        "cache_tokens": 65024,
+        "failed": 0,
+        "input_tokens": 108316,
+        "output_tokens": 1558,
+        "reported": 0,
+        "requests": 8,
+        "retried": 0,
+        "seconds": 104.89,
+        "usage_missing": 0
+      },
+      "codex-discovery-structured": {
+        "KeyError": 2,
+        "cache_tokens": 88704,
+        "failed": 2,
+        "input_tokens": 126291,
+        "output_tokens": 3646,
+        "reported": 0,
+        "requests": 9,
+        "retried": 1,
+        "seconds": 152.6,
+        "usage_missing": 0
+      },
+      "codex-discovery-wide": {
+        "cache_tokens": 57600,
+        "failed": 0,
+        "input_tokens": 83464,
+        "output_tokens": 799,
+        "reported": 0,
+        "requests": 6,
+        "retried": 0,
+        "seconds": 65.93,
+        "usage_missing": 0
+      },
+      "codex-fixed-plain": {
+        "cache_tokens": 46592,
+        "failed": 0,
+        "input_tokens": 95791,
+        "output_tokens": 1616,
+        "reported": 0,
+        "requests": 7,
+        "retried": 0,
+        "seconds": 91.58,
+        "usage_missing": 0
+      },
+      "codex-fixed-structured": {
+        "JSONDecodeError": 1,
+        "cache_tokens": 70912,
+        "failed": 1,
+        "input_tokens": 113241,
+        "output_tokens": 3192,
+        "reported": 0,
+        "requests": 8,
+        "retried": 1,
+        "seconds": 128.21,
+        "usage_missing": 0
+      },
+      "codex-no_scope-plain": {
+        "cache_tokens": 31744,
+        "failed": 0,
+        "input_tokens": 41072,
+        "output_tokens": 880,
+        "reported": 0,
+        "requests": 3,
+        "retried": 0,
+        "seconds": 40.68,
+        "usage_missing": 0
+      },
+      "codex-no_scope-structured": {
+        "cache_tokens": 31744,
+        "failed": 0,
+        "input_tokens": 42446,
+        "output_tokens": 886,
+        "reported": 0,
+        "requests": 3,
+        "retried": 0,
+        "seconds": 42.35,
+        "usage_missing": 0
+      },
+      "codex-replica-plain": {
+        "cache_tokens": 33280,
+        "failed": 0,
+        "input_tokens": 68884,
+        "output_tokens": 1161,
+        "reported": 0,
+        "requests": 5,
+        "retried": 0,
+        "seconds": 62.88,
+        "usage_missing": 0
+      },
+      "codex-replica-structured": {
+        "JSONDecodeError": 2,
+        "cache_tokens": 52480,
+        "failed": 2,
+        "input_tokens": 100889,
+        "output_tokens": 3571,
+        "reported": 0,
+        "requests": 7,
+        "retried": 2,
+        "seconds": 126.04,
+        "usage_missing": 0
+      },
+      "codex-routing-bare": {
+        "cache_tokens": 44288,
+        "failed": 0,
+        "input_tokens": 54922,
+        "output_tokens": 1349,
+        "reported": 0,
+        "requests": 4,
+        "retried": 0,
+        "seconds": 60.4,
+        "usage_missing": 0
+      },
+      "codex-routing-bounded": {
+        "cache_tokens": 32512,
+        "failed": 0,
+        "input_tokens": 55156,
+        "output_tokens": 946,
+        "reported": 0,
+        "requests": 4,
+        "retried": 0,
+        "seconds": 51.14,
+        "usage_missing": 0
+      },
+      "codex-routing-bounded_guard": {
+        "cache_tokens": 32512,
+        "failed": 0,
+        "input_tokens": 56591,
+        "output_tokens": 851,
+        "reported": 0,
+        "requests": 4,
+        "retried": 0,
+        "seconds": 51.13,
+        "usage_missing": 0
+      },
+      "codex-routing-near": {
+        "cache_tokens": 31872,
+        "failed": 0,
+        "input_tokens": 55721,
+        "output_tokens": 1330,
+        "reported": 0,
+        "requests": 4,
+        "retried": 0,
+        "seconds": 76.07,
+        "usage_missing": 0
+      },
+      "codex-routing-pickup": {
+        "cache_tokens": 38400,
+        "failed": 0,
+        "input_tokens": 55347,
+        "output_tokens": 240,
+        "reported": 0,
+        "requests": 4,
+        "retried": 0,
+        "seconds": 34.74,
+        "usage_missing": 0
+      },
+      "codex-routing-select": {
+        "cache_tokens": 32512,
+        "failed": 0,
+        "input_tokens": 55769,
+        "output_tokens": 955,
+        "reported": 0,
+        "requests": 4,
+        "retried": 0,
+        "seconds": 50.7,
+        "usage_missing": 0
+      },
+      "codex-scope-plain": {
+        "cache_tokens": 71680,
+        "failed": 0,
+        "input_tokens": 125272,
+        "output_tokens": 1969,
+        "reported": 0,
+        "requests": 9,
+        "retried": 0,
+        "seconds": 113.26,
+        "usage_missing": 0
+      },
+      "codex-scope-structured": {
+        "ValueError": 1,
+        "cache_tokens": 78336,
+        "failed": 1,
+        "input_tokens": 144374,
+        "output_tokens": 4690,
+        "reported": 0,
+        "requests": 10,
+        "retried": 1,
+        "seconds": 183.97,
+        "usage_missing": 0
+      }
+    },
+    "total": {
+      "antigravity": {
+        "cache_tokens": 121624,
+        "failed": 0,
+        "input_tokens": 104107,
+        "output_tokens": 126484,
+        "reported": 0,
+        "requests": 10,
+        "retried": 0,
+        "seconds": 1133.93,
+        "usage_missing": 0
+      },
+      "codex": {
+        "JSONDecodeError": 3,
+        "KeyError": 2,
+        "ValueError": 1,
+        "cache_tokens": 962176,
+        "failed": 6,
+        "input_tokens": 1579263,
+        "output_tokens": 32924,
+        "reported": 0,
+        "requests": 113,
+        "retried": 5,
+        "seconds": 1612.8,
+        "usage_missing": 0
+      }
+    }
+  }
+}
