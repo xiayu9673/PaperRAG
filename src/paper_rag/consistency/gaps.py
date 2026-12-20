@@ -26,6 +26,52 @@ REQUIRED = "还有明确要求的条件未核实。请先补齐、撤回要求�
 SIDES = {"L": "左侧", "R": "右侧", "B": "两侧"}
 
 
+_DOCUMENT = re.compile(
+    r"原件|正本|原本|副本|复印件|扫描件|证件|权证|凭证|契约|地契|房契|执照|存折|护照|档案袋|产权证|合同"
+)
+_HOLDING = re.compile(
+    r"保管|扣留|暂存|寄存|托管|接收|代管|留存|拿着|持有|在手|交给|交出|收走|交回|收存|归还|取回"
+)
+_FORM = re.compile(r"原件|原本|正本|副本|复印件|扫描件|影印件|原证|原契|复印本")
+_WHEN = re.compile(
+    r"(?:当|那|这|同|同一)(?:一)?(?:年|月|日|天|周|晚|期间|时)|同期|在此期间|期间|当天|直到|"
+    r"[0-9０-９一二三四五六七八九十百零〇两半]+(?:个)?(?:年|月|日|天|周|星期|小时|个月)"
+)
+
+
+def document_custody(text):
+    return bool(_DOCUMENT.search(text) and _HOLDING.search(text))
+
+
+def custody_gap(ends, cites):
+    """Two accounts of an original in different hands need an identified copy and a shared period.
+
+    Look only at primary statements and cited excerpts. A different visible row is
+    not an implicit third citation. The gap is a reason to defer, never proof of conflict.
+    """
+    lines = [[e["exact"]] for e in ends]
+    for c in cites:
+        for e, parts in zip(ends, lines, strict=True):
+            if e["id"] == c["target"]:
+                parts.append(c["anchor"]["exact"])
+    texts = ["\n".join(parts) for parts in lines]
+    if not _DOCUMENT.search("\n".join(texts)) or not all(_HOLDING.search(t) for t in texts):
+        return None
+    forms = [_FORM.findall(t) for t in texts]
+    dates = [set(re.findall(r"(?:19|20)\d{2}年", t)) for t in texts]
+    missing = [side for side, t, f in zip("LR", texts, forms, strict=True) if not f or not _WHEN.search(t)]
+    copies = [bool(re.search("复印|影印|扫描|副本", "".join(f))) for f in forms]
+    if not missing and (copies[0] != copies[1] or (all(dates) and dates[0].isdisjoint(dates[1]))):
+        missing = list("LR")
+    if missing:
+        return {
+            "side": missing[0] if len(missing) == 1 else "B",
+            "purpose": "custody",
+            "cause": "limit" if len(cites) >= 2 else "insufficient",
+        }
+    return None
+
+
 def index(events):
     records = defaultdict(list)
     for e in events:
@@ -166,7 +212,7 @@ def hints(snap, ends, assessment):
             add("stage", "请确认这里说的是哪个环节。")
         if re.search("每户|每人|每班|实收|一共|合计|元|匹布|捆|箱|提牛奶", t):
             add("measure", "核对单户与合计、计划与实际数量。")
-        if re.search("抽屉|寄存|资料柜|扣留|托管", t):
+        if re.search("抽屉|寄存|资料柜|扣留|托管", t) or document_custody(t):
             add("custody", "核对谁控制物品、是否原件以及何时归还。")
     if not out and assessment and assessment["status"] == "missing":
         out.append(

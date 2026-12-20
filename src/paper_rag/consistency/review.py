@@ -418,8 +418,16 @@ class CitedPacket(agent.Packet):
                     for e in ends
                 ):
                     missing |= label not in ("R", "U", "N")
+                custody = (
+                    gaps.custody_gap(target["ends"] if target else ends, refs)
+                    if label == "C" and not missing
+                    else None
+                )
+                missing |= bool(custody)
                 kind = "U" if missing else label
                 note = "必要补证尚未完整引用，请核对缺少的依据。" if missing else why
+                if custody:
+                    note = "请补查原件或副本、持有时段与实际控制人。"
                 hits.append(
                     dict(
                         ends=target["ends"] if target else ends,

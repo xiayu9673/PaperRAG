@@ -27,6 +27,7 @@ TIMES = ("00:21:34", "01:03:12")
 OUT = "synthetic-consistency.json"
 SUPPORT = "这次核实首次载客"
 HIDDEN = "不应随短引迁移"
+PRIVATE_GAP = "缺证备注只允许本次工作台回看"
 
 
 def seed(cfg):
@@ -103,6 +104,14 @@ def produce(client, cfg, folder):
     )
     it = next(k for k in link["report"]["pairs"] if k["id"] == cx.ctx["pair_id"])
     cx.ctx["basis_revision"] = 1
+    pending = cx.call("gap", side="L", purpose="stage", cause="insufficient", required=True, note=PRIVATE_GAP)
+    condition = next(p for p in pending["report"]["pairs"] if p["id"] == cx.ctx["pair_id"])["gaps"][0]
+    cx.ctx["gap_revision"] = 1
+    assert cx.request("decision", revision=0, choice="conflict", note=NOTE).status_code == 409
+    cx.call("satisfy", gap_id=condition["gap_id"], support_id=it["supports"][0]["id"])
+    cx.ctx["gap_revision"] = 2
+    cx.call("gap", side="R", purpose="question", cause="unselected", required=False)
+    cx.ctx["gap_revision"] = 3
     cx.call("decision", revision=0, choice="conflict", note=NOTE, depends=[it["supports"][0]["id"]])
     assert studio.call("query")["total"] == 0
     cx.call(
@@ -117,6 +126,7 @@ def produce(client, cfg, folder):
     assert NOTE not in offline.html(cx.call("export", confirmed=True))
     data = cx.call("export", confirmed=True, include_supports=True)
     encoded = json.dumps(data, ensure_ascii=False)
+    assert PRIVATE_GAP not in encoded and condition["gap_id"] not in encoded and "shortlist" not in encoded
     assert NOTE in encoded and SIBLING not in encoded and SENTINEL not in encoded
     assert str(cfg.primary_dir) not in encoded and SUPPORT in encoded and HIDDEN not in encoded
     (folder / OUT).write_bytes(encoded.encode())
@@ -130,13 +140,14 @@ def check_backup(path):
     with ZipFile(path) as z:
         for entry in z.namelist():
             assert NOTE.encode() not in z.read(entry)
+            assert PRIVATE_GAP.encode() not in z.read(entry)
             assert "synthetic-consistency" not in entry
 
 
 def check_sibling(client, cfg, scope):
     other = Check(client, cfg, OTHER)
     assert not other.cat["runs"]
-    for action in ("get", "locate", "export", "decision", "promote"):
+    for action in ("get", "locate", "export", "decision", "promote", "gap", "satisfy", "retract", "suggest"):
         res = other.request(action, run_id=scope["run_id"], pair_id=scope["pair_id"], confirmed=True)
         assert res.status_code == 409 and NOTE not in res.text and QUOTES[0] not in res.text
     assert not Studio(client, cfg, OTHER).call("query")["total"]
@@ -152,6 +163,12 @@ def consume(client, cfg, folder, mutate=False):
     (pair,) = [x for x in saved["pairs"] if x["saved"]]
     assert [e["exact"] for e in pair["ends"]] == list(QUOTES)
     assert pair["decision"]["note"] == NOTE
+    if pair.get("gaps"):
+        assert [(g["side"], g["status"], g["required"]) for g in pair["gaps"]] == [
+            ("L", "resolved", True),
+            ("R", "open", False),
+        ]
+        assert PRIVATE_GAP not in offline.html(data) and PRIVATE_GAP not in str(data)
     edited = copy.deepcopy(data)
     edited["report"]["pairs"][0]["ends"][0]["start"] += 1
     try:
@@ -180,6 +197,29 @@ def consume(client, cfg, folder, mutate=False):
         assert cx.request("locate", support_id=ref["id"]).status_code == 409
         proof = cx.call("locate", support_id=current["id"])["sides"][0]["proof"]
         assert "01:12:30" in proof["location"]
+        if pair.get("gaps"):
+            assert not item["gaps"] and not item["decision"] and not item.get("readings")
+            cx.ctx.update(basis_revision=1, gap_revision=0)
+            pending = cx.call("gap", side="L", purpose="stage", cause="insufficient", required=True)
+            gap = next(a for a in pending["report"]["pairs"] if a["id"] == pair["id"])["gaps"][0]
+            cx.ctx["gap_revision"] = 1
+            assert cx.request("satisfy", gap_id=gap["gap_id"], support_id=ref["id"]).status_code == 409
+            cx.call("satisfy", gap_id=gap["gap_id"], support_id=current["id"])
+            cx.ctx["gap_revision"] = 2
+            cx.call("decision", revision=0, choice="compatible", note="由目标机独立决定")
+            lost = cx.call("withdraw", support_id=current["id"])
+            retired = next(a for a in lost["report"]["pairs"] if a["id"] == pair["id"])
+            assert retired["gap_blocked"] and retired["must_review"] and not retired["decision"]
+            assert retired["gaps"][0]["status"] == "stale"
+            cx.ctx["basis_revision"] = 2
+            cx.call("retract", gap_id=gap["gap_id"])
+            cx.ctx["gap_revision"] = 3
+            assert (
+                cx.request("promote", revision=1, confirmed=True, title="stale", reason="stale").status_code
+                == 409
+            )
+            assert offline.restore(data) == saved
+            print("PASS: R3 offline gap summary, fresh grants required, local retraction, immutable replay")
         print("PASS: separately approved support excerpt, no surrounding text, new binding and original time")
     else:
         assert rebuilt == saved["snapshot"]

@@ -635,6 +635,9 @@ class Packet:
                 blocked.append(
                     {"side": p.parts[key]["side"], "purpose": ref["purpose"], "cause": "insufficient"}
                 )
+        custody = gaps.custody_gap(p.primary, cites) if kind == "C" and not blocked else None
+        if custody:
+            blocked.append(custody)
         if blocked:
             gap = blocked[0]
         final = "U" if blocked else kind
@@ -650,7 +653,13 @@ class Packet:
             "kind": final,
             "reported_kind": kind,
             "reported_reason": obj["reason"],
-            "reason": "必要条件仍未满足，请核对所缺依据。" if blocked else obj["reason"],
+            "reason": (
+                "请核对两端是否在同一时段实际持有同一份原件，以及谁能取回。"
+                if custody
+                else "必要条件仍未满足，请核对所缺依据。"
+                if blocked
+                else obj["reason"]
+            ),
             "actor": p.actor,
             "incomplete": bool(blocked),
             "gap": gap,

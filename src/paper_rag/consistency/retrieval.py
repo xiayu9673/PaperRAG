@@ -11,9 +11,9 @@ from dataclasses import dataclass
 from paper_rag.evidence_store import check, fingerprint
 from paper_rag.model_cache import BGE_MODEL_NAME, default_cache_status
 
-from . import scope, support
+from . import gaps, scope, support
 
-VERSION = "scope-rank-2"
+VERSION = "scope-rank-3"
 CONDITIONS = {
     "identity": "身份|任职|调任|转岗|档案号|工号|同名|同一人|另一个|前任|继任|校区|分店",
     "stage": "阶段|动工|竣工|指的是|说的是|意思是|我说的|这里说|是指|试用|试车|试开|调试|试行|载客|对外|正式|拨付|实领|进账|入账|签收|受理|审批|首次|第一批",
@@ -247,6 +247,8 @@ def rank(rows, main, other, vector, rerank, purpose, info, limit):
     left, right = topics(main), topics(other)
     same = left & right
     signature = features(main + " " + other)
+    if gaps.document_custody(main) or gaps.document_custody(other):
+        signature.add("custody")
     facets = [features(r.text) for r in rows]
     explanation = re.compile(
         "意思是|说的是|指的是|我说的|就是指|这里说|专指|不包括|不包含|不是指|不含|以.{1,10}为准|列在|按.{1,8}计算|自.{1,8}(?:施行|执行|生效)"
