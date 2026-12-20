@@ -47,7 +47,7 @@ def material():
 
 def stress_batches(parts, rep, stage, inputs):
     for half in parts:
-        yield from batches(half, rep, stage, inputs)
+        yield from batches(half, rep, stage, inputs if stage in "CH" else None)
 
 
 def main():
