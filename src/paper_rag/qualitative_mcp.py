@@ -116,9 +116,19 @@ def create_server(port=8765):
         return send("get_analysis_progress", task=task)
 
     @server.tool(annotations=write)
-    def finish_analysis_task(task: str) -> str:
-        """全部获准批次通过校验后结束任务并释放授权。不得自行上报完成数量。"""
-        return send("finish_analysis_task", task=task)
+    def finish_analysis_task(
+        task: str, insights: list[dict[str, Any]] | None = None
+    ) -> str:
+        """全部批次通过校验后才结束。仅当计划有 goals 时提交 insights，覆盖每种授权任务。
+        每条含 kind（concept 概念、compare 跨案例、counter 反例）、title、statement（判断）、
+        limit（适用边界、竞争解释或尚不能推出什么）、refs。每个依据如
+        {"unit":"U1","case":"C1","role":"支持","quote":"连续原话"}，case 只用本轮获准代号。
+        可用 whole=true 代替 quote 引用完整片段，重复引文须补 start。role 取支持、反例、限定或待核。
+        概念至少两段，跨案例需两案不同摘录并逐条标 case，反例需给出反驳 claim 的原句。
+        仅引用本次连接交回的片段。每个具体判断及限定条件都须由本项 refs 支持。
+        无法判断时写 insufficient=true、refs=[] 和缺少的证据。
+        """
+        return send("finish_analysis_task", task=task, insights=insights)
 
     return server
 

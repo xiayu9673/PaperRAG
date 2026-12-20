@@ -1,0 +1,2012 @@
+{
+  "scores": [
+    {
+      "topic": "A",
+      "order": "mixed",
+      "completed": 3,
+      "attempts": 3,
+      "elapsed": 157.4,
+      "usage": {
+        "input_tokens": 44360,
+        "cache_tokens": 19968,
+        "output_tokens": 5998
+      },
+      "expected": 60,
+      "returned": 60,
+      "invalid_rows": 0,
+      "missing": [],
+      "proposals": 52,
+      "name_count": 52,
+      "bad_quotes": [],
+      "noise": [],
+      "relevant": 52,
+      "abstentions": [],
+      "concepts": [
+        {
+          "title": "本人核验仍需赴厅",
+          "passed": true,
+          "refs": 6,
+          "cases": 4,
+          "families": {
+            "person": 6
+          },
+          "ids": [
+            "A2006",
+            "A9931",
+            "A2040",
+            "A8448",
+            "A3916",
+            "A7323"
+          ]
+        },
+        {
+          "title": "就近补正或远程办理免赴厅",
+          "passed": true,
+          "refs": 5,
+          "cases": 3,
+          "families": {
+            "relay": 2,
+            "repair": 3
+          },
+          "ids": [
+            "A6532",
+            "A9845",
+            "A2461",
+            "A2613",
+            "A5437"
+          ]
+        },
+        {
+          "title": "他人代跑与本人免赴镇",
+          "passed": true,
+          "refs": 4,
+          "cases": 3,
+          "families": {
+            "relay": 4
+          },
+          "ids": [
+            "A4008",
+            "A5568",
+            "A9128",
+            "A9045"
+          ]
+        },
+        {
+          "title": "代办与照护的时间及交通代价",
+          "passed": true,
+          "refs": 5,
+          "cases": 3,
+          "families": {
+            "cost": 4,
+            "relay": 1
+          },
+          "ids": [
+            "A5568",
+            "A5515",
+            "A9819",
+            "A6900",
+            "A9215"
+          ]
+        },
+        {
+          "title": "村内办理中的等待与反复交件",
+          "passed": true,
+          "refs": 4,
+          "cases": 3,
+          "families": {
+            "cost": 3,
+            "repair": 1
+          },
+          "ids": [
+            "A8274",
+            "A5608",
+            "A9587",
+            "A3101"
+          ]
+        },
+        {
+          "title": "主动赴厅询问",
+          "passed": false,
+          "refs": 2,
+          "cases": 2,
+          "families": {
+            "choice": 2
+          },
+          "ids": [
+            "A9628",
+            "A3764"
+          ]
+        }
+      ],
+      "comparisons": [
+        {
+          "title": "C1与C3的核验方式及本人往返",
+          "passed": true,
+          "ids": [
+            "A6532",
+            "A2006",
+            "A9931",
+            "A2461",
+            "A2613",
+            "A8448",
+            "A2040"
+          ]
+        },
+        {
+          "title": "C2与C4的代办者及时间、交通代价",
+          "passed": true,
+          "ids": [
+            "A9128",
+            "A5515",
+            "A9819",
+            "A3916",
+            "A3432",
+            "A9045",
+            "A9215",
+            "A6900"
+          ]
+        }
+      ],
+      "counter": {
+        "tp": 10,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "missed": [],
+        "spurious": [],
+        "selected": [
+          "A1629",
+          "A2006",
+          "A2040",
+          "A3330",
+          "A3916",
+          "A5920",
+          "A7323",
+          "A7332",
+          "A8448",
+          "A9931"
+        ]
+      },
+      "duplicate_ref": 0,
+      "bad_counter": [],
+      "baseline": {
+        "tp": 10,
+        "fp": 27,
+        "fn": 0,
+        "precision": 0.2703,
+        "recall": 1.0,
+        "f1": 0.4255,
+        "missed": [],
+        "spurious": [
+          "A1963",
+          "A2461",
+          "A2479",
+          "A2613",
+          "A2752",
+          "A3054",
+          "A3764",
+          "A3793",
+          "A4008",
+          "A5275",
+          "A5437",
+          "A5568",
+          "A5748",
+          "A6495",
+          "A6532",
+          "A6806",
+          "A8190",
+          "A8288",
+          "A8958",
+          "A9045",
+          "A9128",
+          "A9627",
+          "A9628",
+          "A9639",
+          "A9652",
+          "A9819",
+          "A9845"
+        ],
+        "selected": [
+          "A1629",
+          "A1963",
+          "A2006",
+          "A2040",
+          "A2461",
+          "A2479",
+          "A2613",
+          "A2752",
+          "A3054",
+          "A3330",
+          "A3764",
+          "A3793",
+          "A3916",
+          "A4008",
+          "A5275",
+          "A5437",
+          "A5568",
+          "A5748",
+          "A5920",
+          "A6495",
+          "A6532",
+          "A6806",
+          "A7323",
+          "A7332",
+          "A8190",
+          "A8288",
+          "A8448",
+          "A8958",
+          "A9045",
+          "A9128",
+          "A9627",
+          "A9628",
+          "A9639",
+          "A9652",
+          "A9819",
+          "A9845",
+          "A9931"
+        ]
+      }
+    },
+    {
+      "topic": "A",
+      "order": "reverse",
+      "completed": 3,
+      "attempts": 3,
+      "elapsed": 146.86,
+      "usage": {
+        "input_tokens": 44370,
+        "cache_tokens": 19968,
+        "output_tokens": 5756
+      },
+      "expected": 60,
+      "returned": 60,
+      "invalid_rows": 0,
+      "missing": [],
+      "proposals": 51,
+      "name_count": 51,
+      "bad_quotes": [],
+      "noise": [],
+      "relevant": 52,
+      "abstentions": [
+        "A3054"
+      ],
+      "concepts": [
+        {
+          "title": "签核环节在村内或家中完成",
+          "passed": true,
+          "refs": 4,
+          "cases": 3,
+          "families": {
+            "relay": 1,
+            "repair": 3
+          },
+          "ids": [
+            "A6532",
+            "A9845",
+            "A2613",
+            "A2461"
+          ]
+        },
+        {
+          "title": "本人核验要求下的赴镇出行",
+          "passed": true,
+          "refs": 6,
+          "cases": 3,
+          "families": {
+            "person": 6
+          },
+          "ids": [
+            "A9931",
+            "A7332",
+            "A2006",
+            "A3916",
+            "A8448",
+            "A2040"
+          ]
+        },
+        {
+          "title": "亲属代办及其出行成本",
+          "passed": true,
+          "refs": 5,
+          "cases": 3,
+          "families": {
+            "cost": 2,
+            "relay": 3
+          },
+          "ids": [
+            "A5568",
+            "A9128",
+            "A5515",
+            "A9819",
+            "A3432"
+          ]
+        },
+        {
+          "title": "村级人员送件或陪办",
+          "passed": true,
+          "refs": 4,
+          "cases": 3,
+          "families": {
+            "cost": 1,
+            "person": 1,
+            "relay": 2
+          },
+          "ids": [
+            "A5608",
+            "A3916",
+            "A9045",
+            "A3432"
+          ]
+        },
+        {
+          "title": "村内办理中的等待与延迟",
+          "passed": true,
+          "refs": 3,
+          "cases": 2,
+          "families": {
+            "cost": 3
+          },
+          "ids": [
+            "A5608",
+            "A8274",
+            "A9587"
+          ]
+        }
+      ],
+      "comparisons": [
+        {
+          "title": "C1与C3的核验方式及本人往返",
+          "passed": true,
+          "ids": [
+            "A6532",
+            "A9931",
+            "A7332",
+            "A2006",
+            "A2613",
+            "A2461",
+            "A8448",
+            "A2040"
+          ]
+        },
+        {
+          "title": "C2与C4的代办者及出行、时间与费用承担",
+          "passed": true,
+          "ids": [
+            "A9128",
+            "A5515",
+            "A9819",
+            "A3916",
+            "A9045",
+            "A3432",
+            "A9215",
+            "A7323"
+          ]
+        }
+      ],
+      "counter": {
+        "tp": 9,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.9,
+        "f1": 0.9474,
+        "missed": [
+          "A9931"
+        ],
+        "spurious": [],
+        "selected": [
+          "A1629",
+          "A2006",
+          "A2040",
+          "A3330",
+          "A3916",
+          "A5920",
+          "A7323",
+          "A7332",
+          "A8448"
+        ]
+      },
+      "duplicate_ref": 0,
+      "bad_counter": [],
+      "baseline": {
+        "tp": 10,
+        "fp": 27,
+        "fn": 0,
+        "precision": 0.2703,
+        "recall": 1.0,
+        "f1": 0.4255,
+        "missed": [],
+        "spurious": [
+          "A1963",
+          "A2461",
+          "A2479",
+          "A2613",
+          "A2752",
+          "A3054",
+          "A3764",
+          "A3793",
+          "A4008",
+          "A5275",
+          "A5437",
+          "A5568",
+          "A5748",
+          "A6495",
+          "A6532",
+          "A6806",
+          "A8190",
+          "A8288",
+          "A8958",
+          "A9045",
+          "A9128",
+          "A9627",
+          "A9628",
+          "A9639",
+          "A9652",
+          "A9819",
+          "A9845"
+        ],
+        "selected": [
+          "A1629",
+          "A1963",
+          "A2006",
+          "A2040",
+          "A2461",
+          "A2479",
+          "A2613",
+          "A2752",
+          "A3054",
+          "A3330",
+          "A3764",
+          "A3793",
+          "A3916",
+          "A4008",
+          "A5275",
+          "A5437",
+          "A5568",
+          "A5748",
+          "A5920",
+          "A6495",
+          "A6532",
+          "A6806",
+          "A7323",
+          "A7332",
+          "A8190",
+          "A8288",
+          "A8448",
+          "A8958",
+          "A9045",
+          "A9128",
+          "A9627",
+          "A9628",
+          "A9639",
+          "A9652",
+          "A9819",
+          "A9845",
+          "A9931"
+        ]
+      }
+    },
+    {
+      "topic": "A",
+      "order": "by_case",
+      "completed": 3,
+      "attempts": 3,
+      "elapsed": 146.82,
+      "usage": {
+        "input_tokens": 44378,
+        "cache_tokens": 19968,
+        "output_tokens": 5836
+      },
+      "expected": 60,
+      "returned": 60,
+      "invalid_rows": 0,
+      "missing": [],
+      "proposals": 52,
+      "name_count": 52,
+      "bad_quotes": [],
+      "noise": [],
+      "relevant": 52,
+      "abstentions": [],
+      "concepts": [
+        {
+          "title": "本人核验仍须赴镇",
+          "passed": true,
+          "refs": 6,
+          "cases": 3,
+          "families": {
+            "person": 6
+          },
+          "ids": [
+            "A2006",
+            "A7332",
+            "A9931",
+            "A3330",
+            "A2040",
+            "A8448"
+          ]
+        },
+        {
+          "title": "就近或远程办理免赴大厅",
+          "passed": true,
+          "refs": 6,
+          "cases": 4,
+          "families": {
+            "choice": 1,
+            "relay": 2,
+            "repair": 3
+          },
+          "ids": [
+            "A6532",
+            "A9845",
+            "A2461",
+            "A2613",
+            "A5437",
+            "A5748"
+          ]
+        },
+        {
+          "title": "他人代送或代办免去本人赴镇",
+          "passed": true,
+          "refs": 4,
+          "cases": 3,
+          "families": {
+            "relay": 4
+          },
+          "ids": [
+            "A4008",
+            "A5568",
+            "A9128",
+            "A9045"
+          ]
+        },
+        {
+          "title": "本人到场伴随陪同者出行",
+          "passed": true,
+          "refs": 3,
+          "cases": 3,
+          "families": {
+            "person": 3
+          },
+          "ids": [
+            "A3916",
+            "A7323",
+            "A2006"
+          ]
+        },
+        {
+          "title": "代办相关的工时与交通支出",
+          "passed": true,
+          "refs": 4,
+          "cases": 3,
+          "families": {
+            "cost": 3,
+            "relay": 1
+          },
+          "ids": [
+            "A5568",
+            "A5515",
+            "A9819",
+            "A9215"
+          ]
+        },
+        {
+          "title": "村内办理中的等待与反复补件",
+          "passed": true,
+          "refs": 4,
+          "cases": 3,
+          "families": {
+            "cost": 3,
+            "repair": 1
+          },
+          "ids": [
+            "A5608",
+            "A8274",
+            "A3101",
+            "A9587"
+          ]
+        }
+      ],
+      "comparisons": [
+        {
+          "title": "C1与C3的核验方式及本人往返",
+          "passed": true,
+          "ids": [
+            "A2006",
+            "A7332",
+            "A6532",
+            "A9931",
+            "A2461",
+            "A2613",
+            "A2040",
+            "A8448"
+          ]
+        },
+        {
+          "title": "C2与C4的代办者及其承担的代价",
+          "passed": true,
+          "ids": [
+            "A9128",
+            "A5515",
+            "A3916",
+            "A9819",
+            "A3432",
+            "A9045",
+            "A7323",
+            "A9215"
+          ]
+        }
+      ],
+      "counter": {
+        "tp": 10,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "missed": [],
+        "spurious": [],
+        "selected": [
+          "A1629",
+          "A2006",
+          "A2040",
+          "A3330",
+          "A3916",
+          "A5920",
+          "A7323",
+          "A7332",
+          "A8448",
+          "A9931"
+        ]
+      },
+      "duplicate_ref": 0,
+      "bad_counter": [],
+      "baseline": {
+        "tp": 10,
+        "fp": 27,
+        "fn": 0,
+        "precision": 0.2703,
+        "recall": 1.0,
+        "f1": 0.4255,
+        "missed": [],
+        "spurious": [
+          "A1963",
+          "A2461",
+          "A2479",
+          "A2613",
+          "A2752",
+          "A3054",
+          "A3764",
+          "A3793",
+          "A4008",
+          "A5275",
+          "A5437",
+          "A5568",
+          "A5748",
+          "A6495",
+          "A6532",
+          "A6806",
+          "A8190",
+          "A8288",
+          "A8958",
+          "A9045",
+          "A9128",
+          "A9627",
+          "A9628",
+          "A9639",
+          "A9652",
+          "A9819",
+          "A9845"
+        ],
+        "selected": [
+          "A1629",
+          "A1963",
+          "A2006",
+          "A2040",
+          "A2461",
+          "A2479",
+          "A2613",
+          "A2752",
+          "A3054",
+          "A3330",
+          "A3764",
+          "A3793",
+          "A3916",
+          "A4008",
+          "A5275",
+          "A5437",
+          "A5568",
+          "A5748",
+          "A5920",
+          "A6495",
+          "A6532",
+          "A6806",
+          "A7323",
+          "A7332",
+          "A8190",
+          "A8288",
+          "A8448",
+          "A8958",
+          "A9045",
+          "A9128",
+          "A9627",
+          "A9628",
+          "A9639",
+          "A9652",
+          "A9819",
+          "A9845",
+          "A9931"
+        ]
+      }
+    },
+    {
+      "topic": "A",
+      "order": "repeat",
+      "completed": 3,
+      "attempts": 3,
+      "elapsed": 159.92,
+      "usage": {
+        "input_tokens": 44379,
+        "cache_tokens": 19968,
+        "output_tokens": 5972
+      },
+      "expected": 60,
+      "returned": 60,
+      "invalid_rows": 0,
+      "missing": [],
+      "proposals": 52,
+      "name_count": 52,
+      "bad_quotes": [],
+      "noise": [],
+      "relevant": 52,
+      "abstentions": [],
+      "concepts": [
+        {
+          "title": "就地核验免去本人赴厅",
+          "passed": true,
+          "refs": 4,
+          "cases": 3,
+          "families": {
+            "relay": 1,
+            "repair": 3
+          },
+          "ids": [
+            "A6532",
+            "A9845",
+            "A2461",
+            "A2613"
+          ]
+        },
+        {
+          "title": "本人核验要求引致赴厅",
+          "passed": true,
+          "refs": 6,
+          "cases": 3,
+          "families": {
+            "person": 6
+          },
+          "ids": [
+            "A2006",
+            "A7332",
+            "A9931",
+            "A2040",
+            "A8448",
+            "A3916"
+          ]
+        },
+        {
+          "title": "亲属代跑及家庭负担",
+          "passed": true,
+          "refs": 4,
+          "cases": 2,
+          "families": {
+            "cost": 2,
+            "relay": 2
+          },
+          "ids": [
+            "A5568",
+            "A5515",
+            "A9128",
+            "A9819"
+          ]
+        },
+        {
+          "title": "代送与陪办者的额外投入",
+          "passed": true,
+          "refs": 4,
+          "cases": 3,
+          "families": {
+            "cost": 2,
+            "person": 1,
+            "relay": 1
+          },
+          "ids": [
+            "A5608",
+            "A3916",
+            "A9045",
+            "A9215"
+          ]
+        },
+        {
+          "title": "村内办理中的等待与重复交件",
+          "passed": true,
+          "refs": 4,
+          "cases": 3,
+          "families": {
+            "cost": 3,
+            "repair": 1
+          },
+          "ids": [
+            "A8274",
+            "A5608",
+            "A3101",
+            "A9587"
+          ]
+        }
+      ],
+      "comparisons": [
+        {
+          "title": "C1与C3的核验方式及本人往返",
+          "passed": true,
+          "ids": [
+            "A6532",
+            "A2006",
+            "A7332",
+            "A9931",
+            "A2461",
+            "A2613",
+            "A8448",
+            "A2040"
+          ]
+        },
+        {
+          "title": "C2与C4的代办者及出行、时间和费用承担",
+          "passed": true,
+          "ids": [
+            "A9128",
+            "A5515",
+            "A9819",
+            "A3916",
+            "A3432",
+            "A9045",
+            "A9215",
+            "A6900"
+          ]
+        }
+      ],
+      "counter": {
+        "tp": 9,
+        "fp": 0,
+        "fn": 1,
+        "precision": 1.0,
+        "recall": 0.9,
+        "f1": 0.9474,
+        "missed": [
+          "A9931"
+        ],
+        "spurious": [],
+        "selected": [
+          "A1629",
+          "A2006",
+          "A2040",
+          "A3330",
+          "A3916",
+          "A5920",
+          "A7323",
+          "A7332",
+          "A8448"
+        ]
+      },
+      "duplicate_ref": 0,
+      "bad_counter": [],
+      "baseline": {
+        "tp": 10,
+        "fp": 27,
+        "fn": 0,
+        "precision": 0.2703,
+        "recall": 1.0,
+        "f1": 0.4255,
+        "missed": [],
+        "spurious": [
+          "A1963",
+          "A2461",
+          "A2479",
+          "A2613",
+          "A2752",
+          "A3054",
+          "A3764",
+          "A3793",
+          "A4008",
+          "A5275",
+          "A5437",
+          "A5568",
+          "A5748",
+          "A6495",
+          "A6532",
+          "A6806",
+          "A8190",
+          "A8288",
+          "A8958",
+          "A9045",
+          "A9128",
+          "A9627",
+          "A9628",
+          "A9639",
+          "A9652",
+          "A9819",
+          "A9845"
+        ],
+        "selected": [
+          "A1629",
+          "A1963",
+          "A2006",
+          "A2040",
+          "A2461",
+          "A2479",
+          "A2613",
+          "A2752",
+          "A3054",
+          "A3330",
+          "A3764",
+          "A3793",
+          "A3916",
+          "A4008",
+          "A5275",
+          "A5437",
+          "A5568",
+          "A5748",
+          "A5920",
+          "A6495",
+          "A6532",
+          "A6806",
+          "A7323",
+          "A7332",
+          "A8190",
+          "A8288",
+          "A8448",
+          "A8958",
+          "A9045",
+          "A9128",
+          "A9627",
+          "A9628",
+          "A9639",
+          "A9652",
+          "A9819",
+          "A9845",
+          "A9931"
+        ]
+      }
+    },
+    {
+      "topic": "B",
+      "order": "mixed",
+      "completed": 3,
+      "attempts": 3,
+      "elapsed": 150.48,
+      "usage": {
+        "input_tokens": 43967,
+        "cache_tokens": 19968,
+        "output_tokens": 5521
+      },
+      "expected": 60,
+      "returned": 60,
+      "invalid_rows": 0,
+      "missing": [],
+      "proposals": 47,
+      "name_count": 47,
+      "bad_quotes": [],
+      "noise": [],
+      "relevant": 52,
+      "abstentions": [
+        "B1542",
+        "B1612",
+        "B4327",
+        "B8878",
+        "B9050"
+      ],
+      "concepts": [
+        {
+          "title": "定表前本人直接表达",
+          "passed": true,
+          "refs": 5,
+          "cases": 4,
+          "families": {
+            "access": 2,
+            "response": 3
+          },
+          "ids": [
+            "B5025",
+            "B2487",
+            "B1574",
+            "B4760",
+            "B7108"
+          ]
+        },
+        {
+          "title": "有机会但自行未提",
+          "passed": true,
+          "refs": 3,
+          "cases": 3,
+          "families": {
+            "silence": 3
+          },
+          "ids": [
+            "B1824",
+            "B7864",
+            "B3495"
+          ]
+        },
+        {
+          "title": "按本户意愿委托递交",
+          "passed": true,
+          "refs": 4,
+          "cases": 4,
+          "families": {
+            "proxy": 4
+          },
+          "ids": [
+            "B4135",
+            "B5509",
+            "B4764",
+            "B6417"
+          ]
+        },
+        {
+          "title": "唯一反馈渠道受阻",
+          "passed": true,
+          "refs": 4,
+          "cases": 3,
+          "families": {
+            "exclusion": 4
+          },
+          "ids": [
+            "B2492",
+            "B9491",
+            "B7207",
+            "B8027"
+          ]
+        },
+        {
+          "title": "草议阶段未能获知或参与排班",
+          "passed": true,
+          "refs": 5,
+          "cases": 4,
+          "families": {
+            "exclusion": 5
+          },
+          "ids": [
+            "B7403",
+            "B9499",
+            "B9860",
+            "B8176",
+            "B1532"
+          ]
+        },
+        {
+          "title": "代表发言与本户意愿的联系未明",
+          "passed": true,
+          "refs": 3,
+          "cases": 2,
+          "families": {
+            "exclusion": 1,
+            "proxy": 2
+          },
+          "ids": [
+            "B7684",
+            "B6750",
+            "B8027"
+          ]
+        }
+      ],
+      "comparisons": [
+        {
+          "title": "C1与C2的反馈渠道及排除方式",
+          "passed": true,
+          "ids": [
+            "B5025",
+            "B2492",
+            "B4135",
+            "B7403",
+            "B2487",
+            "B9491",
+            "B9499",
+            "B7207"
+          ]
+        },
+        {
+          "title": "C3与C4的委托表达及本人发言限制",
+          "passed": true,
+          "ids": [
+            "B4764",
+            "B4760",
+            "B7684",
+            "B2543",
+            "B6417",
+            "B1516",
+            "B6750",
+            "B8027"
+          ]
+        }
+      ],
+      "counter": {
+        "tp": 8,
+        "fp": 0,
+        "fn": 2,
+        "precision": 1.0,
+        "recall": 0.8,
+        "f1": 0.8889,
+        "missed": [
+          "B2492",
+          "B7207"
+        ],
+        "spurious": [],
+        "selected": [
+          "B1532",
+          "B2543",
+          "B7403",
+          "B8027",
+          "B8176",
+          "B9491",
+          "B9499",
+          "B9860"
+        ]
+      },
+      "duplicate_ref": 0,
+      "bad_counter": [],
+      "baseline": {
+        "tp": 10,
+        "fp": 12,
+        "fn": 0,
+        "precision": 0.4545,
+        "recall": 1.0,
+        "f1": 0.625,
+        "missed": [],
+        "spurious": [
+          "B1135",
+          "B1542",
+          "B1977",
+          "B2989",
+          "B4327",
+          "B6558",
+          "B7027",
+          "B7359",
+          "B7684",
+          "B7691",
+          "B7851",
+          "B8006"
+        ],
+        "selected": [
+          "B1135",
+          "B1532",
+          "B1542",
+          "B1977",
+          "B2492",
+          "B2543",
+          "B2989",
+          "B4327",
+          "B6558",
+          "B7027",
+          "B7207",
+          "B7359",
+          "B7403",
+          "B7684",
+          "B7691",
+          "B7851",
+          "B8006",
+          "B8027",
+          "B8176",
+          "B9491",
+          "B9499",
+          "B9860"
+        ]
+      }
+    },
+    {
+      "topic": "B",
+      "order": "reverse",
+      "completed": 3,
+      "attempts": 3,
+      "elapsed": 140.66,
+      "usage": {
+        "input_tokens": 43911,
+        "cache_tokens": 19968,
+        "output_tokens": 5169
+      },
+      "expected": 60,
+      "returned": 60,
+      "invalid_rows": 0,
+      "missing": [],
+      "proposals": 41,
+      "name_count": 41,
+      "bad_quotes": [],
+      "noise": [],
+      "relevant": 52,
+      "abstentions": [
+        "B1542",
+        "B1612",
+        "B1977",
+        "B2556",
+        "B3096",
+        "B4327",
+        "B7027",
+        "B7086",
+        "B7691",
+        "B8706",
+        "B8878"
+      ],
+      "concepts": [
+        {
+          "title": "定表前本人实际表达",
+          "passed": true,
+          "refs": 6,
+          "cases": 4,
+          "families": {
+            "access": 2,
+            "response": 4
+          },
+          "ids": [
+            "B5025",
+            "B2487",
+            "B1574",
+            "B4760",
+            "B5495",
+            "B7108"
+          ]
+        },
+        {
+          "title": "定表前受托代为表达",
+          "passed": true,
+          "refs": 4,
+          "cases": 4,
+          "families": {
+            "proxy": 4
+          },
+          "ids": [
+            "B4135",
+            "B5509",
+            "B4764",
+            "B6417"
+          ]
+        },
+        {
+          "title": "有表达机会但自行放弃",
+          "passed": true,
+          "refs": 3,
+          "cases": 3,
+          "families": {
+            "silence": 3
+          },
+          "ids": [
+            "B1824",
+            "B7864",
+            "B3495"
+          ]
+        },
+        {
+          "title": "草案或征询未及本户",
+          "passed": true,
+          "refs": 5,
+          "cases": 4,
+          "families": {
+            "exclusion": 5
+          },
+          "ids": [
+            "B7403",
+            "B9499",
+            "B8176",
+            "B9860",
+            "B1532"
+          ]
+        },
+        {
+          "title": "唯一反馈渠道受阻",
+          "passed": true,
+          "refs": 4,
+          "cases": 3,
+          "families": {
+            "exclusion": 4
+          },
+          "ids": [
+            "B2492",
+            "B9491",
+            "B7207",
+            "B8027"
+          ]
+        },
+        {
+          "title": "代表是否传达本户意愿存疑",
+          "passed": true,
+          "refs": 3,
+          "cases": 2,
+          "families": {
+            "exclusion": 1,
+            "proxy": 2
+          },
+          "ids": [
+            "B7684",
+            "B6750",
+            "B8027"
+          ]
+        }
+      ],
+      "comparisons": [
+        {
+          "title": "C1与C2的反馈渠道及排除方式",
+          "passed": true,
+          "ids": [
+            "B5025",
+            "B9208",
+            "B2492",
+            "B7403",
+            "B2487",
+            "B9499",
+            "B9491",
+            "B7207"
+          ]
+        },
+        {
+          "title": "C3与C4的委托表达及本人发言限制",
+          "passed": true,
+          "ids": [
+            "B4764",
+            "B4760",
+            "B7684",
+            "B9860",
+            "B6417",
+            "B7108",
+            "B8027",
+            "B6750"
+          ]
+        }
+      ],
+      "counter": {
+        "tp": 10,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "missed": [],
+        "spurious": [],
+        "selected": [
+          "B1532",
+          "B2492",
+          "B2543",
+          "B7207",
+          "B7403",
+          "B8027",
+          "B8176",
+          "B9491",
+          "B9499",
+          "B9860"
+        ]
+      },
+      "duplicate_ref": 0,
+      "bad_counter": [],
+      "baseline": {
+        "tp": 10,
+        "fp": 12,
+        "fn": 0,
+        "precision": 0.4545,
+        "recall": 1.0,
+        "f1": 0.625,
+        "missed": [],
+        "spurious": [
+          "B1135",
+          "B1542",
+          "B1977",
+          "B2989",
+          "B4327",
+          "B6558",
+          "B7027",
+          "B7359",
+          "B7684",
+          "B7691",
+          "B7851",
+          "B8006"
+        ],
+        "selected": [
+          "B1135",
+          "B1532",
+          "B1542",
+          "B1977",
+          "B2492",
+          "B2543",
+          "B2989",
+          "B4327",
+          "B6558",
+          "B7027",
+          "B7207",
+          "B7359",
+          "B7403",
+          "B7684",
+          "B7691",
+          "B7851",
+          "B8006",
+          "B8027",
+          "B8176",
+          "B9491",
+          "B9499",
+          "B9860"
+        ]
+      }
+    },
+    {
+      "topic": "B",
+      "order": "by_case",
+      "completed": 3,
+      "attempts": 3,
+      "elapsed": 154.06,
+      "usage": {
+        "input_tokens": 43990,
+        "cache_tokens": 19968,
+        "output_tokens": 5679
+      },
+      "expected": 60,
+      "returned": 60,
+      "invalid_rows": 0,
+      "missing": [],
+      "proposals": 49,
+      "name_count": 49,
+      "bad_quotes": [],
+      "noise": [],
+      "relevant": 52,
+      "abstentions": [
+        "B1612",
+        "B4327",
+        "B8878"
+      ],
+      "concepts": [
+        {
+          "title": "定表前本人实际表达",
+          "passed": true,
+          "refs": 6,
+          "cases": 4,
+          "families": {
+            "access": 2,
+            "response": 4
+          },
+          "ids": [
+            "B5025",
+            "B2487",
+            "B1574",
+            "B4760",
+            "B5495",
+            "B7108"
+          ]
+        },
+        {
+          "title": "有表达机会但主动未用",
+          "passed": true,
+          "refs": 3,
+          "cases": 3,
+          "families": {
+            "silence": 3
+          },
+          "ids": [
+            "B1824",
+            "B7864",
+            "B3495"
+          ]
+        },
+        {
+          "title": "经本人委托实际递交",
+          "passed": true,
+          "refs": 4,
+          "cases": 4,
+          "families": {
+            "proxy": 4
+          },
+          "ids": [
+            "B4135",
+            "B5509",
+            "B4764",
+            "B6417"
+          ]
+        },
+        {
+          "title": "定表前信息或名单遗漏造成排除",
+          "passed": true,
+          "refs": 5,
+          "cases": 4,
+          "families": {
+            "exclusion": 5
+          },
+          "ids": [
+            "B7403",
+            "B9499",
+            "B8176",
+            "B9860",
+            "B1532"
+          ]
+        },
+        {
+          "title": "唯一反馈渠道受阻",
+          "passed": true,
+          "refs": 4,
+          "cases": 3,
+          "families": {
+            "exclusion": 4
+          },
+          "ids": [
+            "B2492",
+            "B7207",
+            "B9491",
+            "B8027"
+          ]
+        },
+        {
+          "title": "集体代表与本户意愿的联系未获证实",
+          "passed": true,
+          "refs": 3,
+          "cases": 3,
+          "families": {
+            "proxy": 3
+          },
+          "ids": [
+            "B7684",
+            "B6750",
+            "B3100"
+          ]
+        }
+      ],
+      "comparisons": [
+        {
+          "title": "C1与C2的反馈渠道及排除方式",
+          "passed": true,
+          "ids": [
+            "B5025",
+            "B4135",
+            "B2492",
+            "B7403",
+            "B2487",
+            "B9491",
+            "B9499",
+            "B7207"
+          ]
+        },
+        {
+          "title": "C3与C4的委托表达及本人发言限制",
+          "passed": true,
+          "ids": [
+            "B4764",
+            "B4760",
+            "B8176",
+            "B7684",
+            "B6417",
+            "B7108",
+            "B8027",
+            "B6750"
+          ]
+        }
+      ],
+      "counter": {
+        "tp": 10,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "missed": [],
+        "spurious": [],
+        "selected": [
+          "B1532",
+          "B2492",
+          "B2543",
+          "B7207",
+          "B7403",
+          "B8027",
+          "B8176",
+          "B9491",
+          "B9499",
+          "B9860"
+        ]
+      },
+      "duplicate_ref": 0,
+      "bad_counter": [],
+      "baseline": {
+        "tp": 10,
+        "fp": 12,
+        "fn": 0,
+        "precision": 0.4545,
+        "recall": 1.0,
+        "f1": 0.625,
+        "missed": [],
+        "spurious": [
+          "B1135",
+          "B1542",
+          "B1977",
+          "B2989",
+          "B4327",
+          "B6558",
+          "B7027",
+          "B7359",
+          "B7684",
+          "B7691",
+          "B7851",
+          "B8006"
+        ],
+        "selected": [
+          "B1135",
+          "B1532",
+          "B1542",
+          "B1977",
+          "B2492",
+          "B2543",
+          "B2989",
+          "B4327",
+          "B6558",
+          "B7027",
+          "B7207",
+          "B7359",
+          "B7403",
+          "B7684",
+          "B7691",
+          "B7851",
+          "B8006",
+          "B8027",
+          "B8176",
+          "B9491",
+          "B9499",
+          "B9860"
+        ]
+      }
+    },
+    {
+      "topic": "B",
+      "order": "repeat",
+      "completed": 3,
+      "attempts": 3,
+      "elapsed": 156.35,
+      "usage": {
+        "input_tokens": 44038,
+        "cache_tokens": 19968,
+        "output_tokens": 5709
+      },
+      "expected": 60,
+      "returned": 60,
+      "invalid_rows": 0,
+      "missing": [],
+      "proposals": 49,
+      "name_count": 49,
+      "bad_quotes": [],
+      "noise": [],
+      "relevant": 52,
+      "abstentions": [
+        "B1612",
+        "B4327",
+        "B8878"
+      ],
+      "concepts": [
+        {
+          "title": "定表前本人直接表达",
+          "passed": true,
+          "refs": 5,
+          "cases": 4,
+          "families": {
+            "access": 3,
+            "response": 2
+          },
+          "ids": [
+            "B5025",
+            "B9208",
+            "B2487",
+            "B4760",
+            "B7108"
+          ]
+        },
+        {
+          "title": "定表前受托代达意见",
+          "passed": true,
+          "refs": 4,
+          "cases": 4,
+          "families": {
+            "proxy": 4
+          },
+          "ids": [
+            "B4135",
+            "B5509",
+            "B4764",
+            "B6417"
+          ]
+        },
+        {
+          "title": "有表达机会但自行放弃",
+          "passed": true,
+          "refs": 3,
+          "cases": 3,
+          "families": {
+            "silence": 3
+          },
+          "ids": [
+            "B1824",
+            "B7864",
+            "B3495"
+          ]
+        },
+        {
+          "title": "唯一反馈渠道受阻",
+          "passed": true,
+          "refs": 4,
+          "cases": 3,
+          "families": {
+            "exclusion": 4
+          },
+          "ids": [
+            "B2492",
+            "B9491",
+            "B7207",
+            "B8027"
+          ]
+        },
+        {
+          "title": "未及时获得参与排班的机会",
+          "passed": true,
+          "refs": 5,
+          "cases": 4,
+          "families": {
+            "exclusion": 5
+          },
+          "ids": [
+            "B7403",
+            "B9499",
+            "B9860",
+            "B8176",
+            "B1532"
+          ]
+        },
+        {
+          "title": "代表或代看者与本户意愿的联系未获确认",
+          "passed": true,
+          "refs": 3,
+          "cases": 3,
+          "families": {
+            "proxy": 3
+          },
+          "ids": [
+            "B3100",
+            "B7684",
+            "B6750"
+          ]
+        }
+      ],
+      "comparisons": [
+        {
+          "title": "C1与C2的反馈渠道及被排除方式",
+          "passed": true,
+          "ids": [
+            "B5025",
+            "B4135",
+            "B2492",
+            "B7403",
+            "B2487",
+            "B9491",
+            "B9499",
+            "B7207"
+          ]
+        },
+        {
+          "title": "C3与C4的委托表达及本人发言限制",
+          "passed": true,
+          "ids": [
+            "B4764",
+            "B4760",
+            "B9860",
+            "B7684",
+            "B6417",
+            "B1516",
+            "B8027",
+            "B6750"
+          ]
+        }
+      ],
+      "counter": {
+        "tp": 8,
+        "fp": 0,
+        "fn": 2,
+        "precision": 1.0,
+        "recall": 0.8,
+        "f1": 0.8889,
+        "missed": [
+          "B2492",
+          "B7207"
+        ],
+        "spurious": [],
+        "selected": [
+          "B1532",
+          "B2543",
+          "B7403",
+          "B8027",
+          "B8176",
+          "B9491",
+          "B9499",
+          "B9860"
+        ]
+      },
+      "duplicate_ref": 0,
+      "bad_counter": [],
+      "baseline": {
+        "tp": 10,
+        "fp": 12,
+        "fn": 0,
+        "precision": 0.4545,
+        "recall": 1.0,
+        "f1": 0.625,
+        "missed": [],
+        "spurious": [
+          "B1135",
+          "B1542",
+          "B1977",
+          "B2989",
+          "B4327",
+          "B6558",
+          "B7027",
+          "B7359",
+          "B7684",
+          "B7691",
+          "B7851",
+          "B8006"
+        ],
+        "selected": [
+          "B1135",
+          "B1532",
+          "B1542",
+          "B1977",
+          "B2492",
+          "B2543",
+          "B2989",
+          "B4327",
+          "B6558",
+          "B7027",
+          "B7207",
+          "B7359",
+          "B7403",
+          "B7684",
+          "B7691",
+          "B7851",
+          "B8006",
+          "B8027",
+          "B8176",
+          "B9491",
+          "B9499",
+          "B9860"
+        ]
+      }
+    }
+  ],
+  "consistency": [
+    {
+      "topic": "A",
+      "order1": "mixed",
+      "order2": "reverse",
+      "common": 51,
+      "same_name": 6,
+      "codes": 0.9808,
+      "concept_pairs": 0.3538,
+      "comparison_sources": 0.8235,
+      "counter": 0.9
+    },
+    {
+      "topic": "A",
+      "order1": "mixed",
+      "order2": "by_case",
+      "common": 52,
+      "same_name": 13,
+      "codes": 1.0,
+      "concept_pairs": 0.5968,
+      "comparison_sources": 0.8235,
+      "counter": 1.0
+    },
+    {
+      "topic": "A",
+      "order1": "mixed",
+      "order2": "repeat",
+      "common": 52,
+      "same_name": 12,
+      "codes": 1.0,
+      "concept_pairs": 0.4262,
+      "comparison_sources": 0.9375,
+      "counter": 0.9
+    },
+    {
+      "topic": "A",
+      "order1": "reverse",
+      "order2": "by_case",
+      "common": 51,
+      "same_name": 9,
+      "codes": 0.9808,
+      "concept_pairs": 0.3582,
+      "comparison_sources": 1.0,
+      "counter": 0.9
+    },
+    {
+      "topic": "A",
+      "order1": "reverse",
+      "order2": "repeat",
+      "common": 51,
+      "same_name": 5,
+      "codes": 0.9808,
+      "concept_pairs": 0.7174,
+      "comparison_sources": 0.8824,
+      "counter": 1.0
+    },
+    {
+      "topic": "A",
+      "order1": "by_case",
+      "order2": "repeat",
+      "common": 52,
+      "same_name": 10,
+      "codes": 1.0,
+      "concept_pairs": 0.4286,
+      "comparison_sources": 0.8824,
+      "counter": 0.9
+    },
+    {
+      "topic": "B",
+      "order1": "mixed",
+      "order2": "reverse",
+      "common": 40,
+      "same_name": 2,
+      "codes": 0.8333,
+      "concept_pairs": 0.8837,
+      "comparison_sources": 0.6842,
+      "counter": 0.8
+    },
+    {
+      "topic": "B",
+      "order1": "mixed",
+      "order2": "by_case",
+      "common": 47,
+      "same_name": 10,
+      "codes": 0.9592,
+      "concept_pairs": 0.8,
+      "comparison_sources": 0.7778,
+      "counter": 0.8
+    },
+    {
+      "topic": "B",
+      "order1": "mixed",
+      "order2": "repeat",
+      "common": 47,
+      "same_name": 4,
+      "codes": 0.9592,
+      "concept_pairs": 0.7273,
+      "comparison_sources": 0.8824,
+      "counter": 1.0
+    },
+    {
+      "topic": "B",
+      "order1": "reverse",
+      "order2": "by_case",
+      "common": 41,
+      "same_name": 2,
+      "codes": 0.8367,
+      "concept_pairs": 0.9111,
+      "comparison_sources": 0.7778,
+      "counter": 1.0
+    },
+    {
+      "topic": "B",
+      "order1": "reverse",
+      "order2": "repeat",
+      "common": 41,
+      "same_name": 1,
+      "codes": 0.8367,
+      "concept_pairs": 0.6531,
+      "comparison_sources": 0.7778,
+      "counter": 0.8
+    },
+    {
+      "topic": "B",
+      "order1": "by_case",
+      "order2": "repeat",
+      "common": 49,
+      "same_name": 2,
+      "codes": 1.0,
+      "concept_pairs": 0.7234,
+      "comparison_sources": 0.7778,
+      "counter": 0.8
+    }
+  ]
+}

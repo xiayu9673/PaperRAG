@@ -835,7 +835,7 @@ def create_app(
         research_assets = ['<link rel="stylesheet" href="/assets/evidence.css">',
                            '<script src="/assets/evidence.js"></script>']
         for name in ("qualitative.css", "qualitative.js", "comparison.css", "comparison.js",
-                     "findings.css", "process.js", "findings.js", "analysis.css", "analysis.js"):
+                     "findings.css", "process.js", "findings.js", "analysis.css", "insights.js", "analysis.js"):
             file = WEB_ASSETS_DIR / name
             if file.is_file():
                 url = f"/assets/{name}?v={file.stat().st_mtime_ns}"

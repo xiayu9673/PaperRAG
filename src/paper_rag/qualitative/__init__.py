@@ -189,3 +189,25 @@ CREATE TABLE IF NOT EXISTS qa_audit (
     FOREIGN KEY(space_id,task,turn) REFERENCES qa_grants(space_id,task,turn) ON DELETE CASCADE
 );
 """
+
+# A synthesis belongs to the particular authorized turn that supplied its
+# evidence. No additional permissions are granted by enabling it.
+RECEIPT_TABLES = TABLES
+INSIGHT_TABLES = ("qa_insights", "qa_insight_decisions")
+TABLES = RECEIPT_TABLES + INSIGHT_TABLES
+SCHEMA += """
+CREATE TABLE IF NOT EXISTS qa_insights (
+    space_id TEXT NOT NULL, task TEXT NOT NULL, turn INTEGER NOT NULL,
+    ordinal INTEGER NOT NULL CHECK(ordinal>0), candidate TEXT NOT NULL,
+    digest TEXT NOT NULL, stamp TEXT NOT NULL,
+    PRIMARY KEY(space_id,task,ordinal),
+    FOREIGN KEY(space_id,task,turn) REFERENCES qa_grants(space_id,task,turn) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS qa_insight_decisions (
+    space_id TEXT NOT NULL, task TEXT NOT NULL, ordinal INTEGER NOT NULL,
+    rev INTEGER NOT NULL CHECK(rev>0), action TEXT NOT NULL, details TEXT NOT NULL,
+    stamp TEXT NOT NULL,
+    PRIMARY KEY(space_id,task,ordinal,rev),
+    FOREIGN KEY(space_id,task,ordinal) REFERENCES qa_insights(space_id,task,ordinal) ON DELETE CASCADE
+);
+"""

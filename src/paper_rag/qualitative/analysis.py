@@ -10,6 +10,7 @@ from pathlib import Path
 
 from paper_rag.evidence_store import Records, check, encode, fingerprint, string
 from paper_rag.feedback import InputProblem
+from paper_rag.qualitative import insights
 from paper_rag.qualitative.analysis_ledger import Ledger, fields
 from paper_rag.qualitative.analysis_scope import (
     BAD_SCOPE,
@@ -84,6 +85,7 @@ class Analysis:
             "ticket": ticket,
             "recipient": recipient,
             "question": plan["question"],
+            **insights.selection(plan),
             "stage": plan["stage"],
             "mode": plan["mode"],
             "groups": len({u["group"] for u in selected}),
@@ -168,7 +170,14 @@ class Analysis:
         db = store._conn
         self.expire()
         with store._lock, db:
-            if action in ("grant", "decide", "revoke", "delete", "close"):
+            if action in (
+                "grant",
+                "decide",
+                "revoke",
+                "delete",
+                "close",
+                "insight-decide",
+            ):
                 db.execute("BEGIN IMMEDIATE")
             rec = Records(db, self.api.engine.config, body)
             if action == "list":
@@ -214,6 +223,8 @@ class Analysis:
                 data = read.view(unit, local=True)
                 read.verify()
                 return data
+            if action in ("insight-view", "insight-decide"):
+                return insights.review(self.api, t, body, view=action == "insight-view")
             if action == "decide":
                 return t.decide(self.api, body)
             check(
@@ -322,6 +333,7 @@ class Analysis:
                 "question": plan["question"],
                 "stage": plan["stage"],
                 "mode": plan["mode"],
+                **insights.selection(plan),
                 "batches": [b for b in lease["batches"] if b in t.remaining],
                 "codebook_revision": plan["codebook_revision"],
                 "context": plan["context"],
@@ -354,14 +366,15 @@ class Analysis:
                 )
             }
         if name == "finish_analysis_task":
-            fields(args, ())
+            fields(args, (), ("insights",))
             check(not t.remaining, "仍有未回交批次，请先核对进度。")
+            count = insights.submit(t, read, args.get("insights"))
             t.db.execute(
                 "UPDATE qa_tasks SET finished=1,rev=rev+1 WHERE space_id=? AND id=?",
                 (t.sid, t.id),
             )
             t.audit("助手已交齐")
-            return {"finished": True, "received": plan["groups"]}
+            return {"finished": True, "received": plan["groups"], "insights": count}
         if name == "submit_analysis_batch":
             return t.receive(read, args)
         allowed = lease["batches"]

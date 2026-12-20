@@ -155,6 +155,9 @@ def context(src, index, start, stop):
 
 
 def make_plan(api, rec, body):
+    from paper_rag.qualitative.insights import check_cases, selection
+
+    goals = selection(body)
     mode = body.get("mode", "excerpts")
     stage = body.get("stage", "open")
     check(mode in ("excerpts", "full") and stage in STAGES, BAD_SCOPE)
@@ -275,6 +278,7 @@ def make_plan(api, rec, body):
                 )
     check(units, "没有可授权的文字。请检查原件、版本和扫描页核验状态后再试。")
     resolver.verify()
+    check_cases(goals, units)
     batches = {}
     bid = ""
     n = 0
@@ -288,6 +292,7 @@ def make_plan(api, rec, body):
         batches[bid].append(u["unit"])
         n += size
     return {
+        **goals,
         "question": question,
         "stage": stage,
         "mode": mode,

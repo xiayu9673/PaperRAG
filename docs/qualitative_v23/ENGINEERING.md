@@ -2,6 +2,13 @@
 
 [产品方案](README.md) · [方法和竞品依据](RESEARCH.md) · [模型任务与验收](AGENTS_AND_EVALUATION.md) · [隔离实验](lab/verify_design.py)
 
+## 第五阶段实施记录 · 2026 年 12 月 20 日
+
+- [综合建议](../../src/paper_rag/qualitative/insights.py) 复用授权范围和逐批有效回执。合并检查覆盖、具体片段、案例归属、连续原句、重复位置和是否跨越授权轮次。分区隔离与核验失败均保持逐片结果。注意程序只检查结构与位置，不能证明论证充分。
+- [审批界面](../../src/paper_rag/web/insights.js) 分开显示综合与逐片判断，逐条核对来源和解释边界。用户明确采纳后将经核验的摘录与案例关联到独立分析备忘。撤回只归档未被另行修改的备忘，研究者修改过的内容保留。
+- 有综合任务才用 `PaperRAG/7`，兼容早期格式。无此目标的普通任务保持 `PaperRAG/6`。备份保留模型原建议、人工决定及关联历史，恢复不继承授权。支持对综合建议及其证据编号做离线校验。
+- [实测报告](evaluation/REPORT.md)分别说明 24 次受控调用、回放、4 条直接 MCP 联调样本和局限。复现步骤见报告末节。常规测试不启动真实模型。[自动化](../../tests/test_qualitative_insights.py) · [界面](../../tests/browser_insights_e2e.py) · [冻结记录复算](../../tests/test_qualitative_panel.py)
+
 ## 第四阶段实施记录 · 2026 年 12 月 20 日
 
 - [专用 MCP](../../src/paper_rag/qualitative_mcp.py) 是独立的本机标准输入输出进程，只访问指定端口的回环服务，不打开研究库。工作台的[授权控制](../../src/paper_rag/qualitative/analysis.py)只在内存中保管一次性连接码和会话。旧工作台授权不会迁移到新进程。不得给分析工具附加审批或管理接口。

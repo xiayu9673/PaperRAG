@@ -7,6 +7,7 @@ import re
 from collections import Counter, defaultdict
 
 from paper_rag.evidence_store import check, encode, fingerprint, string
+from paper_rag.qualitative import insights
 from paper_rag.qualitative.analysis_scope import BAD_SCOPE, OUTCOMES, Read
 from paper_rag.qualitative.codes import OPEN, STALE, Book, clean_name, key, now
 
@@ -203,6 +204,7 @@ class Ledger:
         return {
             "id": self.id,
             "question": p["question"],
+            **insights.selection(p),
             "stage": p["stage"],
             "mode": p["mode"],
             "context": p["context"],
@@ -212,6 +214,14 @@ class Ledger:
             "recipient": self.grants[-1]["recipient"],
             "active": active,
             "finished": bool(self.row["finished"]),
+            "synthesized": bool(
+                self.rec.rows(
+                    "SELECT 1 FROM qa_insights WHERE space_id=? AND task=? LIMIT 1",
+                    self.id,
+                )
+            )
+            if p.get("goals")
+            else False,
             "requested": p["requested"],
             "excluded": p["excluded"],
         }
@@ -234,6 +244,7 @@ class Ledger:
         return dict(
             **self.summary(active),
             candidates=entries,
+            insights=insights.list_items(self),
             manifest=[
                 {
                     "unit": u["unit"],
@@ -566,6 +577,7 @@ def validate_tasks(db):
                         (sid, details["code"], details["code_rev"]),
                     ).fetchone()
                 )
+        linked.update(insights.validate_archive(db, sid, task, p, received))
         current = {
             i
             for (i,) in db.execute(

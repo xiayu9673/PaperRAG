@@ -93,6 +93,8 @@ const pending=await bridge('claim_analysis_task');
 (await wait('[data-qa="new-record"]','新建任务')).click();
 (await wait('input[name="recipient"]')).value='本机合成测试';
 (await wait('textarea[name="question"]')).value='谁代送？';
+(await wait('input[name="goals"][value="counter"]')).click();
+(await wait('textarea[name="claim"]')).value='从来没有人代送';
 (await wait('[data-qa="select-items"]')).click();
 (await wait('[data-qa="preview-task"]')).click();
 (await wait('input[name="connection"]')).value=pending.connection_code;
@@ -104,12 +106,17 @@ const {unit,source_revision}=units[0];
 await bridge('submit_analysis_batch',{task,batch,attempt,request_id:'native1',codebook_revision,
    units:[{unit,source_revision,outcome:'suggest',proposals:[{start:2,stop:6,quote:'有人代送',
      reason:'原句明确提到代送',new:{name:'原生候选',definition:'由他人代送'}}]}]});
-await bridge('finish_analysis_task',{task});
+await bridge('finish_analysis_task',{task,insights:[{kind:'counter',title:'出现代送',statement:'一条代送记录',
+ limit:'不能推定频率',refs:[{unit,role:'反例',whole:true}]}]});
 (await wait('[data-qa="refresh-task"]')).click();
 (await wait('[data-review]','原生候选')).click();
 await wait('.qai-local mark','有人代送');
 (await wait('[data-qa="reject"]')).click();
 await wait('[data-review]','已退回');
+(await wait('[data-insight]','出现代送')).click();
+await wait('.qai-support mark','这次有人代送。');
+(await wait('[data-qa="later-insight"]')).click();
+await wait('[data-insight]','已暂缓');
 (await wait('[data-panel="output"]')).click();
 (await wait('[data-qa="new-record"]','预览成果')).click();
 (await wait('.qc-dialog input[name="event"]')).click();
