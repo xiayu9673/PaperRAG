@@ -85,6 +85,8 @@
 
 ## 四、当前归档基线与后续规划
 
+- **跨访谈一致性检查（方案已定，尚未接入工作台）**　[产品和代码调研](interview_consistency/RESEARCH.md) · [对照实验](interview_consistency/README.md) · [开发方案](CROSS_INTERVIEW_PLAN.md)。同项目选稿和双端定位先行，外发须另行授权。原生检索提供线索，整组获准后由 Agent 主动请求可比原话，逐对核实。没有人工决定不能改稿或写入正式证据。
+
 - **访谈稿清洗质量评测（已更新本机，尚未正式发布）**　[评测引擎与离线复算](REVIEW_EVAL_ENGINE.md) · [正式方案](REVIEW_WORKBENCH_PLAN.md) · [评测规程](REVIEW_EVALUATION.md) · [架构实测](REVIEW_ARCHITECTURE_EXPERIMENT.md) · [使用说明](../USAGE.md#访谈稿清洗质量评测本地开发版)。技术验收已通过，开发版沿用 2.2.0，评测不自动审批、改写或进入检索。六组脱敏访谈的两家盲评已封存。人工双标和真实质量验收暂缓，收到 A、B 两份独立终稿后再核对、裁决和计分。[工作日志和待办](CHANGELOG_2026-12-20_v2.2.0.md#五待后续更新内容roadmap)中的下一项开发任务为跨访谈一致性检查。
 
 - **[v2.2.0 研究证据管理工作台](CHANGELOG_2026-12-20_v2.2.0.md)（已更新本机，尚未发布）**　[方案与验收](EVIDENCE_WORKBENCH.md) · [产品及源码调研](EVIDENCE_RESEARCH.md) · [独立交互样例](EVIDENCE_DEMO.html) · [已接入工作台的操作说明](../USAGE.md#研究证据工作台v220-本地开发中)。`evidence_store.py` 管理 Studio 六表及项目内关系，`evidence_resolver.py` 重读原件与确认版本，`evidence_routes.py` 处理本机操作和授权，`evidence_output.py` 统一出口，`evidence_mcp.py` 提供独立只读连接。新包格式 `PaperRAG/2`，可读旧包。独立候选 39581f0 的[双平台验收](https://github.com/xiayu9673/PaperRAG/actions/runs/50569393811)和两种合成备份双向交换均通过。本机已更新，保留升级前副本。下一阶段先建立获准的脱敏访谈评测集，再做跨访谈一致性与本机半自动脱敏。
