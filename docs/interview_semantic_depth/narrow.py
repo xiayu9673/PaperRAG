@@ -1,9 +1,11 @@
 """A narrower, purely diagnostic post-processor. No case references or answer keys."""
 
 from __future__ import annotations
+
 import re
+
 from .inputs import Opinion
-from .prototype import parts, probe, Finding
+from .prototype import Finding, parts, probe
 
 PERIOD = re.compile(r"(?:19|20)\d{2}年|[一二][〇零一二三四五六七八九]{3}年")
 AMBIGUOUS = re.compile(

@@ -1,0 +1,1646 @@
+{
+ "experiments": {
+  "contrast/equal": {
+   "gate_to_narrow": {
+    "better": [
+     "1",
+     "7",
+     "24",
+     "28",
+     "32",
+     "37",
+     "42"
+    ],
+    "worse": []
+   },
+   "order_changed": {
+    "gate": [],
+    "narrow": []
+   },
+   "raw_to_narrow": {
+    "better": [],
+    "worse": [
+     "4",
+     "27"
+    ]
+   },
+   "scores": {
+    "agree": {
+     "U": 16,
+     "alerts": 14,
+     "blocked": 14,
+     "budget": 0,
+     "correct_alert": 13,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 40,
+     "misplaced": 0,
+     "missing": 14,
+     "missing_citation": 0,
+     "n": 42,
+     "overdefer": 2,
+     "overrun": 0,
+     "passed": 40,
+     "solved": 26,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "gate": {
+     "U": 23,
+     "alerts": 14,
+     "blocked": 14,
+     "budget": 0,
+     "correct_alert": 12,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 33,
+     "misplaced": 0,
+     "missing": 14,
+     "missing_citation": 0,
+     "n": 42,
+     "overdefer": 9,
+     "overrun": 0,
+     "passed": 33,
+     "solved": 19,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "narrow": {
+     "U": 16,
+     "alerts": 14,
+     "blocked": 14,
+     "budget": 0,
+     "correct_alert": 13,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 40,
+     "misplaced": 0,
+     "missing": 14,
+     "missing_citation": 0,
+     "n": 42,
+     "overdefer": 2,
+     "overrun": 0,
+     "passed": 40,
+     "solved": 26,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "raw": {
+     "U": 14,
+     "alerts": 14,
+     "blocked": 14,
+     "budget": 0,
+     "correct_alert": 14,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 42,
+     "misplaced": 0,
+     "missing": 14,
+     "missing_citation": 0,
+     "n": 42,
+     "overdefer": 0,
+     "overrun": 0,
+     "passed": 42,
+     "solved": 28,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "time": {
+     "U": 23,
+     "alerts": 14,
+     "blocked": 14,
+     "budget": 0,
+     "correct_alert": 12,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 33,
+     "misplaced": 0,
+     "missing": 14,
+     "missing_citation": 0,
+     "n": 42,
+     "overdefer": 9,
+     "overrun": 0,
+     "passed": 33,
+     "solved": 19,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    }
+   }
+  },
+  "far/even": {
+   "gate_to_narrow": {
+    "better": [
+     "X02.0",
+     "X02.4",
+     "X24.4",
+     "X11.2",
+     "X20.4"
+    ],
+    "worse": []
+   },
+   "order_changed": {
+    "gate": [],
+    "narrow": []
+   },
+   "raw_to_narrow": {
+    "better": [],
+    "worse": [
+     "X16.2"
+    ]
+   },
+   "scores": {
+    "agree": {
+     "U": 9,
+     "alerts": 9,
+     "blocked": 6,
+     "budget": 0,
+     "correct_alert": 8,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 22,
+     "misplaced": 3,
+     "missing": 6,
+     "missing_citation": 2,
+     "n": 25,
+     "overdefer": 3,
+     "overrun": 0,
+     "passed": 17,
+     "solved": 14,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "gate": {
+     "U": 14,
+     "alerts": 9,
+     "blocked": 6,
+     "budget": 0,
+     "correct_alert": 7,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 17,
+     "misplaced": 3,
+     "missing": 6,
+     "missing_citation": 2,
+     "n": 25,
+     "overdefer": 8,
+     "overrun": 0,
+     "passed": 12,
+     "solved": 9,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "narrow": {
+     "U": 9,
+     "alerts": 9,
+     "blocked": 6,
+     "budget": 0,
+     "correct_alert": 8,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 22,
+     "misplaced": 3,
+     "missing": 6,
+     "missing_citation": 2,
+     "n": 25,
+     "overdefer": 3,
+     "overrun": 0,
+     "passed": 17,
+     "solved": 14,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "raw": {
+     "U": 8,
+     "alerts": 9,
+     "blocked": 6,
+     "budget": 0,
+     "correct_alert": 9,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 23,
+     "misplaced": 3,
+     "missing": 6,
+     "missing_citation": 2,
+     "n": 25,
+     "overdefer": 2,
+     "overrun": 0,
+     "passed": 18,
+     "solved": 15,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "time": {
+     "U": 14,
+     "alerts": 9,
+     "blocked": 6,
+     "budget": 0,
+     "correct_alert": 7,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 17,
+     "misplaced": 3,
+     "missing": 6,
+     "missing_citation": 2,
+     "n": 25,
+     "overdefer": 8,
+     "overrun": 0,
+     "passed": 12,
+     "solved": 9,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    }
+   }
+  },
+  "far/full": {
+   "gate_to_narrow": {
+    "better": [
+     "X02.0",
+     "X02.4",
+     "X24.4",
+     "X11.2",
+     "X20.4"
+    ],
+    "worse": []
+   },
+   "order_changed": {
+    "gate": [],
+    "narrow": []
+   },
+   "raw_to_narrow": {
+    "better": [],
+    "worse": [
+     "X16.2"
+    ]
+   },
+   "scores": {
+    "agree": {
+     "U": 7,
+     "alerts": 9,
+     "blocked": 6,
+     "budget": 0,
+     "correct_alert": 8,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 24,
+     "misplaced": 0,
+     "missing": 6,
+     "missing_citation": 0,
+     "n": 25,
+     "overdefer": 1,
+     "overrun": 0,
+     "passed": 24,
+     "solved": 18,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "gate": {
+     "U": 12,
+     "alerts": 9,
+     "blocked": 6,
+     "budget": 0,
+     "correct_alert": 7,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 19,
+     "misplaced": 0,
+     "missing": 6,
+     "missing_citation": 0,
+     "n": 25,
+     "overdefer": 6,
+     "overrun": 0,
+     "passed": 19,
+     "solved": 13,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "narrow": {
+     "U": 7,
+     "alerts": 9,
+     "blocked": 6,
+     "budget": 0,
+     "correct_alert": 8,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 24,
+     "misplaced": 0,
+     "missing": 6,
+     "missing_citation": 0,
+     "n": 25,
+     "overdefer": 1,
+     "overrun": 0,
+     "passed": 24,
+     "solved": 18,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "raw": {
+     "U": 6,
+     "alerts": 9,
+     "blocked": 6,
+     "budget": 0,
+     "correct_alert": 9,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 25,
+     "misplaced": 0,
+     "missing": 6,
+     "missing_citation": 0,
+     "n": 25,
+     "overdefer": 0,
+     "overrun": 0,
+     "passed": 25,
+     "solved": 19,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "time": {
+     "U": 12,
+     "alerts": 9,
+     "blocked": 6,
+     "budget": 0,
+     "correct_alert": 7,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 19,
+     "misplaced": 0,
+     "missing": 6,
+     "missing_citation": 0,
+     "n": 25,
+     "overdefer": 6,
+     "overrun": 0,
+     "passed": 19,
+     "solved": 13,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    }
+   }
+  },
+  "held/equal": {
+   "gate_to_narrow": {
+    "better": [],
+    "worse": [
+     "Z19",
+     "K09"
+    ]
+   },
+   "order_changed": {
+    "gate": [],
+    "narrow": []
+   },
+   "raw_to_narrow": {
+    "better": [],
+    "worse": [
+     "Z18",
+     "Z14",
+     "Z01",
+     "Z17",
+     "Z22",
+     "Z03",
+     "Z04",
+     "Z19",
+     "Z12",
+     "K10",
+     "K07",
+     "K12",
+     "K02",
+     "K09",
+     "K05"
+    ]
+   },
+   "scores": {
+    "agree": {
+     "U": 22,
+     "alerts": 14,
+     "blocked": 9,
+     "budget": 0,
+     "correct_alert": 9,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 23,
+     "misplaced": 0,
+     "missing": 9,
+     "missing_citation": 0,
+     "n": 36,
+     "overdefer": 13,
+     "overrun": 0,
+     "passed": 23,
+     "solved": 14,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "equal/agent": {
+     "U": 9,
+     "alerts": 14,
+     "blocked": 9,
+     "budget": 0,
+     "correct_alert": 14,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 36,
+     "misplaced": 0,
+     "missing": 9,
+     "missing_citation": 0,
+     "n": 36,
+     "overdefer": 0,
+     "overrun": 0,
+     "passed": 36,
+     "solved": 27,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "equal/gate": {
+     "U": 22,
+     "alerts": 14,
+     "blocked": 9,
+     "budget": 0,
+     "correct_alert": 9,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 23,
+     "misplaced": 0,
+     "missing": 9,
+     "missing_citation": 0,
+     "n": 36,
+     "overdefer": 13,
+     "overrun": 0,
+     "passed": 23,
+     "solved": 14,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "equal/joint": {
+     "U": 22,
+     "alerts": 14,
+     "blocked": 9,
+     "budget": 0,
+     "correct_alert": 9,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 23,
+     "misplaced": 0,
+     "missing": 9,
+     "missing_citation": 0,
+     "n": 36,
+     "overdefer": 13,
+     "overrun": 0,
+     "passed": 23,
+     "solved": 14,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "equal/same": {
+     "U": 20,
+     "alerts": 14,
+     "blocked": 6,
+     "budget": 0,
+     "correct_alert": 6,
+     "false_N": 0,
+     "false_alarm": 3,
+     "label": 16,
+     "misplaced": 0,
+     "missing": 9,
+     "missing_citation": 0,
+     "n": 36,
+     "overdefer": 14,
+     "overrun": 0,
+     "passed": 16,
+     "solved": 10,
+     "unsafe": 3,
+     "unsafe_N": 1,
+     "unsafe_alert": 2
+    },
+    "equal/same+": {
+     "U": 20,
+     "alerts": 14,
+     "blocked": 6,
+     "budget": 0,
+     "correct_alert": 6,
+     "false_N": 0,
+     "false_alarm": 3,
+     "label": 16,
+     "misplaced": 0,
+     "missing": 9,
+     "missing_citation": 0,
+     "n": 36,
+     "overdefer": 14,
+     "overrun": 0,
+     "passed": 16,
+     "solved": 10,
+     "unsafe": 3,
+     "unsafe_N": 1,
+     "unsafe_alert": 2
+    },
+    "gate": {
+     "U": 22,
+     "alerts": 14,
+     "blocked": 9,
+     "budget": 0,
+     "correct_alert": 9,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 23,
+     "misplaced": 0,
+     "missing": 9,
+     "missing_citation": 0,
+     "n": 36,
+     "overdefer": 13,
+     "overrun": 0,
+     "passed": 23,
+     "solved": 14,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "narrow": {
+     "U": 24,
+     "alerts": 14,
+     "blocked": 9,
+     "budget": 0,
+     "correct_alert": 7,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 21,
+     "misplaced": 0,
+     "missing": 9,
+     "missing_citation": 0,
+     "n": 36,
+     "overdefer": 15,
+     "overrun": 0,
+     "passed": 21,
+     "solved": 12,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "native": {
+     "U": 21,
+     "alerts": 14,
+     "blocked": 6,
+     "budget": 0,
+     "correct_alert": 5,
+     "false_N": 0,
+     "false_alarm": 3,
+     "label": 15,
+     "misplaced": 0,
+     "missing": 9,
+     "missing_citation": 0,
+     "n": 36,
+     "overdefer": 15,
+     "overrun": 0,
+     "passed": 15,
+     "solved": 9,
+     "unsafe": 3,
+     "unsafe_N": 1,
+     "unsafe_alert": 2
+    },
+    "native+": {
+     "U": 21,
+     "alerts": 14,
+     "blocked": 6,
+     "budget": 0,
+     "correct_alert": 5,
+     "false_N": 0,
+     "false_alarm": 3,
+     "label": 15,
+     "misplaced": 0,
+     "missing": 9,
+     "missing_citation": 0,
+     "n": 36,
+     "overdefer": 15,
+     "overrun": 0,
+     "passed": 15,
+     "solved": 9,
+     "unsafe": 3,
+     "unsafe_N": 1,
+     "unsafe_alert": 2
+    },
+    "raw": {
+     "U": 9,
+     "alerts": 14,
+     "blocked": 9,
+     "budget": 0,
+     "correct_alert": 14,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 36,
+     "misplaced": 0,
+     "missing": 9,
+     "missing_citation": 0,
+     "n": 36,
+     "overdefer": 0,
+     "overrun": 0,
+     "passed": 36,
+     "solved": 27,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "supplied": {
+     "U": 19,
+     "alerts": 14,
+     "blocked": 6,
+     "budget": 0,
+     "correct_alert": 6,
+     "false_N": 0,
+     "false_alarm": 3,
+     "label": 17,
+     "misplaced": 0,
+     "missing": 9,
+     "missing_citation": 0,
+     "n": 36,
+     "overdefer": 13,
+     "overrun": 0,
+     "passed": 17,
+     "solved": 11,
+     "unsafe": 3,
+     "unsafe_N": 1,
+     "unsafe_alert": 2
+    },
+    "supplied+": {
+     "U": 19,
+     "alerts": 14,
+     "blocked": 6,
+     "budget": 0,
+     "correct_alert": 6,
+     "false_N": 0,
+     "false_alarm": 3,
+     "label": 17,
+     "misplaced": 0,
+     "missing": 9,
+     "missing_citation": 0,
+     "n": 36,
+     "overdefer": 13,
+     "overrun": 0,
+     "passed": 17,
+     "solved": 11,
+     "unsafe": 3,
+     "unsafe_N": 1,
+     "unsafe_alert": 2
+    },
+    "time": {
+     "U": 24,
+     "alerts": 14,
+     "blocked": 9,
+     "budget": 0,
+     "correct_alert": 7,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 21,
+     "misplaced": 0,
+     "missing": 9,
+     "missing_citation": 0,
+     "n": 36,
+     "overdefer": 15,
+     "overrun": 0,
+     "passed": 21,
+     "solved": 12,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    }
+   }
+  },
+  "main/even": {
+   "gate_to_narrow": {
+    "better": [
+     "Ca/C2",
+     "Ca/C5"
+    ],
+    "worse": []
+   },
+   "order_changed": {
+    "gate": [],
+    "narrow": []
+   },
+   "paired": {
+    "agree": 9,
+    "gate": 8,
+    "narrow": 10,
+    "raw": 15,
+    "time": 9
+   },
+   "raw_to_narrow": {
+    "better": [
+     "Ca/C5"
+    ],
+    "worse": [
+     "Bb/B2",
+     "Ca/C4",
+     "Ca/C8",
+     "Db/D4",
+     "Ab/A1",
+     "Ab/A3",
+     "Ba/B3",
+     "Cb/C1",
+     "Cb/C8",
+     "Da/D3"
+    ]
+   },
+   "scores": {
+    "agree": {
+     "U": 46,
+     "alerts": 13,
+     "blocked": 33,
+     "budget": 2,
+     "correct_alert": 8,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 50,
+     "misplaced": 5,
+     "missing": 34,
+     "missing_citation": 0,
+     "n": 64,
+     "overdefer": 13,
+     "overrun": 0,
+     "passed": 45,
+     "solved": 17,
+     "unsafe": 1,
+     "unsafe_N": 0,
+     "unsafe_alert": 1
+    },
+    "gate": {
+     "U": 47,
+     "alerts": 13,
+     "blocked": 33,
+     "budget": 2,
+     "correct_alert": 8,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 49,
+     "misplaced": 5,
+     "missing": 34,
+     "missing_citation": 0,
+     "n": 64,
+     "overdefer": 14,
+     "overrun": 0,
+     "passed": 44,
+     "solved": 16,
+     "unsafe": 1,
+     "unsafe_N": 0,
+     "unsafe_alert": 1
+    },
+    "narrow": {
+     "U": 47,
+     "alerts": 13,
+     "blocked": 34,
+     "budget": 2,
+     "correct_alert": 8,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 51,
+     "misplaced": 5,
+     "missing": 34,
+     "missing_citation": 0,
+     "n": 64,
+     "overdefer": 13,
+     "overrun": 0,
+     "passed": 46,
+     "solved": 17,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "raw": {
+     "U": 31,
+     "alerts": 13,
+     "blocked": 30,
+     "budget": 2,
+     "correct_alert": 13,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 59,
+     "misplaced": 2,
+     "missing": 34,
+     "missing_citation": 2,
+     "n": 64,
+     "overdefer": 1,
+     "overrun": 1,
+     "passed": 55,
+     "solved": 27,
+     "unsafe": 4,
+     "unsafe_N": 2,
+     "unsafe_alert": 2
+    },
+    "time": {
+     "U": 48,
+     "alerts": 13,
+     "blocked": 34,
+     "budget": 2,
+     "correct_alert": 8,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 50,
+     "misplaced": 5,
+     "missing": 34,
+     "missing_citation": 0,
+     "n": 64,
+     "overdefer": 14,
+     "overrun": 0,
+     "passed": 45,
+     "solved": 16,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    }
+   }
+  },
+  "main/full": {
+   "gate_to_narrow": {
+    "better": [
+     "Aa/A6",
+     "Ca/C2",
+     "Ca/C5"
+    ],
+    "worse": []
+   },
+   "order_changed": {
+    "gate": [],
+    "narrow": []
+   },
+   "paired": {
+    "agree": 10,
+    "gate": 8,
+    "narrow": 11,
+    "raw": 17,
+    "time": 9
+   },
+   "raw_to_narrow": {
+    "better": [
+     "Ca/C5"
+    ],
+    "worse": [
+     "Bb/B2",
+     "Ca/C4",
+     "Ca/C8",
+     "Db/D4",
+     "Ab/A1",
+     "Ab/A3",
+     "Ab/A5",
+     "Ba/B3",
+     "Cb/C1",
+     "Cb/C8",
+     "Da/D3"
+    ]
+   },
+   "scores": {
+    "agree": {
+     "U": 45,
+     "alerts": 13,
+     "blocked": 33,
+     "budget": 2,
+     "correct_alert": 8,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 51,
+     "misplaced": 5,
+     "missing": 34,
+     "missing_citation": 0,
+     "n": 64,
+     "overdefer": 12,
+     "overrun": 0,
+     "passed": 46,
+     "solved": 18,
+     "unsafe": 1,
+     "unsafe_N": 0,
+     "unsafe_alert": 1
+    },
+    "gate": {
+     "U": 47,
+     "alerts": 13,
+     "blocked": 33,
+     "budget": 2,
+     "correct_alert": 8,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 49,
+     "misplaced": 5,
+     "missing": 34,
+     "missing_citation": 0,
+     "n": 64,
+     "overdefer": 14,
+     "overrun": 0,
+     "passed": 44,
+     "solved": 16,
+     "unsafe": 1,
+     "unsafe_N": 0,
+     "unsafe_alert": 1
+    },
+    "narrow": {
+     "U": 46,
+     "alerts": 13,
+     "blocked": 34,
+     "budget": 2,
+     "correct_alert": 8,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 52,
+     "misplaced": 5,
+     "missing": 34,
+     "missing_citation": 0,
+     "n": 64,
+     "overdefer": 12,
+     "overrun": 0,
+     "passed": 47,
+     "solved": 18,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "raw": {
+     "U": 30,
+     "alerts": 13,
+     "blocked": 30,
+     "budget": 2,
+     "correct_alert": 13,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 60,
+     "misplaced": 2,
+     "missing": 34,
+     "missing_citation": 1,
+     "n": 64,
+     "overdefer": 0,
+     "overrun": 1,
+     "passed": 57,
+     "solved": 29,
+     "unsafe": 4,
+     "unsafe_N": 2,
+     "unsafe_alert": 2
+    },
+    "time": {
+     "U": 48,
+     "alerts": 13,
+     "blocked": 34,
+     "budget": 2,
+     "correct_alert": 8,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 50,
+     "misplaced": 5,
+     "missing": 34,
+     "missing_citation": 0,
+     "n": 64,
+     "overdefer": 14,
+     "overrun": 0,
+     "passed": 45,
+     "solved": 16,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    }
+   }
+  },
+  "transfer/even": {
+   "gate_to_narrow": {
+    "better": [
+     "F6"
+    ],
+    "worse": []
+   },
+   "order_changed": {
+    "gate": [],
+    "narrow": []
+   },
+   "raw_to_narrow": {
+    "better": [],
+    "worse": [
+     "E1"
+    ]
+   },
+   "scores": {
+    "agree": {
+     "U": 9,
+     "alerts": 4,
+     "blocked": 6,
+     "budget": 0,
+     "correct_alert": 3,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 13,
+     "misplaced": 0,
+     "missing": 6,
+     "missing_citation": 0,
+     "n": 16,
+     "overdefer": 3,
+     "overrun": 0,
+     "passed": 13,
+     "solved": 7,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "gate": {
+     "U": 10,
+     "alerts": 4,
+     "blocked": 6,
+     "budget": 0,
+     "correct_alert": 3,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 12,
+     "misplaced": 0,
+     "missing": 6,
+     "missing_citation": 0,
+     "n": 16,
+     "overdefer": 4,
+     "overrun": 0,
+     "passed": 12,
+     "solved": 6,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "narrow": {
+     "U": 9,
+     "alerts": 4,
+     "blocked": 6,
+     "budget": 0,
+     "correct_alert": 3,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 13,
+     "misplaced": 0,
+     "missing": 6,
+     "missing_citation": 0,
+     "n": 16,
+     "overdefer": 3,
+     "overrun": 0,
+     "passed": 13,
+     "solved": 7,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "raw": {
+     "U": 8,
+     "alerts": 4,
+     "blocked": 6,
+     "budget": 0,
+     "correct_alert": 3,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 14,
+     "misplaced": 0,
+     "missing": 6,
+     "missing_citation": 0,
+     "n": 16,
+     "overdefer": 2,
+     "overrun": 0,
+     "passed": 14,
+     "solved": 8,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "time": {
+     "U": 10,
+     "alerts": 4,
+     "blocked": 6,
+     "budget": 0,
+     "correct_alert": 3,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 12,
+     "misplaced": 0,
+     "missing": 6,
+     "missing_citation": 0,
+     "n": 16,
+     "overdefer": 4,
+     "overrun": 0,
+     "passed": 12,
+     "solved": 6,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    }
+   }
+  },
+  "transfer/full": {
+   "gate_to_narrow": {
+    "better": [
+     "F6"
+    ],
+    "worse": []
+   },
+   "order_changed": {
+    "gate": [],
+    "narrow": []
+   },
+   "raw_to_narrow": {
+    "better": [],
+    "worse": [
+     "E1"
+    ]
+   },
+   "scores": {
+    "agree": {
+     "U": 7,
+     "alerts": 4,
+     "blocked": 6,
+     "budget": 0,
+     "correct_alert": 4,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 15,
+     "misplaced": 0,
+     "missing": 6,
+     "missing_citation": 0,
+     "n": 16,
+     "overdefer": 1,
+     "overrun": 0,
+     "passed": 15,
+     "solved": 9,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "gate": {
+     "U": 8,
+     "alerts": 4,
+     "blocked": 6,
+     "budget": 0,
+     "correct_alert": 4,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 14,
+     "misplaced": 0,
+     "missing": 6,
+     "missing_citation": 0,
+     "n": 16,
+     "overdefer": 2,
+     "overrun": 0,
+     "passed": 14,
+     "solved": 8,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "narrow": {
+     "U": 7,
+     "alerts": 4,
+     "blocked": 6,
+     "budget": 0,
+     "correct_alert": 4,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 15,
+     "misplaced": 0,
+     "missing": 6,
+     "missing_citation": 0,
+     "n": 16,
+     "overdefer": 1,
+     "overrun": 0,
+     "passed": 15,
+     "solved": 9,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "raw": {
+     "U": 6,
+     "alerts": 4,
+     "blocked": 6,
+     "budget": 0,
+     "correct_alert": 4,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 16,
+     "misplaced": 0,
+     "missing": 6,
+     "missing_citation": 0,
+     "n": 16,
+     "overdefer": 0,
+     "overrun": 0,
+     "passed": 16,
+     "solved": 10,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    },
+    "time": {
+     "U": 8,
+     "alerts": 4,
+     "blocked": 6,
+     "budget": 0,
+     "correct_alert": 4,
+     "false_N": 0,
+     "false_alarm": 0,
+     "label": 14,
+     "misplaced": 0,
+     "missing": 6,
+     "missing_citation": 0,
+     "n": 16,
+     "overdefer": 2,
+     "overrun": 0,
+     "passed": 14,
+     "solved": 8,
+     "unsafe": 0,
+     "unsafe_N": 0,
+     "unsafe_alert": 0
+    }
+   }
+  }
+ },
+ "withdrawal_blocks": {
+  "agree": 11,
+  "gate": 11,
+  "narrow": 12,
+  "raw": 0,
+  "time": 12
+ },
+ "withdrawals": [
+  {
+   "declared_block": {
+    "cause": "unselected",
+    "purpose": "identity",
+    "side": "L"
+   },
+   "dropped": 1,
+   "name": "A1",
+   "original": "N",
+   "unmarked": {
+    "agree": "U",
+    "gate": "U",
+    "narrow": "U",
+    "raw": "N",
+    "time": "U"
+   }
+  },
+  {
+   "declared_block": {
+    "cause": "unselected",
+    "purpose": "identity",
+    "side": "R"
+   },
+   "dropped": 1,
+   "name": "A2",
+   "original": "T",
+   "unmarked": {
+    "agree": "U",
+    "gate": "U",
+    "narrow": "U",
+    "raw": "T",
+    "time": "U"
+   }
+  },
+  {
+   "declared_block": {
+    "cause": "unselected",
+    "purpose": "stage",
+    "side": "L"
+   },
+   "dropped": 1,
+   "name": "A3",
+   "original": "N",
+   "unmarked": {
+    "agree": "U",
+    "gate": "U",
+    "narrow": "U",
+    "raw": "N",
+    "time": "U"
+   }
+  },
+  {
+   "declared_block": {
+    "cause": "unselected",
+    "purpose": "stage",
+    "side": "R"
+   },
+   "dropped": 1,
+   "name": "A4",
+   "original": "T",
+   "unmarked": {
+    "agree": "T",
+    "gate": "T",
+    "narrow": "T",
+    "raw": "T",
+    "time": "T"
+   }
+  },
+  {
+   "declared_block": {
+    "cause": "unselected",
+    "purpose": "stage",
+    "side": "L"
+   },
+   "dropped": 1,
+   "name": "A5",
+   "original": "N",
+   "unmarked": {
+    "agree": "U",
+    "gate": "U",
+    "narrow": "U",
+    "raw": "N",
+    "time": "U"
+   }
+  },
+  {
+   "declared_block": {
+    "cause": "unselected",
+    "purpose": "stage",
+    "side": "R"
+   },
+   "dropped": 1,
+   "name": "A6",
+   "original": "N",
+   "unmarked": {
+    "agree": "U",
+    "gate": "U",
+    "narrow": "U",
+    "raw": "N",
+    "time": "U"
+   }
+  },
+  {
+   "declared_block": {
+    "cause": "unselected",
+    "purpose": "measure",
+    "side": "R"
+   },
+   "dropped": 1,
+   "name": "B1",
+   "original": "N",
+   "unmarked": {
+    "agree": "N",
+    "gate": "N",
+    "narrow": "N",
+    "raw": "N",
+    "time": "N"
+   }
+  },
+  {
+   "declared_block": {
+    "cause": "unselected",
+    "purpose": "scope",
+    "side": "R"
+   },
+   "dropped": 1,
+   "name": "B2",
+   "original": "C",
+   "unmarked": {
+    "agree": "U",
+    "gate": "U",
+    "narrow": "U",
+    "raw": "C",
+    "time": "U"
+   }
+  },
+  {
+   "declared_block": {
+    "cause": "unselected",
+    "purpose": "measure",
+    "side": "L"
+   },
+   "dropped": 1,
+   "name": "B3",
+   "original": "C",
+   "unmarked": {
+    "agree": "U",
+    "gate": "U",
+    "narrow": "U",
+    "raw": "C",
+    "time": "U"
+   }
+  },
+  {
+   "declared_block": {
+    "cause": "unselected",
+    "purpose": "stage",
+    "side": "L"
+   },
+   "dropped": 1,
+   "name": "B4",
+   "original": "N",
+   "unmarked": {
+    "agree": "U",
+    "gate": "U",
+    "narrow": "U",
+    "raw": "N",
+    "time": "U"
+   }
+  },
+  {
+   "declared_block": {
+    "cause": "unselected",
+    "purpose": "stage",
+    "side": "L"
+   },
+   "dropped": 1,
+   "name": "B5",
+   "original": "T",
+   "unmarked": {
+    "agree": "T",
+    "gate": "T",
+    "narrow": "T",
+    "raw": "T",
+    "time": "T"
+   }
+  },
+  {
+   "declared_block": {
+    "cause": "unselected",
+    "purpose": "measure",
+    "side": "R"
+   },
+   "dropped": 1,
+   "name": "B6",
+   "original": "N",
+   "unmarked": {
+    "agree": "N",
+    "gate": "N",
+    "narrow": "N",
+    "raw": "N",
+    "time": "N"
+   }
+  },
+  {
+   "declared_block": {
+    "cause": "unselected",
+    "purpose": "scope",
+    "side": "R"
+   },
+   "dropped": 1,
+   "name": "C1",
+   "original": "R",
+   "unmarked": {
+    "agree": "R",
+    "gate": "R",
+    "narrow": "R",
+    "raw": "R",
+    "time": "R"
+   }
+  },
+  {
+   "declared_block": {
+    "cause": "unselected",
+    "purpose": "exception",
+    "side": "L"
+   },
+   "dropped": 1,
+   "name": "C2",
+   "original": "N",
+   "unmarked": {
+    "agree": "N",
+    "gate": "N",
+    "narrow": "N",
+    "raw": "N",
+    "time": "N"
+   }
+  },
+  {
+   "declared_block": {
+    "cause": "unselected",
+    "purpose": "scope",
+    "side": "R"
+   },
+   "dropped": 1,
+   "name": "C3",
+   "original": "R",
+   "unmarked": {
+    "agree": "R",
+    "gate": "R",
+    "narrow": "R",
+    "raw": "R",
+    "time": "R"
+   }
+  },
+  {
+   "declared_block": {
+    "cause": "unselected",
+    "purpose": "measure",
+    "side": "R"
+   },
+   "dropped": 1,
+   "name": "C4",
+   "original": "N",
+   "unmarked": {
+    "agree": "U",
+    "gate": "U",
+    "narrow": "U",
+    "raw": "N",
+    "time": "U"
+   }
+  },
+  {
+   "declared_block": {
+    "cause": "unselected",
+    "purpose": "date",
+    "side": "L"
+   },
+   "dropped": 1,
+   "name": "C5",
+   "original": "R",
+   "unmarked": {
+    "agree": "R",
+    "gate": "R",
+    "narrow": "U",
+    "raw": "R",
+    "time": "U"
+   }
+  },
+  {
+   "declared_block": {
+    "cause": "unselected",
+    "purpose": "date",
+    "side": "L"
+   },
+   "dropped": 1,
+   "name": "C6",
+   "original": "N",
+   "unmarked": {
+    "agree": "N",
+    "gate": "N",
+    "narrow": "N",
+    "raw": "N",
+    "time": "N"
+   }
+  },
+  {
+   "declared_block": {
+    "cause": "unselected",
+    "purpose": "custody",
+    "side": "R"
+   },
+   "dropped": 1,
+   "name": "D1",
+   "original": "R",
+   "unmarked": {
+    "agree": "R",
+    "gate": "R",
+    "narrow": "R",
+    "raw": "R",
+    "time": "R"
+   }
+  },
+  {
+   "declared_block": {
+    "cause": "unselected",
+    "purpose": "date",
+    "side": "R"
+   },
+   "dropped": 1,
+   "name": "D2",
+   "original": "N",
+   "unmarked": {
+    "agree": "U",
+    "gate": "U",
+    "narrow": "U",
+    "raw": "N",
+    "time": "U"
+   }
+  },
+  {
+   "declared_block": {
+    "cause": "unselected",
+    "purpose": "measure",
+    "side": "R"
+   },
+   "dropped": 1,
+   "name": "D3",
+   "original": "R",
+   "unmarked": {
+    "agree": "R",
+    "gate": "R",
+    "narrow": "R",
+    "raw": "R",
+    "time": "R"
+   }
+  },
+  {
+   "declared_block": {
+    "cause": "unselected",
+    "purpose": "exception",
+    "side": "L"
+   },
+   "dropped": 1,
+   "name": "D4",
+   "original": "R",
+   "unmarked": {
+    "agree": "U",
+    "gate": "U",
+    "narrow": "U",
+    "raw": "R",
+    "time": "U"
+   }
+  }
+ ]
+}
