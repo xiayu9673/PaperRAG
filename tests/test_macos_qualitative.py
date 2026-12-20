@@ -1,0 +1,109 @@
+"""Native macOS smoke test with a temporary server, synthetic data and no visible window."""
+
+import platform
+import socket
+import subprocess
+import sys
+import threading
+import time
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+import uvicorn
+
+from paper_rag.web_server import create_app
+from tests.test_rag_pipeline import _write_test_config
+from tests.test_review_pipeline import make_engine
+
+SCRIPT = """
+const wait = async (selector, text='')=>{
+  for (let i=0;i<100;i++) {
+    const el=document.querySelector(selector);
+    if(el&&!el.disabled&&el.textContent.includes(text))return el;
+    await new Promise(r=>setTimeout(r,60));
+  }
+  throw new Error('Timed out '+selector+' '+document.querySelector('.ev-error')?.textContent);
+};
+await wait('#primary-project-select option[value="default"]');
+(await wait('#nav-cleaning')).click();
+(await wait('[data-file="试验.txt"]')).click();
+(await wait('[data-qualify]')).click();
+(await wait('#ev-all')).click();
+(await wait('[data-qa="literal"]')).click();
+if((await wait('.qa-picker input[name="name"]')).value!=='这次有人代送。')return 'selection lost';
+(await wait('#ev-save')).click();
+for (let i=0;document.querySelector('#ev-save')&&i<50;i++)await new Promise(r=>setTimeout(r,60));
+(await wait('#nav-evidence')).click();
+(await wait('#ev-qa')).click();
+(await wait('.qa-entry','这次有人代送。')).click();
+(await wait('.qa-context summary')).click();
+if((await wait('.qa-context mark')).textContent!=='这次有人代送。')return 'wrong context';
+(await wait('[data-qa="source"]')).click();
+if((await wait('.ev-reading mark')).textContent!=='这次有人代送。')return 'wrong source';
+(await wait('#ev-back')).click();
+await wait('#qa-tree','这次有人代送。');
+return 'passed';
+"""
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin" or int(platform.mac_ver()[0].split(".")[0]) < 12,
+    reason="requires native macOS WebKit",
+)
+def test_coding_in_native_webkit(tmp_path):
+    exe = tmp_path / "check_studio"
+    subprocess.run(
+        [
+            "xcrun",
+            "clang",
+            "-fobjc-arc",
+            "-mmacosx-version-min=12.0",
+            "-framework",
+            "Cocoa",
+            "-framework",
+            "WebKit",
+            str(Path(__file__).with_name("macos_qualitative.m")),
+            "-o",
+            str(exe),
+        ],
+        check=True,
+    )
+    with (
+        closing(make_engine(_write_test_config(tmp_path))) as engine,
+        socket.socket() as sock,
+    ):
+        folder = engine.config.primary_dir / "default"
+        folder.mkdir()
+        (folder / "试验.txt").write_text("说话人 1 00:01:00\n这次有人代送。", "utf8")
+        assert not engine.sync_primary().errors
+        sock.bind(("127.0.0.1", 0))
+        base = f"http://127.0.0.1:{sock.getsockname()[1]}/"
+        server = uvicorn.Server(
+            uvicorn.Config(create_app(engine=engine), log_level="warning")
+        )
+        thread = threading.Thread(
+            target=server.run, kwargs={"sockets": [sock]}, daemon=True
+        )
+        thread.start()
+        try:
+            for _ in range(100):
+                if server.started:
+                    break
+                time.sleep(0.05)
+            assert server.started
+            result = subprocess.run(
+                [str(exe), base, SCRIPT],
+                check=True,
+                timeout=40,
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            assert "PASS: manual coding in WKWebView" in result.stdout
+            row = engine.studio_store._conn.execute(
+                "SELECT name FROM qa_codes WHERE state='draft'"
+            ).fetchall()
+            assert [x[0] for x in row] == ["这次有人代送。"]
+        finally:
+            server.should_exit = True
+            thread.join(10)

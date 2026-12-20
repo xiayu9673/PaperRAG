@@ -19,7 +19,7 @@ function backupSettings(root) {
         <button id="backup-audio" class="btn btn-xs btn-secondary">选择录音文件夹…</button>
         <span id="backup-audio-path"></span>
       </details>
-      <p class="settings-note">两种备份都含可能敏感的校对原话、标注、词表、缺口、报告与核实引文。${window.EvidenceUI?"也含研究摘录、用途和备忘。旧程序无法读取此新版备份。":""}备份未加密，请保存在私密位置。模型、接口密钥和定位缓存不随包迁移。</p>
+      <p class="settings-note">两种备份都含可能敏感的校对原话、标注、词表、缺口、报告与核实引文。${window.EvidenceUI?"也含研究摘录、用途、码本、赋码历史和备忘。有码本的备份需用 2.3.0 或兼容新版恢复。":""}备份未加密，请保存在私密位置。模型、接口密钥和定位缓存不随包迁移。</p>
       <div class="settings-action-row">
         <button class="btn btn-sm btn-primary" id="backup-create">一键备份</button>
         <button class="btn btn-sm btn-ghost" id="backup-reveal">打开文件夹</button>
@@ -164,6 +164,7 @@ function backupSettings(root) {
       ${info.light ? '<p class="settings-note">默认从当前双库核对并复制原件。原件在别处可另选目录。</p>' : ""}
       ${info.included.length ? '<p class="settings-note">随包恢复为只读项目　'+esc(info.included.join("、"))+'</p>' : ""}
       ${info.audio ? '<p class="settings-note">另存 '+esc(info.audio)+' 份录音，需重新关联。</p>' : ""}
+      ${c.qa_codes!=null?'<p class="settings-note">项目码本共 '+esc(c.qa_codes)+' 个编码 · '+esc(c.qa_changes)+' 次赋码操作。需使用 2.3.0 或兼容新版恢复。</p>':""}
       <div class="backup-folders"></div>
       <p class="settings-note">保留本机模型与接口设置。恢复后请同步双库并重新连接助手。</p>
       <button class="btn btn-sm btn-secondary" id="backup-restore">恢复到新副本</button>`;

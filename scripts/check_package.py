@@ -18,6 +18,8 @@ def check_review_files(archive: ZipFile, root: str, platform: str) -> None:
     files.add(src / "review_eval" / "pilot.html")
     files.update(src / "web" / name for name in ("review_eval.js", "review_eval.css"))
     files.update(src.glob("evidence_*.py"))
+    files.update((src / "qualitative").glob("*.py"))
+    files.update(src / "web" / name for name in ("qualitative.js", "qualitative.css"))
     files.update(src / "web" / name for name in ("evidence.js", "evidence.css"))
     files.update(src / path for path in ("web/backup.js", "web/citations.js", "web/review.js", "web/review.css", "web/app.js", "web/index.html",
                                                  "web/styles.css", "skills/paper-rag-review/SKILL.md"))

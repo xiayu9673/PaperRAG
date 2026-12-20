@@ -66,21 +66,22 @@
     return sel.toString();
   }
 
-  async function capture(ref, hint="", proof="", supersedes_id="") {
+  async function capture(ref, hint="", proof="", supersedes_id="", coding=false) {
     const project=ref.kb==="primary" ? ref.project : active()?currentProject():state.selectedProject || "";
     const source={kb:ref.kb,source_project:ref.kb==="primary"?project:"",rel_path:ref.relative_path,
       edition:ref.edition || "",review_version:ref.review_version || "",segment_id:ref.segment_id || "",
       page:ref.page || 1, hint:Array.from(hint).length<=16000?hint:""};
-    const d=dialog("保存摘录",`
+    const d=dialog(coding?"选取原句并编码":"保存摘录",`
       <div id="ev-target">${esc(projectName(project))} · ${esc(ref.relative_path.split("/").pop())}</div>
       <div class="ev-between"><strong id="ev-at">正在核对来源…</strong>
         <div class="ev-controls">${btn("prev","上一处")}<input aria-label="页或段序号" id="ev-index" type="number" min="1">
         <span id="ev-total"></span>${btn("next","下一处")}</div></div>
       <label>选择连续原句<textarea id="ev-text" rows="7" readonly spellcheck="false"></textarea></label>
       <div class="ev-between"><span class="ev-note" id="ev-range"></span>${btn("all","选中整段")}</div>
+      ${window.Qualitative?'<details class="qa-capture"><summary>编码</summary><div class="qa-picker"></div></details>':""}
       <label>归入问题或论点<select id="ev-place"></select></label>
       <details><summary>材料性质、主题和备忘</summary>${fields()}</details>`,
-      btn("this-doc","本篇摘录")+btn("save","保存摘录","primary"));
+      btn("this-doc","本篇摘录")+btn("save",coding?"保存并编码":"保存摘录","primary"));
     let current, opened, token=0;
     const area=by("text"), save=by("save");
     save.disabled=true;
@@ -118,6 +119,16 @@
       by("all").disabled=!area.value.trim();
       area.focus();
       const points=Array.from(r.text);
+      // A second occurrence is safe to preselect only on the unchanged, identified turn.
+      if(unit===undefined && ref.selected && source.hint){
+        const {pos,body}=ref.selected;
+        const end=pos+Array.from(source.hint).length;
+        if(body===r.text && points.slice(pos,end).join("")===source.hint){
+          r.start=pos;r.stop=end;r.ambiguous=false;
+        }else{
+          r.start=r.stop=0;r.unmatched=true;
+        }
+      }
       area.setSelectionRange(points.slice(0,r.start).join("").length,points.slice(0,r.stop).join("").length);
       if (r.start) area.scrollTop=Math.max(0,area.scrollHeight*r.start/points.length-area.clientHeight/2);
       update();
@@ -134,6 +145,7 @@
         if (project && project!==state.selectedProject) selectPrimaryProject(project);
         showSource(ref.kb,ref.relative_path);
       });
+      const codingData=window.Qualitative?.linkCapture(d,scopeOf(opened),area,coding);
       await load();
       if(!d.open)return;
       by("prev").onclick=()=>load(current.unit-1).catch(report);
@@ -147,17 +159,24 @@
         const exact=area.value.slice(area.selectionStart,area.selectionEnd);
         if(!exact.trim()) throw new StudioProblem("请先选择要保存的原句。");
         const topic=opened.topics.find(t=>t.id===by("place").value);
-        const result=await request("items",{...scopeOf(opened),...values(),ticket:current.ticket,
+        const assignments=codingData?.();
+        const result=await request("items",{...scopeOf(opened),...values(),coding:assignments,ticket:current.ticket,
           start,stop:start+Array.from(exact).length, exact,proof,supersedes_id,
           topic_id:topic?.id,statement_rev:topic?.statement_rev});
         if(!d.open)return;
         d.close();
+        if(assignments){
+          toast(result.added.length?"已保存原句，新增 "+result.added.length+" 个编码。":"该句已使用所选编码，原判断保留。","success");
+          if(active()&&workspace)workspace.refresh();
+          else if(active())refresh(false,result.id);
+          return;
+        }
         toast(result.reused?"这处原句已保存，原用途和备忘保留。":"已保存到研究证据 · "+projectName(project),"success");
         if(result.reused || supersedes_id) {
           closeDocDrawer();
           if (project && project!==state.selectedProject) selectPrimaryProject(project);
           jump({id:result.id});
-        } else if (active()) refresh();
+        } else if (active()) { if(workspace) workspace.refresh(); else refresh(); }
       });
     } catch(e) { report(e); }
     function report(e) {
@@ -172,15 +191,17 @@
   $("nav-search").insertAdjacentHTML("afterend",`<button class="nav-pill" id="nav-evidence" data-view="evidence">
     <svg class="nav-icon" aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5">
     <path d="M5 3h10v14l-5-3-5 3zM8 7h4M8 10h3"/></svg><span>研究证据</span></button>`);
-  $("nav-evidence").onclick=()=>switchView("evidence");
+  $("nav-evidence").onclick=()=>{analysis=false;switchView("evidence");};
   $("view-search").insertAdjacentHTML("afterend",`<section id="view-evidence" class="view hidden" aria-label="研究证据"></section>`);
   const view=$("view-evidence");
   const active=()=>state.activeView==="evidence";
   const post=(action,body={},signal)=>request(action,{...scope,...body},signal);
   let scope=null, topics=[], filters={}, selected="", entries=[], compare=[], sequence=0, controller, next;
+  let analysis=false, workspace=null;
   let returnToList=false, jumpTo=null, literatureOnly=false, lastProject="";
   const currentProject=()=>literatureOnly?"":state.selectedProject||"";
   function jump(opts){
+    analysis=false;
     jumpTo=opts;
     switchView("evidence");
   }
@@ -192,14 +213,21 @@
     const tools=document.createElement("div");
     tools.id="ev-drawer";
     tools.className="ev-controls";
-    tools.innerHTML=btn("excerpt","保存摘录","secondary")+btn("back","← 返回证据");
+    tools.innerHTML=btn("excerpt","保存摘录","secondary")+
+      (window.Qualitative?btn("code","编码","secondary"):"")+btn("back",analysis?"← 返回编码":"← 返回证据");
     const tabs=document.querySelector(".drawer-tabs");
     tabs.appendChild(tools);
     by("back").hidden=!active();
     by("back").onclick=closeDocDrawer;
     by("excerpt").hidden=!!options?.record;
     by("excerpt").onmousedown=e=>e.preventDefault();
-    by("excerpt").onclick=()=>{
+    if(by("code")){
+      by("code").hidden=by("excerpt").hidden;
+      by("code").onmousedown=e=>e.preventDefault();
+      by("code").onclick=()=>startCapture(true);
+    }
+    by("excerpt").onclick=()=>startCapture(false);
+    function startCapture(coding){
       const tab=document.querySelector(".drawer-tab.active")?.dataset.tab;
       const ocr=tab==="ocr";
       const pane=$("drawer-tab-"+tab);
@@ -209,7 +237,7 @@
         page:f.page || Number(doc.raw_url.split("#page=")[1]) || 1, segment_id:f.segment_id,
         edition:f.review_version?"confirmed":"",review_version:f.review_version};
       const match=pane.querySelector(".matched-passage mark")?.textContent;
-      capture(ref,hint || match || "");
+      capture(ref,hint || match || "","","",coding);
     };
     if(options?.evidence){
       const {item,proof}=options.evidence;
@@ -222,6 +250,7 @@
   }
 
   function leave(){
+    workspace=null;
     sequence++;
     controller?.abort();
     view.replaceChildren();
@@ -239,7 +268,7 @@
     leave();
     const seq=sequence;
     view.innerHTML=`<header class="view-header"><div><div class="breadcrumb">${esc(projectName(project))}</div>
-      <h1>研究证据</h1></div><div class="header-actions">${btn("new","新建问题","secondary")}
+      <h1>研究证据</h1></div><div class="header-actions">${window.Qualitative?btn("qa","质性分析","secondary"):""}${btn("new","新建问题","secondary")}
       ${btn("write","写作预览","primary")}</div></header>
       <div class="ev-toolbar"><select id="ev-topic" aria-label="研究问题和论点"></select>
       <input type="search" id="ev-search" aria-label="搜索摘录" placeholder="搜原句、主题或备忘" maxlength="256">
@@ -247,6 +276,7 @@
       <div id="ev-tools" class="ev-controls"></div><div role="status" id="ev-message"></div>
       <div id="ev-layout"><section id="ev-list" aria-label="摘录列表"></section>
       <section aria-label="摘录详情" id="ev-detail"></section></div>`;
+    if(by("qa"))by("qa").disabled=true;
     by("write").disabled=by("new").disabled=true;
     by("message").textContent="正在打开研究记录…";
     try{
@@ -255,6 +285,15 @@
       if(!reset && opened.space_id!==scope.space_id){filters={};selected="";}
       scope=scopeOf(opened);
       topics=opened.topics;
+      if(analysis&&window.Qualitative){
+        workspace=window.Qualitative.mount(view,scope,projectName(project),
+          ()=>{analysis=false;enter();},id=>jump({filters:{id},id}));
+        return;
+      }
+      if(by("qa")){
+        by("qa").disabled=false;
+        by("qa").onclick=()=>{analysis=true;enter();};
+      }
       by("search").value=filters.q || "";
       by("new").disabled=by("write").disabled=false;
       by("new").onclick=()=>topicDialog();
@@ -394,6 +433,7 @@
         <blockquote>${esc(i.exact)}</blockquote>
         <div class="ev-controls">
         ${p.valid?btn("copy","复制摘录及出处","secondary"):""}
+        ${window.Qualitative?btn("item-code","编码","secondary"):""}
         ${sel.segment_id?btn("listen","对照与回听"):""}
         ${p.scan_hit&&!p.valid?btn("scan","核对影印页"):""}
         ${p.available_proof&&!p.valid?btn("recheck","关联新核验","secondary"):""}
@@ -415,6 +455,8 @@
           ${btn("edit","分类与备忘")}</div>${i.memo?`<p>${esc(i.memo)}</p>`:""}
         <details><summary>更多操作</summary><div class="ev-note">版本 ${esc(i.source_rev.slice(0,10))} · 保存于 ${esc(new Date(i.created_at).toLocaleString())}</div>
         ${btn("delete","删除摘录")}</details>`;
+      if(by("item-code"))by("item-code").onclick=()=>window.Qualitative.itemDialog(
+        scope,id,()=>refresh(false,id),()=>detail(id,true));
       by("list-back").onclick=()=>{
         by("layout").classList.remove("ev-show");
         by("list").querySelector('[aria-pressed=true]')?.focus();
@@ -470,7 +512,7 @@
     if(seq!==sequence||!active())return;
     const titles={use:"从此问题或论点移除？",item:"删除整条摘录？",topic:"删除问题或论点？",conflict:"解除矛盾标记？"};
     const note=body.kind==="item"?"原件保持不变。摘录和备忘将被删除。":"原文摘录将保留。";
-    if(!await confirmAction(titles[body.kind],`${note}涉及 ${r.uses} 条用途和 ${r.conflicts} 处分歧。`,"确认"))return;
+    if(!await confirmAction(titles[body.kind],`${note}涉及 ${r.uses} 条用途和 ${r.conflicts} 处分歧。${r.coding?"还会删除 "+r.coding+" 份赋码记录及其历史。":""}`,"确认"))return;
     await post("removal/confirm",{ticket:r.ticket});
     d?.close();
     if(body.kind==="topic"){filters.topic_id="";compare=[];}
@@ -712,18 +754,19 @@
   $("view-cleaning").prepend(back);
 
   window.EvidenceUI={
-    attach,capture,enter,leave,
+    attach,capture,enter,leave,dialog,editions,
     updateNav(){ $("nav-evidence").classList.toggle("active",active()); },
     detach(){ by("drawer")?.remove(); },
     impact: project=>request("impact",{project}),
     switchTo(name){
-      if(name!=="evidence"){leave();literatureOnly=false;}
+      if(name!=="evidence"){analysis=false;leave();literatureOnly=false;}
       if(name!=="cleaning" || state.selectedProject!==scope?.project)returnToList=false;
       back.classList.toggle("hidden",!returnToList);
     },
     onClose(){
       by("drawer")?.remove();
-      if(active()&&selected&&by("detail"))detail(selected,true);
+      if(active()&&workspace)workspace.resume();
+      else if(active()&&selected&&by("detail"))detail(selected,true);
     }
   };
 })();

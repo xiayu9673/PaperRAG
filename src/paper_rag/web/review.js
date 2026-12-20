@@ -633,7 +633,7 @@
           ${shortBtn("data-evidence","查找依据",doc.stale)}
           ${shortBtn("data-check",s.checked?"撤销检查":"标记已检查",doc.stale)}
           ${window.EvidenceUI && (view==="original" || view==="corrected" && doc.confirmed && !doc.dirty)
-            ?shortBtn("data-excerpt","保存摘录",doc.stale):""}
+            ?shortBtn("data-excerpt","保存摘录",doc.stale)+(window.Qualitative?shortBtn("data-qualify","编码",doc.stale):""):""}
           ${shortBtn("data-copy","复制出处",doc.stale)}
         </div>
       </article>`;
@@ -871,6 +871,9 @@
     },true);
   }
 
+  turns.addEventListener("mousedown",event=>{
+    if(event.target.closest("[data-qualify],[data-excerpt]"))event.preventDefault();
+  });
   turns.addEventListener("click",async event=>{
     const node=event.target.closest("[data-segment]");
     const button=event.target.closest("button");
@@ -889,11 +892,12 @@
     if("markHere" in b) return markHere(s);
     if("evidence" in b) return findEvidence(s);
     if("check" in b) return mutate("check",{segment_id:s.id,checked:!s.checked},{target:s.id});
-    if("excerpt" in b) {
+    if("excerpt" in b || "qualify" in b) {
       const span=selectedSpan();
       return window.EvidenceUI.capture({kb:"primary",project,relative_path:rel,segment_id:s.id,
+        selected:span?.segment===s.id?{pos:span.pos,body:s[view]}:null,
         edition:view==="original"?"original":"confirmed",review_version:view==="original"?"":doc.published_id},
-        span?.segment===s.id?span.text:"");
+        span?.segment===s.id?span.text:"","","","qualify" in b);
     }
     if("copy" in b) {
       const attrs=[rel,s.location,s.start==null?"":timestamp(s.start),names[view]].filter(Boolean);
@@ -966,6 +970,7 @@
       const impact=await window.EvidenceUI?.impact(proj);
       host.innerHTML=`<p class="review-caption">本机另有 ${c.annotations} 条标注、${c.gaps} 条缺口、${c.reports} 份报告、${c.rules} 条词条及 ${c.proposals} 条校对记录。</p>
         ${impact?.total?'<p class="review-caption">另将清除 '+impact.total+' 条研究摘录、'+impact.topics+' 个问题或论点及 '+impact.uses+' 条用途。项目记录导出不含研究证据，需要保留时请先备份。</p>':""}
+        ${impact?.codes?'<p class="review-caption">还会清除本项目的 '+impact.codes+' 个编码和 '+impact.marks+' 份赋码记录及其历史。项目记录导出不包含这些内容，请先备份。</p>':""}
         <button type="button" class="btn btn-secondary" id="review-project-export">先导出项目记录</button>`;
       const btn=query(host,"button");
       btn.onclick=()=>guarded(btn,async()=>{

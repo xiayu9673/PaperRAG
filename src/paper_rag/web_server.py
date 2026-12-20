@@ -834,14 +834,16 @@ def create_app(
         html = html.replace("__CURRENT_LIBRARY__", library["id"])
         html = html.replace("<!-- evidence-assets -->",
                             '<link rel="stylesheet" href="/assets/evidence.css">'
-                            '<script src="/assets/evidence.js"></script>')
+                            '<script src="/assets/evidence.js"></script>'
+                            '<link rel="stylesheet" href="/assets/qualitative.css">'
+                            '<script src="/assets/qualitative.js"></script>')
         if active_engine.config.index_dir.parent.name.startswith("restored-"):
             html = html.replace('data-library="', f'data-recovered="{library["id"]}" data-library="', 1)
         html = html.replace("<!-- review-eval-assets -->",
                             '<link rel="stylesheet" href="/assets/review_eval.css">'
                             '<script src="/assets/review_eval.js"></script>')
         for asset in ("review_eval.js", "review_eval.css", "review.css", "review.js",
-                      "citations.js", "backup.js", "evidence.js", "evidence.css"):
+                      "citations.js", "backup.js", "evidence.js", "evidence.css", "qualitative.js", "qualitative.css"):
             file = WEB_ASSETS_DIR / asset
             if file.is_file():
                 html = html.replace(f"/assets/{asset}", f"/assets/{asset}?v={file.stat().st_mtime_ns}")
