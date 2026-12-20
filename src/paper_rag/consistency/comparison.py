@@ -34,10 +34,10 @@ PROCESS = (
     ("登记", "执行"),
 )
 ROLE = re.compile(
-    "书记|理事|会计|教师|老师|经理|校长|代表|干部|出纳|站长|司机|班长|护林员|护士|医生|村长|厂长|工人|民警|工号|警号|队员|创办人|主任|联络员|职工|调解员|所长"
+    "书记|理事|会计|教师|老师|经理|校长|代表|干部|出纳|站长|司机|班长|护林员|护士|医生|村长|厂长|工人|民警|工号|警号|队员|创办人|主任|联络员|职工|管理员|管理人|技术员|工程师|经办员|调解员|所长"
 )
 PERSON = re.compile(
-    "出生|生于|入职|首次上岗|上任|调到|调进|调任|退休|当选|转正|工作过|参加工作|开始工作|就职|任职|离职|同名|另一位|重名|工号"
+    "出生|生于|入职|上班|上岗|报到|到职|就任|上任|调到|调进|调任|退休|当选|转正|工作过|参加工作|开始工作|就职|任职|离职|同名|另一位|重名|工号"
 )
 ORG = re.compile(
     r"([\u3400-\u9fff]{2,12}?)(派出所|代办所|办证处|办事处|卫生院|小学|中学|医院|公司|合作社|服务站|居委会|村委会|镇|县|厂|乡|社区|窗口|村|站|区|队|局|所)"
@@ -134,7 +134,6 @@ def criterion(name, status, reason, values, refs):
 
 
 def identity(parts, refs):
-    left, right = parts
     both = "\n".join(parts)
     roles = [sorted(set(ROLE.findall(t))) for t in parts]
     places2 = [places(t) for t in parts]
@@ -145,7 +144,7 @@ def identity(parts, refs):
         return criterion("主体", state, why, values, refs)
 
     if re.search(
-        "同名不同人|另一个同名|另一位|不同的人|是两个人|不是同一人|不是一个人|两位同名|同名的另一|分属不同|两人各自|是姐妹俩|跟.{1,10}无亲无故",
+        "同名不同人|另一个同名|另一位|不同的人|同名的.{0,12}从没在|是两个人|不是同一人|不是一个人|两位同名|同名的另一|分属不同|两人各自|是姐妹俩|跟.{1,10}无亲无故",
         both,
     ):
         return verdict(EXCLUDED, "两端有明确的不同对象说明，不据此认定同一人。")
@@ -175,7 +174,17 @@ def identity(parts, refs):
     changed = any(all(x) and set(x[0]).isdisjoint(x[1]) for x in [roles, places2])
     if changed and (all(PERSON.search(t) for t in parts) or all(roles)):
         return verdict(UNKNOWN, "地点、单位或职务不同，可能同名或调任，需补履历。")
-    if all(PERSON.search(t) for t in parts) and not any(set(x[0]) & set(x[1]) for x in [roles, places2]):
+    if all(PERSON.search(t) for t in parts) and not set(places2[0]) & set(places2[1]):
+        shared_office = set(roles[0]) & set(roles[1])
+        # A generic occupation is not a unique identity. Check a named post or tenure.
+        if shared_office and all(re.search("首任|第一任|唯一|独任", t) for t in parts):
+            contexts = [
+                set(re.findall(r"([\u3400-\u9fff]{2,5})的?(?:唯一|首任|第一任|独任)", t)) for t in parts
+            ]
+            if contexts[0] & contexts[1]:
+                return verdict(MATCH, "两端指向相同的特定职务，请核对任期及原名。")
+        if shared_office and len(native._grams(parts[0]) & native._grams(parts[1])) >= 5:
+            return verdict(NA, "职务及相邻称谓接近，只供对读，不自动合并人物。")
         return verdict(UNKNOWN, "缺少可跨稿对应的身份线索，请先核实人物。")
     return verdict(NA, "职务和姓名只能辅助查找，未自动合并身份。")
 
@@ -227,6 +236,15 @@ def event(parts, dates, refs):
         *basis, [("person", "house"), ("year", "month", "week", "day", "quarter", "total"), ("pre", "post")]
     ):
         return verdict(EXCLUDED, "统计期间、计量对象或税前税后口径不同。")
+    # Two independently scoped appointments can coexist even if the person
+    # turns out to be the same. Do not infer two identities from a transfer.
+    jobs = [set(re.findall("入职|任职|上任|当选|退休|报到|就职|转正", t)) for t in parts]
+    if jobs[0] & jobs[1] and not re.search("生平|唯一|首次|第一次|同一|调任|调到|调进", both):
+        regions = [places(t) for t in parts]
+        if all(len(z) == 1 for z in regions):
+            x, y = regions[0][0], regions[1][0]
+            if x != y and x[-1] == y[-1] and x[-1] in "村镇乡县区" and all(ROLE.search(t) for t in parts):
+                return verdict(EXCLUDED, "两处任职分属不同地区，不能据此认定是同一次任职。")
     if native._different_batch(*parts):
         return verdict(EXCLUDED, "批次或地点有别，请按具体业务分别对读。")
     if re.search("农历|阴历", both) or any(
@@ -443,6 +461,25 @@ def assess(snap, ends, refs=()):
     )
 
 
+GOODS = re.compile(rf"(?<![零百千万点.\d])({NUM})(桶|袋|箱|包|套|辆|台|斤|公斤|瓶|册|本|张|盒|块|升|吨)")
+DELIVERY = re.compile("领|给|发|配|分|实际|到手|收取|拿到|配送")
+
+
+def incompatible_goods(a, b):
+    """Compare one measured physical distribution in the same unit, not totals vs per-household amounts."""
+    if not all(DELIVERY.search(t) for t in (a, b)) or re.search(
+        "大概|可能|计划|估计|约|至多|至少|最多|左右|不到|多于|少于|合计|一共|总计|每人", a + b
+    ):
+        return False
+    if not re.search("每户|每家|每位|一律|都领|都发|统一", a + b):
+        return False
+    x, y = GOODS.findall(a), GOODS.findall(b)
+    if len(x) != 1 or len(y) != 1 or x[0][1] != y[0][1]:
+        return False
+    amounts = [number(t[0][0]) for t in (x, y)]
+    return None not in amounts and amounts[0] != amounts[1]
+
+
 def screening(snap, engine, vector=False):
     """Keep the original menu for discovery; triage potential alerts separately."""
     result = native.candidates(snap, engine, vector)
@@ -457,15 +494,42 @@ def screening(snap, engine, vector=False):
         x, y = (parts[k] for k in edge)
         docs = [snap["sources"][snap["units"][p["id"]]["source"]] for p in (x, y)]
         is_rule = any(not d["group"] for d in docs)
-        if (
-            not rows
-            and not is_rule
-            and not re.search("按日领|日结|按日结算|按周领|按月领|按天领", x["text"] + y["text"])
-        ):
-            continue
-        if not rows and len(native._grams(x["text"]) & native._grams(y["text"])) < 2:
-            continue
+        if not rows:
+            a, b = x["text"], y["text"]
+            shared = native._grams(a) & native._grams(b)
+            if len(shared) < 2:
+                continue
+            if not is_rule:
+                if len(shared) >= 4 and incompatible_goods(a, b):
+                    rows = [
+                        dict(actor="local", kind="C", reason="同类发放的数量不同，请核实对应批次和每户口径。")
+                    ]
+                elif not (
+                    re.search("按日领|日结|按日结算|按周领|按月领|按天领", a + b)
+                    or all(PERSON.search(t) and DATE.search(t) for t in (a, b))
+                    and any(
+                        g
+                        not in {
+                            "上任",
+                            "入职",
+                            "年入",
+                            "年上",
+                            "出生",
+                            "工作",
+                            "上班",
+                            "调入",
+                            "年出",
+                            "转正",
+                            "年调",
+                            "退休",
+                        }
+                        for g in shared
+                    )
+                ):
+                    continue
         ends = [scope.end(snap, p["id"], p["text"], p["offset"]) for p in (x, y)]
+        for row in rows:
+            row.setdefault("ends", ends)
         result_check = assess(snap, ends)
         policy = result_check["criteria"][2]
         if result_check["status"] == EXCLUDED:
@@ -519,4 +583,4 @@ def screening(snap, engine, vector=False):
             hits.append(dict(ends=ends, actor="local", kind="U", reason=result_check["reason"]))
         else:
             hits.extend(rows)
-    return dict(result, hits=hits, version="comparison-1", exclusions=excluded)
+    return dict(result, hits=hits, version="comparison-2", exclusions=excluded)

@@ -74,6 +74,6 @@ if __name__ == "__main__":
         subset = [r for r in rows if r["id"].startswith(group)]
         print(group, *[summary(subset, m) for m in ("before", "after")])
         print([(r["id"], r["expect"], r["after"]) for r in subset if r["after"] != [r["expect"]]])
-    (HOME / "development_results.json").write_text(
+    (HOME / "development_retest.json").write_text(
         json.dumps(rows, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf8"
     )

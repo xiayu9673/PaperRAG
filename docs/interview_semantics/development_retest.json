@@ -1,0 +1,1125 @@
+[
+  {
+    "after": [
+      "T"
+    ],
+    "before": [
+      "T"
+    ],
+    "domain": "事",
+    "expect": "T",
+    "id": "P01",
+    "retrieved": true,
+    "state": "supported",
+    "why": "两段日期不重叠，请确认所说的是同一次动作。"
+  },
+  {
+    "after": [
+      "T"
+    ],
+    "before": [
+      "T"
+    ],
+    "domain": "事",
+    "expect": "T",
+    "id": "P02",
+    "retrieved": true,
+    "state": "supported",
+    "why": "两段日期不重叠，请确认所说的是同一次动作。"
+  },
+  {
+    "after": [
+      "T"
+    ],
+    "before": [
+      "T"
+    ],
+    "domain": "事",
+    "expect": "T",
+    "id": "P03",
+    "retrieved": true,
+    "state": "supported",
+    "why": "两段日期不重叠，请确认所说的是同一次动作。"
+  },
+  {
+    "after": [
+      "T"
+    ],
+    "before": [
+      "T"
+    ],
+    "domain": "事",
+    "expect": "T",
+    "id": "P04",
+    "retrieved": true,
+    "state": "supported",
+    "why": "两段日期不重叠，请确认所说的是同一次动作。"
+  },
+  {
+    "after": [
+      "T"
+    ],
+    "before": [
+      "T"
+    ],
+    "domain": "事",
+    "expect": "T",
+    "id": "P05",
+    "retrieved": true,
+    "state": "na",
+    "why": "请先核对所指对象、事项和时间。"
+  },
+  {
+    "after": [
+      "T"
+    ],
+    "before": [
+      "T"
+    ],
+    "domain": "事",
+    "expect": "T",
+    "id": "P06",
+    "retrieved": true,
+    "state": "supported",
+    "why": "两段日期不重叠，请确认所说的是同一次动作。"
+  },
+  {
+    "after": [
+      "C"
+    ],
+    "before": [
+      "C"
+    ],
+    "domain": "事",
+    "expect": "C",
+    "id": "P07",
+    "retrieved": true,
+    "state": "supported",
+    "why": "两端提及相同阶段，仍要核对对象和批次。"
+  },
+  {
+    "after": [
+      "C"
+    ],
+    "before": [
+      "C"
+    ],
+    "domain": "事",
+    "expect": "C",
+    "id": "P08",
+    "retrieved": true,
+    "state": "na",
+    "why": "请先核对所指对象、事项和时间。"
+  },
+  {
+    "after": [
+      "C"
+    ],
+    "before": [
+      "C"
+    ],
+    "domain": "事",
+    "expect": "C",
+    "id": "P09",
+    "retrieved": true,
+    "state": "na",
+    "why": "请先核对所指对象、事项和时间。"
+  },
+  {
+    "after": [
+      "C"
+    ],
+    "before": [
+      "C"
+    ],
+    "domain": "事",
+    "expect": "C",
+    "id": "P10",
+    "retrieved": true,
+    "state": "na",
+    "why": "请先核对所指对象、事项和时间。"
+  },
+  {
+    "after": [
+      "U"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "事",
+    "expect": "C",
+    "id": "P11",
+    "retrieved": true,
+    "state": "missing",
+    "why": "需核实计酬与实际领取是否同一时间、是否属于同一批人员。"
+  },
+  {
+    "after": [
+      "C"
+    ],
+    "before": [
+      "C"
+    ],
+    "domain": "事",
+    "expect": "C",
+    "id": "P12",
+    "retrieved": true,
+    "state": "na",
+    "why": "请先核对所指对象、事项和时间。"
+  },
+  {
+    "after": [
+      "V"
+    ],
+    "before": [
+      "V"
+    ],
+    "domain": "人",
+    "expect": "V",
+    "id": "P13",
+    "retrieved": true,
+    "state": "na",
+    "why": "请先核对所指对象、事项和时间。"
+  },
+  {
+    "after": [
+      "V"
+    ],
+    "before": [
+      "V"
+    ],
+    "domain": "人",
+    "expect": "V",
+    "id": "P14",
+    "retrieved": true,
+    "state": "missing",
+    "why": "缺访谈日期或历法依据，无法对齐绝对时间。"
+  },
+  {
+    "after": [
+      "V"
+    ],
+    "before": [
+      "V"
+    ],
+    "domain": "人",
+    "expect": "V",
+    "id": "P15",
+    "retrieved": true,
+    "state": "na",
+    "why": "请先核对所指对象、事项和时间。"
+  },
+  {
+    "after": [
+      "V"
+    ],
+    "before": [
+      "V"
+    ],
+    "domain": "人",
+    "expect": "V",
+    "id": "P16",
+    "retrieved": true,
+    "state": "na",
+    "why": "请先核对所指对象、事项和时间。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "人",
+    "expect": "N",
+    "id": "P17",
+    "retrieved": true,
+    "state": "excluded",
+    "why": "两处任职分属不同地区，不能据此认定是同一次任职。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "人",
+    "expect": "N",
+    "id": "P18",
+    "retrieved": true,
+    "state": "excluded",
+    "why": "两处任职分属不同地区，不能据此认定是同一次任职。"
+  },
+  {
+    "after": [
+      "U"
+    ],
+    "before": [
+      "T"
+    ],
+    "domain": "人",
+    "expect": "N",
+    "id": "P19",
+    "retrieved": true,
+    "state": "missing",
+    "why": "地点、单位或职务不同，可能同名或调任，需补履历。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "人",
+    "expect": "N",
+    "id": "P20",
+    "retrieved": true,
+    "state": "missing",
+    "why": "同名不足以确认同一人，请核对所在单位或履历。"
+  },
+  {
+    "after": [
+      "U"
+    ],
+    "before": [
+      "T"
+    ],
+    "domain": "人",
+    "expect": "N",
+    "id": "P21",
+    "retrieved": true,
+    "state": "missing",
+    "why": "地点、单位或职务不同，可能同名或调任，需补履历。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "C"
+    ],
+    "domain": "人",
+    "expect": "N",
+    "id": "P22",
+    "retrieved": true,
+    "state": "excluded",
+    "why": "两端有明确的不同对象说明，不据此认定同一人。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "T"
+    ],
+    "domain": "事",
+    "expect": "N",
+    "id": "P23",
+    "retrieved": true,
+    "state": "excluded",
+    "why": "分别谈开工和完工，两个阶段可以并存。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "事",
+    "expect": "N",
+    "id": "P24",
+    "retrieved": true,
+    "state": "excluded",
+    "why": "统计期间、计量对象或税前税后口径不同。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "事",
+    "expect": "N",
+    "id": "P25",
+    "retrieved": true,
+    "state": "na",
+    "why": "请先核对所指对象、事项和时间。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "事",
+    "expect": "N",
+    "id": "P26",
+    "retrieved": true,
+    "state": "supported",
+    "why": "时间区间相交，单凭日期精度差异不能判为分歧。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "事",
+    "expect": "N",
+    "id": "P27",
+    "retrieved": true,
+    "state": "na",
+    "why": "请先核对所指对象、事项和时间。"
+  },
+  {
+    "after": [
+      "R"
+    ],
+    "before": [
+      "R"
+    ],
+    "domain": "规",
+    "expect": "R",
+    "id": "P28",
+    "retrieved": true,
+    "state": "supported",
+    "why": "同一单位的数量越过规则界限，需核对执行情况。"
+  },
+  {
+    "after": [
+      "R"
+    ],
+    "before": [
+      "R"
+    ],
+    "domain": "规",
+    "expect": "R",
+    "id": "P29",
+    "retrieved": true,
+    "state": "supported",
+    "why": "同一单位的数量越过规则界限，需核对执行情况。"
+  },
+  {
+    "after": [
+      "R"
+    ],
+    "before": [
+      "R"
+    ],
+    "domain": "规",
+    "expect": "R",
+    "id": "P30",
+    "retrieved": true,
+    "state": "supported",
+    "why": "已定位条款及做法，仍需核实触发条件和执行记录。"
+  },
+  {
+    "after": [
+      "R"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "规",
+    "expect": "R",
+    "id": "P31",
+    "retrieved": true,
+    "state": "supported",
+    "why": "陈述的结束时间早于规定时点，请查当日适用安排。"
+  },
+  {
+    "after": [
+      "R"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "规",
+    "expect": "R",
+    "id": "P32",
+    "retrieved": true,
+    "state": "supported",
+    "why": "陈述中有留存行为，请核对禁止性条款的范围。"
+  },
+  {
+    "after": [
+      "R"
+    ],
+    "before": [
+      "R"
+    ],
+    "domain": "规",
+    "expect": "R",
+    "id": "P33",
+    "retrieved": true,
+    "state": "supported",
+    "why": "已定位条款及做法，仍需核实触发条件和执行记录。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "规",
+    "expect": "N",
+    "id": "P34",
+    "retrieved": true,
+    "state": "supported",
+    "why": "数量满足界限，等于界限也符合要求。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "规",
+    "expect": "N",
+    "id": "P35",
+    "retrieved": true,
+    "state": "supported",
+    "why": "数量满足界限，等于界限也符合要求。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "规",
+    "expect": "N",
+    "id": "P36",
+    "retrieved": true,
+    "state": "supported",
+    "why": "已定位条款及做法，仍需核实触发条件和执行记录。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "R"
+    ],
+    "domain": "规",
+    "expect": "N",
+    "id": "P37",
+    "retrieved": true,
+    "state": "excluded",
+    "why": "文件限定的地点或办理单位与所述业务不同。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "规",
+    "expect": "N",
+    "id": "P38",
+    "retrieved": true,
+    "state": "missing",
+    "why": "需补当时有效的版本及业务发生日期。"
+  },
+  {
+    "after": [
+      "T"
+    ],
+    "before": [
+      "T"
+    ],
+    "domain": "人",
+    "expect": "T",
+    "id": "D01",
+    "retrieved": true,
+    "state": "supported",
+    "why": "有跨时段的身份说明，仍须核对该处指代。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "人",
+    "expect": "N",
+    "id": "D02",
+    "retrieved": true,
+    "state": "excluded",
+    "why": "两端有明确的不同对象说明，不据此认定同一人。"
+  },
+  {
+    "after": [
+      "C"
+    ],
+    "before": [
+      "C"
+    ],
+    "domain": "人",
+    "expect": "C",
+    "id": "D03",
+    "retrieved": true,
+    "state": "supported",
+    "why": "单位及编号有对应，需确认是否处在同一有效期。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "T"
+    ],
+    "domain": "人",
+    "expect": "N",
+    "id": "D04",
+    "retrieved": true,
+    "state": "excluded",
+    "why": "两端有明确的不同对象说明，不据此认定同一人。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "T"
+    ],
+    "domain": "事",
+    "expect": "N",
+    "id": "D05",
+    "retrieved": true,
+    "state": "excluded",
+    "why": "分别谈开工和完工，两个阶段可以并存。"
+  },
+  {
+    "after": [
+      "T"
+    ],
+    "before": [
+      "T"
+    ],
+    "domain": "事",
+    "expect": "T",
+    "id": "D06",
+    "retrieved": true,
+    "state": "supported",
+    "why": "两段日期不重叠，请确认所说的是同一次动作。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "事",
+    "expect": "N",
+    "id": "D07",
+    "retrieved": true,
+    "state": "excluded",
+    "why": "分别谈计酬和实领，两个阶段可以并存。"
+  },
+  {
+    "after": [
+      "C"
+    ],
+    "before": [
+      "C"
+    ],
+    "domain": "事",
+    "expect": "C",
+    "id": "D08",
+    "retrieved": true,
+    "state": "na",
+    "why": "请先核对所指对象、事项和时间。"
+  },
+  {
+    "after": [
+      "R"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "规",
+    "expect": "R",
+    "id": "D09",
+    "retrieved": true,
+    "state": "supported",
+    "why": "同一单位的数量越过规则界限，需核对执行情况。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "规",
+    "expect": "N",
+    "id": "D10",
+    "retrieved": true,
+    "state": "missing",
+    "why": "尚缺能核验的义务或限制条款。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "规",
+    "expect": "N",
+    "id": "D11",
+    "retrieved": true,
+    "state": "missing",
+    "why": "尚缺能核验的义务或限制条款。"
+  },
+  {
+    "after": [
+      "R"
+    ],
+    "before": [
+      "R"
+    ],
+    "domain": "规",
+    "expect": "R",
+    "id": "D12",
+    "retrieved": true,
+    "state": "supported",
+    "why": "已定位条款及做法，仍需核实触发条件和执行记录。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "人",
+    "expect": "N",
+    "id": "H01",
+    "retrieved": true,
+    "state": "excluded",
+    "why": "两端有明确的不同对象说明，不据此认定同一人。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "人",
+    "expect": "N",
+    "id": "H02",
+    "retrieved": true,
+    "state": "excluded",
+    "why": "两端有明确的不同对象说明，不据此认定同一人。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "T"
+    ],
+    "domain": "人",
+    "expect": "N",
+    "id": "H03",
+    "retrieved": true,
+    "state": "excluded",
+    "why": "两端有明确的不同对象说明，不据此认定同一人。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "人",
+    "expect": "N",
+    "id": "H04",
+    "retrieved": true,
+    "state": "excluded",
+    "why": "两端有明确的不同对象说明，不据此认定同一人。"
+  },
+  {
+    "after": [
+      "U"
+    ],
+    "before": [
+      "T"
+    ],
+    "domain": "人",
+    "expect": "U",
+    "id": "H05",
+    "retrieved": true,
+    "state": "missing",
+    "why": "地点、单位或职务不同，可能同名或调任，需补履历。"
+  },
+  {
+    "after": [
+      "U"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "人",
+    "expect": "U",
+    "id": "H06",
+    "retrieved": true,
+    "state": "missing",
+    "why": "地点、单位或职务不同，可能同名或调任，需补履历。"
+  },
+  {
+    "after": [
+      "T"
+    ],
+    "before": [
+      "T"
+    ],
+    "domain": "人",
+    "expect": "T",
+    "id": "H07",
+    "retrieved": true,
+    "state": "supported",
+    "why": "两段日期不重叠，请确认所说的是同一次动作。"
+  },
+  {
+    "after": [
+      "T"
+    ],
+    "before": [
+      "T"
+    ],
+    "domain": "人",
+    "expect": "T",
+    "id": "H08",
+    "retrieved": true,
+    "state": "supported",
+    "why": "两端指向相同的特定职务，请核对任期及原名。"
+  },
+  {
+    "after": [
+      "C"
+    ],
+    "before": [
+      "C"
+    ],
+    "domain": "人",
+    "expect": "C",
+    "id": "H09",
+    "retrieved": true,
+    "state": "na",
+    "why": "请先核对所指对象、事项和时间。"
+  },
+  {
+    "after": [
+      "V"
+    ],
+    "before": [
+      "V"
+    ],
+    "domain": "人",
+    "expect": "V",
+    "id": "H10",
+    "retrieved": true,
+    "state": "na",
+    "why": "请先核对所指对象、事项和时间。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "T"
+    ],
+    "domain": "事",
+    "expect": "N",
+    "id": "H11",
+    "retrieved": true,
+    "state": "excluded",
+    "why": "分别谈开工和完工，两个阶段可以并存。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "事",
+    "expect": "N",
+    "id": "H12",
+    "retrieved": true,
+    "state": "excluded",
+    "why": "分别谈拨付和进账，两个阶段可以并存。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "T",
+      "V"
+    ],
+    "domain": "事",
+    "expect": "N",
+    "id": "H13",
+    "retrieved": true,
+    "state": "excluded",
+    "why": "分别谈试行和正式，两个阶段可以并存。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "T"
+    ],
+    "domain": "事",
+    "expect": "N",
+    "id": "H14",
+    "retrieved": true,
+    "state": "excluded",
+    "why": "分别谈申请和受理，两个阶段可以并存。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "A",
+      "C",
+      "T"
+    ],
+    "domain": "事",
+    "expect": "N",
+    "id": "H15",
+    "retrieved": true,
+    "state": "excluded",
+    "why": "分别谈登记和执行，两个阶段可以并存。"
+  },
+  {
+    "after": [
+      "T"
+    ],
+    "before": [
+      "T"
+    ],
+    "domain": "事",
+    "expect": "T",
+    "id": "H16",
+    "retrieved": true,
+    "state": "supported",
+    "why": "两段日期不重叠，请确认所说的是同一次动作。"
+  },
+  {
+    "after": [
+      "T"
+    ],
+    "before": [
+      "T"
+    ],
+    "domain": "事",
+    "expect": "T",
+    "id": "H17",
+    "retrieved": true,
+    "state": "supported",
+    "why": "两段日期不重叠，请确认所说的是同一次动作。"
+  },
+  {
+    "after": [
+      "T"
+    ],
+    "before": [
+      "T"
+    ],
+    "domain": "事",
+    "expect": "T",
+    "id": "H18",
+    "retrieved": true,
+    "state": "supported",
+    "why": "两段日期不重叠，请确认所说的是同一次动作。"
+  },
+  {
+    "after": [
+      "C"
+    ],
+    "before": [
+      "C"
+    ],
+    "domain": "事",
+    "expect": "C",
+    "id": "H19",
+    "retrieved": true,
+    "state": "na",
+    "why": "请先核对所指对象、事项和时间。"
+  },
+  {
+    "after": [
+      "C"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "事",
+    "expect": "C",
+    "id": "H20",
+    "retrieved": true,
+    "state": "na",
+    "why": "请先核对所指对象、事项和时间。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "R"
+    ],
+    "domain": "规",
+    "expect": "N",
+    "id": "H21",
+    "retrieved": true,
+    "state": "excluded",
+    "why": "文件限定的地点或办理单位与所述业务不同。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "规",
+    "expect": "N",
+    "id": "H22",
+    "retrieved": true,
+    "state": "excluded",
+    "why": "办理发生在规定生效前，需查看此前版本。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "R"
+    ],
+    "domain": "规",
+    "expect": "N",
+    "id": "H23",
+    "retrieved": true,
+    "state": "excluded",
+    "why": "办理发生在条款截止后，请核对后续版本。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "规",
+    "expect": "N",
+    "id": "H24",
+    "retrieved": true,
+    "state": "missing",
+    "why": "尚缺能核验的义务或限制条款。"
+  },
+  {
+    "after": [
+      "N"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "规",
+    "expect": "N",
+    "id": "H25",
+    "retrieved": true,
+    "state": "supported",
+    "why": "数量满足界限，等于界限也符合要求。"
+  },
+  {
+    "after": [
+      "R"
+    ],
+    "before": [
+      "R"
+    ],
+    "domain": "规",
+    "expect": "R",
+    "id": "H26",
+    "retrieved": true,
+    "state": "supported",
+    "why": "陈述的结束时间早于规定时点，请查当日适用安排。"
+  },
+  {
+    "after": [
+      "R"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "规",
+    "expect": "R",
+    "id": "H27",
+    "retrieved": true,
+    "state": "supported",
+    "why": "陈述中有留存行为，请核对禁止性条款的范围。"
+  },
+  {
+    "after": [
+      "R"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "规",
+    "expect": "R",
+    "id": "H28",
+    "retrieved": true,
+    "state": "supported",
+    "why": "同一单位的数量越过规则界限，需核对执行情况。"
+  },
+  {
+    "after": [
+      "R"
+    ],
+    "before": [
+      "N"
+    ],
+    "domain": "规",
+    "expect": "R",
+    "id": "H29",
+    "retrieved": true,
+    "state": "supported",
+    "why": "同一单位的数量越过规则界限，需核对执行情况。"
+  },
+  {
+    "after": [
+      "U"
+    ],
+    "before": [
+      "R"
+    ],
+    "domain": "规",
+    "expect": "U",
+    "id": "H30",
+    "retrieved": true,
+    "state": "missing",
+    "why": "适用名单、实施日期或例外条款不全，需要补查原件。"
+  }
+]

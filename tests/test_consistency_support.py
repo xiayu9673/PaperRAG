@@ -583,3 +583,17 @@ def test_directory_cannot_borrow_from_another_pair_and_long_policy_fails_closed(
     decision["x1"] = [next(iter(q.options["x2"]))]
     with pytest.raises(InputProblem):
         q.parse(json.dumps(decision))
+
+
+def test_same_person_can_hold_different_jobs_and_units_do_not_define_identity():
+    r = assess("青明镇的教师景文在2002年入职。", "尧云镇的教师景文是2007年入职。")
+    assert r["criteria"][0]["status"] == "missing"
+    assert r["criteria"][1]["status"] == "excluded"
+    assert r["status"] == "excluded"
+    s = assess("石田村的出纳景文2013年生平首次任职。", "平谷村的出纳景文2014年生平首次任职。")
+    assert s["criteria"][1]["status"] != "excluded"
+    assert assess("后来去上班的楚云，鹿山厂2012年上班。", "苏渠厂楚云2018年参加工作。")["status"] == "missing"
+    assert comparison.incompatible_goods("西田春季发放每户两袋。", "西田春季发放我家领到四袋。")
+    assert not comparison.incompatible_goods("西田春季每户发两箱。", "我家实际收到二箱。")
+    assert not comparison.incompatible_goods("西田春季每户发两箱。", "实际发了二十袋。")
+    assert not comparison.incompatible_goods("西田春季每户发两箱。", "全村合计发放二十箱。")
