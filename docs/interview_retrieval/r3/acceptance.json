@@ -1,0 +1,441 @@
+{
+  "date": "2026-12-20",
+  "candidate": "d14afe8dd508116cd404295587ba4008dffc4ec4",
+  "sha256": "e548826ce0faa694f3b28a9221648ac3529ee6482e0839dfb060a306608be87b",
+  "platforms": {
+    "macOS": {
+      "targeted": 149,
+      "all": 563,
+      "skipped": 1,
+      "browsers": [
+        "Chrome",
+        "Edge"
+      ]
+    },
+    "windows": {
+      "os": "Microsoft Windows NT 10.0.20348.0",
+      "seconds": 476,
+      "targeted": 149,
+      "tests": [
+        "deps=0",
+        "producer=0",
+        "consumer=0",
+        "suite=0",
+        "pw=0",
+        "chromium=0",
+        "legacy=0",
+        "browser=0"
+      ],
+      "stopped": true
+    }
+  },
+  "migration": {
+    "directions": [
+      "macOS to Windows",
+      "Windows to macOS"
+    ],
+    "formats": [
+      "full",
+      "light",
+      "offline HTML and JSON"
+    ],
+    "restored": true
+  },
+  "synthetic": {
+    "first": {
+      "retrieval": {
+        "pairs": 9,
+        "covered": 8,
+        "selected": 81,
+        "total_refs": 13,
+        "covered_refs": 12
+      },
+      "excerpt": {
+        "completed": 14,
+        "failed": 0,
+        "received_characters": 1951,
+        "seconds": 154.61,
+        "cited": 8,
+        "label_before_gate": 11,
+        "label_after_gate": 8,
+        "disagreed": [
+          "03",
+          "09",
+          "12"
+        ],
+        "waiting_despite_available": [
+          "01",
+          "02",
+          "03",
+          "09",
+          "12"
+        ],
+        "absent_wrong_side": 0,
+        "gap_matches": 3,
+        "over_limit_detected": 0,
+        "eligible_with_evidence": 5,
+        "unjustified_exclusion": [],
+        "missing_but_definite": [
+          "08"
+        ],
+        "combined": 8
+      },
+      "full": {
+        "completed": 14,
+        "failed": 0,
+        "received_characters": 84598,
+        "seconds": 153.52,
+        "cited": 9,
+        "label_before_gate": 13,
+        "label_after_gate": 9,
+        "disagreed": [
+          "01",
+          "03",
+          "09",
+          "12"
+        ],
+        "waiting_despite_available": [
+          "01",
+          "03",
+          "09",
+          "12"
+        ],
+        "absent_wrong_side": 0,
+        "gap_matches": 3,
+        "over_limit_detected": 0,
+        "eligible_with_evidence": 6,
+        "unjustified_exclusion": [],
+        "missing_but_definite": [
+          "08"
+        ],
+        "combined": 9
+      }
+    },
+    "fixed": {
+      "retrieval": {
+        "pairs": 9,
+        "covered": 8,
+        "selected": 81,
+        "total_refs": 13,
+        "covered_refs": 12
+      },
+      "excerpt": {
+        "completed": 14,
+        "failed": 0,
+        "received_characters": 1951,
+        "seconds": 157.56,
+        "cited": 8,
+        "label_before_gate": 11,
+        "label_after_gate": 9,
+        "disagreed": [
+          "03",
+          "09",
+          "12"
+        ],
+        "waiting_despite_available": [
+          "01",
+          "02",
+          "03",
+          "09",
+          "12"
+        ],
+        "absent_wrong_side": 0,
+        "gap_matches": 3,
+        "over_limit_detected": 1,
+        "eligible_with_evidence": 5,
+        "unjustified_exclusion": [],
+        "missing_but_definite": [],
+        "combined": 9
+      },
+      "full": {
+        "completed": 14,
+        "failed": 0,
+        "received_characters": 84598,
+        "seconds": 170.39,
+        "cited": 9,
+        "label_before_gate": 13,
+        "label_after_gate": 10,
+        "disagreed": [
+          "01",
+          "03",
+          "09",
+          "12"
+        ],
+        "waiting_despite_available": [
+          "01",
+          "03",
+          "09",
+          "12"
+        ],
+        "absent_wrong_side": 0,
+        "gap_matches": 3,
+        "over_limit_detected": 1,
+        "eligible_with_evidence": 6,
+        "unjustified_exclusion": [],
+        "missing_but_definite": [],
+        "combined": 10
+      }
+    }
+  },
+  "explicit_requirements": {
+    "versions_per_route": 64,
+    "complementary": 22,
+    "gap": 32,
+    "eligible": 22,
+    "primary": 8,
+    "limit": 2,
+    "routes": [
+      "excerpt",
+      "full"
+    ]
+  },
+  "real_local_only": {
+    "new": {
+      "n": 3,
+      "characters": 116212,
+      "all_units": 8460,
+      "anchors_range": [
+        37,
+        2205
+      ],
+      "trials": {
+        "automatic": {
+          "disagreement": 6,
+          "local": 9968,
+          "missing": 0,
+          "pairs": 298,
+          "sources": 3,
+          "stale": 0,
+          "units": 8414,
+          "unresolved": 298
+        },
+        "counts": {
+          "comparison_missing": 12,
+          "comparison_na": 286,
+          "ends": 596,
+          "exact_docx": 596,
+          "header_hits": 0,
+          "hints": 13,
+          "nonempty": 8414,
+          "potential_headers": 1683
+        },
+        "kinds": {
+          "A": 34,
+          "C": 201,
+          "U": 33,
+          "V": 36
+        },
+        "table": {
+          "False": {
+            "duplicates": 6,
+            "exact_docx": 120,
+            "far_any": 20,
+            "found": 18,
+            "header_hits": 0,
+            "hint_any": 0,
+            "hint_target": 0,
+            "matched_main": 0,
+            "to_review": 120,
+            "top": 11,
+            "two_sides": 20
+          },
+          "True": {
+            "duplicates": 1,
+            "exact_docx": 120,
+            "far_any": 20,
+            "found": 9,
+            "header_hits": 0,
+            "hint_any": 0,
+            "hint_target": 0,
+            "matched_main": 0,
+            "to_review": 120,
+            "top": 2,
+            "two_sides": 20
+          }
+        }
+      },
+      "overlap": {
+        "only_default": 9,
+        "distinct_candidates": 176,
+        "n": 20,
+        "neither": 2,
+        "overlap": 9
+      },
+      "screen_count": 208,
+      "screens": {
+        "speaker_unknown": 104,
+        "short": 135,
+        "check_units": 13,
+        "possible_prompt": 21,
+        "uncertain": 1
+      },
+      "injected": {
+        "complete": 6,
+        "hint_ok": 1,
+        "hits": 10,
+        "needed": 10,
+        "same_hit": 2,
+        "same_side": 2,
+        "solvable": 6,
+        "stopped": 2
+      },
+      "injected_range": [
+        750,
+        2697
+      ]
+    },
+    "previous": {
+      "n": 3,
+      "characters": 122359,
+      "all_units": 6206,
+      "anchors_range": [
+        59,
+        2483
+      ],
+      "trials": {
+        "automatic": {
+          "disagreement": 10,
+          "local": 7795,
+          "missing": 0,
+          "pairs": 501,
+          "sources": 3,
+          "stale": 0,
+          "units": 6178,
+          "unresolved": 501
+        },
+        "counts": {
+          "comparison_missing": 22,
+          "comparison_na": 478,
+          "comparison_supported": 1,
+          "ends": 1002,
+          "exact_docx": 1002,
+          "header_hits": 0,
+          "hints": 29,
+          "nonempty": 6178,
+          "potential_headers": 1366
+        },
+        "kinds": {
+          "A": 33,
+          "C": 345,
+          "U": 96,
+          "V": 37
+        },
+        "table": {
+          "False": {
+            "duplicates": 3,
+            "exact_docx": 120,
+            "far_any": 20,
+            "found": 10,
+            "header_hits": 0,
+            "hint_any": 5,
+            "hint_target": 0,
+            "matched_main": 0,
+            "to_review": 120,
+            "top": 3,
+            "two_sides": 20
+          },
+          "True": {
+            "duplicates": 0,
+            "exact_docx": 120,
+            "far_any": 20,
+            "found": 7,
+            "header_hits": 0,
+            "hint_any": 5,
+            "hint_target": 0,
+            "matched_main": 0,
+            "to_review": 120,
+            "top": 2,
+            "two_sides": 20
+          }
+        }
+      },
+      "overlap": {
+        "neither": 8,
+        "distinct_candidates": 170,
+        "n": 20,
+        "only_default": 5,
+        "overlap": 5,
+        "only_semantic": 2
+      },
+      "screen_count": 290,
+      "screens": {
+        "speaker_unknown": 179,
+        "short": 128,
+        "possible_prompt": 61,
+        "uncertain": 4,
+        "check_units": 27
+      },
+      "injected": {
+        "complete": 6,
+        "hint_ok": 1,
+        "hits": 10,
+        "needed": 10,
+        "same_hit": 2,
+        "same_side": 2,
+        "solvable": 6,
+        "stopped": 2
+      },
+      "injected_range": [
+        605,
+        3049
+      ]
+    },
+    "adjudicated": false,
+    "agent_calls": 0
+  },
+  "regression": {
+    "near": {
+      "hits": 50,
+      "required": 50,
+      "pairs": 25,
+      "top1": 23,
+      "n": 25
+    },
+    "far": {
+      "hits": 48,
+      "required": 50,
+      "pairs": 23,
+      "top1": 13,
+      "n": 25
+    },
+    "withheld": {
+      "hits": 25,
+      "required": 50,
+      "pairs": 0,
+      "top1": 0,
+      "n": 25
+    },
+    "main": {
+      "hits": 38,
+      "required": 38,
+      "pairs": 22,
+      "top1": 9,
+      "n": 22,
+      "same_side": 7,
+      "same_side_found": 7
+    },
+    "fresh": {
+      "hits": 13,
+      "required": 14,
+      "pairs": 7,
+      "top1": 2,
+      "n": 8,
+      "same_side": 3,
+      "same_side_found": 3
+    }
+  },
+  "activation": {
+    "version": "2.2.0",
+    "time": "2026-12-20T22:28:58+08:00",
+    "databases": 4,
+    "tables": 31,
+    "files": 122,
+    "matched": true,
+    "backup_rehearsed": true,
+    "browsers": [
+      "Chrome",
+      "Edge"
+    ],
+    "released": false
+  }
+}

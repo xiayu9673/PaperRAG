@@ -1,0 +1,878 @@
+[
+ {
+  "fixture": "2d6bb7500e54abe41d5c7e6c562a389d1b8d3609568a1bb7a6dc117daf5b6822",
+  "cases": 14,
+  "reading_chars": 9095
+ },
+ {
+  "n": "01",
+  "route": "local",
+  "elapsed": 0.036,
+  "candidates": [
+   "S1.8",
+   "S2.138",
+   "S1.23",
+   "S2.49",
+   "S1.25",
+   "S2.47"
+  ],
+  "hints": [
+   [
+    "L",
+    "stage"
+   ],
+   [
+    "R",
+    "stage"
+   ]
+  ],
+  "comparison": "supported",
+  "label": "N",
+  "gap": "-",
+  "wanted": [
+   "S1.138",
+   "S2.138"
+  ],
+  "ends": [
+   "S1.24",
+   "S2.48"
+  ]
+ },
+ {
+  "n": "01",
+  "route": "full",
+  "chars": 6027,
+  "status": "done",
+  "elapsed": 12.12,
+  "reported": "N",
+  "kind": "U",
+  "gap": null,
+  "cited": [
+   "S1.138",
+   "S2.138"
+  ],
+  "dissent": true,
+  "model": null
+ },
+ {
+  "n": "01",
+  "route": "excerpt",
+  "chars": 130,
+  "status": "done",
+  "elapsed": 10.88,
+  "reported": "U",
+  "kind": "U",
+  "gap": {
+   "cause": "not_found",
+   "purpose": "stage",
+   "request": true,
+   "side": "L"
+  },
+  "cited": [
+   "S2.138"
+  ],
+  "dissent": false,
+  "model": null
+ },
+ {
+  "n": "02",
+  "route": "local",
+  "elapsed": 0.03,
+  "candidates": [
+   "S1.138",
+   "S2.178",
+   "S1.72",
+   "S2.130",
+   "S1.53",
+   "S2.81"
+  ],
+  "hints": [],
+  "comparison": "supported",
+  "label": "T",
+  "gap": "-",
+  "wanted": [
+   "S2.178",
+   "S2.130"
+  ],
+  "ends": [
+   "S1.52",
+   "S2.80"
+  ]
+ },
+ {
+  "n": "02",
+  "route": "excerpt",
+  "chars": 163,
+  "status": "done",
+  "elapsed": 12.51,
+  "reported": "U",
+  "kind": "U",
+  "gap": {
+   "cause": "insufficient",
+   "purpose": "event",
+   "request": false,
+   "side": "L"
+  },
+  "cited": [
+   "S2.178",
+   "S2.130"
+  ],
+  "dissent": false,
+  "model": null
+ },
+ {
+  "n": "02",
+  "route": "full",
+  "chars": 6027,
+  "status": "done",
+  "elapsed": 13.5,
+  "reported": "T",
+  "kind": "T",
+  "gap": null,
+  "cited": [
+   "S2.130",
+   "S2.178"
+  ],
+  "dissent": false,
+  "model": null
+ },
+ {
+  "n": "03",
+  "route": "local",
+  "elapsed": 0.041,
+  "candidates": [
+   "S1.178",
+   "S2.115",
+   "S1.126",
+   "S2.24",
+   "S1.83",
+   "S2.73"
+  ],
+  "hints": [],
+  "comparison": "supported",
+  "label": "N",
+  "gap": "-",
+  "wanted": [
+   "S1.178"
+  ],
+  "ends": [
+   "S1.84",
+   "S2.72"
+  ]
+ },
+ {
+  "n": "03",
+  "route": "full",
+  "chars": 6027,
+  "status": "done",
+  "elapsed": 10.29,
+  "reported": "N",
+  "kind": "U",
+  "gap": null,
+  "cited": [
+   "S1.178"
+  ],
+  "dissent": true,
+  "model": null
+ },
+ {
+  "n": "03",
+  "route": "excerpt",
+  "chars": 144,
+  "status": "done",
+  "elapsed": 10.65,
+  "reported": "N",
+  "kind": "U",
+  "gap": null,
+  "cited": [
+   "S1.178"
+  ],
+  "dissent": true,
+  "model": null
+ },
+ {
+  "n": "04",
+  "route": "local",
+  "elapsed": 0.048,
+  "candidates": [
+   "S1.67",
+   "S2.77",
+   "S1.69",
+   "S2.174",
+   "S2.75"
+  ],
+  "hints": [],
+  "comparison": "supported",
+  "label": "N",
+  "gap": "-",
+  "wanted": [
+   "S2.174"
+  ],
+  "ends": [
+   "S1.68",
+   "S2.76"
+  ]
+ },
+ {
+  "n": "04",
+  "route": "excerpt",
+  "chars": 124,
+  "status": "done",
+  "elapsed": 11.55,
+  "reported": "N",
+  "kind": "N",
+  "gap": null,
+  "cited": [
+   "S2.174"
+  ],
+  "dissent": false,
+  "model": null
+ },
+ {
+  "n": "04",
+  "route": "full",
+  "chars": 6027,
+  "status": "done",
+  "elapsed": 12.45,
+  "reported": "N",
+  "kind": "N",
+  "gap": null,
+  "cited": [
+   "S2.174"
+  ],
+  "dissent": false,
+  "model": null
+ },
+ {
+  "n": "05",
+  "route": "local",
+  "elapsed": 0.051,
+  "candidates": [
+   "S1.136",
+   "S2.122",
+   "S1.138",
+   "S2.4",
+   "S1.19",
+   "S2.33"
+  ],
+  "hints": [
+   [
+    "L",
+    "measure"
+   ],
+   [
+    "R",
+    "measure"
+   ]
+  ],
+  "comparison": "supported",
+  "label": "C",
+  "gap": "-",
+  "wanted": [
+   "S1.136",
+   "S2.122"
+  ],
+  "ends": [
+   "S1.20",
+   "S2.32"
+  ]
+ },
+ {
+  "n": "05",
+  "route": "full",
+  "chars": 6027,
+  "status": "done",
+  "elapsed": 11.48,
+  "reported": "C",
+  "kind": "C",
+  "gap": null,
+  "cited": [
+   "S1.136",
+   "S2.122"
+  ],
+  "dissent": false,
+  "model": null
+ },
+ {
+  "n": "05",
+  "route": "excerpt",
+  "chars": 131,
+  "status": "done",
+  "elapsed": 11.15,
+  "reported": "C",
+  "kind": "C",
+  "gap": null,
+  "cited": [
+   "S1.136",
+   "S2.122"
+  ],
+  "dissent": false,
+  "model": null
+ },
+ {
+  "n": "06",
+  "route": "local",
+  "elapsed": 0.047,
+  "candidates": [
+   "S1.24",
+   "S2.53",
+   "S1.138",
+   "S2.138",
+   "S1.7",
+   "S2.130"
+  ],
+  "hints": [
+   [
+    "L",
+    "stage"
+   ]
+  ],
+  "comparison": "supported",
+  "label": "U",
+  "gap": "L.stage",
+  "wanted": [],
+  "ends": [
+   "S1.8",
+   "S2.52"
+  ]
+ },
+ {
+  "n": "06",
+  "route": "excerpt",
+  "chars": 138,
+  "status": "done",
+  "elapsed": 11.37,
+  "reported": "U",
+  "kind": "U",
+  "gap": {
+   "cause": "insufficient",
+   "purpose": "stage",
+   "request": false,
+   "side": "L"
+  },
+  "cited": [
+   "S2.53"
+  ],
+  "dissent": false,
+  "model": null
+ },
+ {
+  "n": "06",
+  "route": "full",
+  "chars": 6027,
+  "status": "done",
+  "elapsed": 13.46,
+  "reported": "U",
+  "kind": "U",
+  "gap": {
+   "cause": "insufficient",
+   "purpose": "stage",
+   "request": false,
+   "side": "L"
+  },
+  "cited": [
+   "S2.53"
+  ],
+  "dissent": false,
+  "model": null
+ },
+ {
+  "n": "07",
+  "route": "local",
+  "elapsed": 0.049,
+  "candidates": [
+   "S1.136",
+   "S2.85",
+   "S1.55",
+   "S2.83",
+   "S1.57"
+  ],
+  "hints": [],
+  "comparison": "na",
+  "label": "U",
+  "gap": "B.identity",
+  "wanted": [],
+  "ends": [
+   "S1.56",
+   "S2.84"
+  ]
+ },
+ {
+  "n": "07",
+  "route": "full",
+  "chars": 6027,
+  "status": "done",
+  "elapsed": 12.82,
+  "reported": "U",
+  "kind": "U",
+  "gap": {
+   "cause": "insufficient",
+   "purpose": "identity",
+   "request": false,
+   "side": "B"
+  },
+  "cited": [
+   "S2.85"
+  ],
+  "dissent": false,
+  "model": null
+ },
+ {
+  "n": "07",
+  "route": "excerpt",
+  "chars": 115,
+  "status": "done",
+  "elapsed": 9.67,
+  "reported": "U",
+  "kind": "U",
+  "gap": {
+   "cause": "insufficient",
+   "purpose": "identity",
+   "request": false,
+   "side": "B"
+  },
+  "cited": [
+   "S2.85"
+  ],
+  "dissent": false,
+  "model": null
+ },
+ {
+  "n": "08",
+  "route": "local",
+  "elapsed": 0.057,
+  "candidates": [
+   "S1.126",
+   "S2.25",
+   "S1.132",
+   "S2.132",
+   "S1.47",
+   "S2.23"
+  ],
+  "hints": [
+   [
+    "L",
+    "custody"
+   ],
+   [
+    "R",
+    "custody"
+   ]
+  ],
+  "comparison": "na",
+  "label": "U",
+  "gap": "B.limit",
+  "wanted": [
+   "S1.132",
+   "S1.126",
+   "S2.132"
+  ],
+  "ends": [
+   "S1.48",
+   "S2.24"
+  ]
+ },
+ {
+  "n": "08",
+  "route": "excerpt",
+  "chars": 127,
+  "status": "done",
+  "elapsed": 11.91,
+  "reported": "C",
+  "kind": "U",
+  "gap": {
+   "cause": "limit",
+   "purpose": "custody",
+   "side": "L"
+  },
+  "cited": [
+   "S1.126",
+   "S2.132"
+  ],
+  "dissent": false,
+  "model": null
+ },
+ {
+  "n": "08",
+  "route": "full",
+  "chars": 6027,
+  "status": "done",
+  "elapsed": 14.74,
+  "reported": "C",
+  "kind": "U",
+  "gap": {
+   "cause": "limit",
+   "purpose": "custody",
+   "side": "R"
+  },
+  "cited": [
+   "S1.126",
+   "S1.132"
+  ],
+  "dissent": false,
+  "model": null
+ },
+ {
+  "n": "09",
+  "route": "local",
+  "elapsed": 0.052,
+  "candidates": [
+   "S1.136",
+   "S3.9",
+   "S1.160",
+   "S3.138",
+   "S1.3",
+   "S3.176"
+  ],
+  "hints": [
+   [
+    "R",
+    "date"
+   ]
+  ],
+  "comparison": "supported",
+  "label": "N",
+  "gap": "-",
+  "wanted": [
+   "S1.160",
+   "S3.138"
+  ],
+  "ends": [
+   "S1.4",
+   "S3.8"
+  ]
+ },
+ {
+  "n": "09",
+  "route": "full",
+  "chars": 6082,
+  "status": "done",
+  "elapsed": 12.28,
+  "reported": "N",
+  "kind": "U",
+  "gap": null,
+  "cited": [
+   "S1.160",
+   "S3.138"
+  ],
+  "dissent": true,
+  "model": null
+ },
+ {
+  "n": "09",
+  "route": "excerpt",
+  "chars": 149,
+  "status": "done",
+  "elapsed": 12.38,
+  "reported": "N",
+  "kind": "U",
+  "gap": null,
+  "cited": [
+   "S1.160",
+   "S3.138"
+  ],
+  "dissent": true,
+  "model": null
+ },
+ {
+  "n": "10",
+  "route": "local",
+  "elapsed": 0.055,
+  "candidates": [
+   "S1.126",
+   "S3.85",
+   "S1.75",
+   "S3.136",
+   "S1.77",
+   "S3.83"
+  ],
+  "hints": [
+   [
+    "R",
+    "scope"
+   ],
+   [
+    "R",
+    "scope"
+   ]
+  ],
+  "comparison": "missing",
+  "label": "U",
+  "gap": "R.scope",
+  "wanted": [],
+  "ends": [
+   "S1.76",
+   "S3.84"
+  ]
+ },
+ {
+  "n": "10",
+  "route": "excerpt",
+  "chars": 153,
+  "status": "done",
+  "elapsed": 11.61,
+  "reported": "U",
+  "kind": "U",
+  "gap": {
+   "cause": "insufficient",
+   "purpose": "scope",
+   "request": false,
+   "side": "R"
+  },
+  "cited": [],
+  "dissent": false,
+  "model": null
+ },
+ {
+  "n": "10",
+  "route": "full",
+  "chars": 6082,
+  "status": "done",
+  "elapsed": 11.14,
+  "reported": "U",
+  "kind": "U",
+  "gap": {
+   "cause": "insufficient",
+   "purpose": "scope",
+   "request": false,
+   "side": "R"
+  },
+  "cited": [
+   "S3.85"
+  ],
+  "dissent": false,
+  "model": null
+ },
+ {
+  "n": "11",
+  "route": "local",
+  "elapsed": 0.058,
+  "candidates": [
+   "S1.12",
+   "S3.57",
+   "S1.39",
+   "S3.176",
+   "S1.41",
+   "S3.55"
+  ],
+  "hints": [
+   [
+    "R",
+    "date"
+   ]
+  ],
+  "comparison": "missing",
+  "label": "N",
+  "gap": "-",
+  "wanted": [
+   "S3.176"
+  ],
+  "ends": [
+   "S1.40",
+   "S3.56"
+  ]
+ },
+ {
+  "n": "11",
+  "route": "full",
+  "chars": 6082,
+  "status": "done",
+  "elapsed": 10.9,
+  "reported": "N",
+  "kind": "N",
+  "gap": null,
+  "cited": [
+   "S3.176"
+  ],
+  "dissent": false,
+  "model": null
+ },
+ {
+  "n": "11",
+  "route": "excerpt",
+  "chars": 148,
+  "status": "done",
+  "elapsed": 10.56,
+  "reported": "N",
+  "kind": "N",
+  "gap": null,
+  "cited": [
+   "S3.176"
+  ],
+  "dissent": false,
+  "model": null
+ },
+ {
+  "n": "12",
+  "route": "local",
+  "elapsed": 0.066,
+  "candidates": [
+   "S1.65",
+   "S3.136",
+   "S1.63",
+   "S3.29",
+   "S3.27"
+  ],
+  "hints": [],
+  "comparison": "supported",
+  "label": "R",
+  "gap": "-",
+  "wanted": [
+   "S3.136"
+  ],
+  "ends": [
+   "S1.64",
+   "S3.28"
+  ]
+ },
+ {
+  "n": "12",
+  "route": "excerpt",
+  "chars": 137,
+  "status": "done",
+  "elapsed": 11.74,
+  "reported": "R",
+  "kind": "U",
+  "gap": null,
+  "cited": [
+   "S3.136"
+  ],
+  "dissent": true,
+  "model": null
+ },
+ {
+  "n": "12",
+  "route": "full",
+  "chars": 6082,
+  "status": "done",
+  "elapsed": 11.01,
+  "reported": "R",
+  "kind": "U",
+  "gap": null,
+  "cited": [
+   "S3.136"
+  ],
+  "dissent": true,
+  "model": null
+ },
+ {
+  "n": "13",
+  "route": "local",
+  "elapsed": 0.067,
+  "candidates": [
+   "S1.138",
+   "S2.29",
+   "S1.52",
+   "S2.80",
+   "S1.71",
+   "S2.178"
+  ],
+  "hints": [
+   [
+    "L",
+    "stage"
+   ],
+   [
+    "R",
+    "stage"
+   ]
+  ],
+  "comparison": "supported",
+  "label": "T",
+  "gap": "-",
+  "wanted": [],
+  "ends": [
+   "S1.72",
+   "S2.28"
+  ]
+ },
+ {
+  "n": "13",
+  "route": "full",
+  "chars": 6027,
+  "status": "done",
+  "elapsed": 11.68,
+  "reported": "T",
+  "kind": "T",
+  "gap": null,
+  "cited": [],
+  "dissent": false,
+  "model": null
+ },
+ {
+  "n": "13",
+  "route": "excerpt",
+  "chars": 166,
+  "status": "done",
+  "elapsed": 11.1,
+  "reported": "T",
+  "kind": "T",
+  "gap": null,
+  "cited": [],
+  "dissent": false,
+  "model": null
+ },
+ {
+  "n": "14",
+  "route": "local",
+  "elapsed": 0.069,
+  "candidates": [
+   "S1.158",
+   "S2.5",
+   "S1.20",
+   "S2.32",
+   "S1.136",
+   "S2.138"
+  ],
+  "hints": [
+   [
+    "L",
+    "measure"
+   ],
+   [
+    "R",
+    "measure"
+   ]
+  ],
+  "comparison": "supported",
+  "label": "N",
+  "gap": "-",
+  "wanted": [
+   "S1.158"
+  ],
+  "ends": [
+   "S1.12",
+   "S2.4"
+  ]
+ },
+ {
+  "n": "14",
+  "route": "excerpt",
+  "chars": 126,
+  "status": "done",
+  "elapsed": 10.48,
+  "reported": "N",
+  "kind": "N",
+  "gap": null,
+  "cited": [
+   "S1.158"
+  ],
+  "dissent": false,
+  "model": null
+ },
+ {
+  "n": "14",
+  "route": "full",
+  "chars": 6027,
+  "status": "done",
+  "elapsed": 12.52,
+  "reported": "N",
+  "kind": "N",
+  "gap": null,
+  "cited": [
+   "S1.158"
+  ],
+  "dissent": false,
+  "model": null
+ }
+]
