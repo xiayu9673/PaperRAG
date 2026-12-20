@@ -72,7 +72,9 @@ class Consistency:
             client = transport.resolve(self.jobs, name, model)
             return focused.formulate(self.ledger, body, client, self.ledger.privacy)
         check(
-            not body.get("privacy_session") and not body.get("projected"),
+            not body.get("privacy_session")
+            and not body.get("projected")
+            and body.get("fact_protocol") is None,
             "请从限定节选或完整阅读提交代号稿。",
         )
         target = None

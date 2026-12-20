@@ -10,7 +10,7 @@ from collections import defaultdict
 from paper_rag.evidence_store import check, encode, fingerprint
 from paper_rag.feedback import InputProblem
 
-from . import agent, comparison, decision, gaps, retrieval, scope, support
+from . import agent, comparison, decision, fact_decision, fact_review, facts, gaps, retrieval, scope, support
 
 PROTOCOL = "focus-2"
 PROTOCOL_V3 = "focus-3"
@@ -166,6 +166,9 @@ def choices(body, events, target):
         )
 
     current(cat)
+    if body.get("fact_protocol") and cat.get("purpose"):
+        check(cat["purpose"] in support.PURPOSES and cat["side"] in (None, "L", "R"), INVALID)
+        target["focus"] = {"purpose": cat["purpose"], "side": cat["side"] or "B"}
     check(len(ids) <= 6 and all(0 <= i < len(cat["ranges"]) for i in ids), INVALID)
     picked = [cat["ranges"][i] for i in ids]
     prior = None
@@ -173,6 +176,14 @@ def choices(body, events, target):
         check(body.get("previous") == cat["previous"] and picked, INVALID)
         prior = lookup(events, "reading", target["pair_id"], cat["previous"])
         current(prior)
+        if body.get("fact_protocol"):
+            need = prior.get("gap") or {}
+            check(
+                need.get("request")
+                and need["purpose"] == cat["purpose"]
+                and need["side"] in ("B", cat["side"]),
+                "申请的端别或条件已变化，请按原申请重新补查。",
+            )
         check(
             prior.get("client") == body["client"]
             and prior.get("model") == body.get("resolved_model")
@@ -229,6 +240,8 @@ def formulate(ledger, b, client, board):
         and not b.get("dates"),
         "请指定原话对。定向阅读不附词表或日期。",
     )
+    check(b.get("fact_protocol") in (None, facts.VERSION), INVALID)
+    check(not (protocol == PROTOCOL_V3 and b.get("fact_protocol")), INVALID)
     masked = b.get("projected", False)
     check(type(masked) is bool and (masked or not b.get("privacy_session")), PRIVATE)
     recheck_of = b.get("recheck_of")
@@ -342,6 +355,8 @@ class Plan:
             if recheck_of
             else "b"
         )
+        self.fact_protocol = b.get("fact_protocol")
+        check(not prior or prior.get("fact_protocol") == self.fact_protocol, INVALID)
         self.policy = b.get("policy") is True
         self.masked = b.get("projected") is True
         self.mode = b["reading"]
@@ -576,6 +591,8 @@ class Plan:
         return {
             "client": self.client.name,
             "protocol": self.protocol,
+            "fact_protocol": self.fact_protocol,
+            "focus": self.target.get("focus"),
             "mode": self.mode,
             "projected": self.masked,
             "more": bool(self.parent),
@@ -610,6 +627,8 @@ class Plan:
         return dict(
             **info,
             protocol=self.protocol,
+            fact_protocol=self.fact_protocol,
+            focus=self.target.get("focus"),
             reading=self.mode,
             projected=self.masked,
             more=bool(self.parent),
@@ -674,9 +693,21 @@ class Packet:
                 supplements.append(
                     [key, v["side"], medium + " · " + title + ("（部分）" if v["partial"] else ""), v["text"]]
                 )
-        system_prompt = PROMPT
         if p.protocol == PROTOCOL_V3:
             system_prompt = RECHECK_PROMPT_V3 if p.recheck_of else PROMPT_V3
+        else:
+            system_prompt = PROMPT
+            if getattr(p, "fact_protocol", None):
+                system_prompt += fact_review.INSTRUCTION
+                focus = p.target.get("focus")
+                if focus:
+                    system_prompt += (
+                        "\n本轮重点核对"
+                        + gaps.SIDES[focus["side"]]
+                        + "的"
+                        + support.PURPOSES[focus["purpose"]]
+                        + "，其他必要条件仍须检查。"
+                    )
         return [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": encode({"main": main, "rows": supplements})},
@@ -905,7 +936,10 @@ class Packet:
             if p.protocol == PROTOCOL_V3:
                 kind, witness, cites, gap, focus3 = self._parse_v3(obj)
             else:
-                check(isinstance(obj, dict) and set(obj) == {"kind", "main", "used", "reason", "gap"})
+                fields = {"kind", "main", "used", "reason", "gap"}
+                if getattr(p, "fact_protocol", None):
+                    fields.add("checks")
+                check(isinstance(obj, dict) and set(obj) == fields)
                 kind = obj["kind"]
                 check(
                     kind in (*scope.LABELS_PAIR, "N")
@@ -980,6 +1014,11 @@ class Packet:
         custody = gaps.custody_gap(p.primary, cites) if kind == "C" and not blocked else None
         if custody:
             blocked.append(custody)
+        trace = None
+        if getattr(p, "fact_protocol", None):
+            trace, unanswered = fact_review.inspect(p, obj, cites, gap)
+            if unanswered:
+                blocked.append(unanswered)
         if blocked:
             gap = blocked[0]
         final = "U" if blocked else kind
@@ -1011,6 +1050,7 @@ class Packet:
             "read_support": bool(len(p.parts) > 2),
             "requirements": p.target["requirements"],
             "stamps": sorted(p.stamps),
+            "fact_review": trace,
         }
         if focus3 is not None:
             hit["focus3"] = focus3
@@ -1087,61 +1127,111 @@ def bind(ledger, active, hit, cited, live, fields):
             deps.append(c["id"])
         else:
             proposals.append(ref)
-    if plan.masked and plan.protocol == PROTOCOL_V3:
-        assess_snap, assess_ends, assess_refs = _projected_view(plan, hit["ends"], refs, cited)
-    else:
-        assess_snap, assess_ends, assess_refs = plan.snap, hit["ends"], refs
-    verdict = decision.adjudicate_focus2(
-        assess_snap,
-        assess_ends,
-        assess_refs,
-        reported_kind=hit.get("reported_kind", hit["kind"]),
-        reported_reason=hit.get("reported_reason", hit["reason"]),
-        current_kind=hit["kind"],
-        current_reason=hit["reason"],
-        gap=hit.get("gap"),
-        blocks=hit.get("blocks", ()),
-        incomplete=bool(hit.get("incomplete")),
-        cited_codes=[c["code"] for c in cited],
-        binding={
-            "project": plan.context.get("project", ""),
-            "run_id": rid,
-            "pair_id": pid,
-            "attempt": active.attempt,
-            "reading_id": active.attempt,
-            "stamps": sorted(plan.stamps),
-            "basis_revision": target["revision"],
-            "gap_revision": target["gap_revision"],
-            "requirements": target["requirements"],
-        },
-        protocol=plan.protocol,
-        focus3=hit.get("focus3"),
-        recheck_of=plan.recheck_of,
-        recheck_prior=plan.recheck_prior,
-    )
-    disagreement = verdict["semantic_disagreement"]
-    priority_gap = verdict["adjudication"]["outcome"].get("priority_gap")
-    if (
-        hit.get("gap") is None
-        and verdict["adjudication"]["outcome"]["disposition"] == "held_missing"
-        and priority_gap
-    ):
-        hit["gap"] = {
-            "side": priority_gap["priority_side"],
-            "purpose": priority_gap["purpose"],
-            "cause": priority_gap["cause"],
-            "request": False,
+    trace = hit.get("fact_review")
+    if trace:
+        verdict = fact_decision.evaluate_focused_facts(
+            hit["reported_kind"],
+            hit["reported_reason"],
+            trace=trace,
+            current_kind=hit["kind"],
+            blocked=hit.get("blocks", ()),
+            gap=hit.get("gap"),
+        )
+        trace.update(
+            outcome=verdict["outcome"],
+            different=verdict["semantic_disagreement"],
+            unparsed=verdict["local_unverified"],
+            override_reason=verdict["override_reason"],
+            counterevidence=verdict["counterevidence"],
+            missing=verdict["missing"],
+            priority_side=verdict["priority_side"],
+            next_action=verdict["next_action"],
+        )
+        hit.update(
+            depends=deps,
+            proposals=proposals,
+            reading_id=active.attempt,
+            kind=verdict["final_kind"],
+            incomplete=verdict["incomplete"],
+            gap=verdict["gap"],
+            semantic_disagreement=verdict["semantic_disagreement"],
+            local_unverified=verdict["local_unverified"],
+            verdict_state=verdict["outcome"],
+            override_reason=verdict["override_reason"],
+            local_reason=verdict["local_reason"],
+            consulted=[x["id"] for x in target["refs"]],
+        )
+        if verdict["outcome"] == "missing" and hit["reported_kind"] != "U":
+            hit["reason"] = verdict["override_reason"]
+        needs_review = verdict["semantic_disagreement"] or (
+            verdict["outcome"] in ("missing", "blocked") and hit["reported_kind"] != "U"
+        )
+        adj_meta = {
+            "adjudication_mode": "facts-1",
+            "trigger_rule": verdict["outcome"],
+            "changed": verdict["final_kind"] != hit["reported_kind"],
         }
-    hit.update(
-        depends=deps,
-        proposals=proposals,
-        reading_id=active.attempt,
-        semantic_disagreement=bool(disagreement),
-        local_reason=verdict["local_reason"],
-        consulted=[x["id"] for x in target["refs"]],
-        adjudication=verdict["adjudication"],
-    )
-    hit["kind"] = verdict["kind"]
+    else:
+        if plan.masked and plan.protocol == PROTOCOL_V3:
+            assess_snap, assess_ends, assess_refs = _projected_view(plan, hit["ends"], refs, cited)
+        else:
+            assess_snap, assess_ends, assess_refs = plan.snap, hit["ends"], refs
+        verdict = decision.adjudicate_focus2(
+            assess_snap,
+            assess_ends,
+            assess_refs,
+            reported_kind=hit.get("reported_kind", hit["kind"]),
+            reported_reason=hit.get("reported_reason", hit["reason"]),
+            current_kind=hit["kind"],
+            current_reason=hit["reason"],
+            gap=hit.get("gap"),
+            blocks=hit.get("blocks", ()),
+            incomplete=bool(hit.get("incomplete")),
+            cited_codes=[c["code"] for c in cited],
+            binding={
+                "project": plan.context.get("project", ""),
+                "run_id": rid,
+                "pair_id": pid,
+                "attempt": active.attempt,
+                "reading_id": active.attempt,
+                "stamps": sorted(plan.stamps),
+                "basis_revision": target["revision"],
+                "gap_revision": target["gap_revision"],
+                "requirements": target["requirements"],
+            },
+            protocol=plan.protocol,
+            focus3=hit.get("focus3"),
+            recheck_of=plan.recheck_of,
+            recheck_prior=plan.recheck_prior,
+        )
+        needs_review = bool(verdict["semantic_disagreement"])
+        priority_gap = verdict["adjudication"]["outcome"].get("priority_gap")
+        if (
+            hit.get("gap") is None
+            and verdict["adjudication"]["outcome"]["disposition"] == "held_missing"
+            and priority_gap
+        ):
+            hit["gap"] = {
+                "side": priority_gap["priority_side"],
+                "purpose": priority_gap["purpose"],
+                "cause": priority_gap["cause"],
+                "request": False,
+            }
+        hit.update(
+            depends=deps,
+            proposals=proposals,
+            reading_id=active.attempt,
+            semantic_disagreement=needs_review,
+            local_reason=verdict["local_reason"],
+            consulted=[x["id"] for x in target["refs"]],
+            adjudication=verdict["adjudication"],
+        )
+        hit["kind"] = verdict["kind"]
+        adj_meta = {
+            "adjudication_mode": verdict["adjudication"]["mode"],
+            "trigger_rule": verdict["adjudication"]["outcome"]["trigger_rule"],
+            "changed": verdict["adjudication"]["outcome"]["changed"],
+        }
     for j in fields["judgments"]:
         j["kind"] = hit["kind"]
     ledger.event(
@@ -1156,10 +1246,8 @@ def bind(ledger, active, hit, cited, live, fields):
         gap=hit.get("gap"),
         used=[c["code"] for c in cited],
         cited=len(cited),
-        needs_review=disagreement,
-        adjudication_mode=verdict["adjudication"]["mode"],
-        trigger_rule=verdict["adjudication"]["outcome"]["trigger_rule"],
-        changed=verdict["adjudication"]["outcome"]["changed"],
+        needs_review=needs_review,
+        **adj_meta,
         usage=fields.get("usage"),
     )
 
@@ -1231,6 +1319,20 @@ def validate_history(item, readings, snap, rid, live, valid, stamps, export):
                 allowed_sources=allowed_sources,
                 restrict_detail=restricted,
             )
+            # Export only anonymous condition labels and side, never a slot referring to an omitted excerpt.
+            if op.get("fact_review"):
+                detail = op.pop("fact_review")
+                if reading and not reading.get("projected") and not op["proposals"]:
+                    op["condition_summary"] = [
+                        {
+                            "state": x["state"],
+                            "purpose": x["purpose"],
+                            "sides": [k for k in x["codes"] if k in ("L", "R")],
+                        }
+                        for x in detail["conditions"]
+                    ]
+                    if detail.get("outcome") in fact_decision.OUTCOMES:
+                        op["fact_outcome"] = detail["outcome"]
             for key in (
                 "proposals",
                 "stamps",
@@ -1240,6 +1342,9 @@ def validate_history(item, readings, snap, rid, live, valid, stamps, export):
                 "reported_reason",
                 "local_reason",
                 "recheck_of",
+                "verdict_state",
+                "override_reason",
+                "local_unverified",
             ):
                 op.pop(key, None)
             if restricted:

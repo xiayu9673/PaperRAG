@@ -33,6 +33,11 @@ def fake(**params):
             "gap": ["R", "stage", "search"],
             "main": [body["main"][s][1] for s in ("L", "R")],
             "used": [[row[0], row[-1]]],
+            **(
+                {"checks": [["stage", "missing", ["L", "R", row[0]]]]}
+                if "本轮启用逐项语义复核" in request[0]["content"]
+                else {}
+            ),
         },
         ensure_ascii=False,
     )
@@ -125,6 +130,15 @@ def exercise(page, engine, base, _):
     loc('#review-files [data-file="稿0.txt"]').click()
     loc("#review-consistency").click()
     expect(loc("#cx-detail")).to_contain_text("石潮码头")
+    loc("#cx-fact-open summary").focus()
+    page.keyboard.press("Enter")
+    expect(loc("#cx-fact-body")).to_contain_text("本机建议")
+    expect(loc("#cx-fact-body")).to_contain_text("原话")
+    expect(loc("#cx-fact-body")).to_contain_text("定位这句")
+    width("facts")
+    click("fact-agent")
+    expect(loc("#cx-semantic-review")).to_be_checked()
+    click("pairs")
     click("new-gap")
     loc("#cx-gap-side").select_option("R")
     loc("#cx-gap-note").fill("本机保留说明")
@@ -139,6 +153,8 @@ def exercise(page, engine, base, _):
     click("satisfy")
     click("target")
     expect(loc("#cx-supplement")).to_have_value("excerpt")
+    expect(loc("#cx-semantic-review")).not_to_be_checked()
+    loc("#cx-semantic-review").check()
     loc("#cx-client").select_option("api")
     loc("[data-share-ref]").check()
     click("preview")
@@ -148,7 +164,13 @@ def exercise(page, engine, base, _):
     click("start")
     expect(loc("#cx-detail")).to_contain_text("查看补查申请", timeout=6500)
     assert len(messages) == 1 and len(json.loads(messages[0][1]["content"])["rows"]) == 1
+    loc(".cx-trace summary").first.click()
+    expect(loc(".cx-trace").first).to_contain_text("助手原判")
+    expect(loc(".cx-trace").first).to_contain_text("动作与阶段")
+    width("judgement")
     click("follow")
+    expect(loc("#cx-semantic-review")).to_be_checked()
+    expect(loc("#cx-semantic-review")).to_be_disabled()
     loc("[data-candidate]").first.check()
     click("preview")
     expect(loc("#cx-permission")).to_contain_text("定向补查")
@@ -160,7 +182,10 @@ def exercise(page, engine, base, _):
     loc("#nav-evidence").click()
     loc("#ev-consistency").click()
     expect(loc("#cx-detail")).to_contain_text("复核范围与回执 · 2 次")
+    loc("#cx-fact-open summary").click()
+    expect(loc("#cx-fact-body")).to_contain_text("已核实")
     click("target")
+    loc("#cx-semantic-review").check()
     loc("#cx-client").select_option("antigravity")
     expect(loc("#cx-model")).to_have_value("gemini-4-neon-high")
     loc("#cx-client").select_option("api")
@@ -186,6 +211,7 @@ def exercise(page, engine, base, _):
     click("start")
     expect(loc("#cx-detail")).to_contain_text("复核范围与回执 · 4 次", timeout=8500)
     assert len(messages) == 4 and "石潮" not in str(messages[-1]) and SECRET not in str(messages)
+    assert all("本轮启用逐项语义复核" in m[0]["content"] for m in messages)
     click("unlink")
     click("withdraw")
     expect(loc("#cx-detail")).to_contain_text("依据失效")
