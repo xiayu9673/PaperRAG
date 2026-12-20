@@ -100,6 +100,8 @@ from paper_rag.review_index import ReviewIndex, passage
 from paper_rag.review_jobs import ReviewJobs
 from paper_rag.review_eval.service import Evaluations
 from paper_rag.consistency.service import Consistency
+from paper_rag.privacy.dispatch import Dispatcher
+from paper_rag.privacy.service import Board
 from paper_rag.consistency.offline import html as consistency_html
 from paper_rag.review_routes import review_endpoint
 from paper_rag.ris_importer import (
@@ -300,7 +302,7 @@ class _LibraryGate:
         self.state["busy"] = exclusive
         try:
             # Keep a checked export and a simultaneous revoke/move in a defined order.
-            guarded = (path.startswith(("/api/evidence/", "/api/review-eval/", "/api/consistency/", "/api/project/", "/api/subkb/")) or
+            guarded = (path.startswith(("/api/evidence/", "/api/review-eval/", "/api/consistency/", "/api/privacy/", "/api/project/", "/api/subkb/")) or
                        path in ("/api/file/trash", "/api/file/move", "/api/file/scan-citation",
                                 "/api/review/confirm", "/api/review/unconfirm", "/api/review/rebase"))
             async with self.records_lock if guarded else contextlib.nullcontext():
@@ -567,6 +569,7 @@ def create_app(
     downloads_dir_override: Path | None = None,
     extension_dir_override: Path | None = None,
     reveal_handler_override: Any = None,
+    privacy_root_override: Path | None = None,
 ) -> Starlette:
     """Build the Starlette application for Paper RAG Studio."""
     _sanitize_stale_ssl_env()
@@ -578,10 +581,17 @@ def create_app(
     task_tracker = TaskTracker()
     review = ReviewCore(active_engine)
     evidence = Evidence(active_engine, review)
+
+    def privacy_service(core, jobs):
+        board = Board(core, root=privacy_root_override, downloads=downloads_dir_override,
+                      picker=directory_picker_override or pick_local_directory_native)
+        return Dispatcher(board, jobs, task_tracker)
+
     review_index = ReviewIndex(active_engine, review)
     review_jobs = ReviewJobs(active_engine, review, task_tracker, llm_transport_override)
     evaluations = Evaluations(review, review_jobs, task_tracker)
     consistency = Consistency(review, review_jobs, task_tracker)
+    privacy = privacy_service(review, review_jobs)
     batches = SummaryBatch(task_tracker)
     diagnoses = GapJobs(active_engine, task_tracker, llm_transport_override)
     clipper_sync_executor = ThreadPoolExecutor(
@@ -846,7 +856,10 @@ def create_app(
         html = html.replace("<!-- consistency-assets -->",
                             '<link rel="stylesheet" href="/assets/consistency.css">'
                             '<script src="/assets/consistency.js"></script>')
-        for asset in ("consistency.css", "consistency.js", "review_eval.js", "review_eval.css", "review.css", "review.js",
+        html = html.replace("<!-- privacy-assets -->",
+                            '<link rel="stylesheet" href="/assets/privacy.css">'
+                            '<script src="/assets/privacy.js"></script>')
+        for asset in ("privacy.js", "privacy.css", "consistency.css", "consistency.js", "review_eval.js", "review_eval.css", "review.css", "review.js",
                       "citations.js", "backup.js", "evidence.js", "evidence.css"):
             file = WEB_ASSETS_DIR / asset
             if file.is_file():
@@ -1200,7 +1213,7 @@ def create_app(
 
     def _switch_library(path, digest, mounts, progress, sources=None):
         nonlocal active_engine, owns_engine, review, review_index, review_jobs, batches, diagnoses, evidence
-        nonlocal evaluations, consistency
+        nonlocal evaluations, consistency, privacy
         cfg = active_engine.config
         if path is None:
             target = backup.previous(cfg)
@@ -1234,6 +1247,8 @@ def create_app(
         active_engine, review, review_index, review_jobs = new_engine, core, index, jobs
         evaluations = Evaluations(review, review_jobs, task_tracker)
         consistency = Consistency(review, review_jobs, task_tracker)
+        privacy.board.close()
+        privacy = privacy_service(review, review_jobs)
         batches, diagnoses, owns_engine = new_batches, new_gaps, True
         evidence = Evidence(active_engine, review)
         library["id"] = backup.workspace(target)
@@ -1339,6 +1354,23 @@ def create_app(
             if action == "bridge":
                 return _err("授权或记录已变化，请在研究证据中重新核对。", 403)
             return _err(exc, 409 if isinstance(exc, InputProblem) else 400, action="file")
+
+    async def api_privacy(request):
+        local = request.client and request.client.host in ("127.0.0.1", "::1", "testclient")
+        if not local or not request.headers.get("origin"):
+            return _err("请在本机工作台核对脱敏副本。", 403)
+        if request.headers.get("x-paperrag-library") != library["id"]:
+            return _err("资料库已切换，请重新打开脱敏工作台。", 409)
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        try:
+            data = await privacy.handle(request.path_params["action"], body)
+            return JSONResponse(data, headers={"Cache-Control": "no-store"})
+        except InputProblem as exc:
+            return _err(exc, 409, action="file")
+        except Exception:
+            return _err("本次操作未完成。请检查本机凭据、文件权限和当前稿件，再重新打开记录。", 400)
 
     async def api_consistency(request):
         if request.headers.get("x-paperrag-library") != library["id"]:
@@ -4565,6 +4597,7 @@ def create_app(
         Route("/api/ai/analyze-gaps", api_ai_analyze_gaps, methods=["POST"]),
         Route("/api/ai/latest-report", api_ai_latest_report, methods=["GET"]),
         Route("/api/review-eval/{action:str}", api_review_eval, methods=["POST"]),
+        Route("/api/privacy/{action:str}", api_privacy, methods=["POST"]),
         Route("/api/consistency/{action:str}", api_consistency, methods=["POST"]),
         Route("/api/review/{action:str}", api_review, methods=["POST"]),
         Route("/api/cleaning/overview", api_cleaning_overview, methods=["GET"]),
@@ -4623,6 +4656,7 @@ def create_app(
                     stop.set()
         finally:
             await evaluations.close()
+            await privacy.close()
             await consistency.close()
             await review_jobs.close()
             review_index.close()

@@ -15,6 +15,8 @@ def check_review_files(archive: ZipFile, root: str, platform: str) -> None:
     files = {src / (name + ".py") for name in _MODULES}
     files.update(src.glob("review_*.py"))
     files.update((src / "review_eval").glob("*.py"))
+    files.update((src / "privacy").glob("*.py"))
+    files.update(src / "web" / name for name in ("privacy.js", "privacy.css"))
     files.update((src / "consistency").glob("*.py"))
     files.update(src / "web" / name for name in ("consistency.js", "consistency.css"))
     files.add(src / "review_eval" / "pilot.html")

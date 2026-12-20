@@ -537,12 +537,14 @@
       <span class="review-caption">已检查 ${doc.checked} / ${doc.total} 段${doc.stale?"":doc.dirty && doc.confirmed?" · 有新修改待确认":doc.confirmed?" · 已用于研究":" · 原稿用于研究"}</span>
       ${doc.proposals.length ? shortBtn('id="review-toggle-queue"',`待核对 ${doc.pending} 条`) : '<span class="review-caption">待核对 0 条</span>'}
       ${!doc.stale && window.ReviewEvaluation ? shortBtn('id="review-evaluate"',window.ReviewEvaluation.label(scope())) : ""}
+      ${window.PrivacyUI ? shortBtn('id="review-privacy"',"生成脱敏副本") : ""}
       ${window.ConsistencyUI ? shortBtn('id="review-consistency"',window.ConsistencyUI.label(project)) : ""}
     </div>
     <div class="rv-modes" role="group" aria-label="选择文稿版本">
     ${Object.entries(names).filter(([key])=>key!=="history").map(([key,n])=>`
       <button type="button" data-view-mode="${key}" aria-pressed="${key===view}">${n}</button>`).join("")}
     </div>`;
+    $("review-privacy")?.addEventListener("click",()=>window.PrivacyUI.open(project,rel));
     $("review-consistency")?.addEventListener("click",()=>window.ConsistencyUI.open(project,rel));
     $("review-evaluate")?.addEventListener("click",()=>window.ReviewEvaluation.open({
       scope:scope(), doc, download, locate(p,action) {

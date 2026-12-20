@@ -240,6 +240,7 @@
     const seq=sequence;
     view.innerHTML=`<header class="view-header"><div><div class="breadcrumb">${esc(projectName(project))}</div>
       <h1>研究证据</h1></div><div class="header-actions">
+      ${project && window.PrivacyUI?btn("privacy","生成脱敏副本"):""}
       ${project && window.ConsistencyUI?btn("consistency",window.ConsistencyUI.label(project)):""}
       ${btn("new","新建问题","secondary")}
       ${btn("write","写作预览","primary")}</div></header>
@@ -256,6 +257,7 @@
       if(seq!==sequence||!active())return;
       if(!reset && opened.space_id!==scope.space_id){filters={};selected="";}
       scope=scopeOf(opened);
+      if(by("privacy"))by("privacy").onclick=()=>window.PrivacyUI.open(project);
       if(by("consistency"))by("consistency").onclick=()=>window.ConsistencyUI.open(project);
       topics=opened.topics;
       by("search").value=filters.q || "";
@@ -398,6 +400,7 @@
         <div id="ev-comparisons" hidden></div>
         <div class="ev-controls">
         ${p.valid?btn("copy","复制摘录及出处","secondary"):""}
+        ${p.valid && sel.segment_id && scope.project && window.PrivacyUI?btn("privacy-here","在脱敏稿中核对"):""}
         ${sel.segment_id?btn("listen","对照与回听"):""}
         ${p.scan_hit&&!p.valid?btn("scan","核对影印页"):""}
         ${p.available_proof&&!p.valid?btn("recheck","关联新核验","secondary"):""}
@@ -437,6 +440,8 @@
           }
         }).catch(()=>{if(host?.isConnected){host.hidden=false;host.textContent="未能回查关联记录，请重新打开摘录。"}});
       }
+      if(by("privacy-here"))by("privacy-here").onclick=()=>window.PrivacyUI.open(scope.project,i.relative_path,
+        {edition:i.edition,segment:sel.segment_id,start:sel.start,stop:sel.stop,exact:i.exact,rev:i.source_rev});
       by("source").onclick=()=>openDocDrawer(i.kb,ref.project,ref.relative_path,"preview",
             p.valid?p.page:0,null,p.valid?{evidence:{item:i,proof:p}}:null);
       if(by("listen"))by("listen").onclick=()=>{
