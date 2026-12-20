@@ -20,3 +20,11 @@
   #view-cleaning .header-actions button { padding-inline:6px; font-size:13px; }
   #view-cleaning .header-actions { justify-content:flex-end; }
 }
+@media (min-width:626px) {
+  .settings-tabs:has([data-settings-tab="transcription"]) { grid-template-columns:1.4fr 1.1fr 1fr 1fr 1fr 1.1fr; }
+  .settings-tabs:has([data-settings-tab="transcription"]) button { padding-inline:5px; }
+}
+#asr-settings small, #asr-settings [role=status] { color:var(--ink-secondary); font-size:13px; line-height:1.6; }
+#asr-settings input { border-color:var(--ink-muted); }
+#asr-settings .btn-primary { background:var(--cleaning); border-color:var(--cleaning); }
+#asr-settings :focus-visible { outline:2px solid var(--cleaning); outline-offset:2px; }

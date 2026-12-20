@@ -112,6 +112,7 @@ class Transcriptions:
         self.running: dict[str, Draft] = {}
         self.workers = set()
         self.preparing = False
+        self.session_workspace = self.session_key = ""
 
     def _root(self, project):
         self.engine.reload_config_if_changed()
@@ -130,6 +131,32 @@ class Transcriptions:
             raise InputProblem("保存位置不可用。请检查项目中的同名文件。")
         return root
 
+    def _key(self, workspace):
+        if self.session_workspace:
+            return self.session_key if workspace == self.session_workspace else ""
+        env_space = os.environ.get("DASHSCOPE_WORKSPACE_ID", "").strip()
+        return os.environ.get("DASHSCOPE_API_KEY", "").strip() if env_space in ("", workspace) else ""
+
+    def _settings(self):
+        space = self.session_workspace or os.environ.get("DASHSCOPE_WORKSPACE_ID", "").strip()
+        if space.lower().startswith("sk-"):
+            space = ""
+        return dict(workspace=space, session=bool(self.session_workspace), key_configured=bool(self._key(space)))
+
+    def _configure(self, data):
+        if data.get("clear") is True:
+            self.session_workspace = self.session_key = ""
+        else:
+            space = str(data.get("workspace", "")).strip()
+            qwen.endpoint(space)
+            key = data.get("key")
+            if not isinstance(key, str) or not re.fullmatch(r"[!-~]{1,512}", key.strip()):
+                raise InputProblem("请填写北京地域的千问 API Key。", "key")
+            self.session_workspace, self.session_key = space, key.strip()
+        # A saved preview must not silently start against another account.
+        self.clear()
+        return self._settings()
+
     def _list(self, project):
         root = self._root(project)
         pending = []
@@ -145,11 +172,7 @@ class Transcriptions:
                                     folder=data["folder"], done=len(data["results"]), total=data["total"]))
             except (OSError, ValueError, TypeError, KeyError):
                 continue
-        workspace = os.environ.get("DASHSCOPE_WORKSPACE_ID", "")
-        if workspace.lower().startswith("sk-"):
-            workspace = ""
-        return dict(pending=pending, workspace=workspace,
-                    key_configured=bool(os.environ.get("DASHSCOPE_API_KEY")))
+        return dict(pending=pending, **self._settings())
 
     def _drop(self, token):
         draft = self.previews.pop(token, None)
@@ -203,6 +226,7 @@ class Transcriptions:
                 draft = await anyio.to_thread.run_sync(self._prepare, form, recording)
             token = secrets.token_urlsafe(32)
             result = draft.preview(token)
+            result["key_configured"] = bool(self._key(draft.workspace))
             result["repeated"] = any(
                 t["kind"] == "transcription" and t["meta"].get("path") and
                 t["meta"].get("job") == draft.job and t["meta"].get("project") == draft.project
@@ -228,7 +252,11 @@ class Transcriptions:
             project = str(data.get("project", ""))
             token = str(data.get("token", ""))
             result = {"ok": True}
-            if action == "list":
+            if action == "settings":
+                result = self._settings()
+            elif action == "configure":
+                result = self._configure(data)
+            elif action == "list":
                 result = await anyio.to_thread.run_sync(self._list, project)
                 result["active"] = [{"task_id": tid, "job": d.job} for tid, d in self.running.items()
                                     if d.project == project]
@@ -265,7 +293,7 @@ class Transcriptions:
             raise InputProblem("这份录音的进度已改变。请重新选择录音，再核对剩余范围。")
         if not isinstance(data.get("key", ""), str):
             raise InputProblem("请重新填写千问 API Key。", "key")
-        key = data.get("key", "").strip() or os.environ.get("DASHSCOPE_API_KEY", "").strip()
+        key = data.get("key", "").strip() or self._key(draft.workspace)
         if len(draft.results) < draft.total and not re.fullmatch(r"[!-~]{1,512}", key):
             raise InputProblem("请填写北京地域的千问 API Key。", "key")
         if not draft.previous:
@@ -360,6 +388,11 @@ class Transcriptions:
     def clear(self):
         for token in list(self.previews):
             self._drop(token)
+
+    def switch(self, engine):
+        self.clear()
+        self.session_workspace = self.session_key = ""
+        self.engine = engine
 
     async def close(self):
         self.clear()

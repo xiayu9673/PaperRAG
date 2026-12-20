@@ -4725,7 +4725,7 @@ function mcpAgentPrompt(connection) {
 }
 
 async function openSettingsModal(initialTab = "clipper", onClose = null) {
-  const validTab = ["clipper", "llm", "reranker", "mcp", "backup"].includes(initialTab) ? initialTab : "clipper";
+  const validTab = ["clipper", "llm", "transcription", "reranker", "mcp", "backup"].includes(initialTab) ? initialTab : "clipper";
   let savedModel = false;
   let cur = state.overview?.llm || {};
   try {
@@ -4759,11 +4759,14 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
     <div class="settings-tabs" role="tablist" aria-label="扩展与设置分类">
       <button type="button" class="settings-tab-btn ${validTab === "clipper" ? "active" : ""}" data-settings-tab="clipper" role="tab" aria-selected="${validTab === "clipper"}">浏览器文献采集</button>
       <button type="button" class="settings-tab-btn ${validTab === "llm" ? "active" : ""}" data-settings-tab="llm" role="tab" aria-selected="${validTab === "llm"}">AI 模型接口</button>
+      <button type="button" class="settings-tab-btn ${validTab === "transcription" ? "active" : ""}" data-settings-tab="transcription" role="tab" aria-selected="${validTab === "transcription"}">语音转录</button>
       <button type="button" class="settings-tab-btn ${validTab === "reranker" ? "active" : ""}" data-settings-tab="reranker" role="tab" aria-selected="${validTab === "reranker"}">检索精排</button>
       <button type="button" class="settings-tab-btn ${validTab === "mcp" ? "active" : ""}" data-settings-tab="mcp" role="tab" aria-selected="${validTab === "mcp"}">MCP 接入</button>
       <button type="button" class="settings-tab-btn ${validTab === "backup" ? "active" : ""}" data-settings-tab="backup" role="tab" aria-selected="${validTab === "backup"}">备份与迁移</button>
     </div>
     <div class="settings-pane ${validTab === "backup" ? "" : "hidden"}" data-settings-pane="backup"></div>
+
+    <div class="settings-pane ${validTab === "transcription" ? "" : "hidden"}" data-settings-pane="transcription"></div>
 
     <!-- Tab 1: Browser Literature Clipper -->
     <div class="settings-pane ${validTab === "clipper" ? "" : "hidden"}" data-settings-pane="clipper">
@@ -5011,9 +5014,11 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
         preview.select();
         copyPlainText(preview.value, "已复制本机 MCP 配置");
       });
+      if (validTab === "transcription") window.TranscriptionUI?.settings(root);
       if (validTab === "mcp") showMcp();
       if (validTab === "backup") backupSettings(root);
       const switchSettingsTab = (tabName) => {
+        if (tabName === "transcription") window.TranscriptionUI?.settings(root);
         if (tabName === "mcp") showMcp();
         if (tabName === "backup") backupSettings(root);
         tabBtns.forEach((b) => {
@@ -7090,6 +7095,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     await refreshOverview();
     pushNavHistory();
     await restoreStudioPosition();
+    if (window.location?.hash === "#transcription") await openSettingsModal("transcription");
     if (window.location?.hash === "#clipper") await openSettingsModal("clipper");
     if (window.location?.hash === "#mcp") await openSettingsModal("mcp");
   } catch (err) {

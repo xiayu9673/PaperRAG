@@ -132,7 +132,7 @@
             try{
               plan=await api(base+"preview",{method:"POST",body});
               if(!form.isConnected)return release();
-              confirmPlan(data.key_configured);
+              confirmPlan(plan.key_configured);
             }catch(err){
               disabled.forEach(el=>el.disabled=false);
               submit.textContent="核对范围与费用";
@@ -235,7 +235,52 @@
     finally{btn.disabled=false;}
   }
   entry.onclick=()=>open(state.selectedProject);
-  window.TranscriptionUI={buttons,action,snapshot,
+  async function settings(root){
+    const pane=root.querySelector('[data-settings-pane="transcription"]');
+    if(!pane || pane.childElementCount)return;
+    pane.innerHTML=`<form id="asr-settings" class="modal-form rv-form" autocomplete="off">
+      <strong>千问语音转录 · 华北 2（北京）</strong>
+      <span class="review-caption">用于千问 Flash 分片转写。与文字清洗的模型设置分开。</span>
+      <label>业务空间 ID<input name="workspace" maxlength="63" autocomplete="off" required spellcheck="false" placeholder="千问 AI 平台的北京地域业务空间 ID"></label>
+      <label>千问 API Key<input type="password" name="key" autocomplete="off" maxlength="512" required spellcheck="false" placeholder="输入同一业务空间的密钥"></label>
+      <small>只保留在当前资料库的后台内存中，重启后台或切换资料库后清除。保存时不联网。开始转写前会单独确认录音范围和费用。</small>
+      <div role="status">正在读取本机设置…</div>
+      <div class="modal-footer">
+        <button class="btn btn-ghost" type="button" data-clear hidden>清除本次密钥</button>
+        <button class="btn btn-secondary" type="button" data-open>去录音转写</button>
+        <button class="btn btn-primary" type="submit" disabled>保存到本次后台</button>
+      </div></form>`;
+    const form=pane.querySelector("form"),save=form.querySelector('[type="submit"]');
+    const clear=form.querySelector("[data-clear]"),status=form.querySelector('[role="status"]');
+    const go=form.querySelector("[data-open]");
+    async function apply(body){
+      save.disabled=clear.disabled=go.disabled=true;
+      form.querySelector(".field-issue")?.remove();
+      try{
+        const data=await post(body?"configure":"settings",body || {});
+        if(!form.isConnected)return;
+        form.elements.workspace.value=data.workspace;
+        form.elements.key.value="";
+        form.elements.key.placeholder=data.key_configured?"已配置，填写新密钥可替换":"输入同一业务空间的密钥";
+        clear.hidden=!data.session;
+        status.textContent=data.session?"已保存至本次后台，尚未联网验证。":data.key_configured?"已设置后台环境密钥。":"尚未配置。也可以在转写确认页只为这次任务填写。";
+      }catch(err){status.textContent="";fieldIssue(form,err);}
+      finally{save.disabled=clear.disabled=go.disabled=false;}
+    }
+    form.onsubmit=e=>{
+      e.preventDefault();
+      apply({workspace:form.elements.workspace.value.trim(),key:form.elements.key.value});
+    };
+    clear.onclick=()=>apply({clear:true});
+    go.onclick=()=>{
+      if(form.elements.key.value)return fieldIssue(form,new StudioProblem("请先保存已填写的密钥，或清空输入框再继续。"));
+      if(!state.overview?.primary?.projects?.some(p=>!p.read_only && p.project===state.selectedProject))
+        return fieldIssue(form,new StudioProblem("请先在左侧一手资料库选择可写项目。"));
+      closeModal();switchView("cleaning");open(state.selectedProject);
+    };
+    await apply();
+  }
+  window.TranscriptionUI={buttons,action,snapshot,settings,
     takeFile(project,path,digest){
       for(const [id,r] of files)if(r.project===project && r.path===path && digest && digest===r.digest){
         files.delete(id);

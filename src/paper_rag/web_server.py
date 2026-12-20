@@ -1259,8 +1259,7 @@ def create_app(
         privacy = privacy_service(review, review_jobs)
         batches, diagnoses, owns_engine = new_batches, new_gaps, True
         evidence = Evidence(active_engine, review)
-        transcriptions.clear()
-        transcriptions.engine = active_engine
+        transcriptions.switch(active_engine)
         library["id"] = backup.workspace(target)
         task_tracker.clear_recent()
         with contextlib.suppress(Exception):
