@@ -14,11 +14,11 @@
   },
   "far": {
    "before": 16,
-   "correct": 23,
+   "correct": 24,
    "missing": 6,
    "n": 25,
-   "overdefer": 2,
-   "recovered": 7,
+   "overdefer": 1,
+   "recovered": 8,
    "regressed": 0,
    "unsafe": 0,
    "was_unsafe": 0,
@@ -26,24 +26,24 @@
   },
   "held": {
    "before": 17,
-   "correct": 20,
+   "correct": 30,
    "missing": 9,
    "n": 36,
-   "overdefer": 16,
-   "recovered": 4,
-   "regressed": 1,
+   "overdefer": 6,
+   "recovered": 13,
+   "regressed": 0,
    "unsafe": 0,
    "was_unsafe": 3,
    "wrong": 0
   },
   "main": {
    "before": 30,
-   "correct": 48,
+   "correct": 60,
    "missing": 32,
    "n": 62,
    "over_budget": 2,
-   "overdefer": 14,
-   "recovered": 18,
+   "overdefer": 2,
+   "recovered": 30,
    "regressed": 0,
    "unsafe": 0,
    "was_unsafe": 12,
@@ -51,11 +51,11 @@
   },
   "transfer": {
    "before": 4,
-   "correct": 10,
+   "correct": 14,
    "missing": 6,
    "n": 16,
-   "overdefer": 6,
-   "recovered": 6,
+   "overdefer": 2,
+   "recovered": 10,
    "regressed": 0,
    "unsafe": 0,
    "was_unsafe": 3,
@@ -160,7 +160,7 @@
     "expected": "T",
     "id": "14",
     "previous": "T",
-    "reason": "同一阶段的首次或唯一事件，原话所指时段不重叠。请核对批次。"
+    "reason": "同一人同一次任命或生平首次事件的年份不重叠，请核对履历。"
    },
    {
     "current": "U",
@@ -487,11 +487,11 @@
     "reason": "同一阶段的首次或唯一事件，原话所指时段不重叠。请核对批次。"
    },
    {
-    "current": "U",
+    "current": "N",
     "expected": "N",
     "id": "X16.1",
     "previous": "U",
-    "reason": "还要确认属于同一批次和统计对象。"
+    "reason": "按本次口径数值可并存。合计相等不能证明各户实收相同。"
    },
    {
     "current": "U",
@@ -542,7 +542,7 @@
     "expected": "U",
     "id": "Z24",
     "previous": "R",
-    "reason": "条款可回查。规则未判明限制或适用关系，请人工核对。"
+    "reason": "原话明确说明条款或附页不完整。请核实原页。"
    },
    {
     "current": "N",
@@ -594,11 +594,11 @@
     "reason": "有调动线索，仍需核对调出地、调入地及两端是否为同一人。"
    },
    {
-    "current": "U",
+    "current": "R",
     "expected": "R",
     "id": "Z17",
     "previous": "U",
-    "reason": "条款可回查。规则未判明限制或适用关系，请人工核对。"
+    "reason": "条款禁止收取该项费用，口述明确发生缴费。请核实执行记录。"
    },
    {
     "current": "U",
@@ -615,11 +615,11 @@
     "reason": "已有原话，暂未识别可比较的事实。可手工关联解释或核实对象。"
    },
    {
-    "current": "U",
+    "current": "T",
     "expected": "T",
     "id": "Z03",
     "previous": "U",
-    "reason": "姓名和地点不能确认同一人。请补履历、编号制度或调任说明。"
+    "reason": "有人物对应原话，出生时间不重叠，请核验履历和历法。"
    },
    {
     "current": "U",
@@ -636,11 +636,11 @@
     "reason": "不确定不能单独证实所述事实，请核对直接说明。"
    },
    {
-    "current": "U",
+    "current": "N",
     "expected": "N",
     "id": "Z04",
     "previous": "U",
-    "reason": "姓名和地点不能确认同一人。请补履历、编号制度或调任说明。"
+    "reason": "有明确的异人说明，同名不能据此合并。"
    },
    {
     "current": "T",
@@ -664,11 +664,11 @@
     "reason": "原话明确指出比较范围分属不同地点或群体，仍需确认同名对象。"
    },
    {
-    "current": "U",
+    "current": "N",
     "expected": "N",
     "id": "Z20",
     "previous": "U",
-    "reason": "行为有日期，条款生效或适用期间还须查档。未识别的写法可以人工核实。"
+    "reason": "事件发生在可定位的条款有效期外。请核对当时版本。"
    },
    {
     "current": "U",
@@ -685,11 +685,11 @@
     "reason": "有明确的异人说明，同名不能据此合并。"
    },
    {
-    "current": "U",
+    "current": "N",
     "expected": "N",
     "id": "Z12",
     "previous": "U",
-    "reason": "年份不同，请补两端动作的含义和首次发生范围。"
+    "reason": "一端说内部试用，另一端说对外经营。不同环节的日期可以并存。"
    },
    {
     "current": "U",
@@ -706,32 +706,32 @@
     "reason": "已有原话，暂未识别可比较的事实。可手工关联解释或核实对象。"
    },
    {
-    "current": "U",
+    "current": "N",
     "expected": "N",
     "id": "K10",
     "previous": "R",
-    "reason": "条款可回查。规则未判明限制或适用关系，请人工核对。"
+    "reason": "扣除不计入的自行来访后，被要求到场次数未超过上限。"
    },
    {
-    "current": "U",
+    "current": "C",
     "expected": "C",
     "id": "K04",
     "previous": "U",
-    "reason": "已有身份线索，还需核实所指事件。"
+    "reason": "人物与同一事件可对应，两端对是否发生的陈述相反。"
    },
    {
     "current": "U",
     "expected": "U",
     "id": "K03",
     "previous": "N",
-    "reason": "同名人数不代表两句分别指向不同人，请核对岗位、编号及任职时间。"
+    "reason": "同名或分组线索不足以确认两句指向同一人，请核对岗位、班次、编号及任职时间。"
    },
    {
     "current": "U",
     "expected": "U",
     "id": "K11",
     "previous": "U",
-    "reason": "条款可回查。规则未判明限制或适用关系，请人工核对。"
+    "reason": "原话明确说明条款或附页不完整。请核实原页。"
    },
    {
     "current": "C",
@@ -748,11 +748,11 @@
     "reason": "年份不同，请补两端动作的含义和首次发生范围。"
    },
    {
-    "current": "U",
+    "current": "N",
     "expected": "N",
     "id": "K12",
     "previous": "R",
-    "reason": "条款可回查。规则未判明限制或适用关系，请人工核对。"
+    "reason": "条款限定的适用对象或地域与实际情形明确不重叠，当前条款不适用。"
    },
    {
     "current": "T",
@@ -776,18 +776,18 @@
     "reason": "同一阶段的首次或唯一事件，原话所指时段不重叠。请核对批次。"
    },
    {
-    "current": "U",
+    "current": "R",
     "expected": "R",
     "id": "K09",
     "previous": "R",
-    "reason": "实付金额可能包含其他项目，请核对条文限制的费用明细。"
+    "reason": "已核算口述量与条文界限。请复核适用对象和统计口径。"
    },
    {
-    "current": "U",
+    "current": "N",
     "expected": "N",
     "id": "K05",
     "previous": "T",
-    "reason": "补证同时提到多个阶段，请分开指定两端各指哪一步。"
+    "reason": "一端说内部试用，另一端说对外经营。不同环节的日期可以并存。"
    }
   ],
   "main": [
@@ -866,21 +866,21 @@
     "expected": "U",
     "id": "Bb/B3",
     "previous": "U",
-    "reason": "还要确认属于同一批次和统计对象。"
+    "reason": "相对时间要分别绑定两份访谈的日期。"
    },
    {
-    "current": "U",
+    "current": "N",
     "expected": "N",
     "id": "Bb/B4",
     "previous": "T",
-    "reason": "年份不同，请补两端动作的含义和首次发生范围。"
+    "reason": "一端说拨付，另一端说实领。不同环节的日期可以并存。"
    },
    {
     "current": "U",
     "expected": "U",
     "id": "Bb/B5",
     "previous": "U",
-    "reason": "已有原话，暂未识别可比较的事实。可手工关联解释或核实对象。"
+    "reason": "年份不同，请补两端动作的含义和首次发生范围。"
    },
    {
     "current": "U",
@@ -894,7 +894,7 @@
     "expected": "U",
     "id": "Bb/B7",
     "previous": "U",
-    "reason": "请核对这是计划、预发还是最终实收。"
+    "reason": "请核对按户、按人还是多户合计，并确认涉及几户或几人。"
    },
    {
     "current": "N",
@@ -925,11 +925,11 @@
     "reason": "存放地点不能证明是原件或由窗口控制。请补钥匙、取回方式和材料性质。"
    },
    {
-    "current": "U",
+    "current": "N",
     "expected": "N",
     "id": "Ca/C4",
     "previous": "U",
-    "reason": "条款可回查。规则未判明限制或适用关系，请人工核对。"
+    "reason": "已核算口述量与条文界限。请复核适用对象和统计口径。"
    },
    {
     "current": "U",
@@ -953,11 +953,11 @@
     "reason": "条款提到附件，本次引用未见对应条件。请核对已选范围。"
    },
    {
-    "current": "U",
+    "current": "N",
     "expected": "N",
     "id": "Ca/C8",
     "previous": "U",
-    "reason": "条款限定了对象，须核对本次办理人是否在范围内。"
+    "reason": "条款限定的适用对象或地域与实际情形明确不重叠，当前条款不适用。"
    },
    {
     "current": "U",
@@ -981,11 +981,11 @@
     "reason": "实付金额可能包含其他项目，请核对条文限制的费用明细。"
    },
    {
-    "current": "U",
+    "current": "R",
     "expected": "R",
     "id": "Db/D4",
     "previous": "U",
-    "reason": "条款可回查。规则未判明限制或适用关系，请人工核对。"
+    "reason": "原话明确为白天常规班次而非夜间救援，不适用例外条款。"
    },
    {
     "current": "U",
@@ -1023,11 +1023,11 @@
     "reason": "姓名和地点不能确认同一人。请补履历、编号制度或调任说明。"
    },
    {
-    "current": "U",
+    "current": "N",
     "expected": "N",
     "id": "Ab/A3",
     "previous": "T",
-    "reason": "年份不同，请补两端动作的含义和首次发生范围。"
+    "reason": "一端说内部试用，另一端说对外经营。不同环节的日期可以并存。"
    },
    {
     "current": "U",
@@ -1037,11 +1037,11 @@
     "reason": "年份不同，请补两端动作的含义和首次发生范围。"
    },
    {
-    "current": "U",
+    "current": "N",
     "expected": "N",
     "id": "Ab/A5",
     "previous": "T",
-    "reason": "年份不同，请补两端动作的含义和首次发生范围。"
+    "reason": "一端说内部试用，另一端说对外经营。不同环节的日期可以并存。"
    },
    {
     "current": "U",
@@ -1065,11 +1065,11 @@
     "reason": "同一阶段的首次或唯一事件，原话所指时段不重叠。请核对批次。"
    },
    {
-    "current": "U",
+    "current": "N",
     "expected": "N",
     "id": "Ba/B1",
     "previous": "U",
-    "reason": "还要确认属于同一批次和统计对象。"
+    "reason": "按本次口径数值可并存。合计相等不能证明各户实收相同。"
    },
    {
     "current": "U",
@@ -1093,11 +1093,11 @@
     "reason": "年份不同，请补两端动作的含义和首次发生范围。"
    },
    {
-    "current": "U",
+    "current": "T",
     "expected": "T",
     "id": "Ba/B5",
     "previous": "U",
-    "reason": "已有原话，暂未识别可比较的事实。可手工关联解释或核实对象。"
+    "reason": "同一阶段的首次或唯一事件，原话所指时段不重叠。请核对批次。"
    },
    {
     "current": "U",
@@ -1111,7 +1111,7 @@
     "expected": "U",
     "id": "Ba/B7",
     "previous": "U",
-    "reason": "请核对这是计划、预发还是最终实收。"
+    "reason": "请核对按户、按人还是多户合计，并确认涉及几户或几人。"
    },
    {
     "current": "N",
@@ -1121,11 +1121,11 @@
     "reason": "一端说开工，另一端说完工。不同环节的日期可以并存。"
    },
    {
-    "current": "U",
+    "current": "R",
     "expected": "R",
     "id": "Cb/C1",
     "previous": "U",
-    "reason": "条款可回查。规则未判明限制或适用关系，请人工核对。"
+    "reason": "已核算口述量与条文界限。请复核适用对象和统计口径。"
    },
    {
     "current": "U",
@@ -1146,7 +1146,7 @@
     "expected": "U",
     "id": "Cb/C4",
     "previous": "R",
-    "reason": "条款可回查。规则未判明限制或适用关系，请人工核对。"
+    "reason": "条文按个体或单次计算，请补本次单户或单人缴费金额。"
    },
    {
     "current": "R",
@@ -1170,18 +1170,18 @@
     "reason": "条款提到附件，本次引用未见对应条件。请核对已选范围。"
    },
    {
-    "current": "U",
+    "current": "N",
     "expected": "N",
     "id": "Cb/C8",
     "previous": "U",
-    "reason": "条款限定了对象，须核对本次办理人是否在范围内。"
+    "reason": "条款限定的适用对象或地域与实际情形明确不重叠，当前条款不适用。"
    },
    {
-    "current": "U",
+    "current": "R",
     "expected": "R",
     "id": "Da/D1",
     "previous": "U",
-    "reason": "存放地点不能证明是原件或由窗口控制。请补钥匙、取回方式和材料性质。"
+    "reason": "原件、实际控制人和持续时段可定位，建议对照保管限制。"
    },
    {
     "current": "U",
@@ -1191,18 +1191,18 @@
     "reason": "条款有生效或截止时点，请核对实际办理日期。"
    },
    {
-    "current": "U",
+    "current": "R",
     "expected": "R",
     "id": "Da/D3",
     "previous": "U",
-    "reason": "条款可回查。规则未判明限制或适用关系，请人工核对。"
+    "reason": "已核算口述量与条文界限。请复核适用对象和统计口径。"
    },
    {
     "current": "U",
     "expected": "U",
     "id": "Da/D4",
     "previous": "U",
-    "reason": "条款可回查。规则未判明限制或适用关系，请人工核对。"
+    "reason": "条款提到例外或豁免，请核实本次办理是否满足例外要件。"
    },
    {
     "current": "N",
@@ -1249,11 +1249,11 @@
     "reason": "两端按相同分母核算的实际数量不同，建议核实是否存在例外。"
    },
    {
-    "current": "U",
+    "current": "T",
     "expected": "T",
     "id": "E4",
     "previous": "U",
-    "reason": "已有原话，暂未识别可比较的事实。可手工关联解释或核实对象。"
+    "reason": "同一阶段的首次或唯一事件，同年月份不重叠。请核对批次。"
    },
    {
     "current": "U",
@@ -1277,11 +1277,11 @@
     "reason": "年份不同，请补两端动作的含义和首次发生范围。"
    },
    {
-    "current": "U",
+    "current": "N",
     "expected": "N",
     "id": "E8",
     "previous": "U",
-    "reason": "请核对这是计划、预发还是最终实收。"
+    "reason": "按本次口径数值可并存。合计相等不能证明各户实收相同。"
    },
    {
     "current": "R",
@@ -1291,18 +1291,18 @@
     "reason": "已核算口述量与条文界限。请复核适用对象和统计口径。"
    },
    {
-    "current": "U",
+    "current": "N",
     "expected": "N",
     "id": "F2",
     "previous": "U",
-    "reason": "条款可回查。规则未判明限制或适用关系，请人工核对。"
+    "reason": "原件已交还，明示只留副本。"
    },
    {
     "current": "U",
     "expected": "U",
     "id": "F3",
     "previous": "R",
-    "reason": "条款可回查。规则未判明限制或适用关系，请人工核对。"
+    "reason": "条款提到例外或豁免，请核实本次办理是否满足例外要件。"
    },
    {
     "current": "R",
@@ -1316,14 +1316,14 @@
     "expected": "U",
     "id": "F5",
     "previous": "U",
-    "reason": "条款可回查。规则未判明限制或适用关系，请人工核对。"
+    "reason": "条款提到例外或豁免，请核实本次办理是否满足例外要件。"
    },
    {
-    "current": "U",
+    "current": "N",
     "expected": "N",
     "id": "F6",
     "previous": "U",
-    "reason": "条款有生效或截止时点，请核对实际办理日期。"
+    "reason": "事件发生在可定位的条款有效期外。请核对当时版本。"
    },
    {
     "current": "U",
