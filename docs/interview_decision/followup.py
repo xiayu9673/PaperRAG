@@ -86,7 +86,7 @@ def assess():
             seconds=round(seconds, 2),
             chars=chars,
             rows=values,
-            stats=summary({k: v["score"] for k, v in values.items()}),
+            stats=summary({k + "#": v["score"] for k, v in values.items()}),
         )
         print(mode, result[mode]["stats"])
     return result

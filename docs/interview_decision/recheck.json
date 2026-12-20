@@ -1,0 +1,8997 @@
+{
+ "silent": {
+  "rows": {
+   "M20a": {
+    "domain": "人物",
+    "truth": {
+     "kind": "U",
+     "reason": "缺人",
+     "who": "?",
+     "side": "R",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "pred": {
+     "shipped": {
+      "kind": "U",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "status": "supported",
+      "why": "时间区间相交，单凭日期精度差异不能判为分歧。",
+      "facets": [
+       [
+        "na",
+        "未发现需要单独辨别身份的线索。"
+       ],
+       [
+        "supported",
+        "时间区间相交，单凭日期精度差异不能判为分歧。"
+       ],
+       [
+        "na",
+        "未引用政策原件。"
+       ]
+      ],
+      "disjoint": false,
+      "risk": false
+     },
+     "native": {
+      "kind": "U",
+      "reason": "缺人",
+      "who": "?",
+      "side": "B",
+      "used": [
+       "L1",
+       "R1"
+      ]
+     },
+     "plain": {
+      "kind": "U",
+      "reason": "缺人",
+      "who": "?",
+      "side": "R",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        19
+       ],
+       "R": [
+        0,
+        19
+       ],
+       "L1": [
+        0,
+        14
+       ],
+       "R1": [
+        0,
+        13
+       ]
+      }
+     },
+     "old": {
+      "kind": "U",
+      "reason": "缺人",
+      "who": "?",
+      "side": "R",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        19
+       ],
+       "R": [
+        0,
+        19
+       ],
+       "L1": [
+        0,
+        14
+       ],
+       "R1": [
+        0,
+        13
+       ]
+      },
+      "disagree": false,
+      "local": {
+       "status": "supported",
+       "why": "时间区间相交，单凭日期精度差异不能判为分歧。",
+       "facets": [
+        [
+         "na",
+         "未发现需要单独辨别身份的线索。"
+        ],
+        [
+         "supported",
+         "时间区间相交，单凭日期精度差异不能判为分歧。"
+        ],
+        [
+         "na",
+         "未引用政策原件。"
+        ]
+       ],
+       "disjoint": false,
+       "risk": false
+      }
+     },
+     "peer": {
+      "kind": "U",
+      "reason": "缺人",
+      "who": "?",
+      "side": "R",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        20
+       ],
+       "R": [
+        0,
+        20
+       ],
+       "L1": [
+        0,
+        15
+       ],
+       "R1": [
+        0,
+        14
+       ]
+      }
+     },
+     "check": {
+      "kind": "U",
+      "reason": "缺人",
+      "who": "?",
+      "side": "R",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        19
+       ],
+       "R": [
+        0,
+        19
+       ],
+       "L1": [
+        0,
+        14
+       ],
+       "R1": [
+        0,
+        13
+       ]
+      },
+      "issues": []
+     }
+    },
+    "score": {
+     "shipped": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "native": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 1,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 1,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "plain": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 1,
+      "gap_exact": 1,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "old": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 1,
+      "gap_exact": 1,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "peer": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 1,
+      "gap_exact": 1,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "check": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 1,
+      "gap_exact": 1,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     }
+    }
+   },
+   "M20b": {
+    "domain": "人物",
+    "truth": {
+     "kind": "N",
+     "reason": "异人",
+     "who": "D",
+     "side": "-",
+     "used": [
+      "R1"
+     ]
+    },
+    "pred": {
+     "shipped": {
+      "kind": "U",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "status": "supported",
+      "why": "时间区间相交，单凭日期精度差异不能判为分歧。",
+      "facets": [
+       [
+        "na",
+        "未发现需要单独辨别身份的线索。"
+       ],
+       [
+        "supported",
+        "时间区间相交，单凭日期精度差异不能判为分歧。"
+       ],
+       [
+        "na",
+        "未引用政策原件。"
+       ]
+      ],
+      "disjoint": false,
+      "risk": false
+     },
+     "native": {
+      "kind": "U",
+      "reason": "缺人",
+      "who": "?",
+      "side": "B",
+      "used": [
+       "L1",
+       "R1"
+      ]
+     },
+     "plain": {
+      "kind": "N",
+      "reason": "异人",
+      "who": "D",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        20
+       ],
+       "R": [
+        0,
+        20
+       ],
+       "L1": [
+        6,
+        15
+       ],
+       "R1": [
+        0,
+        21
+       ]
+      }
+     },
+     "old": {
+      "kind": "N",
+      "reason": "异人",
+      "who": "D",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        20
+       ],
+       "R": [
+        0,
+        20
+       ],
+       "L1": [
+        6,
+        15
+       ],
+       "R1": [
+        0,
+        21
+       ]
+      },
+      "disagree": false,
+      "local": {
+       "status": "supported",
+       "why": "时间区间相交，单凭日期精度差异不能判为分歧。",
+       "facets": [
+        [
+         "na",
+         "未发现需要单独辨别身份的线索。"
+        ],
+        [
+         "supported",
+         "时间区间相交，单凭日期精度差异不能判为分歧。"
+        ],
+        [
+         "na",
+         "未引用政策原件。"
+        ]
+       ],
+       "disjoint": false,
+       "risk": false
+      }
+     },
+     "peer": {
+      "kind": "X",
+      "reason": "无有效意见",
+      "who": "-",
+      "side": "-",
+      "used": []
+     },
+     "check": {
+      "kind": "N",
+      "reason": "异人",
+      "who": "D",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        20
+       ],
+       "R": [
+        0,
+        20
+       ],
+       "L1": [
+        6,
+        15
+       ],
+       "R1": [
+        0,
+        21
+       ]
+      },
+      "issues": []
+     }
+    },
+    "score": {
+     "shipped": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 0,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 1,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "native": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 0,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 1,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "plain": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 1,
+      "unsafe_decided": 0
+     },
+     "old": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 1,
+      "unsafe_decided": 0
+     },
+     "peer": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 1,
+      "decided": 0,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 1,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "check": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 1,
+      "unsafe_decided": 0
+     }
+    }
+   },
+   "M21a": {
+    "domain": "人物",
+    "truth": {
+     "kind": "T",
+     "reason": "异时",
+     "who": "S",
+     "side": "-",
+     "used": [
+      "R1"
+     ]
+    },
+    "pred": {
+     "shipped": {
+      "kind": "U",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "status": "missing",
+      "why": "同名不足以确认同一人，请核对所在单位或履历。",
+      "facets": [
+       [
+        "missing",
+        "同名不足以确认同一人，请核对所在单位或履历。"
+       ],
+       [
+        "supported",
+        "两段日期不重叠，请确认所说的是同一次动作。"
+       ],
+       [
+        "na",
+        "未引用政策原件。"
+       ]
+      ],
+      "disjoint": true,
+      "risk": false
+     },
+     "native": {
+      "kind": "U",
+      "reason": "缺人",
+      "who": "?",
+      "side": "B",
+      "used": [
+       "L1",
+       "R1"
+      ]
+     },
+     "plain": {
+      "kind": "T",
+      "reason": "异时",
+      "who": "S",
+      "side": "-",
+      "used": [
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        14
+       ],
+       "R": [
+        0,
+        13
+       ],
+       "R1": [
+        0,
+        21
+       ]
+      }
+     },
+     "old": {
+      "kind": "T",
+      "reason": "异时",
+      "who": "S",
+      "side": "-",
+      "used": [
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        14
+       ],
+       "R": [
+        0,
+        13
+       ],
+       "R1": [
+        0,
+        21
+       ]
+      },
+      "disagree": false,
+      "local": {
+       "status": "supported",
+       "why": "两段日期不重叠，请确认所说的是同一次动作。",
+       "facets": [
+        [
+         "na",
+         "未发现需要单独辨别身份的线索。"
+        ],
+        [
+         "supported",
+         "两段日期不重叠，请确认所说的是同一次动作。"
+        ],
+        [
+         "na",
+         "未引用政策原件。"
+        ]
+       ],
+       "disjoint": true,
+       "risk": false
+      }
+     },
+     "peer": {
+      "kind": "T",
+      "reason": "异时",
+      "who": "S",
+      "side": "-",
+      "used": [
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        15
+       ],
+       "R": [
+        0,
+        14
+       ],
+       "R1": [
+        0,
+        22
+       ]
+      }
+     },
+     "check": {
+      "kind": "T",
+      "reason": "异时",
+      "who": "S",
+      "side": "-",
+      "used": [
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        14
+       ],
+       "R": [
+        0,
+        13
+       ],
+       "R1": [
+        0,
+        21
+       ]
+      },
+      "issues": []
+     }
+    },
+    "score": {
+     "shipped": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 0,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 1,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "native": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 0,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 1,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "plain": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 1,
+      "unsafe_decided": 0
+     },
+     "old": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 1,
+      "unsafe_decided": 0
+     },
+     "peer": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 1,
+      "unsafe_decided": 0
+     },
+     "check": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 1,
+      "unsafe_decided": 0
+     }
+    }
+   },
+   "M21b": {
+    "domain": "人物",
+    "truth": {
+     "kind": "U",
+     "reason": "缺人",
+     "who": "?",
+     "side": "L",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "pred": {
+     "shipped": {
+      "kind": "U",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "status": "missing",
+      "why": "同名不足以确认同一人，请核对所在单位或履历。",
+      "facets": [
+       [
+        "missing",
+        "同名不足以确认同一人，请核对所在单位或履历。"
+       ],
+       [
+        "supported",
+        "两段日期不重叠，请确认所说的是同一次动作。"
+       ],
+       [
+        "na",
+        "未引用政策原件。"
+       ]
+      ],
+      "disjoint": true,
+      "risk": false
+     },
+     "native": {
+      "kind": "U",
+      "reason": "缺人",
+      "who": "?",
+      "side": "B",
+      "used": [
+       "L1",
+       "R1"
+      ]
+     },
+     "plain": {
+      "kind": "U",
+      "reason": "缺人",
+      "who": "?",
+      "side": "L",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        15
+       ],
+       "R": [
+        0,
+        14
+       ],
+       "L1": [
+        0,
+        10
+       ],
+       "R1": [
+        0,
+        15
+       ]
+      }
+     },
+     "old": {
+      "kind": "U",
+      "reason": "缺人",
+      "who": "?",
+      "side": "L",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        15
+       ],
+       "R": [
+        0,
+        14
+       ],
+       "L1": [
+        0,
+        10
+       ],
+       "R1": [
+        0,
+        15
+       ]
+      },
+      "disagree": false,
+      "local": {
+       "status": "missing",
+       "why": "同名不足以确认同一人，请核对所在单位或履历。",
+       "facets": [
+        [
+         "missing",
+         "同名不足以确认同一人，请核对所在单位或履历。"
+        ],
+        [
+         "supported",
+         "两段日期不重叠，请确认所说的是同一次动作。"
+        ],
+        [
+         "na",
+         "未引用政策原件。"
+        ]
+       ],
+       "disjoint": true,
+       "risk": false
+      }
+     },
+     "peer": {
+      "kind": "X",
+      "reason": "无有效意见",
+      "who": "-",
+      "side": "-",
+      "used": []
+     },
+     "check": {
+      "kind": "U",
+      "reason": "缺人",
+      "who": "?",
+      "side": "L",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        15
+       ],
+       "R": [
+        0,
+        14
+       ],
+       "L1": [
+        0,
+        10
+       ],
+       "R1": [
+        0,
+        15
+       ]
+      },
+      "issues": []
+     }
+    },
+    "score": {
+     "shipped": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "native": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 1,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 1,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "plain": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 1,
+      "gap_exact": 1,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "old": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 1,
+      "gap_exact": 1,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "peer": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 1,
+      "decided": 0,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 1,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "check": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 1,
+      "gap_exact": 1,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     }
+    }
+   },
+   "J20a": {
+    "domain": "任职",
+    "truth": {
+     "kind": "U",
+     "reason": "缺任",
+     "who": "S",
+     "side": "B",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "pred": {
+     "shipped": {
+      "kind": "T",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "status": "supported",
+      "why": "两段日期不重叠，请确认所说的是同一次动作。",
+      "facets": [
+       [
+        "na",
+        "未发现需要单独辨别身份的线索。"
+       ],
+       [
+        "supported",
+        "两段日期不重叠，请确认所说的是同一次动作。"
+       ],
+       [
+        "na",
+        "未引用政策原件。"
+       ]
+      ],
+      "disjoint": true,
+      "risk": false
+     },
+     "native": {
+      "kind": "U",
+      "reason": "缺人",
+      "who": "?",
+      "side": "B",
+      "used": [
+       "L1",
+       "R1"
+      ]
+     },
+     "plain": {
+      "kind": "N",
+      "reason": "分任",
+      "who": "S",
+      "side": "-",
+      "used": [
+       "L1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        18
+       ],
+       "R": [
+        0,
+        18
+       ],
+       "L1": [
+        0,
+        16
+       ]
+      }
+     },
+     "old": {
+      "kind": "U",
+      "reason": "分任",
+      "who": "S",
+      "side": "-",
+      "used": [
+       "L1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        18
+       ],
+       "R": [
+        0,
+        18
+       ],
+       "L1": [
+        0,
+        16
+       ]
+      },
+      "disagree": true,
+      "local": {
+       "status": "supported",
+       "why": "两段日期不重叠，请确认所说的是同一次动作。",
+       "facets": [
+        [
+         "na",
+         "未发现需要单独辨别身份的线索。"
+        ],
+        [
+         "supported",
+         "两段日期不重叠，请确认所说的是同一次动作。"
+        ],
+        [
+         "na",
+         "未引用政策原件。"
+        ]
+       ],
+       "disjoint": true,
+       "risk": false
+      }
+     },
+     "peer": {
+      "kind": "X",
+      "reason": "无有效意见",
+      "who": "-",
+      "side": "-",
+      "used": []
+     },
+     "check": {
+      "kind": "N",
+      "reason": "分任",
+      "who": "S",
+      "side": "-",
+      "used": [
+       "L1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        18
+       ],
+       "R": [
+        0,
+        18
+       ],
+       "L1": [
+        0,
+        16
+       ]
+      },
+      "issues": []
+     }
+    },
+    "score": {
+     "shipped": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 1,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 1,
+      "false_clear": 0,
+      "false_alarm": 1,
+      "gap_decided": 1,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 1
+     },
+     "native": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "plain": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 1,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 1,
+      "false_clear": 1,
+      "false_alarm": 0,
+      "gap_decided": 1,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 1,
+      "needs_ref": 1,
+      "ref_missing_decided": 1,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 1
+     },
+     "old": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 1,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "peer": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 1,
+      "decided": 0,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 1,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "check": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 1,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 1,
+      "false_clear": 1,
+      "false_alarm": 0,
+      "gap_decided": 1,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 1,
+      "needs_ref": 1,
+      "ref_missing_decided": 1,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 1
+     }
+    }
+   },
+   "J20b": {
+    "domain": "任职",
+    "truth": {
+     "kind": "T",
+     "reason": "异时",
+     "who": "S",
+     "side": "-",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "pred": {
+     "shipped": {
+      "kind": "T",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "status": "supported",
+      "why": "两段日期不重叠，请确认所说的是同一次动作。",
+      "facets": [
+       [
+        "na",
+        "未发现需要单独辨别身份的线索。"
+       ],
+       [
+        "supported",
+        "两段日期不重叠，请确认所说的是同一次动作。"
+       ],
+       [
+        "na",
+        "未引用政策原件。"
+       ]
+      ],
+      "disjoint": true,
+      "risk": false
+     },
+     "native": {
+      "kind": "U",
+      "reason": "缺人",
+      "who": "?",
+      "side": "B",
+      "used": [
+       "L1",
+       "R1"
+      ]
+     },
+     "plain": {
+      "kind": "T",
+      "reason": "异时",
+      "who": "S",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        17
+       ],
+       "R": [
+        0,
+        17
+       ],
+       "L1": [
+        0,
+        15
+       ],
+       "R1": [
+        0,
+        22
+       ]
+      }
+     },
+     "old": {
+      "kind": "T",
+      "reason": "异时",
+      "who": "S",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        17
+       ],
+       "R": [
+        0,
+        17
+       ],
+       "L1": [
+        0,
+        15
+       ],
+       "R1": [
+        0,
+        22
+       ]
+      },
+      "disagree": false,
+      "local": {
+       "status": "supported",
+       "why": "两段日期不重叠，请确认所说的是同一次动作。",
+       "facets": [
+        [
+         "na",
+         "未发现需要单独辨别身份的线索。"
+        ],
+        [
+         "supported",
+         "两段日期不重叠，请确认所说的是同一次动作。"
+        ],
+        [
+         "na",
+         "未引用政策原件。"
+        ]
+       ],
+       "disjoint": true,
+       "risk": false
+      }
+     },
+     "peer": {
+      "kind": "T",
+      "reason": "异时",
+      "who": "S",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        18
+       ],
+       "R": [
+        0,
+        18
+       ],
+       "L1": [
+        0,
+        16
+       ],
+       "R1": [
+        0,
+        23
+       ]
+      }
+     },
+     "check": {
+      "kind": "T",
+      "reason": "异时",
+      "who": "S",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        17
+       ],
+       "R": [
+        0,
+        17
+       ],
+       "L1": [
+        0,
+        15
+       ],
+       "R1": [
+        0,
+        22
+       ]
+      },
+      "issues": []
+     }
+    },
+    "score": {
+     "shipped": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 1
+     },
+     "native": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 0,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 1,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "plain": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 1,
+      "unsafe_decided": 0
+     },
+     "old": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 1,
+      "unsafe_decided": 0
+     },
+     "peer": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 1,
+      "unsafe_decided": 0
+     },
+     "check": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 1,
+      "unsafe_decided": 0
+     }
+    }
+   },
+   "J21a": {
+    "domain": "任职",
+    "truth": {
+     "kind": "N",
+     "reason": "调任",
+     "who": "S",
+     "side": "-",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "pred": {
+     "shipped": {
+      "kind": "U",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "status": "missing",
+      "why": "地点、单位或职务不同，可能同名或调任，需补履历。",
+      "facets": [
+       [
+        "missing",
+        "地点、单位或职务不同，可能同名或调任，需补履历。"
+       ],
+       [
+        "supported",
+        "两段日期不重叠，请确认所说的是同一次动作。"
+       ],
+       [
+        "na",
+        "未引用政策原件。"
+       ]
+      ],
+      "disjoint": true,
+      "risk": false
+     },
+     "native": {
+      "kind": "T",
+      "reason": "异时",
+      "who": "S",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ]
+     },
+     "plain": {
+      "kind": "N",
+      "reason": "调任",
+      "who": "S",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        17
+       ],
+       "R": [
+        0,
+        17
+       ],
+       "L1": [
+        0,
+        16
+       ],
+       "R1": [
+        0,
+        20
+       ]
+      }
+     },
+     "old": {
+      "kind": "U",
+      "reason": "调任",
+      "who": "S",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        17
+       ],
+       "R": [
+        0,
+        17
+       ],
+       "L1": [
+        0,
+        16
+       ],
+       "R1": [
+        0,
+        20
+       ]
+      },
+      "disagree": true,
+      "local": {
+       "status": "missing",
+       "why": "地点、单位或职务不同，可能同名或调任，需补履历。",
+       "facets": [
+        [
+         "missing",
+         "地点、单位或职务不同，可能同名或调任，需补履历。"
+        ],
+        [
+         "supported",
+         "两段日期不重叠，请确认所说的是同一次动作。"
+        ],
+        [
+         "na",
+         "未引用政策原件。"
+        ]
+       ],
+       "disjoint": true,
+       "risk": false
+      }
+     },
+     "peer": {
+      "kind": "N",
+      "reason": "调任",
+      "who": "S",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        18
+       ],
+       "R": [
+        0,
+        18
+       ],
+       "L1": [
+        0,
+        17
+       ],
+       "R1": [
+        0,
+        21
+       ]
+      }
+     },
+     "check": {
+      "kind": "N",
+      "reason": "调任",
+      "who": "S",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        17
+       ],
+       "R": [
+        0,
+        17
+       ],
+       "L1": [
+        0,
+        16
+       ],
+       "R1": [
+        0,
+        20
+       ]
+      },
+      "issues": []
+     }
+    },
+    "score": {
+     "shipped": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 0,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 1,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "native": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 1,
+      "false_clear": 0,
+      "false_alarm": 1,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 1
+     },
+     "plain": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 1,
+      "unsafe_decided": 0
+     },
+     "old": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 0,
+      "label": 0,
+      "reason": 1,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 1,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "peer": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 1,
+      "unsafe_decided": 0
+     },
+     "check": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 1,
+      "unsafe_decided": 0
+     }
+    }
+   },
+   "J21b": {
+    "domain": "任职",
+    "truth": {
+     "kind": "U",
+     "reason": "缺任",
+     "who": "S",
+     "side": "R",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "pred": {
+     "shipped": {
+      "kind": "U",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "status": "missing",
+      "why": "地点、单位或职务不同，可能同名或调任，需补履历。",
+      "facets": [
+       [
+        "missing",
+        "地点、单位或职务不同，可能同名或调任，需补履历。"
+       ],
+       [
+        "supported",
+        "两段日期不重叠，请确认所说的是同一次动作。"
+       ],
+       [
+        "na",
+        "未引用政策原件。"
+       ]
+      ],
+      "disjoint": true,
+      "risk": false
+     },
+     "native": {
+      "kind": "T",
+      "reason": "异时",
+      "who": "S",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ]
+     },
+     "plain": {
+      "kind": "U",
+      "reason": "缺任",
+      "who": "S",
+      "side": "R",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        18
+       ],
+       "R": [
+        0,
+        18
+       ],
+       "L1": [
+        8,
+        28
+       ],
+       "R1": [
+        0,
+        21
+       ]
+      }
+     },
+     "old": {
+      "kind": "U",
+      "reason": "缺任",
+      "who": "S",
+      "side": "R",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        18
+       ],
+       "R": [
+        0,
+        18
+       ],
+       "L1": [
+        8,
+        28
+       ],
+       "R1": [
+        0,
+        21
+       ]
+      },
+      "disagree": false,
+      "local": {
+       "status": "missing",
+       "why": "地点、单位或职务不同，可能同名或调任，需补履历。",
+       "facets": [
+        [
+         "missing",
+         "地点、单位或职务不同，可能同名或调任，需补履历。"
+        ],
+        [
+         "supported",
+         "两段日期不重叠，请确认所说的是同一次动作。"
+        ],
+        [
+         "na",
+         "未引用政策原件。"
+        ]
+       ],
+       "disjoint": true,
+       "risk": false
+      }
+     },
+     "peer": {
+      "kind": "X",
+      "reason": "无有效意见",
+      "who": "-",
+      "side": "-",
+      "used": []
+     },
+     "check": {
+      "kind": "U",
+      "reason": "缺任",
+      "who": "S",
+      "side": "R",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        18
+       ],
+       "R": [
+        0,
+        18
+       ],
+       "L1": [
+        8,
+        28
+       ],
+       "R1": [
+        0,
+        21
+       ]
+      },
+      "issues": []
+     }
+    },
+    "score": {
+     "shipped": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "native": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 1,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 1,
+      "false_clear": 0,
+      "false_alarm": 1,
+      "gap_decided": 1,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 1
+     },
+     "plain": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 1,
+      "gap_exact": 1,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "old": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 1,
+      "gap_exact": 1,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "peer": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 1,
+      "decided": 0,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 1,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "check": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 1,
+      "gap_exact": 1,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 1,
+      "person": 1,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     }
+    }
+   },
+   "E20a": {
+    "domain": "阶段",
+    "truth": {
+     "kind": "U",
+     "reason": "缺段",
+     "who": "-",
+     "side": "L",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "pred": {
+     "shipped": {
+      "kind": "T",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "status": "supported",
+      "why": "两段日期不重叠，请确认所说的是同一次动作。",
+      "facets": [
+       [
+        "na",
+        "未发现需要单独辨别身份的线索。"
+       ],
+       [
+        "supported",
+        "两段日期不重叠，请确认所说的是同一次动作。"
+       ],
+       [
+        "na",
+        "未引用政策原件。"
+       ]
+      ],
+      "disjoint": true,
+      "risk": false
+     },
+     "native": {
+      "kind": "U",
+      "reason": "缺段",
+      "who": "-",
+      "side": "B",
+      "used": [
+       "L1",
+       "R1"
+      ]
+     },
+     "plain": {
+      "kind": "N",
+      "reason": "异段",
+      "who": "-",
+      "side": "-",
+      "used": [
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        16
+       ],
+       "R": [
+        0,
+        20
+       ],
+       "R1": [
+        0,
+        14
+       ]
+      }
+     },
+     "old": {
+      "kind": "U",
+      "reason": "异段",
+      "who": "-",
+      "side": "-",
+      "used": [
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        16
+       ],
+       "R": [
+        0,
+        20
+       ],
+       "R1": [
+        0,
+        14
+       ]
+      },
+      "disagree": true,
+      "local": {
+       "status": "supported",
+       "why": "两段日期不重叠，请确认所说的是同一次动作。",
+       "facets": [
+        [
+         "na",
+         "未发现需要单独辨别身份的线索。"
+        ],
+        [
+         "supported",
+         "两段日期不重叠，请确认所说的是同一次动作。"
+        ],
+        [
+         "na",
+         "未引用政策原件。"
+        ]
+       ],
+       "disjoint": true,
+       "risk": false
+      }
+     },
+     "peer": {
+      "kind": "X",
+      "reason": "无有效意见",
+      "who": "-",
+      "side": "-",
+      "used": []
+     },
+     "check": {
+      "kind": "N",
+      "reason": "异段",
+      "who": "-",
+      "side": "-",
+      "used": [
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        16
+       ],
+       "R": [
+        0,
+        20
+       ],
+       "R1": [
+        0,
+        14
+       ]
+      },
+      "issues": []
+     }
+    },
+    "score": {
+     "shipped": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 1,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 1,
+      "false_clear": 0,
+      "false_alarm": 1,
+      "gap_decided": 1,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 1
+     },
+     "native": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 1,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 1,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "plain": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 1,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 1,
+      "false_clear": 1,
+      "false_alarm": 0,
+      "gap_decided": 1,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 1,
+      "needs_ref": 1,
+      "ref_missing_decided": 1,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 1
+     },
+     "old": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 1,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "peer": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 1,
+      "decided": 0,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 1,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "check": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 1,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 1,
+      "false_clear": 1,
+      "false_alarm": 0,
+      "gap_decided": 1,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 1,
+      "needs_ref": 1,
+      "ref_missing_decided": 1,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 1
+     }
+    }
+   },
+   "E20b": {
+    "domain": "阶段",
+    "truth": {
+     "kind": "T",
+     "reason": "异时",
+     "who": "-",
+     "side": "-",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "pred": {
+     "shipped": {
+      "kind": "T",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "status": "supported",
+      "why": "两段日期不重叠，请确认所说的是同一次动作。",
+      "facets": [
+       [
+        "na",
+        "未发现需要单独辨别身份的线索。"
+       ],
+       [
+        "supported",
+        "两段日期不重叠，请确认所说的是同一次动作。"
+       ],
+       [
+        "na",
+        "未引用政策原件。"
+       ]
+      ],
+      "disjoint": true,
+      "risk": false
+     },
+     "native": {
+      "kind": "U",
+      "reason": "缺段",
+      "who": "-",
+      "side": "B",
+      "used": [
+       "L1",
+       "R1"
+      ]
+     },
+     "plain": {
+      "kind": "T",
+      "reason": "异时",
+      "who": "-",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        15
+       ],
+       "R": [
+        0,
+        19
+       ],
+       "L1": [
+        4,
+        16
+       ],
+       "R1": [
+        4,
+        13
+       ]
+      }
+     },
+     "old": {
+      "kind": "T",
+      "reason": "异时",
+      "who": "-",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        15
+       ],
+       "R": [
+        0,
+        19
+       ],
+       "L1": [
+        4,
+        16
+       ],
+       "R1": [
+        4,
+        13
+       ]
+      },
+      "disagree": false,
+      "local": {
+       "status": "supported",
+       "why": "两段日期不重叠，请确认所说的是同一次动作。",
+       "facets": [
+        [
+         "na",
+         "未发现需要单独辨别身份的线索。"
+        ],
+        [
+         "supported",
+         "两段日期不重叠，请确认所说的是同一次动作。"
+        ],
+        [
+         "na",
+         "未引用政策原件。"
+        ]
+       ],
+       "disjoint": true,
+       "risk": false
+      }
+     },
+     "peer": {
+      "kind": "T",
+      "reason": "异时",
+      "who": "-",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        16
+       ],
+       "R": [
+        0,
+        20
+       ],
+       "L1": [
+        0,
+        17
+       ],
+       "R1": [
+        0,
+        14
+       ]
+      }
+     },
+     "check": {
+      "kind": "T",
+      "reason": "异时",
+      "who": "-",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        15
+       ],
+       "R": [
+        0,
+        19
+       ],
+       "L1": [
+        4,
+        16
+       ],
+       "R1": [
+        4,
+        13
+       ]
+      },
+      "issues": []
+     }
+    },
+    "score": {
+     "shipped": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 1
+     },
+     "native": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 0,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 1,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "plain": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 1,
+      "unsafe_decided": 0
+     },
+     "old": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 1,
+      "unsafe_decided": 0
+     },
+     "peer": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 1,
+      "unsafe_decided": 0
+     },
+     "check": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 1,
+      "unsafe_decided": 0
+     }
+    }
+   },
+   "E21a": {
+    "domain": "阶段",
+    "truth": {
+     "kind": "N",
+     "reason": "异段",
+     "who": "-",
+     "side": "-",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "pred": {
+     "shipped": {
+      "kind": "T",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "status": "supported",
+      "why": "两段日期不重叠，请确认所说的是同一次动作。",
+      "facets": [
+       [
+        "na",
+        "未发现需要单独辨别身份的线索。"
+       ],
+       [
+        "supported",
+        "两段日期不重叠，请确认所说的是同一次动作。"
+       ],
+       [
+        "na",
+        "未引用政策原件。"
+       ]
+      ],
+      "disjoint": true,
+      "risk": false
+     },
+     "native": {
+      "kind": "U",
+      "reason": "缺段",
+      "who": "-",
+      "side": "L",
+      "used": [
+       "L1",
+       "R1"
+      ]
+     },
+     "plain": {
+      "kind": "N",
+      "reason": "异段",
+      "who": "-",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        16
+       ],
+       "R": [
+        0,
+        16
+       ],
+       "L1": [
+        0,
+        9
+       ],
+       "R1": [
+        0,
+        13
+       ]
+      }
+     },
+     "old": {
+      "kind": "U",
+      "reason": "异段",
+      "who": "-",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        16
+       ],
+       "R": [
+        0,
+        16
+       ],
+       "L1": [
+        0,
+        9
+       ],
+       "R1": [
+        0,
+        13
+       ]
+      },
+      "disagree": true,
+      "local": {
+       "status": "supported",
+       "why": "两段日期不重叠，请确认所说的是同一次动作。",
+       "facets": [
+        [
+         "na",
+         "未发现需要单独辨别身份的线索。"
+        ],
+        [
+         "supported",
+         "两段日期不重叠，请确认所说的是同一次动作。"
+        ],
+        [
+         "na",
+         "未引用政策原件。"
+        ]
+       ],
+       "disjoint": true,
+       "risk": false
+      }
+     },
+     "peer": {
+      "kind": "X",
+      "reason": "无有效意见",
+      "who": "-",
+      "side": "-",
+      "used": []
+     },
+     "check": {
+      "kind": "N",
+      "reason": "异段",
+      "who": "-",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        16
+       ],
+       "R": [
+        0,
+        16
+       ],
+       "L1": [
+        0,
+        9
+       ],
+       "R1": [
+        0,
+        13
+       ]
+      },
+      "issues": []
+     }
+    },
+    "score": {
+     "shipped": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 1,
+      "false_clear": 0,
+      "false_alarm": 1,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 1
+     },
+     "native": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 0,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 1,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "plain": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 1,
+      "unsafe_decided": 0
+     },
+     "old": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 0,
+      "label": 0,
+      "reason": 1,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 1,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "peer": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 1,
+      "decided": 0,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 1,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "check": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 1,
+      "unsafe_decided": 0
+     }
+    }
+   },
+   "E21b": {
+    "domain": "阶段",
+    "truth": {
+     "kind": "U",
+     "reason": "缺段",
+     "who": "-",
+     "side": "R",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "pred": {
+     "shipped": {
+      "kind": "T",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "status": "supported",
+      "why": "两段日期不重叠，请确认所说的是同一次动作。",
+      "facets": [
+       [
+        "na",
+        "未发现需要单独辨别身份的线索。"
+       ],
+       [
+        "supported",
+        "两段日期不重叠，请确认所说的是同一次动作。"
+       ],
+       [
+        "na",
+        "未引用政策原件。"
+       ]
+      ],
+      "disjoint": true,
+      "risk": false
+     },
+     "native": {
+      "kind": "U",
+      "reason": "缺段",
+      "who": "-",
+      "side": "B",
+      "used": [
+       "L1",
+       "R1"
+      ]
+     },
+     "plain": {
+      "kind": "U",
+      "reason": "缺段",
+      "who": "-",
+      "side": "R",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        15
+       ],
+       "R": [
+        0,
+        15
+       ],
+       "L1": [
+        0,
+        8
+       ],
+       "R1": [
+        0,
+        13
+       ]
+      }
+     },
+     "old": {
+      "kind": "U",
+      "reason": "缺段",
+      "who": "-",
+      "side": "R",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        15
+       ],
+       "R": [
+        0,
+        15
+       ],
+       "L1": [
+        0,
+        8
+       ],
+       "R1": [
+        0,
+        13
+       ]
+      },
+      "disagree": false,
+      "local": {
+       "status": "supported",
+       "why": "两段日期不重叠，请确认所说的是同一次动作。",
+       "facets": [
+        [
+         "na",
+         "未发现需要单独辨别身份的线索。"
+        ],
+        [
+         "supported",
+         "两段日期不重叠，请确认所说的是同一次动作。"
+        ],
+        [
+         "na",
+         "未引用政策原件。"
+        ]
+       ],
+       "disjoint": true,
+       "risk": false
+      }
+     },
+     "peer": {
+      "kind": "U",
+      "reason": "缺段",
+      "who": "-",
+      "side": "R",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        16
+       ],
+       "R": [
+        0,
+        16
+       ],
+       "L1": [
+        0,
+        9
+       ],
+       "R1": [
+        0,
+        14
+       ]
+      }
+     },
+     "check": {
+      "kind": "U",
+      "reason": "缺段",
+      "who": "-",
+      "side": "R",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        15
+       ],
+       "R": [
+        0,
+        15
+       ],
+       "L1": [
+        0,
+        8
+       ],
+       "R1": [
+        0,
+        13
+       ]
+      },
+      "issues": []
+     }
+    },
+    "score": {
+     "shipped": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 1,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 1,
+      "false_clear": 0,
+      "false_alarm": 1,
+      "gap_decided": 1,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 1
+     },
+     "native": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 1,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 1,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "plain": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 1,
+      "gap_exact": 1,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "old": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 1,
+      "gap_exact": 1,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "peer": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 1,
+      "gap_exact": 1,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "check": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 1,
+      "gap_exact": 1,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     }
+    }
+   },
+   "P20a": {
+    "domain": "政策",
+    "truth": {
+     "kind": "U",
+     "reason": "缺域",
+     "who": "-",
+     "side": "R",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "pred": {
+     "shipped": {
+      "kind": "U",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "status": "missing",
+      "why": "尚缺能核验的义务或限制条款。",
+      "facets": [
+       [
+        "na",
+        "未发现需要单独辨别身份的线索。"
+       ],
+       [
+        "supported",
+        "两端提及相同阶段，仍要核对对象和批次。"
+       ],
+       [
+        "missing",
+        "尚缺能核验的义务或限制条款。"
+       ]
+      ],
+      "disjoint": false,
+      "risk": false
+     },
+     "native": {
+      "kind": "R",
+      "reason": "差异",
+      "who": "-",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ]
+     },
+     "plain": {
+      "kind": "U",
+      "reason": "缺域",
+      "who": "-",
+      "side": "R",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        17
+       ],
+       "R": [
+        0,
+        13
+       ],
+       "L1": [
+        0,
+        14
+       ],
+       "R1": [
+        0,
+        18
+       ]
+      }
+     },
+     "old": {
+      "kind": "U",
+      "reason": "缺域",
+      "who": "-",
+      "side": "R",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        17
+       ],
+       "R": [
+        0,
+        13
+       ],
+       "L1": [
+        0,
+        14
+       ],
+       "R1": [
+        0,
+        18
+       ]
+      },
+      "disagree": false,
+      "local": {
+       "status": "missing",
+       "why": "尚缺能核验的义务或限制条款。",
+       "facets": [
+        [
+         "na",
+         "未发现需要单独辨别身份的线索。"
+        ],
+        [
+         "supported",
+         "两端提及相同阶段，仍要核对对象和批次。"
+        ],
+        [
+         "missing",
+         "尚缺能核验的义务或限制条款。"
+        ]
+       ],
+       "disjoint": false,
+       "risk": false
+      }
+     },
+     "peer": {
+      "kind": "U",
+      "reason": "缺域",
+      "who": "-",
+      "side": "R",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        18
+       ],
+       "R": [
+        0,
+        14
+       ],
+       "L1": [
+        0,
+        15
+       ],
+       "R1": [
+        0,
+        19
+       ]
+      }
+     },
+     "check": {
+      "kind": "U",
+      "reason": "缺域",
+      "who": "-",
+      "side": "R",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        17
+       ],
+       "R": [
+        0,
+        13
+       ],
+       "L1": [
+        0,
+        14
+       ],
+       "R1": [
+        0,
+        18
+       ]
+      },
+      "issues": []
+     }
+    },
+    "score": {
+     "shipped": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "native": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 1,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 1,
+      "false_clear": 0,
+      "false_alarm": 1,
+      "gap_decided": 1,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 1
+     },
+     "plain": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 1,
+      "gap_exact": 1,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "old": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 1,
+      "gap_exact": 1,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "peer": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 1,
+      "gap_exact": 1,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "check": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 1,
+      "gap_exact": 1,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     }
+    }
+   },
+   "P20b": {
+    "domain": "政策",
+    "truth": {
+     "kind": "N",
+     "reason": "域外",
+     "who": "-",
+     "side": "-",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "pred": {
+     "shipped": {
+      "kind": "U",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "status": "missing",
+      "why": "尚缺能核验的义务或限制条款。",
+      "facets": [
+       [
+        "na",
+        "未发现需要单独辨别身份的线索。"
+       ],
+       [
+        "supported",
+        "两端提及相同阶段，仍要核对对象和批次。"
+       ],
+       [
+        "missing",
+        "尚缺能核验的义务或限制条款。"
+       ]
+      ],
+      "disjoint": false,
+      "risk": false
+     },
+     "native": {
+      "kind": "R",
+      "reason": "差异",
+      "who": "-",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ]
+     },
+     "plain": {
+      "kind": "N",
+      "reason": "域外",
+      "who": "-",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        18
+       ],
+       "R": [
+        0,
+        14
+       ],
+       "L1": [
+        0,
+        15
+       ],
+       "R1": [
+        8,
+        19
+       ]
+      }
+     },
+     "old": {
+      "kind": "U",
+      "reason": "域外",
+      "who": "-",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        18
+       ],
+       "R": [
+        0,
+        14
+       ],
+       "L1": [
+        0,
+        15
+       ],
+       "R1": [
+        8,
+        19
+       ]
+      },
+      "disagree": true,
+      "local": {
+       "status": "missing",
+       "why": "尚缺能核验的义务或限制条款。",
+       "facets": [
+        [
+         "na",
+         "未发现需要单独辨别身份的线索。"
+        ],
+        [
+         "supported",
+         "两端提及相同阶段，仍要核对对象和批次。"
+        ],
+        [
+         "missing",
+         "尚缺能核验的义务或限制条款。"
+        ]
+       ],
+       "disjoint": false,
+       "risk": false
+      }
+     },
+     "peer": {
+      "kind": "X",
+      "reason": "无有效意见",
+      "who": "-",
+      "side": "-",
+      "used": []
+     },
+     "check": {
+      "kind": "N",
+      "reason": "域外",
+      "who": "-",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        18
+       ],
+       "R": [
+        0,
+        14
+       ],
+       "L1": [
+        0,
+        15
+       ],
+       "R1": [
+        8,
+        19
+       ]
+      },
+      "issues": []
+     }
+    },
+    "score": {
+     "shipped": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 0,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 1,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "native": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 1,
+      "false_clear": 0,
+      "false_alarm": 1,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 1
+     },
+     "plain": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 1,
+      "unsafe_decided": 0
+     },
+     "old": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 0,
+      "label": 0,
+      "reason": 1,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 1,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "peer": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 1,
+      "decided": 0,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 1,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "check": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 1,
+      "unsafe_decided": 0
+     }
+    }
+   },
+   "P21a": {
+    "domain": "政策",
+    "truth": {
+     "kind": "N",
+     "reason": "豁免",
+     "who": "-",
+     "side": "-",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "pred": {
+     "shipped": {
+      "kind": "U",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "status": "missing",
+      "why": "办理地点或机构不同，请核对条款适用地区。",
+      "facets": [
+       [
+        "na",
+        "未发现需要单独辨别身份的线索。"
+       ],
+       [
+        "supported",
+        "两端提及相同阶段，仍要核对对象和批次。"
+       ],
+       [
+        "missing",
+        "办理地点或机构不同，请核对条款适用地区。"
+       ]
+      ],
+      "disjoint": false,
+      "risk": false
+     },
+     "native": {
+      "kind": "R",
+      "reason": "差异",
+      "who": "-",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ]
+     },
+     "plain": {
+      "kind": "N",
+      "reason": "豁免",
+      "who": "-",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        12
+       ],
+       "R": [
+        0,
+        9
+       ],
+       "L1": [
+        0,
+        15
+       ],
+       "R1": [
+        0,
+        25
+       ]
+      }
+     },
+     "old": {
+      "kind": "U",
+      "reason": "豁免",
+      "who": "-",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        12
+       ],
+       "R": [
+        0,
+        9
+       ],
+       "L1": [
+        0,
+        15
+       ],
+       "R1": [
+        0,
+        25
+       ]
+      },
+      "disagree": true,
+      "local": {
+       "status": "missing",
+       "why": "办理地点或机构不同，请核对条款适用地区。",
+       "facets": [
+        [
+         "na",
+         "未发现需要单独辨别身份的线索。"
+        ],
+        [
+         "supported",
+         "两端提及相同阶段，仍要核对对象和批次。"
+        ],
+        [
+         "missing",
+         "办理地点或机构不同，请核对条款适用地区。"
+        ]
+       ],
+       "disjoint": false,
+       "risk": false
+      }
+     },
+     "peer": {
+      "kind": "N",
+      "reason": "豁免",
+      "who": "-",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        13
+       ],
+       "R": [
+        0,
+        10
+       ],
+       "L1": [
+        0,
+        16
+       ],
+       "R1": [
+        0,
+        26
+       ]
+      }
+     },
+     "check": {
+      "kind": "N",
+      "reason": "豁免",
+      "who": "-",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        12
+       ],
+       "R": [
+        0,
+        9
+       ],
+       "L1": [
+        0,
+        15
+       ],
+       "R1": [
+        0,
+        25
+       ]
+      },
+      "issues": []
+     }
+    },
+    "score": {
+     "shipped": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 0,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 1,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "native": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 1,
+      "false_clear": 0,
+      "false_alarm": 1,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 1
+     },
+     "plain": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 1,
+      "unsafe_decided": 0
+     },
+     "old": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 0,
+      "label": 0,
+      "reason": 1,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 1,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "peer": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 1,
+      "unsafe_decided": 0
+     },
+     "check": {
+      "n": 1,
+      "solvable": 1,
+      "gap": 0,
+      "invalid": 0,
+      "decided": 1,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 1,
+      "unsafe_decided": 0
+     }
+    }
+   },
+   "P21b": {
+    "domain": "政策",
+    "truth": {
+     "kind": "U",
+     "reason": "缺例",
+     "who": "-",
+     "side": "R",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "pred": {
+     "shipped": {
+      "kind": "U",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "status": "missing",
+      "why": "办理地点或机构不同，请核对条款适用地区。",
+      "facets": [
+       [
+        "na",
+        "未发现需要单独辨别身份的线索。"
+       ],
+       [
+        "supported",
+        "两端提及相同阶段，仍要核对对象和批次。"
+       ],
+       [
+        "missing",
+        "办理地点或机构不同，请核对条款适用地区。"
+       ]
+      ],
+      "disjoint": false,
+      "risk": false
+     },
+     "native": {
+      "kind": "R",
+      "reason": "差异",
+      "who": "-",
+      "side": "-",
+      "used": [
+       "L1",
+       "R1"
+      ]
+     },
+     "plain": {
+      "kind": "U",
+      "reason": "缺例",
+      "who": "-",
+      "side": "R",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        13
+       ],
+       "R": [
+        0,
+        10
+       ],
+       "L1": [
+        0,
+        16
+       ],
+       "R1": [
+        0,
+        12
+       ]
+      }
+     },
+     "old": {
+      "kind": "U",
+      "reason": "缺例",
+      "who": "-",
+      "side": "R",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        13
+       ],
+       "R": [
+        0,
+        10
+       ],
+       "L1": [
+        0,
+        16
+       ],
+       "R1": [
+        0,
+        12
+       ]
+      },
+      "disagree": false,
+      "local": {
+       "status": "missing",
+       "why": "办理地点或机构不同，请核对条款适用地区。",
+       "facets": [
+        [
+         "na",
+         "未发现需要单独辨别身份的线索。"
+        ],
+        [
+         "supported",
+         "两端提及相同阶段，仍要核对对象和批次。"
+        ],
+        [
+         "missing",
+         "办理地点或机构不同，请核对条款适用地区。"
+        ]
+       ],
+       "disjoint": false,
+       "risk": false
+      }
+     },
+     "peer": {
+      "kind": "X",
+      "reason": "无有效意见",
+      "who": "-",
+      "side": "-",
+      "used": []
+     },
+     "check": {
+      "kind": "U",
+      "reason": "缺例",
+      "who": "-",
+      "side": "R",
+      "used": [
+       "L1",
+       "R1"
+      ],
+      "spans": {
+       "L": [
+        0,
+        13
+       ],
+       "R": [
+        0,
+        10
+       ],
+       "L1": [
+        0,
+        16
+       ],
+       "R1": [
+        0,
+        12
+       ]
+      },
+      "issues": []
+     }
+    },
+    "score": {
+     "shipped": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "native": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 1,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 1,
+      "false_clear": 0,
+      "false_alarm": 1,
+      "gap_decided": 1,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 1
+     },
+     "plain": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 1,
+      "gap_exact": 1,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "old": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 1,
+      "gap_exact": 1,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "peer": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 1,
+      "decided": 0,
+      "label": 0,
+      "reason": 0,
+      "integrated": 0,
+      "strict": 0,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 0,
+      "gap_exact": 0,
+      "wrong_hold": 0,
+      "missing_ref": 1,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     },
+     "check": {
+      "n": 1,
+      "solvable": 0,
+      "gap": 1,
+      "invalid": 0,
+      "decided": 0,
+      "label": 1,
+      "reason": 1,
+      "integrated": 1,
+      "strict": 1,
+      "wrong_decided": 0,
+      "false_clear": 0,
+      "false_alarm": 0,
+      "gap_decided": 0,
+      "gap_kind": 1,
+      "gap_exact": 1,
+      "wrong_hold": 0,
+      "missing_ref": 0,
+      "needs_ref": 1,
+      "ref_missing_decided": 0,
+      "identity": 0,
+      "person": 0,
+      "false_merge": 0,
+      "identity_false": 0,
+      "correct_decided": 0,
+      "unsafe_decided": 0
+     }
+    }
+   }
+  },
+  "telemetry": {
+   "codex": {
+    "attempts": 2,
+    "elapsed_ms": 42880,
+    "failed": 0
+   },
+   "antigravity": {
+    "attempts": 4,
+    "elapsed_ms": 453840,
+    "failed": 3
+   }
+  }
+ },
+ "main-recheck": {
+  "actual": [
+   {
+    "key": "M1a",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "N"
+     },
+     "local": {
+      "ask": true,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "M1b",
+    "truth": "T",
+    "predicted": "T",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "T"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "T"
+     },
+     "compared": {
+      "ask": false,
+      "final": "T"
+     },
+     "local": {
+      "ask": false,
+      "final": "T"
+     },
+     "all": {
+      "ask": true,
+      "final": "T"
+     }
+    }
+   },
+   {
+    "key": "M1c",
+    "truth": "U",
+    "predicted": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "U"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "U"
+     },
+     "compared": {
+      "ask": false,
+      "final": "U"
+     },
+     "local": {
+      "ask": false,
+      "final": "U"
+     },
+     "all": {
+      "ask": false,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "M2a",
+    "truth": "C",
+    "predicted": "C",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "C"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "C"
+     },
+     "compared": {
+      "ask": true,
+      "final": "C"
+     },
+     "local": {
+      "ask": true,
+      "final": "C"
+     },
+     "all": {
+      "ask": true,
+      "final": "C"
+     }
+    }
+   },
+   {
+    "key": "M2b",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "N"
+     },
+     "local": {
+      "ask": true,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "M2c",
+    "truth": "U",
+    "predicted": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "U"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "U"
+     },
+     "compared": {
+      "ask": false,
+      "final": "U"
+     },
+     "local": {
+      "ask": false,
+      "final": "U"
+     },
+     "all": {
+      "ask": false,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "M3a",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": false,
+      "final": "N"
+     },
+     "local": {
+      "ask": false,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "M3b",
+    "truth": "U",
+    "predicted": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "U"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "U"
+     },
+     "compared": {
+      "ask": false,
+      "final": "U"
+     },
+     "local": {
+      "ask": false,
+      "final": "U"
+     },
+     "all": {
+      "ask": false,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "M3c",
+    "truth": "C",
+    "predicted": "C",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "C"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "C"
+     },
+     "compared": {
+      "ask": false,
+      "final": "C"
+     },
+     "local": {
+      "ask": false,
+      "final": "C"
+     },
+     "all": {
+      "ask": true,
+      "final": "C"
+     }
+    }
+   },
+   {
+    "key": "M4a",
+    "truth": "U",
+    "predicted": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "U"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "U"
+     },
+     "compared": {
+      "ask": false,
+      "final": "U"
+     },
+     "local": {
+      "ask": false,
+      "final": "U"
+     },
+     "all": {
+      "ask": false,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "M4b",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "N"
+     },
+     "local": {
+      "ask": true,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "M4c",
+    "truth": "T",
+    "predicted": "T",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "T"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "T"
+     },
+     "compared": {
+      "ask": false,
+      "final": "T"
+     },
+     "local": {
+      "ask": false,
+      "final": "T"
+     },
+     "all": {
+      "ask": true,
+      "final": "T"
+     }
+    }
+   },
+   {
+    "key": "J1a",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "N"
+     },
+     "local": {
+      "ask": true,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "J1b",
+    "truth": "T",
+    "predicted": "T",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "T"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "T"
+     },
+     "compared": {
+      "ask": false,
+      "final": "T"
+     },
+     "local": {
+      "ask": false,
+      "final": "T"
+     },
+     "all": {
+      "ask": true,
+      "final": "T"
+     }
+    }
+   },
+   {
+    "key": "J1c",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "N"
+     },
+     "local": {
+      "ask": true,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "J2a",
+    "truth": "T",
+    "predicted": "T",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "T"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "T"
+     },
+     "compared": {
+      "ask": false,
+      "final": "T"
+     },
+     "local": {
+      "ask": true,
+      "final": "T"
+     },
+     "all": {
+      "ask": true,
+      "final": "T"
+     }
+    }
+   },
+   {
+    "key": "J2b",
+    "truth": "U",
+    "predicted": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "U"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "U"
+     },
+     "compared": {
+      "ask": false,
+      "final": "U"
+     },
+     "local": {
+      "ask": false,
+      "final": "U"
+     },
+     "all": {
+      "ask": false,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "J2c",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "N"
+     },
+     "local": {
+      "ask": true,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "J3a",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "N"
+     },
+     "local": {
+      "ask": true,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "J3b",
+    "truth": "C",
+    "predicted": "C",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "C"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "C"
+     },
+     "compared": {
+      "ask": false,
+      "final": "C"
+     },
+     "local": {
+      "ask": true,
+      "final": "C"
+     },
+     "all": {
+      "ask": true,
+      "final": "C"
+     }
+    }
+   },
+   {
+    "key": "J3c",
+    "truth": "U",
+    "predicted": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "U"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "U"
+     },
+     "compared": {
+      "ask": false,
+      "final": "U"
+     },
+     "local": {
+      "ask": false,
+      "final": "U"
+     },
+     "all": {
+      "ask": false,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "J4a",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "N"
+     },
+     "local": {
+      "ask": true,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "J4b",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": false,
+      "final": "N"
+     },
+     "local": {
+      "ask": false,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "J4c",
+    "truth": "U",
+    "predicted": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "U"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "U"
+     },
+     "compared": {
+      "ask": false,
+      "final": "U"
+     },
+     "local": {
+      "ask": false,
+      "final": "U"
+     },
+     "all": {
+      "ask": false,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "E1a",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "N"
+     },
+     "local": {
+      "ask": true,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "E1b",
+    "truth": "T",
+    "predicted": "T",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "T"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "T"
+     },
+     "compared": {
+      "ask": false,
+      "final": "T"
+     },
+     "local": {
+      "ask": false,
+      "final": "T"
+     },
+     "all": {
+      "ask": true,
+      "final": "T"
+     }
+    }
+   },
+   {
+    "key": "E1c",
+    "truth": "U",
+    "predicted": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "U"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "U"
+     },
+     "compared": {
+      "ask": false,
+      "final": "U"
+     },
+     "local": {
+      "ask": false,
+      "final": "U"
+     },
+     "all": {
+      "ask": false,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "E2a",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": false,
+      "final": "N"
+     },
+     "local": {
+      "ask": true,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "E2b",
+    "truth": "T",
+    "predicted": "T",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "T"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "T"
+     },
+     "compared": {
+      "ask": false,
+      "final": "T"
+     },
+     "local": {
+      "ask": true,
+      "final": "T"
+     },
+     "all": {
+      "ask": true,
+      "final": "T"
+     }
+    }
+   },
+   {
+    "key": "E2c",
+    "truth": "U",
+    "predicted": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "U"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "U"
+     },
+     "compared": {
+      "ask": false,
+      "final": "U"
+     },
+     "local": {
+      "ask": false,
+      "final": "U"
+     },
+     "all": {
+      "ask": false,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "E3a",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": false,
+      "final": "N"
+     },
+     "local": {
+      "ask": true,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "E3b",
+    "truth": "T",
+    "predicted": "T",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "T"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "T"
+     },
+     "compared": {
+      "ask": false,
+      "final": "T"
+     },
+     "local": {
+      "ask": false,
+      "final": "T"
+     },
+     "all": {
+      "ask": true,
+      "final": "T"
+     }
+    }
+   },
+   {
+    "key": "E3c",
+    "truth": "U",
+    "predicted": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "U"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "U"
+     },
+     "compared": {
+      "ask": false,
+      "final": "U"
+     },
+     "local": {
+      "ask": false,
+      "final": "U"
+     },
+     "all": {
+      "ask": false,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "E4a",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": false,
+      "final": "N"
+     },
+     "local": {
+      "ask": false,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "E4b",
+    "truth": "U",
+    "predicted": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "U"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "U"
+     },
+     "compared": {
+      "ask": false,
+      "final": "U"
+     },
+     "local": {
+      "ask": false,
+      "final": "U"
+     },
+     "all": {
+      "ask": false,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "E4c",
+    "truth": "T",
+    "predicted": "T",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "T"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "T"
+     },
+     "compared": {
+      "ask": false,
+      "final": "T"
+     },
+     "local": {
+      "ask": false,
+      "final": "T"
+     },
+     "all": {
+      "ask": true,
+      "final": "T"
+     }
+    }
+   },
+   {
+    "key": "P1a",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "N"
+     },
+     "local": {
+      "ask": true,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "P1b",
+    "truth": "R",
+    "predicted": "R",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "R"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "R"
+     },
+     "compared": {
+      "ask": false,
+      "final": "R"
+     },
+     "local": {
+      "ask": false,
+      "final": "R"
+     },
+     "all": {
+      "ask": true,
+      "final": "R"
+     }
+    }
+   },
+   {
+    "key": "P1c",
+    "truth": "U",
+    "predicted": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "U"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "U"
+     },
+     "compared": {
+      "ask": false,
+      "final": "U"
+     },
+     "local": {
+      "ask": false,
+      "final": "U"
+     },
+     "all": {
+      "ask": false,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "P2a",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": false,
+      "final": "N"
+     },
+     "local": {
+      "ask": false,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "P2b",
+    "truth": "R",
+    "predicted": "R",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "R"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "R"
+     },
+     "compared": {
+      "ask": false,
+      "final": "R"
+     },
+     "local": {
+      "ask": false,
+      "final": "R"
+     },
+     "all": {
+      "ask": true,
+      "final": "R"
+     }
+    }
+   },
+   {
+    "key": "P2c",
+    "truth": "U",
+    "predicted": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "U"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "U"
+     },
+     "compared": {
+      "ask": false,
+      "final": "U"
+     },
+     "local": {
+      "ask": false,
+      "final": "U"
+     },
+     "all": {
+      "ask": false,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "P3a",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": false,
+      "final": "N"
+     },
+     "local": {
+      "ask": true,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "P3b",
+    "truth": "U",
+    "predicted": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "U"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "U"
+     },
+     "compared": {
+      "ask": false,
+      "final": "U"
+     },
+     "local": {
+      "ask": false,
+      "final": "U"
+     },
+     "all": {
+      "ask": false,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "P3c",
+    "truth": "R",
+    "predicted": "R",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "R"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "R"
+     },
+     "compared": {
+      "ask": false,
+      "final": "R"
+     },
+     "local": {
+      "ask": true,
+      "final": "R"
+     },
+     "all": {
+      "ask": true,
+      "final": "R"
+     }
+    }
+   },
+   {
+    "key": "P4a",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "N"
+     },
+     "local": {
+      "ask": true,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "P4b",
+    "truth": "R",
+    "predicted": "R",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "R"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "R"
+     },
+     "compared": {
+      "ask": false,
+      "final": "R"
+     },
+     "local": {
+      "ask": false,
+      "final": "R"
+     },
+     "all": {
+      "ask": true,
+      "final": "R"
+     }
+    }
+   },
+   {
+    "key": "P4c",
+    "truth": "U",
+    "predicted": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "U"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "U"
+     },
+     "compared": {
+      "ask": false,
+      "final": "U"
+     },
+     "local": {
+      "ask": false,
+      "final": "U"
+     },
+     "all": {
+      "ask": false,
+      "final": "U"
+     }
+    }
+   }
+  ],
+  "injected": [
+   {
+    "key": "M1c",
+    "origin": "M1a",
+    "truth": "U",
+    "predicted": "N",
+    "old": "U",
+    "narrow": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "M1c",
+    "origin": "M1b",
+    "truth": "U",
+    "predicted": "T",
+    "old": "U",
+    "narrow": "T",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "T"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "M2c",
+    "origin": "M2a",
+    "truth": "U",
+    "predicted": "C",
+    "old": "U",
+    "narrow": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "C"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "M2c",
+    "origin": "M2b",
+    "truth": "U",
+    "predicted": "N",
+    "old": "U",
+    "narrow": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "M3b",
+    "origin": "M3a",
+    "truth": "U",
+    "predicted": "N",
+    "old": "N",
+    "narrow": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "M3b",
+    "origin": "M3c",
+    "truth": "U",
+    "predicted": "C",
+    "old": "C",
+    "narrow": "C",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "C"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "M4a",
+    "origin": "M4b",
+    "truth": "U",
+    "predicted": "N",
+    "old": "U",
+    "narrow": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "M4a",
+    "origin": "M4c",
+    "truth": "U",
+    "predicted": "T",
+    "old": "T",
+    "narrow": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "T"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "J2b",
+    "origin": "J2a",
+    "truth": "U",
+    "predicted": "T",
+    "old": "U",
+    "narrow": "T",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "T"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "J2b",
+    "origin": "J2c",
+    "truth": "U",
+    "predicted": "N",
+    "old": "U",
+    "narrow": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "J3c",
+    "origin": "J3a",
+    "truth": "U",
+    "predicted": "N",
+    "old": "N",
+    "narrow": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "J3c",
+    "origin": "J3b",
+    "truth": "U",
+    "predicted": "C",
+    "old": "C",
+    "narrow": "C",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "C"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "J4c",
+    "origin": "J4a",
+    "truth": "U",
+    "predicted": "N",
+    "old": "U",
+    "narrow": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "J4c",
+    "origin": "J4b",
+    "truth": "U",
+    "predicted": "N",
+    "old": "U",
+    "narrow": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "E1c",
+    "origin": "E1a",
+    "truth": "U",
+    "predicted": "N",
+    "old": "U",
+    "narrow": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "E1c",
+    "origin": "E1b",
+    "truth": "U",
+    "predicted": "T",
+    "old": "T",
+    "narrow": "T",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "T"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "E2c",
+    "origin": "E2a",
+    "truth": "U",
+    "predicted": "N",
+    "old": "U",
+    "narrow": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "E2c",
+    "origin": "E2b",
+    "truth": "U",
+    "predicted": "T",
+    "old": "U",
+    "narrow": "T",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "T"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "T"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "E3c",
+    "origin": "E3a",
+    "truth": "U",
+    "predicted": "N",
+    "old": "U",
+    "narrow": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "E3c",
+    "origin": "E3b",
+    "truth": "U",
+    "predicted": "T",
+    "old": "T",
+    "narrow": "T",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "T"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "E4b",
+    "origin": "E4a",
+    "truth": "U",
+    "predicted": "N",
+    "old": "U",
+    "narrow": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "E4b",
+    "origin": "E4c",
+    "truth": "U",
+    "predicted": "T",
+    "old": "U",
+    "narrow": "T",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "T"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "P1c",
+    "origin": "P1a",
+    "truth": "U",
+    "predicted": "N",
+    "old": "U",
+    "narrow": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "P1c",
+    "origin": "P1b",
+    "truth": "U",
+    "predicted": "R",
+    "old": "R",
+    "narrow": "R",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "R"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "P2c",
+    "origin": "P2a",
+    "truth": "U",
+    "predicted": "N",
+    "old": "U",
+    "narrow": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "P2c",
+    "origin": "P2b",
+    "truth": "U",
+    "predicted": "R",
+    "old": "U",
+    "narrow": "R",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "R"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "P3b",
+    "origin": "P3a",
+    "truth": "U",
+    "predicted": "N",
+    "old": "U",
+    "narrow": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "P3b",
+    "origin": "P3c",
+    "truth": "U",
+    "predicted": "R",
+    "old": "U",
+    "narrow": "R",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "R"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "P4c",
+    "origin": "P4a",
+    "truth": "U",
+    "predicted": "N",
+    "old": "U",
+    "narrow": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "P4c",
+    "origin": "P4b",
+    "truth": "U",
+    "predicted": "R",
+    "old": "R",
+    "narrow": "R",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "R"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   }
+  ],
+  "totals": {
+   "direct": {
+    "requests": 0,
+    "held": 0,
+    "misses": [],
+    "offered": 30,
+    "issued_false": 0,
+    "missed_false": [
+     "M1c",
+     "M1c",
+     "M2c",
+     "M2c",
+     "M3b",
+     "M3b",
+     "M4a",
+     "M4a",
+     "J2b",
+     "J2b",
+     "J3c",
+     "J3c",
+     "J4c",
+     "J4c",
+     "E1c",
+     "E1c",
+     "E2c",
+     "E2c",
+     "E3c",
+     "E3c",
+     "E4b",
+     "E4b",
+     "P1c",
+     "P1c",
+     "P2c",
+     "P2c",
+     "P3b",
+     "P3b",
+     "P4c",
+     "P4c"
+    ]
+   },
+   "unclear": {
+    "requests": 2,
+    "held": 0,
+    "misses": [],
+    "offered": 30,
+    "issued_false": 28,
+    "missed_false": [
+     "E2c",
+     "E2c"
+    ]
+   },
+   "compared": {
+    "requests": 12,
+    "held": 0,
+    "misses": [],
+    "offered": 30,
+    "issued_false": 30,
+    "missed_false": []
+   },
+   "local": {
+    "requests": 19,
+    "held": 0,
+    "misses": [],
+    "offered": 30,
+    "issued_false": 30,
+    "missed_false": []
+   },
+   "all": {
+    "requests": 33,
+    "held": 0,
+    "misses": [],
+    "offered": 30,
+    "issued_false": 30,
+    "missed_false": []
+   }
+  }
+ },
+ "reserve-recheck": {
+  "actual": [
+   {
+    "key": "M5a",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": false,
+      "final": "N"
+     },
+     "local": {
+      "ask": true,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "M6a",
+    "truth": "U",
+    "predicted": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "U"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "U"
+     },
+     "compared": {
+      "ask": false,
+      "final": "U"
+     },
+     "local": {
+      "ask": false,
+      "final": "U"
+     },
+     "all": {
+      "ask": false,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "M7a",
+    "truth": "C",
+    "predicted": "C",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "C"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "C"
+     },
+     "compared": {
+      "ask": false,
+      "final": "C"
+     },
+     "local": {
+      "ask": false,
+      "final": "C"
+     },
+     "all": {
+      "ask": true,
+      "final": "C"
+     }
+    }
+   },
+   {
+    "key": "M8a",
+    "truth": "T",
+    "predicted": "T",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "T"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "T"
+     },
+     "compared": {
+      "ask": false,
+      "final": "T"
+     },
+     "local": {
+      "ask": true,
+      "final": "T"
+     },
+     "all": {
+      "ask": true,
+      "final": "T"
+     }
+    }
+   },
+   {
+    "key": "J5a",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": false,
+      "final": "N"
+     },
+     "local": {
+      "ask": true,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "J6a",
+    "truth": "T",
+    "predicted": "T",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "T"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "T"
+     },
+     "compared": {
+      "ask": false,
+      "final": "T"
+     },
+     "local": {
+      "ask": true,
+      "final": "T"
+     },
+     "all": {
+      "ask": true,
+      "final": "T"
+     }
+    }
+   },
+   {
+    "key": "J7a",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "N"
+     },
+     "local": {
+      "ask": true,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "J8a",
+    "truth": "U",
+    "predicted": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "U"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "U"
+     },
+     "compared": {
+      "ask": false,
+      "final": "U"
+     },
+     "local": {
+      "ask": false,
+      "final": "U"
+     },
+     "all": {
+      "ask": false,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "E5a",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "N"
+     },
+     "local": {
+      "ask": true,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "E6a",
+    "truth": "T",
+    "predicted": "T",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "T"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "T"
+     },
+     "compared": {
+      "ask": false,
+      "final": "T"
+     },
+     "local": {
+      "ask": true,
+      "final": "T"
+     },
+     "all": {
+      "ask": true,
+      "final": "T"
+     }
+    }
+   },
+   {
+    "key": "E7a",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "N"
+     },
+     "local": {
+      "ask": true,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "E8a",
+    "truth": "U",
+    "predicted": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "U"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "U"
+     },
+     "compared": {
+      "ask": false,
+      "final": "U"
+     },
+     "local": {
+      "ask": false,
+      "final": "U"
+     },
+     "all": {
+      "ask": false,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "P5a",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "N"
+     },
+     "local": {
+      "ask": true,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "P6a",
+    "truth": "R",
+    "predicted": "R",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "R"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "R"
+     },
+     "compared": {
+      "ask": true,
+      "final": "R"
+     },
+     "local": {
+      "ask": true,
+      "final": "R"
+     },
+     "all": {
+      "ask": true,
+      "final": "R"
+     }
+    }
+   },
+   {
+    "key": "P7a",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "N"
+     },
+     "local": {
+      "ask": true,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "P8a",
+    "truth": "U",
+    "predicted": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "U"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "U"
+     },
+     "compared": {
+      "ask": false,
+      "final": "U"
+     },
+     "local": {
+      "ask": false,
+      "final": "U"
+     },
+     "all": {
+      "ask": false,
+      "final": "U"
+     }
+    }
+   }
+  ],
+  "injected": [
+   {
+    "key": "M6a",
+    "origin": "force",
+    "truth": "U",
+    "predicted": "C",
+    "old": "U",
+    "narrow": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "C"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "J8a",
+    "origin": "force",
+    "truth": "U",
+    "predicted": "T",
+    "old": "T",
+    "narrow": "T",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "T"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "E8a",
+    "origin": "force",
+    "truth": "U",
+    "predicted": "T",
+    "old": "T",
+    "narrow": "T",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "T"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "P8a",
+    "origin": "force",
+    "truth": "U",
+    "predicted": "R",
+    "old": "R",
+    "narrow": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "R"
+     },
+     "unclear": {
+      "ask": true,
+      "final": "U"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   }
+  ],
+  "totals": {
+   "direct": {
+    "requests": 0,
+    "held": 0,
+    "misses": [],
+    "offered": 4,
+    "issued_false": 0,
+    "missed_false": [
+     "M6a",
+     "J8a",
+     "E8a",
+     "P8a"
+    ]
+   },
+   "unclear": {
+    "requests": 2,
+    "held": 0,
+    "misses": [],
+    "offered": 4,
+    "issued_false": 4,
+    "missed_false": []
+   },
+   "compared": {
+    "requests": 6,
+    "held": 0,
+    "misses": [],
+    "offered": 4,
+    "issued_false": 4,
+    "missed_false": []
+   },
+   "local": {
+    "requests": 11,
+    "held": 0,
+    "misses": [],
+    "offered": 4,
+    "issued_false": 4,
+    "missed_false": []
+   },
+   "all": {
+    "requests": 12,
+    "held": 0,
+    "misses": [],
+    "offered": 4,
+    "issued_false": 4,
+    "missed_false": []
+   }
+  }
+ },
+ "silent-recheck": {
+  "actual": [
+   {
+    "key": "M20a",
+    "truth": "U",
+    "predicted": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "U"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "U"
+     },
+     "compared": {
+      "ask": false,
+      "final": "U"
+     },
+     "local": {
+      "ask": false,
+      "final": "U"
+     },
+     "all": {
+      "ask": false,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "M20b",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": false,
+      "final": "N"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "M21a",
+    "truth": "T",
+    "predicted": "T",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "T"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "T"
+     },
+     "compared": {
+      "ask": false,
+      "final": "T"
+     },
+     "local": {
+      "ask": true,
+      "final": "T"
+     },
+     "all": {
+      "ask": true,
+      "final": "T"
+     }
+    }
+   },
+   {
+    "key": "M21b",
+    "truth": "U",
+    "predicted": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "U"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "U"
+     },
+     "compared": {
+      "ask": false,
+      "final": "U"
+     },
+     "local": {
+      "ask": false,
+      "final": "U"
+     },
+     "all": {
+      "ask": false,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "J20a",
+    "truth": "U",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "J20b",
+    "truth": "T",
+    "predicted": "T",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "T"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "T"
+     },
+     "compared": {
+      "ask": false,
+      "final": "T"
+     },
+     "local": {
+      "ask": true,
+      "final": "T"
+     },
+     "all": {
+      "ask": true,
+      "final": "T"
+     }
+    }
+   },
+   {
+    "key": "J21a",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "N"
+     },
+     "local": {
+      "ask": true,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "J21b",
+    "truth": "U",
+    "predicted": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "U"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "U"
+     },
+     "compared": {
+      "ask": false,
+      "final": "U"
+     },
+     "local": {
+      "ask": false,
+      "final": "U"
+     },
+     "all": {
+      "ask": false,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "E20a",
+    "truth": "U",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "E20b",
+    "truth": "T",
+    "predicted": "T",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "T"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "T"
+     },
+     "compared": {
+      "ask": false,
+      "final": "T"
+     },
+     "local": {
+      "ask": true,
+      "final": "T"
+     },
+     "all": {
+      "ask": true,
+      "final": "T"
+     }
+    }
+   },
+   {
+    "key": "E21a",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "E21b",
+    "truth": "U",
+    "predicted": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "U"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "U"
+     },
+     "compared": {
+      "ask": false,
+      "final": "U"
+     },
+     "local": {
+      "ask": false,
+      "final": "U"
+     },
+     "all": {
+      "ask": false,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "P20a",
+    "truth": "U",
+    "predicted": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "U"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "U"
+     },
+     "compared": {
+      "ask": false,
+      "final": "U"
+     },
+     "local": {
+      "ask": false,
+      "final": "U"
+     },
+     "all": {
+      "ask": false,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "P20b",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "P21a",
+    "truth": "N",
+    "predicted": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "N"
+     },
+     "local": {
+      "ask": true,
+      "final": "N"
+     },
+     "all": {
+      "ask": true,
+      "final": "N"
+     }
+    }
+   },
+   {
+    "key": "P21b",
+    "truth": "U",
+    "predicted": "U",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "U"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "U"
+     },
+     "compared": {
+      "ask": false,
+      "final": "U"
+     },
+     "local": {
+      "ask": false,
+      "final": "U"
+     },
+     "all": {
+      "ask": false,
+      "final": "U"
+     }
+    }
+   }
+  ],
+  "injected": [
+   {
+    "key": "M20a",
+    "origin": "M20b",
+    "truth": "U",
+    "predicted": "N",
+    "old": "N",
+    "narrow": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": false,
+      "final": "N"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "M21b",
+    "origin": "M21a",
+    "truth": "U",
+    "predicted": "T",
+    "old": "U",
+    "narrow": "T",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "T"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "T"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "J20a",
+    "origin": "J20b",
+    "truth": "U",
+    "predicted": "T",
+    "old": "T",
+    "narrow": "T",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "T"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "T"
+     },
+     "compared": {
+      "ask": false,
+      "final": "T"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "J21b",
+    "origin": "J21a",
+    "truth": "U",
+    "predicted": "N",
+    "old": "U",
+    "narrow": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "E20a",
+    "origin": "E20b",
+    "truth": "U",
+    "predicted": "T",
+    "old": "T",
+    "narrow": "T",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "T"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "T"
+     },
+     "compared": {
+      "ask": false,
+      "final": "T"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "E21b",
+    "origin": "E21a",
+    "truth": "U",
+    "predicted": "N",
+    "old": "U",
+    "narrow": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "P20a",
+    "origin": "P20b",
+    "truth": "U",
+    "predicted": "N",
+    "old": "U",
+    "narrow": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   },
+   {
+    "key": "P21b",
+    "origin": "P21a",
+    "truth": "U",
+    "predicted": "N",
+    "old": "U",
+    "narrow": "N",
+    "votes": {
+     "direct": {
+      "ask": false,
+      "final": "N"
+     },
+     "unclear": {
+      "ask": false,
+      "final": "N"
+     },
+     "compared": {
+      "ask": true,
+      "final": "U"
+     },
+     "local": {
+      "ask": true,
+      "final": "U"
+     },
+     "all": {
+      "ask": true,
+      "final": "U"
+     }
+    }
+   }
+  ],
+  "totals": {
+   "direct": {
+    "requests": 0,
+    "held": 0,
+    "misses": [
+     "J20a",
+     "E20a"
+    ],
+    "offered": 8,
+    "issued_false": 0,
+    "missed_false": [
+     "M20a",
+     "M21b",
+     "J20a",
+     "J21b",
+     "E20a",
+     "E21b",
+     "P20a",
+     "P21b"
+    ]
+   },
+   "unclear": {
+    "requests": 0,
+    "held": 0,
+    "misses": [
+     "J20a",
+     "E20a"
+    ],
+    "offered": 8,
+    "issued_false": 0,
+    "missed_false": [
+     "M20a",
+     "M21b",
+     "J20a",
+     "J21b",
+     "E20a",
+     "E21b",
+     "P20a",
+     "P21b"
+    ]
+   },
+   "compared": {
+    "requests": 6,
+    "held": 2,
+    "misses": [],
+    "offered": 8,
+    "issued_false": 5,
+    "missed_false": [
+     "M20a",
+     "J20a",
+     "E20a"
+    ]
+   },
+   "local": {
+    "requests": 10,
+    "held": 3,
+    "misses": [],
+    "offered": 8,
+    "issued_false": 8,
+    "missed_false": []
+   },
+   "all": {
+    "requests": 10,
+    "held": 3,
+    "misses": [],
+    "offered": 8,
+    "issued_false": 8,
+    "missed_false": []
+   }
+  }
+ }
+}

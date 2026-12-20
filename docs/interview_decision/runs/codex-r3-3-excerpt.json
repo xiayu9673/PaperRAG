@@ -1,0 +1,23 @@
+{
+ "requested": "gpt-6.3-astra",
+ "client": "codex",
+ "mode": "excerpt",
+ "cohort": "r3",
+ "batch": 3,
+ "digest": "59f71e9a8f340401f44e81e4781c523f0fac6b8d81f6ccafecb05a43ae53abec",
+ "system_chars": 798,
+ "user_chars": 239,
+ "attempts": [
+  {
+   "raw": "{\"1\":[\"豁免\",\"-\",\"-\",\"我家在星岚村办证，当天没有缴费。\",\"第五条规定办证当日须缴费。\",[[\"L3\",\"我办证的那天是星期天。\"],[\"R4\",\"星期天办证免收第五条费用。\"]]]}",
+   "reported": null,
+   "usage": {
+    "input_tokens": 13685,
+    "output_tokens": 75,
+    "cache_tokens": 12544
+   },
+   "status": "ok",
+   "seconds": 10.04
+  }
+ ]
+}

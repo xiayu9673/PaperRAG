@@ -1,0 +1,23 @@
+{
+ "requested": "gpt-6.3-astra",
+ "client": "codex",
+ "mode": "excerpt",
+ "cohort": "r3",
+ "batch": 0,
+ "digest": "8babdb92ce23a7de6148f4a0875f975a7506215bef7c2d61a94d2555d5e54635",
+ "system_chars": 798,
+ "user_chars": 220,
+ "attempts": [
+  {
+   "raw": "{\"1\":[\"缺段\",\"-\",\"L\",\"青棉站启用是在二〇一六年\",\"青棉站是2018年才启用的\",[[\"R2\",\"启用在我们这里是指第一次售票载客\"]]]}",
+   "reported": null,
+   "usage": {
+    "input_tokens": 13667,
+    "output_tokens": 69,
+    "cache_tokens": 6656
+   },
+   "status": "ok",
+   "seconds": 9.52
+  }
+ ]
+}

@@ -1,0 +1,23 @@
+{
+ "requested": "gpt-6.3-astra",
+ "client": "codex",
+ "mode": "full",
+ "cohort": "r3",
+ "batch": 1,
+ "digest": "b56c08eaa77908484e6febcebe940a250ff288e935622501f3c25d9586131920",
+ "system_chars": 798,
+ "user_chars": 9541,
+ "attempts": [
+  {
+   "raw": "{\"1\":[\"异时\",\"-\",\"-\",\"春汀社第一批粮票实际送到居民家中是2012年\",\"春汀社第一批粮票2014年送到了居民家中\",[[\"R309\",\"送到家指的是居民本人签收，不是通知日\"],[\"R357\",\"这批也是春汀社给居民补发的第一批粮票\"]]]}",
+   "reported": null,
+   "usage": {
+    "input_tokens": 20446,
+    "output_tokens": 91,
+    "cache_tokens": 12544
+   },
+   "status": "ok",
+   "seconds": 9.93
+  }
+ ]
+}

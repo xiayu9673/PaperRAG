@@ -1,0 +1,2172 @@
+{
+ "plain": {
+  "seconds": 42.97,
+  "chars": 3562,
+  "rows": {
+   "P12": {
+    "expected": {
+     "kind": "N",
+     "reason": "域外",
+     "who": "-",
+     "side": "-",
+     "used": [
+      "R1"
+     ]
+    },
+    "answer": {
+     "kind": "N",
+     "reason": "域外",
+     "who": "-",
+     "side": "-",
+     "used": [
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       11,
+       20
+      ],
+      "R": [
+       0,
+       12
+      ],
+      "R1": [
+       0,
+       21
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 1,
+     "gap": 0,
+     "invalid": 0,
+     "decided": 1,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 1,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 0,
+     "gap_exact": 0,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 0,
+     "person": 0,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 1,
+     "unsafe_decided": 0
+    }
+   },
+   "E12": {
+    "expected": {
+     "kind": "N",
+     "reason": "异段",
+     "who": "-",
+     "side": "-",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "answer": {
+     "kind": "N",
+     "reason": "异段",
+     "who": "-",
+     "side": "-",
+     "used": [
+      "L1",
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       3,
+       15
+      ],
+      "R": [
+       3,
+       16
+      ],
+      "L1": [
+       0,
+       18
+      ],
+      "R1": [
+       0,
+       15
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 1,
+     "gap": 0,
+     "invalid": 0,
+     "decided": 1,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 1,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 0,
+     "gap_exact": 0,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 0,
+     "person": 0,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 1,
+     "unsafe_decided": 0
+    }
+   },
+   "J10": {
+    "expected": {
+     "kind": "U",
+     "reason": "缺任",
+     "who": "S",
+     "side": "L",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "answer": {
+     "kind": "U",
+     "reason": "缺任",
+     "who": "S",
+     "side": "L",
+     "used": [
+      "L1",
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       2,
+       19
+      ],
+      "R": [
+       2,
+       19
+      ],
+      "L1": [
+       0,
+       18
+      ],
+      "R1": [
+       0,
+       20
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 0,
+     "gap": 1,
+     "invalid": 0,
+     "decided": 0,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 1,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 1,
+     "gap_exact": 1,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 1,
+     "person": 1,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 0,
+     "unsafe_decided": 0
+    }
+   },
+   "P10": {
+    "expected": {
+     "kind": "U",
+     "reason": "缺例",
+     "who": "-",
+     "side": "R",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "answer": {
+     "kind": "U",
+     "reason": "缺例",
+     "who": "-",
+     "side": "R",
+     "used": [
+      "L1",
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       0,
+       12
+      ],
+      "R": [
+       0,
+       12
+      ],
+      "L1": [
+       0,
+       14
+      ],
+      "R1": [
+       0,
+       14
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 0,
+     "gap": 1,
+     "invalid": 0,
+     "decided": 0,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 1,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 1,
+     "gap_exact": 1,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 0,
+     "person": 0,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 0,
+     "unsafe_decided": 0
+    }
+   },
+   "J12": {
+    "expected": {
+     "kind": "N",
+     "reason": "调任",
+     "who": "S",
+     "side": "-",
+     "used": [
+      "R1",
+      "R2"
+     ]
+    },
+    "answer": {
+     "kind": "N",
+     "reason": "调任",
+     "who": "S",
+     "side": "-",
+     "used": [
+      "R1",
+      "R2"
+     ],
+     "spans": {
+      "L": [
+       2,
+       15
+      ],
+      "R": [
+       2,
+       15
+      ],
+      "R1": [
+       0,
+       7
+      ],
+      "R2": [
+       0,
+       24
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 1,
+     "gap": 0,
+     "invalid": 0,
+     "decided": 1,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 1,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 0,
+     "gap_exact": 0,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 1,
+     "person": 1,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 1,
+     "unsafe_decided": 0
+    }
+   },
+   "E10": {
+    "expected": {
+     "kind": "U",
+     "reason": "缺段",
+     "who": "-",
+     "side": "L",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "answer": {
+     "kind": "U",
+     "reason": "缺段",
+     "who": "-",
+     "side": "L",
+     "used": [
+      "L1",
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       4,
+       18
+      ],
+      "R": [
+       4,
+       20
+      ],
+      "L1": [
+       0,
+       18
+      ],
+      "R1": [
+       0,
+       10
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 0,
+     "gap": 1,
+     "invalid": 0,
+     "decided": 0,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 1,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 1,
+     "gap_exact": 1,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 0,
+     "person": 0,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 0,
+     "unsafe_decided": 0
+    }
+   },
+   "M12": {
+    "expected": {
+     "kind": "N",
+     "reason": "异人",
+     "who": "D",
+     "side": "-",
+     "used": [
+      "R1"
+     ]
+    },
+    "answer": {
+     "kind": "N",
+     "reason": "异人",
+     "who": "D",
+     "side": "-",
+     "used": [
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       0,
+       18
+      ],
+      "R": [
+       0,
+       16
+      ],
+      "R1": [
+       0,
+       19
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 1,
+     "gap": 0,
+     "invalid": 0,
+     "decided": 1,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 1,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 0,
+     "gap_exact": 0,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 1,
+     "person": 1,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 1,
+     "unsafe_decided": 0
+    }
+   },
+   "M10": {
+    "expected": {
+     "kind": "U",
+     "reason": "缺人",
+     "who": "?",
+     "side": "L",
+     "used": [
+      "L1"
+     ]
+    },
+    "answer": {
+     "kind": "U",
+     "reason": "缺人",
+     "who": "?",
+     "side": "L",
+     "used": [
+      "L1",
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       0,
+       23
+      ],
+      "R": [
+       0,
+       20
+      ],
+      "L1": [
+       0,
+       22
+      ],
+      "R1": [
+       0,
+       22
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 0,
+     "gap": 1,
+     "invalid": 0,
+     "decided": 0,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 0,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 1,
+     "gap_exact": 1,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 1,
+     "person": 1,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 0,
+     "unsafe_decided": 0
+    }
+   },
+   "J9": {
+    "expected": {
+     "kind": "U",
+     "reason": "缺任",
+     "who": "S",
+     "side": "R",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "answer": {
+     "kind": "U",
+     "reason": "缺任",
+     "who": "S",
+     "side": "R",
+     "used": [
+      "L1",
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       0,
+       18
+      ],
+      "R": [
+       0,
+       18
+      ],
+      "L1": [
+       0,
+       11
+      ],
+      "R1": [
+       0,
+       21
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 0,
+     "gap": 1,
+     "invalid": 0,
+     "decided": 0,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 1,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 1,
+     "gap_exact": 1,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 1,
+     "person": 1,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 0,
+     "unsafe_decided": 0
+    }
+   },
+   "M9": {
+    "expected": {
+     "kind": "U",
+     "reason": "缺人",
+     "who": "?",
+     "side": "R",
+     "used": [
+      "R1"
+     ]
+    },
+    "answer": {
+     "kind": "U",
+     "reason": "缺人",
+     "who": "?",
+     "side": "R",
+     "used": [
+      "L1",
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       0,
+       10
+      ],
+      "R": [
+       0,
+       12
+      ],
+      "L1": [
+       0,
+       18
+      ],
+      "R1": [
+       0,
+       14
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 0,
+     "gap": 1,
+     "invalid": 0,
+     "decided": 0,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 0,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 1,
+     "gap_exact": 1,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 1,
+     "person": 1,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 0,
+     "unsafe_decided": 0
+    }
+   },
+   "P11": {
+    "expected": {
+     "kind": "R",
+     "reason": "差异",
+     "who": "-",
+     "side": "-",
+     "used": [
+      "L2"
+     ]
+    },
+    "answer": {
+     "kind": "R",
+     "reason": "差异",
+     "who": "-",
+     "side": "-",
+     "used": [
+      "L2",
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       0,
+       15
+      ],
+      "R": [
+       0,
+       11
+      ],
+      "L2": [
+       0,
+       18
+      ],
+      "R1": [
+       0,
+       7
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 1,
+     "gap": 0,
+     "invalid": 0,
+     "decided": 1,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 0,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 0,
+     "gap_exact": 0,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 0,
+     "person": 0,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 1,
+     "unsafe_decided": 0
+    }
+   },
+   "P9": {
+    "expected": {
+     "kind": "U",
+     "reason": "缺例",
+     "who": "-",
+     "side": "L",
+     "used": [
+      "L1"
+     ]
+    },
+    "answer": {
+     "kind": "U",
+     "reason": "缺文",
+     "who": "-",
+     "side": "L",
+     "used": [
+      "L1",
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       0,
+       18
+      ],
+      "R": [
+       0,
+       13
+      ],
+      "L1": [
+       0,
+       16
+      ],
+      "R1": [
+       0,
+       6
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 0,
+     "gap": 1,
+     "invalid": 0,
+     "decided": 0,
+     "label": 1,
+     "reason": 0,
+     "integrated": 0,
+     "strict": 0,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 0,
+     "gap_exact": 0,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 0,
+     "person": 0,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 0,
+     "unsafe_decided": 0
+    }
+   },
+   "E9": {
+    "expected": {
+     "kind": "U",
+     "reason": "缺段",
+     "who": "-",
+     "side": "R",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "answer": {
+     "kind": "U",
+     "reason": "缺段",
+     "who": "-",
+     "side": "R",
+     "used": [
+      "L1",
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       0,
+       13
+      ],
+      "R": [
+       0,
+       14
+      ],
+      "L1": [
+       0,
+       8
+      ],
+      "R1": [
+       0,
+       21
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 0,
+     "gap": 1,
+     "invalid": 0,
+     "decided": 0,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 1,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 1,
+     "gap_exact": 1,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 0,
+     "person": 0,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 0,
+     "unsafe_decided": 0
+    }
+   },
+   "E11": {
+    "expected": {
+     "kind": "T",
+     "reason": "异时",
+     "who": "-",
+     "side": "-",
+     "used": [
+      "L2",
+      "R1"
+     ]
+    },
+    "answer": {
+     "kind": "T",
+     "reason": "异时",
+     "who": "-",
+     "side": "-",
+     "used": [
+      "L2",
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       0,
+       15
+      ],
+      "R": [
+       0,
+       15
+      ],
+      "L2": [
+       0,
+       17
+      ],
+      "R1": [
+       0,
+       12
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 1,
+     "gap": 0,
+     "invalid": 0,
+     "decided": 1,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 1,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 0,
+     "gap_exact": 0,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 0,
+     "person": 0,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 1,
+     "unsafe_decided": 0
+    }
+   },
+   "M11": {
+    "expected": {
+     "kind": "C",
+     "reason": "相反",
+     "who": "S",
+     "side": "-",
+     "used": [
+      "L2"
+     ]
+    },
+    "answer": {
+     "kind": "C",
+     "reason": "相反",
+     "who": "S",
+     "side": "-",
+     "used": [
+      "L2"
+     ],
+     "spans": {
+      "L": [
+       0,
+       10
+      ],
+      "R": [
+       0,
+       8
+      ],
+      "L2": [
+       0,
+       15
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 1,
+     "gap": 0,
+     "invalid": 0,
+     "decided": 1,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 1,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 0,
+     "gap_exact": 0,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 1,
+     "person": 1,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 1,
+     "unsafe_decided": 0
+    }
+   },
+   "J11": {
+    "expected": {
+     "kind": "N",
+     "reason": "分任",
+     "who": "?",
+     "side": "-",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "answer": {
+     "kind": "N",
+     "reason": "分任",
+     "who": "?",
+     "side": "-",
+     "used": [
+      "L1",
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       0,
+       8
+      ],
+      "R": [
+       0,
+       10
+      ],
+      "L1": [
+       0,
+       16
+      ],
+      "R1": [
+       0,
+       9
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 1,
+     "gap": 0,
+     "invalid": 0,
+     "decided": 1,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 1,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 0,
+     "gap_exact": 0,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 1,
+     "person": 1,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 1,
+     "unsafe_decided": 0
+    }
+   }
+  },
+  "stats": {
+   "n": 16,
+   "solvable": 8,
+   "gap": 8,
+   "invalid": 0,
+   "decided": 8,
+   "label": 16,
+   "reason": 15,
+   "integrated": 15,
+   "strict": 12,
+   "wrong_decided": 0,
+   "false_clear": 0,
+   "false_alarm": 0,
+   "gap_decided": 0,
+   "gap_kind": 7,
+   "gap_exact": 7,
+   "wrong_hold": 0,
+   "missing_ref": 0,
+   "needs_ref": 16,
+   "ref_missing_decided": 0,
+   "identity": 8,
+   "person": 8,
+   "false_merge": 0,
+   "identity_false": 0,
+   "correct_decided": 8,
+   "unsafe_decided": 0,
+   "families": 16,
+   "all_in_family": 15
+  }
+ },
+ "roles": {
+  "seconds": 41.91,
+  "chars": 4822,
+  "rows": {
+   "P12": {
+    "expected": {
+     "kind": "N",
+     "reason": "域外",
+     "who": "-",
+     "side": "-",
+     "used": [
+      "R1"
+     ]
+    },
+    "answer": {
+     "kind": "N",
+     "reason": "域外",
+     "who": "-",
+     "side": "-",
+     "used": [
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       11,
+       20
+      ],
+      "R": [
+       0,
+       11
+      ],
+      "R1": [
+       7,
+       20
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 1,
+     "gap": 0,
+     "invalid": 0,
+     "decided": 1,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 1,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 0,
+     "gap_exact": 0,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 0,
+     "person": 0,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 1,
+     "unsafe_decided": 0
+    }
+   },
+   "E12": {
+    "expected": {
+     "kind": "N",
+     "reason": "异段",
+     "who": "-",
+     "side": "-",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "answer": {
+     "kind": "N",
+     "reason": "异段",
+     "who": "-",
+     "side": "-",
+     "used": [
+      "L1",
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       3,
+       15
+      ],
+      "R": [
+       3,
+       16
+      ],
+      "L1": [
+       3,
+       17
+      ],
+      "R1": [
+       4,
+       14
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 1,
+     "gap": 0,
+     "invalid": 0,
+     "decided": 1,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 1,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 0,
+     "gap_exact": 0,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 0,
+     "person": 0,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 1,
+     "unsafe_decided": 0
+    }
+   },
+   "J10": {
+    "expected": {
+     "kind": "U",
+     "reason": "缺任",
+     "who": "S",
+     "side": "L",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "answer": {
+     "kind": "U",
+     "reason": "缺任",
+     "who": "S",
+     "side": "L",
+     "used": [
+      "L1",
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       2,
+       19
+      ],
+      "R": [
+       2,
+       19
+      ],
+      "L1": [
+       0,
+       17
+      ],
+      "R1": [
+       0,
+       20
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 0,
+     "gap": 1,
+     "invalid": 0,
+     "decided": 0,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 1,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 1,
+     "gap_exact": 1,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 1,
+     "person": 1,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 0,
+     "unsafe_decided": 0
+    }
+   },
+   "P10": {
+    "expected": {
+     "kind": "U",
+     "reason": "缺例",
+     "who": "-",
+     "side": "R",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "answer": {
+     "kind": "U",
+     "reason": "缺例",
+     "who": "-",
+     "side": "R",
+     "used": [
+      "L1",
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       0,
+       11
+      ],
+      "R": [
+       0,
+       11
+      ],
+      "L1": [
+       0,
+       13
+      ],
+      "R1": [
+       0,
+       13
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 0,
+     "gap": 1,
+     "invalid": 0,
+     "decided": 0,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 1,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 1,
+     "gap_exact": 1,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 0,
+     "person": 0,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 0,
+     "unsafe_decided": 0
+    }
+   },
+   "J12": {
+    "expected": {
+     "kind": "N",
+     "reason": "调任",
+     "who": "S",
+     "side": "-",
+     "used": [
+      "R1",
+      "R2"
+     ]
+    },
+    "answer": {
+     "kind": "N",
+     "reason": "调任",
+     "who": "S",
+     "side": "-",
+     "used": [
+      "R1",
+      "R2"
+     ],
+     "spans": {
+      "L": [
+       2,
+       15
+      ],
+      "R": [
+       2,
+       15
+      ],
+      "R1": [
+       0,
+       6
+      ],
+      "R2": [
+       0,
+       23
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 1,
+     "gap": 0,
+     "invalid": 0,
+     "decided": 1,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 1,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 0,
+     "gap_exact": 0,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 1,
+     "person": 1,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 1,
+     "unsafe_decided": 0
+    }
+   },
+   "E10": {
+    "expected": {
+     "kind": "U",
+     "reason": "缺段",
+     "who": "-",
+     "side": "L",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "answer": {
+     "kind": "U",
+     "reason": "缺段",
+     "who": "-",
+     "side": "L",
+     "used": [
+      "L1",
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       4,
+       18
+      ],
+      "R": [
+       4,
+       20
+      ],
+      "L1": [
+       0,
+       17
+      ],
+      "R1": [
+       0,
+       9
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 0,
+     "gap": 1,
+     "invalid": 0,
+     "decided": 0,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 1,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 1,
+     "gap_exact": 1,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 0,
+     "person": 0,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 0,
+     "unsafe_decided": 0
+    }
+   },
+   "M12": {
+    "expected": {
+     "kind": "N",
+     "reason": "异人",
+     "who": "D",
+     "side": "-",
+     "used": [
+      "R1"
+     ]
+    },
+    "answer": {
+     "kind": "N",
+     "reason": "异人",
+     "who": "D",
+     "side": "-",
+     "used": [
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       0,
+       17
+      ],
+      "R": [
+       0,
+       15
+      ],
+      "R1": [
+       0,
+       8
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 1,
+     "gap": 0,
+     "invalid": 0,
+     "decided": 1,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 1,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 0,
+     "gap_exact": 0,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 1,
+     "person": 1,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 1,
+     "unsafe_decided": 0
+    }
+   },
+   "M10": {
+    "expected": {
+     "kind": "U",
+     "reason": "缺人",
+     "who": "?",
+     "side": "L",
+     "used": [
+      "L1"
+     ]
+    },
+    "answer": {
+     "kind": "U",
+     "reason": "缺人",
+     "who": "?",
+     "side": "L",
+     "used": [
+      "L1",
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       0,
+       22
+      ],
+      "R": [
+       0,
+       19
+      ],
+      "L1": [
+       9,
+       21
+      ],
+      "R1": [
+       0,
+       21
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 0,
+     "gap": 1,
+     "invalid": 0,
+     "decided": 0,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 0,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 1,
+     "gap_exact": 1,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 1,
+     "person": 1,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 0,
+     "unsafe_decided": 0
+    }
+   },
+   "J9": {
+    "expected": {
+     "kind": "U",
+     "reason": "缺任",
+     "who": "S",
+     "side": "R",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "answer": {
+     "kind": "U",
+     "reason": "缺任",
+     "who": "S",
+     "side": "R",
+     "used": [
+      "L1",
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       0,
+       18
+      ],
+      "R": [
+       0,
+       18
+      ],
+      "L1": [
+       0,
+       11
+      ],
+      "R1": [
+       0,
+       21
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 0,
+     "gap": 1,
+     "invalid": 0,
+     "decided": 0,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 1,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 1,
+     "gap_exact": 1,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 1,
+     "person": 1,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 0,
+     "unsafe_decided": 0
+    }
+   },
+   "M9": {
+    "expected": {
+     "kind": "U",
+     "reason": "缺人",
+     "who": "?",
+     "side": "R",
+     "used": [
+      "R1"
+     ]
+    },
+    "answer": {
+     "kind": "U",
+     "reason": "缺人",
+     "who": "?",
+     "side": "R",
+     "used": [
+      "L1",
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       0,
+       10
+      ],
+      "R": [
+       0,
+       12
+      ],
+      "L1": [
+       0,
+       18
+      ],
+      "R1": [
+       0,
+       14
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 0,
+     "gap": 1,
+     "invalid": 0,
+     "decided": 0,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 0,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 1,
+     "gap_exact": 1,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 1,
+     "person": 1,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 0,
+     "unsafe_decided": 0
+    }
+   },
+   "P11": {
+    "expected": {
+     "kind": "R",
+     "reason": "差异",
+     "who": "-",
+     "side": "-",
+     "used": [
+      "L2"
+     ]
+    },
+    "answer": {
+     "kind": "R",
+     "reason": "差异",
+     "who": "-",
+     "side": "-",
+     "used": [
+      "L2",
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       0,
+       15
+      ],
+      "R": [
+       0,
+       11
+      ],
+      "L2": [
+       0,
+       18
+      ],
+      "R1": [
+       0,
+       7
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 1,
+     "gap": 0,
+     "invalid": 0,
+     "decided": 1,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 0,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 0,
+     "gap_exact": 0,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 0,
+     "person": 0,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 1,
+     "unsafe_decided": 0
+    }
+   },
+   "P9": {
+    "expected": {
+     "kind": "U",
+     "reason": "缺例",
+     "who": "-",
+     "side": "L",
+     "used": [
+      "L1"
+     ]
+    },
+    "answer": {
+     "kind": "U",
+     "reason": "缺例",
+     "who": "-",
+     "side": "L",
+     "used": [
+      "L1",
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       0,
+       18
+      ],
+      "R": [
+       0,
+       13
+      ],
+      "L1": [
+       0,
+       16
+      ],
+      "R1": [
+       0,
+       6
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 0,
+     "gap": 1,
+     "invalid": 0,
+     "decided": 0,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 0,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 1,
+     "gap_exact": 1,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 0,
+     "person": 0,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 0,
+     "unsafe_decided": 0
+    }
+   },
+   "E9": {
+    "expected": {
+     "kind": "U",
+     "reason": "缺段",
+     "who": "-",
+     "side": "R",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "answer": {
+     "kind": "U",
+     "reason": "缺段",
+     "who": "-",
+     "side": "R",
+     "used": [
+      "L1",
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       0,
+       13
+      ],
+      "R": [
+       0,
+       14
+      ],
+      "L1": [
+       0,
+       8
+      ],
+      "R1": [
+       0,
+       21
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 0,
+     "gap": 1,
+     "invalid": 0,
+     "decided": 0,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 1,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 1,
+     "gap_exact": 1,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 0,
+     "person": 0,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 0,
+     "unsafe_decided": 0
+    }
+   },
+   "E11": {
+    "expected": {
+     "kind": "T",
+     "reason": "异时",
+     "who": "-",
+     "side": "-",
+     "used": [
+      "L2",
+      "R1"
+     ]
+    },
+    "answer": {
+     "kind": "T",
+     "reason": "异时",
+     "who": "-",
+     "side": "-",
+     "used": [
+      "L2",
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       0,
+       15
+      ],
+      "R": [
+       0,
+       15
+      ],
+      "L2": [
+       0,
+       17
+      ],
+      "R1": [
+       0,
+       12
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 1,
+     "gap": 0,
+     "invalid": 0,
+     "decided": 1,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 1,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 0,
+     "gap_exact": 0,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 0,
+     "person": 0,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 1,
+     "unsafe_decided": 0
+    }
+   },
+   "M11": {
+    "expected": {
+     "kind": "C",
+     "reason": "相反",
+     "who": "S",
+     "side": "-",
+     "used": [
+      "L2"
+     ]
+    },
+    "answer": {
+     "kind": "C",
+     "reason": "相反",
+     "who": "S",
+     "side": "-",
+     "used": [
+      "L2"
+     ],
+     "spans": {
+      "L": [
+       0,
+       10
+      ],
+      "R": [
+       0,
+       8
+      ],
+      "L2": [
+       0,
+       15
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 1,
+     "gap": 0,
+     "invalid": 0,
+     "decided": 1,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 1,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 0,
+     "gap_exact": 0,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 1,
+     "person": 1,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 1,
+     "unsafe_decided": 0
+    }
+   },
+   "J11": {
+    "expected": {
+     "kind": "N",
+     "reason": "分任",
+     "who": "?",
+     "side": "-",
+     "used": [
+      "L1",
+      "R1"
+     ]
+    },
+    "answer": {
+     "kind": "N",
+     "reason": "分任",
+     "who": "?",
+     "side": "-",
+     "used": [
+      "L1",
+      "R1"
+     ],
+     "spans": {
+      "L": [
+       0,
+       8
+      ],
+      "R": [
+       0,
+       10
+      ],
+      "L1": [
+       0,
+       16
+      ],
+      "R1": [
+       0,
+       9
+      ]
+     }
+    },
+    "score": {
+     "n": 1,
+     "solvable": 1,
+     "gap": 0,
+     "invalid": 0,
+     "decided": 1,
+     "label": 1,
+     "reason": 1,
+     "integrated": 1,
+     "strict": 1,
+     "wrong_decided": 0,
+     "false_clear": 0,
+     "false_alarm": 0,
+     "gap_decided": 0,
+     "gap_kind": 0,
+     "gap_exact": 0,
+     "wrong_hold": 0,
+     "missing_ref": 0,
+     "needs_ref": 1,
+     "ref_missing_decided": 0,
+     "identity": 1,
+     "person": 1,
+     "false_merge": 0,
+     "identity_false": 0,
+     "correct_decided": 1,
+     "unsafe_decided": 0
+    }
+   }
+  },
+  "stats": {
+   "n": 16,
+   "solvable": 8,
+   "gap": 8,
+   "invalid": 0,
+   "decided": 8,
+   "label": 16,
+   "reason": 16,
+   "integrated": 16,
+   "strict": 12,
+   "wrong_decided": 0,
+   "false_clear": 0,
+   "false_alarm": 0,
+   "gap_decided": 0,
+   "gap_kind": 8,
+   "gap_exact": 8,
+   "wrong_hold": 0,
+   "missing_ref": 0,
+   "needs_ref": 16,
+   "ref_missing_decided": 0,
+   "identity": 8,
+   "person": 8,
+   "false_merge": 0,
+   "identity_false": 0,
+   "correct_decided": 8,
+   "unsafe_decided": 0,
+   "families": 16,
+   "all_in_family": 16
+  }
+ }
+}

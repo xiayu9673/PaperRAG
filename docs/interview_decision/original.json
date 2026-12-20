@@ -1,0 +1,428 @@
+[
+ {
+  "case": "01",
+  "scope": "excerpt",
+  "expected": "N",
+  "required": [
+   "S1.138",
+   "S2.138"
+  ],
+  "old_raw": "U",
+  "old_final": "U",
+  "complete": false,
+  "new": {
+   "kind": "U",
+   "reason": "缺段",
+   "who": "-",
+   "side": "L",
+   "used": [
+    "R2"
+   ],
+   "spans": {
+    "L": [
+     3,
+     15
+    ],
+    "R": [
+     0,
+     13
+    ],
+    "R2": [
+     0,
+     16
+    ]
+   }
+  },
+  "cited": [
+   "S2.138"
+  ],
+  "covered": false,
+  "chars": 130
+ },
+ {
+  "case": "01",
+  "scope": "full",
+  "expected": "N",
+  "required": [
+   "S1.138",
+   "S2.138"
+  ],
+  "old_raw": "N",
+  "old_final": "U",
+  "complete": true,
+  "new": {
+   "kind": "N",
+   "reason": "异段",
+   "who": "-",
+   "side": "-",
+   "used": [
+    "L138",
+    "R317"
+   ],
+   "spans": {
+    "L": [
+     3,
+     15
+    ],
+    "R": [
+     0,
+     13
+    ],
+    "L138": [
+     4,
+     16
+    ],
+    "R317": [
+     0,
+     16
+    ]
+   }
+  },
+  "cited": [
+   "S1.138",
+   "S2.138"
+  ],
+  "covered": true,
+  "chars": 6027
+ },
+ {
+  "case": "02",
+  "scope": "excerpt",
+  "expected": "T",
+  "required": [
+   "S2.178",
+   "S2.130"
+  ],
+  "old_raw": "U",
+  "old_final": "U",
+  "complete": true,
+  "new": {
+   "kind": "T",
+   "reason": "异时",
+   "who": "-",
+   "side": "-",
+   "used": [
+    "R2",
+    "R4"
+   ],
+   "spans": {
+    "L": [
+     0,
+     22
+    ],
+    "R": [
+     0,
+     20
+    ],
+    "R2": [
+     0,
+     22
+    ],
+    "R4": [
+     0,
+     21
+    ]
+   }
+  },
+  "cited": [
+   "S2.178",
+   "S2.130"
+  ],
+  "covered": true,
+  "chars": 163
+ },
+ {
+  "case": "02",
+  "scope": "full",
+  "expected": "T",
+  "required": [
+   "S2.178",
+   "S2.130"
+  ],
+  "old_raw": "T",
+  "old_final": "T",
+  "complete": true,
+  "new": {
+   "kind": "T",
+   "reason": "异时",
+   "who": "-",
+   "side": "-",
+   "used": [
+    "R309",
+    "R357"
+   ],
+   "spans": {
+    "L": [
+     0,
+     22
+    ],
+    "R": [
+     0,
+     20
+    ],
+    "R309": [
+     3,
+     21
+    ],
+    "R357": [
+     4,
+     22
+    ]
+   }
+  },
+  "cited": [
+   "S2.130",
+   "S2.178"
+  ],
+  "covered": true,
+  "chars": 6027
+ },
+ {
+  "case": "03",
+  "scope": "excerpt",
+  "expected": "N",
+  "required": [
+   "S1.178"
+  ],
+  "old_raw": "N",
+  "old_final": "U",
+  "complete": true,
+  "new": {
+   "kind": "N",
+   "reason": "异人",
+   "who": "D",
+   "side": "-",
+   "used": [
+    "L1"
+   ],
+   "spans": {
+    "L": [
+     11,
+     21
+    ],
+    "R": [
+     11,
+     23
+    ],
+    "L1": [
+     0,
+     20
+    ]
+   }
+  },
+  "cited": [
+   "S1.178"
+  ],
+  "covered": true,
+  "chars": 144
+ },
+ {
+  "case": "03",
+  "scope": "full",
+  "expected": "N",
+  "required": [
+   "S1.178"
+  ],
+  "old_raw": "N",
+  "old_final": "U",
+  "complete": true,
+  "new": {
+   "kind": "N",
+   "reason": "异人",
+   "who": "D",
+   "side": "-",
+   "used": [
+    "L178"
+   ],
+   "spans": {
+    "L": [
+     0,
+     21
+    ],
+    "R": [
+     0,
+     23
+    ],
+    "L178": [
+     0,
+     20
+    ]
+   }
+  },
+  "cited": [
+   "S1.178"
+  ],
+  "covered": true,
+  "chars": 6027
+ },
+ {
+  "case": "09",
+  "scope": "excerpt",
+  "expected": "N",
+  "required": [
+   "S1.160",
+   "S3.138"
+  ],
+  "old_raw": "N",
+  "old_final": "U",
+  "complete": true,
+  "new": {
+   "kind": "N",
+   "reason": "豁免",
+   "who": "-",
+   "side": "-",
+   "used": [
+    "L3",
+    "R4"
+   ],
+   "spans": {
+    "L": [
+     0,
+     16
+    ],
+    "R": [
+     9,
+     22
+    ],
+    "L3": [
+     0,
+     11
+    ],
+    "R4": [
+     12,
+     25
+    ]
+   }
+  },
+  "cited": [
+   "S1.160",
+   "S3.138"
+  ],
+  "covered": true,
+  "chars": 149
+ },
+ {
+  "case": "09",
+  "scope": "full",
+  "expected": "N",
+  "required": [
+   "S1.160",
+   "S3.138"
+  ],
+  "old_raw": "N",
+  "old_final": "U",
+  "complete": true,
+  "new": {
+   "kind": "N",
+   "reason": "豁免",
+   "who": "-",
+   "side": "-",
+   "used": [
+    "L160",
+    "R317"
+   ],
+   "spans": {
+    "L": [
+     0,
+     16
+    ],
+    "R": [
+     0,
+     22
+    ],
+    "L160": [
+     0,
+     11
+    ],
+    "R317": [
+     12,
+     25
+    ]
+   }
+  },
+  "cited": [
+   "S1.160",
+   "S3.138"
+  ],
+  "covered": true,
+  "chars": 6082
+ },
+ {
+  "case": "12",
+  "scope": "excerpt",
+  "expected": "R",
+  "required": [
+   "S3.136"
+  ],
+  "old_raw": "R",
+  "old_final": "U",
+  "complete": true,
+  "new": {
+   "kind": "R",
+   "reason": "差异",
+   "who": "-",
+   "side": "-",
+   "used": [
+    "R2"
+   ],
+   "spans": {
+    "L": [
+     0,
+     22
+    ],
+    "R": [
+     0,
+     21
+    ],
+    "R2": [
+     11,
+     29
+    ]
+   }
+  },
+  "cited": [
+   "S3.136"
+  ],
+  "covered": true,
+  "chars": 137
+ },
+ {
+  "case": "12",
+  "scope": "full",
+  "expected": "R",
+  "required": [
+   "S3.136"
+  ],
+  "old_raw": "R",
+  "old_final": "U",
+  "complete": true,
+  "new": {
+   "kind": "R",
+   "reason": "差异",
+   "who": "-",
+   "side": "-",
+   "used": [
+    "R315"
+   ],
+   "spans": {
+    "L": [
+     2,
+     21
+    ],
+    "R": [
+     0,
+     20
+    ],
+    "R315": [
+     0,
+     28
+    ]
+   }
+  },
+  "cited": [
+   "S3.136"
+  ],
+  "covered": true,
+  "chars": 6082
+ }
+]

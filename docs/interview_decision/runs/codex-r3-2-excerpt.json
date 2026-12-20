@@ -1,0 +1,23 @@
+{
+ "requested": "gpt-6.3-astra",
+ "client": "codex",
+ "mode": "excerpt",
+ "cohort": "r3",
+ "batch": 2,
+ "digest": "2607106e40cbdd46deb9c57078e50eb91517c3ba0c9d9af537cea7c0ebc909f3",
+ "system_chars": 798,
+ "user_chars": 234,
+ "attempts": [
+  {
+   "raw": "{\"1\":[\"异人\",\"D\",\"-\",\"林舟那时在粮库值夜班\",\"林舟当时一直在医院上白班\",[[\"L1\",\"柳林组值夜的林舟和医院的林舟是两个同名人\"]]]}",
+   "reported": null,
+   "usage": {
+    "input_tokens": 13671,
+    "output_tokens": 61,
+    "cache_tokens": 6656
+   },
+   "status": "ok",
+   "seconds": 8.59
+  }
+ ]
+}
