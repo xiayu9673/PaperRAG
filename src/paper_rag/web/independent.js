@@ -98,6 +98,8 @@
           if(["adopt","keep"].includes(k)&&!reason)throw new StudioProblem("请写下裁决理由，便于之后回查。");
           if(["adopt","undo"].includes(k)&&!await confirmAction(decision+"本条判断？",k==="adopt"?"将所选编码写入项目。新选区会单独保存，已有判断不覆盖。":"只撤回本轮新增、后来未改动的赋码。摘录和原始回答保留。","确认"+decision))return;
           const v=await ctx.call("panel/decide",{id:r.id,rev:r.rev,item:row.key,decision,reason,marks,confirmed:true});
+          if(filter.value==="待裁决"&&k!=="defer"&&current.length>1)
+            ctx.env.panelKey=current[(index+1)%current.length].key;
           ctx.env.exchangeNotice=k==="adopt"?"本次新增 "+v.effects.length+" 处赋码，已有记录保留。":"已记录"+decision;
           ctx.env.refresh();
         });
@@ -110,7 +112,19 @@
         filter.value==="待裁决"&&(!x.history.length||["暂缓","撤回"].includes(x.history.at(-1).decision)));
       index=Math.max(0,current.findIndex(x=>x.key===ctx.env.panelKey));display();
     }
-    filter.onchange=reset;one(box,"before").onclick=()=>{index--;display();};one(box,"after").onclick=()=>{index++;display();};
+    async function jump(by){
+      if(box.querySelector('[aria-busy="true"]'))return;
+      if((ctrl(target,"reason")?.value.trim()||target.querySelector('[name="adopt"]:checked'))&&
+        !await confirmAction("切换裁决对象？","尚未提交的理由和勾选会丢失。","放弃并切换")){
+        filter.value=ctx.env.panelFilter;return;
+      }
+      if(!by)reset();
+      else if(current[index+by]){index+=by;display();}
+    }
+    filter.onchange=()=>jump(0);
+    one(box,"before").onclick=()=>jump(-1);
+    one(box,"after").onclick=()=>jump(1);
+    window.MatrixFlow.shortcuts(box,"before","after");
     reset();
   }
 

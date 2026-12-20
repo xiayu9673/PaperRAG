@@ -355,12 +355,21 @@
       const filters={"所有原句":()=>true,"仅看分歧":mismatch,"分歧待复核":x=>mismatch(x)&&!x.reviewed,
         "不可比较":x=>!x.comparable,"已复核":x=>x.reviewed,"依据已变":x=>x.needs_review};
       filter.innerHTML=options([...Object.keys(filters),...Object.keys(r.counts)],s.status);
+      let matching=[];
       function show(key){
         s.anchor=key;
         const x=r.rows.find(y=>y.anchor===key);
         if(!x){main.innerHTML=count+noMatch();return;}
         const prior=x.history.at(-1);
-        main.innerHTML=count+`<div class="qa-row qt-title"><h2>${esc(x.status)}</h2>
+        const at=matching.indexOf(x);
+        const find=by=>{
+          for(let j=at+by;j>=0&&j<matching.length;j+=by){
+            if(mismatch(matching[j])&&!matching[j].reviewed)return matching[j];
+          }
+        };
+        const nav=`<div class="qw-actions">${btn("prev-difference","上一处分歧")}
+          <span class="qw-position">${at+1} / ${matching.length}</span>${btn("next-difference","下一处分歧")}</div>`;
+        main.innerHTML=count+nav+`<div class="qa-row qt-title"><h2>${esc(x.status)}</h2>
            ${x.item?btn("source","回看摘录"):""}</div>
           ${note(x.title+" · "+(window.EvidenceUI.editions[x.edition]||x.edition)+" · "+(locationLabel(x.location)||"第 "+x.position+" 段"))}
           ${x.text?quote(x.text):warn("原句暂时无法核对，请先检查来源。")}
@@ -375,6 +384,18 @@
            ${note("这里只记录复核意见。正式赋码需在原句或助手回交中确认。")}`:note("本处未计入一致数。核对范围、来源及回交后可重新比较。")}
           <div class="qa-row">${btn("left-task","查看第一轮") }${r.manual?"":btn("right-task","查看对照轮")}
           ${x.comparable&&[x.left,x.right].some(v=>v.codes.some(c=>c.alias))?btn("match","整理这里的名称"):""}</div>`;
+        for(const [key,by] of [["prev-difference",-1],["next-difference",1]]){
+          const b=one(main,key),target=find(by);
+          b.disabled=!target;
+          b.onclick=async()=>{
+            if(!target||main.querySelector('[aria-busy="true"]'))return;
+            if((ctrl(main,"decision")?.value||ctrl(main,"reason")?.value.trim())&&
+                !await confirmAction("切换分歧？","当前复核意见尚未保存。","放弃并切换"))return;
+            s.anchor=target.anchor;draw();main.scrollTop=0;
+            one(main,key)?.focus({preventScroll:true});
+          };
+        }
+        window.MatrixFlow.shortcuts(main,"prev-difference","next-difference");
         for(const k of ["left","right"])x[k]?.codes.forEach((c,i)=>{
           action(main,"review-"+k+"-"+i,async()=>{
             const t=await post(ctx.env.scope,"ai/detail",{task:pair[k]},ctx.signal);
@@ -399,12 +420,13 @@
       }
       function draw(){
         s.status=filter.value;
-        const rows=r.rows.filter(filters[s.status]||(x=>x.status===s.status));
+        const rows=matching=r.rows.filter(filters[s.status]||(x=>x.status===s.status));
         if(!rows.some(x=>x.anchor===s.anchor))s.anchor=(rows.find(x=>mismatch(x)&&!x.reviewed)||rows[0])?.anchor;
         panel.querySelector(".qt-total").textContent="显示 "+rows.length+" 处 · 分歧待复核 "+r.rows.filter(x=>mismatch(x)&&!x.reviewed).length+" 处";
-        list.innerHTML=rows.map(x=>entry(x.anchor,x.status+(x.needs_review?" · 依据已变":x.reviewed?" · 已复核":""),
-          x.text?.slice(0,40)||x.title,s.anchor)).join("")||noMatch();
-        activate(ctx,show);show(s.anchor);
+        if(rows.length)window.MatrixFlow.more(list,rows,x=>entry(x.anchor,x.status+(x.needs_review?" · 依据已变":x.reviewed?" · 已复核":""),
+          x.text?.slice(0,40)||x.title,s.anchor),()=>activate(ctx,show),50,rows.findIndex(x=>x.anchor===s.anchor));
+        else list.innerHTML=noMatch();
+        show(s.anchor);
         list.querySelector('[aria-pressed="true"]')?.scrollIntoView({block:"nearest"});
       }
       filter.onchange=draw;

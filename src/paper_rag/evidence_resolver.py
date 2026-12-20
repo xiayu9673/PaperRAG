@@ -313,7 +313,7 @@ class Source:
             self._lines = _read_text_with_fallback(self.path)[0].splitlines()
         return self._lines
 
-    def resolve(self, item, *, context=False):
+    def resolve(self, item, *, context=False, batch=False):
         check(item["source_rev"] == self.rev, CHANGED)
         sel = item["selector"]
         i, start, end = sel["unit"], sel["start"], sel["stop"]
@@ -348,7 +348,8 @@ class Source:
                 original_speaker=unit.get("original_speaker"),
                 corrected=unit["text"] if self.edition == "confirmed" else None,
             )
-        self.assert_current()
+        if not batch:
+            self.assert_current()
         return result
 
 
@@ -363,14 +364,14 @@ class Resolver:
             self.sources[key] = Source(self.engine, self.review, self.project, *key)
         return self.sources[key]
 
-    def resolve(self, item, context=False):
+    def resolve(self, item, context=False, *, batch=False):
         try:
             sel = item["selector"]
             rel = item["relative_path"]
             if sel["suffix"]:
                 rel = rel[:-4] + sel["suffix"]
             return self.read(item["kb"], rel, item["edition"], sel["review_version"]).resolve(
-                item, context=context
+                item, context=context, batch=batch
             )
         except (OSError, ValueError, KeyError, TypeError, RuntimeError, IndexError) as exc:
             return dict(valid=False, reason=str(exc) if isinstance(exc, InputProblem) else CHANGED)

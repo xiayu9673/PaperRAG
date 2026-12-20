@@ -838,7 +838,8 @@ def create_app(
                      "findings.css", "process.js", "findings.js", "analysis.css", "insights.js", "analysis.js",
                      "curation.css", "curation.js", "arguments.css", "arguments.js", "focus.js",
                      "explore.css", "explore.js", "diagrams.js",
-                     "exchange.css", "exchange.js", "independent.js", "cross.js"):
+                     "exchange.css", "exchange.js", "independent.js", "cross.js",
+                     "workflow.css", "workflow.js"):
             file = WEB_ASSETS_DIR / name
             if file.is_file():
                 url = f"/assets/{name}?v={file.stat().st_mtime_ns}"

@@ -105,17 +105,39 @@ class Book:
                 "SELECT code_id FROM qa_refi_codes WHERE space_id=? AND codable=0"
             )
         }
-        direct = {c["id"]: set() for c, _ in ordered}
-        review = {cid: 0 for cid in direct}
-        for mark in self.rec.rows("""SELECT m.item_id,m.code_id,m.checked_rule<>c.rule_rev pending
-                FROM qa_marks m JOIN qa_codes c ON m.space_id=c.space_id AND c.id=m.code_id
-                WHERE m.space_id=? AND m.active=1"""):
-            direct[mark["code_id"]].add(mark["item_id"])
-            review[mark["code_id"]] += mark["pending"]
-        totals = {cid: set(ids) for cid, ids in direct.items()}
-        for c, _ in reversed(ordered):
-            if c["parent_id"] and c["state"] in OPEN:
-                totals[c["parent_id"]].update(totals[c["id"]])
+        # The primary key already deduplicates (item, code). Only ancestors
+        # need unions across multiple codes. Count flat codebooks in SQLite.
+        direct = {c["id"]: 0 for c, _ in ordered}
+        review = direct.copy()
+        parents = {
+            c["id"]: c["parent_id"]
+            for c, _ in ordered
+            if c["parent_id"] and c["state"] in OPEN
+        }
+        totals = {cid: set() for cid in parents.values()}
+        if not totals:
+            for row in self.rec.rows("""SELECT m.code_id,count(*) n,sum(m.checked_rule<>c.rule_rev) pending
+                    FROM qa_marks m JOIN qa_codes c ON m.space_id=c.space_id AND c.id=m.code_id
+                    WHERE m.space_id=? AND m.active=1 GROUP BY m.code_id"""):
+                direct[row["code_id"]] = row["n"]
+                review[row["code_id"]] = row["pending"]
+        else:
+            for item, cid, pending in self.db.execute(
+                """SELECT m.item_id,m.code_id,m.checked_rule<>c.rule_rev
+                      FROM qa_marks m JOIN qa_codes c ON m.space_id=c.space_id AND c.id=m.code_id
+                     WHERE m.space_id=? AND m.active=1""",
+                (self.sid,),
+            ):
+                direct[cid] += 1
+                review[cid] += pending
+                if cid in totals:
+                    totals[cid].add(item)
+                elif cid in parents:
+                    totals[parents[cid]].add(item)
+            for c, _ in reversed(ordered):
+                cid = c["id"]
+                if cid in parents and cid in totals:
+                    totals[parents[cid]].update(totals[cid])
         return {
             "serial": self.rec.serial,
             "codes": [
@@ -123,8 +145,10 @@ class Book:
                     **c,
                     "depth": d,
                     "category": c["id"] in groups,
-                    "direct": len(direct[c["id"]]),
-                    "count": len(totals[c["id"]]),
+                    "direct": direct[c["id"]],
+                    "count": len(totals[c["id"]])
+                    if c["id"] in totals
+                    else direct[c["id"]],
                     "pending": review[c["id"]],
                 }
                 for c, d in ordered

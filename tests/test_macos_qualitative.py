@@ -36,6 +36,9 @@ if((await wait('.qa-picker input[name="name"]')).value!=='这次有人代送。'
 for (let i=0;document.querySelector('#ev-save')&&i<50;i++)await new Promise(r=>setTimeout(r,60));
 (await wait('#nav-evidence')).click();
 (await wait('#ev-qa')).click();
+(await wait('[data-qa="steps"]')).click();
+await wait('.qw-step','从原句开始');
+(await wait('[data-qa="step-coding"]')).click();
 (await wait('.qa-entry','这次有人代送。')).click();
 (await wait('.qa-context summary')).click();
 if((await wait('.qa-context mark')).textContent!=='这次有人代送。')return 'wrong context';

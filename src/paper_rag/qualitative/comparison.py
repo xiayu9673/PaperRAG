@@ -148,7 +148,8 @@ class Counts:
 
 
 class Matrix:
-    def __init__(self, rec, data):
+    def __init__(self, rec, data, progress=None):
+        self.progress = progress
         self.serial = rec.serial
         f = self.filters = conditions(data.get("filters", {}))
         self.search = f.get("search", {})
@@ -170,9 +171,9 @@ class Matrix:
             and set(required(f) + self.search.get("without", [])) <= self.codes.keys(),
             STALE_MATRIX,
         )
-        cases = [c for c in Research(rec).records("case") if not c["archived"]]
-        selected = ids(data.get("cases", []))
-        check(set(selected) <= {c["id"] for c in cases}, STALE_MATRIX)
+        cases = Research(rec).case_headers()
+        selected = set(ids(data.get("cases", [])))
+        check(selected <= {c["id"] for c in cases}, STALE_MATRIX)
         self.cases = sorted(
             [
                 c
@@ -193,11 +194,31 @@ class Matrix:
 
         self.topics = {t["id"]: t for t in rec.topics()}
         check(not f["topic"] or f["topic"] in self.topics, STALE_MATRIX)
-        linked = {x["id"] for c in self.cases for x in c["items"]}
-        self.unassigned = rec.one("""SELECT count(*) n FROM evidence_items i WHERE i.space_id=?
-            AND NOT EXISTS(SELECT 1 FROM qa_case_links l JOIN qa_cases c
-              ON c.space_id=l.space_id AND c.id=l.case_id WHERE c.archived=0
-              AND l.space_id=i.space_id AND l.item_id=i.id)""")["n"]
+        # Do not decode every case's archived snapshot or materialize links
+        # outside the scope. Preserve the original per-case item ordering.
+        links = {c["id"]: [] for c in self.cases}
+        for c in self.cases:
+            c["items"] = links[c["id"]]
+        linked = set()
+        for n, (case_id, item_id, relation) in enumerate(
+            rec.db.execute(
+                """SELECT case_id,item_id,relation FROM qa_case_links
+                WHERE space_id=? AND case_id IN (SELECT value FROM json_each(?))
+                ORDER BY case_id,item_id""",
+                (rec.sid, encode(list(links))),
+            )
+        ):
+            if progress and n % 512 == 0:
+                progress("核对案例归属", n, 0)
+            links[case_id].append({"id": item_id, "relation": relation})
+            linked.add(item_id)
+        # Project denominator deliberately ignores the current case filter.
+        # A correlated anti-join selected a project-wide scan for every excerpt.
+        self.unassigned = rec.one("""SELECT
+            (SELECT count(*) FROM evidence_items WHERE space_id=?1) -
+            (SELECT count(DISTINCT l.item_id) FROM qa_case_links l JOIN qa_cases c
+              ON c.space_id=l.space_id AND c.id=l.case_id
+              WHERE l.space_id=?1 AND c.archived=0) AS n""")["n"]
         self.linked = linked
         if self.search.get("absence") in ("source", "segment"):
             # A document exclusion must see the other excerpts of the same
@@ -214,28 +235,41 @@ class Matrix:
             }
         as_json = encode(sorted(linked))
         self.items = {}
-        for x in rec.rows(
-            """SELECT i.*,s.kb,s.relative_path FROM evidence_items i
+        self.proofs = {}
+        for i, row in enumerate(
+            rec.db.execute(
+                """SELECT i.id,i.source_id,i.edition,i.source_rev,i.anchor_key,i.selector_json,i.exact,i.rev,
+                i.nature,i.title_snapshot,s.kb,s.relative_path FROM evidence_items i
               JOIN evidence_sources s ON (s.space_id,s.id)=(i.space_id,i.source_id)
               WHERE i.space_id=? AND i.id IN (SELECT value FROM json_each(?))""",
-            as_json,
+                (rec.sid, as_json),
+            )
         ):
+            if progress and i % 512 == 0:
+                progress("读取摘录", i, len(linked))
+            x = dict(row)
             x["selector"] = json.loads(x.pop("selector_json"))
             self.items[x["id"]] = x
+            self.proofs[x["id"]] = proof_key(x)
 
         self.marks = defaultdict(dict)
         self.pending = defaultdict(set)
-        for m in rec.rows(
-            """SELECT * FROM qa_marks WHERE space_id=? AND active=1
+        for i, m in enumerate(
+            rec.db.execute(
+                """SELECT item_id,code_id,checked_rule,proof_key,rev FROM qa_marks WHERE space_id=? AND active=1
               AND item_id IN (SELECT value FROM json_each(?))""",
-            as_json,
+                (rec.sid, as_json),
+            )
         ):
+            if progress and i % 1024 == 0:
+                progress("读取赋码", i, 0)
             k, cid = m["item_id"], m["code_id"]
             code = self.codes.get(cid)
             if not code or (f["formal"] and code["state"] != "active"):
                 continue
-            if m["checked_rule"] != code["rule_rev"] or m["proof_key"] != proof_key(
-                self.items[k]
+            if (
+                m["checked_rule"] != code["rule_rev"]
+                or m["proof_key"] != self.proofs[k]
             ):
                 self.pending[k].add(cid)
             else:
@@ -272,22 +306,36 @@ class Matrix:
         self.excluded = {}
         self.locations = {}
         self.files = {}
+        self.checked_files = {}
+        self.reusable = True
+        verified = 0
         for batch in sources.values():
             resolver = Resolver(api.engine, api.review, project)
             confirmed = False
             originals = False
             for x in batch:
-                proof = resolver.resolve(x)
+                if self.progress and verified % 256 == 0:
+                    self.progress("核对原句", verified, len(self.items))
+                verified += 1
+                proof = resolver.resolve(x, batch=True)
                 self.locations[x["id"]] = {
                     k: proof.get(k) for k in ("valid", "reason", "label", "location")
                 }
                 if not proof["valid"]:
+                    self.reusable = False
                     self.excluded[x["id"]] = proof["reason"]
                 else:
                     if x["id"] in self.linked:
                         confirmed |= x["edition"] == "confirmed"
                         originals |= x["edition"] == "original"
+            # Every quote, selector, edition and proof is checked above. Check
+            # paths at the document boundary and again before returning the matrix.
+            resolver.verify()
             for source in resolver.sources.values():
+                if source.edition in ("scan", "snapshot", "confirmed"):
+                    self.reusable = False
+                else:
+                    self.checked_files[(source.root, source.path)] = source.digest
                 for path, stamp in source.files.items():
                     previous = self.files.setdefault((source.root, path), stamp)
                     check(previous == stamp, STALE_MATRIX)
@@ -443,12 +491,16 @@ class Matrix:
                 }
         return matched
 
-    def build(self):
+    def build(self, *, compact=False, targets=None):
         whole = Counts()
         totals = {c: Counts() for c in self.columns}
         rows = []
         matched = 0
-        for case in self.cases:
+        for case_i, case in enumerate(self.cases):
+            if self.progress:
+                self.progress("统计案例", case_i, len(self.cases))
+            if targets and not any(c == case["id"] for c, _ in targets):
+                continue
             line = Counts()
             cells = []
             entries = []
@@ -488,12 +540,21 @@ class Matrix:
                     for k, rel, reason in entries
                 ]
             for col in self.columns:
+                if self.progress and len(entries) > 2048:
+                    self.progress("统计案例", case_i, len(self.cases))
+                if targets and (case["id"], col) not in targets:
+                    continue
+                ck = cell_key(case["id"], col, self.filters)
+                summary = self.summaries.get(ck)
+                need = not compact or summary is not None
                 count = Counts()
                 witnesses = {}
                 added = set()
                 evidence = []
                 blocked = []
                 signature = []
+                blocked_count = 0
+                blocked_reasons = set()
                 for k, relation, reason in entries:
                     item = self.items[k]
                     if (
@@ -502,17 +563,31 @@ class Matrix:
                         and key(self.search["phrase"]) not in key(item["exact"])
                     ):
                         reason = "主列原句未包含指定文字"
-                    codes = sorted(self.groups[col].intersection(self.marks[k]))
-                    pending = sorted(self.groups[col].intersection(self.pending[k]))
+                    group = self.groups[col]
+                    if (
+                        not reason
+                        and group.isdisjoint(self.marks[k])
+                        and group.isdisjoint(self.pending.get(k, ()))
+                    ):
+                        continue
+                    codes = sorted(group.intersection(self.marks[k]))
+                    pending = sorted(group.intersection(self.pending.get(k, ())))
                     if reason or not codes:
                         if reason or pending:
-                            blocked.append({"id": k, "reason": reason or "赋码待复核"})
+                            blocked_count += 1
+                            blocked_reasons.add(reason or "赋码待复核")
+                            if need:
+                                blocked.append(
+                                    {"id": k, "reason": reason or "赋码待复核"}
+                                )
                         continue
-                    if k in crossings and id(crossings[k]) not in added:
+                    if need and k in crossings and id(crossings[k]) not in added:
                         witnesses.update(crossings[k])
                         added.add(id(crossings[k]))
                     for counter in (count, line, totals[col], whole):
                         counter.add(item, codes)
+                    if not need:
+                        continue
                     evidence.append(
                         {
                             "id": k,
@@ -527,7 +602,7 @@ class Matrix:
                             k,
                             relation,
                             item["rev"],
-                            proof_key(item),
+                            self.proofs[k],
                             [
                                 [cid, self.marks[k][cid], self.codes[cid]["rev"]]
                                 for cid in codes
@@ -540,7 +615,7 @@ class Matrix:
                         [
                             [
                                 wid,
-                                proof_key(self.items[wid]),
+                                self.proofs[wid],
                                 self.items[wid]["rev"],
                                 self.roles[wid],
                                 [
@@ -551,23 +626,25 @@ class Matrix:
                             for wid in sorted(witnesses)
                         ]
                     )
-                ck = cell_key(case["id"], col, self.filters)
-                basis = fingerprint(
-                    [ck, case["rev"], self.codes[col]["rev"], signature, blocked]
+                basis = (
+                    fingerprint(
+                        [ck, case["rev"], self.codes[col]["rev"], signature, blocked]
+                    )
+                    if need
+                    else ""
                 )
-                summary = self.summaries.get(ck)
                 reason = ""
-                if not evidence:
+                if not count.items:
                     if not entries:
                         reason = "尚未关联摘录"
-                    elif len(blocked) == len(entries):
+                    elif blocked_count == len(entries):
                         reason = (
-                            blocked[0]["reason"]
-                            if len({x["reason"] for x in blocked}) == 1
+                            next(iter(blocked_reasons))
+                            if len(blocked_reasons) == 1
                             else "本格摘录均未计入"
                         )
                     elif not any(
-                        self.marks[k] or self.pending[k] for k, _, _ in entries
+                        self.marks[k] or self.pending.get(k) for k, _, _ in entries
                     ):
                         reason = "没有符合条件的赋码"
                     else:
@@ -578,11 +655,18 @@ class Matrix:
                         "key": ck,
                         "basis": basis,
                         "counts": count.numbers(),
-                        "evidence": evidence,
-                        "witnesses": [
-                            {"id": i, "codes": witnesses[i]} for i in sorted(witnesses)
-                        ],
-                        "blocked": blocked,
+                        **(
+                            {}
+                            if compact
+                            else {
+                                "evidence": evidence,
+                                "witnesses": [
+                                    {"id": i, "codes": witnesses[i]}
+                                    for i in sorted(witnesses)
+                                ],
+                                "blocked": blocked,
+                            }
+                        ),
                         "empty": reason,
                         "summary": summary["id"] if summary else None,
                         "outdated": bool(
@@ -608,10 +692,10 @@ class Matrix:
             "read_pending": list(self.read_pending.values()),
         }
 
-    def run(self, api, project):
+    def run(self, api, project, *, compact=False, targets=None):
         self.verify(api, project)
         self.apply_exclusions()
-        result = self.build()
+        result = self.build(compact=compact, targets=targets)
         try:
             for (root, path), stamp in self.files.items():
                 check(

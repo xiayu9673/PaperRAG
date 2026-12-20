@@ -119,18 +119,19 @@
       ["案例",p.cases.join("、")||"没有符合条件的案例"],["主列编码",p.columns.join("、")],
       ["筛选范围",p.scope],["查看方式",p.view+" · "+p.unit],["保存为",save],
       ["计数","仅使用有案例归属且有效的人工赋码。空白不代表否认。"]],"确认查询")||!d.open)return;
-    const r=await writable(env.scope,env.cat,"explore/run",{ticket:p.ticket,confirmed:true,save});
+    const r=await writable(env.scope,env.cat,"explore/run",{ticket:p.ticket,confirmed:true,save,compact:true});
     if(!d.open)return;
     d.close();parent?.close();
     Object.assign(env,{query:r.plan.query,unit:r.plan.unit,chart:r.plan.view,detail:[],pin:null,last:null,page:0,scroll:0});
     if(save||env.mode!=="matrix")env.go("matrix");
-    else{env.matrix=r.result;matrixView(env);}
+    else{env.cat=window.ResearchComparison.ui.catalogMaps(r.catalog);env.matrix=r.result;matrixView(env);}
   }
   const viewMenu=env=>`<select class="qa-search" name="view" aria-label="按需可视化">${choices(views,env.chart||"matrix")}</select>`;
   function readingLine(m){
     return m.read_pending?.length?`<div class="qa-row ev-warn">有 ${m.read_pending.length} 份资料尚未登记通读，未计入。${btn("reading","核对通读范围")}</div>`:"";
   }
   function readings(env){
+    if(env.matrix.compact)return window.MatrixFlow.full(env,readings);
     const {cat,scope,matrix:m}=env;
     const order=[...new Set([...(m.read_pending||[]),...m.rows.flatMap(r=>r.cells.flatMap(c=>c.evidence.map(v=>v.id))),...cat.items.map(x=>x.id)])];
     const seen=new Set(),items=[];
@@ -309,8 +310,9 @@
       timeline(env,box).catch(e=>{if(box.isConnected)box.textContent=issueMessage(e);});
     }else if(chart==="list"){
       const matches=related(env);
-      box.innerHTML=cat.items.filter(x=>matches.has(x.id)).map(x=>quote(x,[...matches.get(x.id)].join("、"))).join("")||note("当前范围未命中。可切换到矩阵查看未计入原因。");
-      linkClicks(box,env);
+      const items=cat.items.filter(x=>matches.has(x.id));
+      if(!items.length)box.innerHTML=note("当前范围未命中。可切换到矩阵查看未计入原因。");
+      else window.MatrixFlow.more(box,items,x=>quote(x,[...matches.get(x.id)].join("、")),root=>linkClicks(root,env));
     }else box.innerHTML=chart==="bar"?drawBars(env):drawHeat(env);
     box.querySelectorAll("[data-point]").forEach(el=>el.onclick=()=>{
       const [i,j]=el.dataset.point.split("-").map(Number);
@@ -325,9 +327,9 @@
     one(host,"recalc").onclick=()=>env.refresh();
     action(host,"download-plot",async()=>{
       if(!await confirmAction("导出当前图表？","图中使用案例代号，不附原句。编码名、筛选条件和标题中仍可能有身份线索。长标签会缩略，请核对后保存。","生成 SVG"))return;
-      const fresh=await writable(env.scope,cat,"matrix",env.query);
+      const fresh=m.compact?(await writable(env.scope,cat,"overview",env.query)).matrix:await writable(env.scope,cat,"matrix",env.query);
       if(!box.isConnected)return;
-      if(JSON.stringify(fresh.rows)!==JSON.stringify(m.rows))throw new StudioProblem("原句或计数已经变化，请点重新核对后再导出。");
+      if(m.compact?fresh.proof!==m.proof||fresh.signature!==m.signature:JSON.stringify(fresh.rows)!==JSON.stringify(m.rows))throw new StudioProblem("原句或计数已经变化，请点重新核对后再导出。");
       download(chartSvg(env),views[chart]);
     });
   }

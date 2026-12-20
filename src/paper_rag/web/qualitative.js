@@ -56,7 +56,7 @@
 
   // Shared by new selections and previously saved excerpts. Retain the original
   // checked set while filtering, and never turn an existing mark into a reapproval.
-  function picker(root,book,quote,marks=[]){
+  function picker(root,book,quote,marks=[],recent=[]){
     const names=paths(book.codes);
     const choices=book.codes.filter(c=>open(c)&&!c.category&&!marks.some(m=>m.code_id===c.id));
     root.innerHTML=`
@@ -78,6 +78,20 @@
       const n=checked().length;
       info.textContent=(all.length&&all.every(el=>el.hidden)?"没有匹配码。":"")+(n?"已选 "+n+" 个已有编码":"");
     };
+    const again=choices.filter(c=>recent.some(x=>x.id===c.id&&x.rev===c.rev));
+    if(again.length){
+      find.insertAdjacentHTML("beforebegin",btn("repeat","勾选上次使用的编码 · "+again.length+" 个","secondary"));
+      const repeat=one(root,"repeat");
+      repeat.title=again.map(c=>names.get(c.id)).join("、");
+      repeat.onclick=()=>{
+        find.value="";
+        root.querySelectorAll(".qa-check input").forEach(b=>{
+          if(again.includes(choices[Number(b.value)]))b.checked=true;
+        });
+        filter();root.querySelector("input:checked")?.scrollIntoView({block:"nearest"});
+        info.textContent="已勾选 "+checked().map(c=>names.get(c.id)).join("、")+"。确认后才会添加。";
+      };
+    }
     if(find)find.oninput=filter;
     root.onchange=filter;
     one(root,"literal").onmousedown=e=>e.preventDefault();
@@ -220,16 +234,31 @@
     }catch(e){hist.textContent=issueMessage(e);}
   }
 
-  function itemDialog(scope,id,done,showEvidence){
+  function itemDialog(scope,id,done,showEvidence,queue=null){
     const d=dialog("原句与编码",'<span class="ev-note" role="status">正在核对原文版本…</span>');
     const body=d.querySelector(".ev-dialog-body"),footer=d.querySelector("footer");
-    let sequence=0;
+    let sequence=0,changedList=false;
+    const ids=queue?.ids||[id];
+    if(queue)d.addEventListener("close",()=>{
+      if(changedList)done();
+      else queue.locate(id);
+    },{once:true});
     async function load(){
       const seq=++sequence;
+      d.onkeydown=null;
+      footer.replaceChildren();
+      body.textContent="正在核对原文版本…";
+      d.querySelector(".ev-error").textContent="";
       const [book,r]=await Promise.all([post(scope,"book"),post(scope,"item",{id})]);
       if(!d.open||seq!==sequence)return;
       if(book.serial!==r.serial)throw new StudioProblem("研究记录发生变化，请重开这条原句。");
       const x=r.item,p=r.proof,names=paths(book.codes);
+      if(queue)window.MatrixFlow.position(scope,"coding",id);
+      const index=ids.indexOf(id),hasNext=index+1<ids.length;
+      function move(by){
+        if(!d.open||sequence!==seq||!ids[index+by])return;
+        id=ids[index+by];load().catch(failed);
+      }
       const submit=async (mode,m,extra={})=>{
         const target=book.codes.find(c=>c.id===m.code_id);
         if(mode==="withdraw"&&!await confirmAction("撤回本次赋码？","保留摘录、其他编码和历次判断。","撤回赋码"))return;
@@ -238,10 +267,13 @@
         changed();
       };
       function changed(){
-        done();
+        if(queue)changedList=true;else done();
         if(d.open)load().catch(failed);
       }
-      body.innerHTML=`<div class="ev-note">${esc(x.title_snapshot)} · ${esc(p.label||window.EvidenceUI.editions[x.edition])}
+      body.scrollTop=0;
+      body.innerHTML=`${ids.length>1?`<div class="qw-actions">${btn("prior-item","上一句")}
+        <span class="qw-position">已载入的原句　${index+1} / ${ids.length}</span>${btn("next-item","下一句")}</div>`:""}
+        <div class="ev-note">${esc(x.title_snapshot)}  · ${esc(p.label||window.EvidenceUI.editions[x.edition])}
          · ${esc(locationLabel(p.location||x.selector.location))}</div>
         ${!p.valid?`<div class="ev-warn">旧摘录仅供对照。${esc(p.reason)}</div>`:""}
         <blockquote class="qa-quote">${esc(x.exact)}</blockquote>
@@ -265,7 +297,22 @@
           `<p>${esc(stamp(ch.stamp))} · ${esc(ch.action)} · ${esc(ch.name)}（第 ${ch.code_rev} 版）</p>
           ${ch.definition?`<small>当时定义　${esc(ch.definition)}</small>`:""}
           ${ch.memo?`<p>${esc(ch.memo)}</p>`:""}`).join("")}</details>`:""}`;
-      footer.innerHTML=btn("close","关闭")+(p.valid?btn("assign","添加编码","primary"):"");
+      footer.innerHTML=btn("close","关闭")+(p.valid?btn("assign","添加编码","primary")+(hasNext?btn("assign-next","添加并下一句","secondary"):""):"");
+      if(ids.length>1){
+        let dirty=false;
+        body.oninput=e=>{if(e.target.name!=="find-code")dirty=true;};
+        async function jump(by){
+          if(d.querySelector('[aria-busy="true"]'))return;
+          if((dirty||body.querySelector(".qa-picker input:checked"))&&
+              !await confirmAction("切换原句？","本句未保存的改动会丢失，已保存的编码和备忘不受影响。","放弃并切换"))return;
+          move(by);
+        }
+        one(d,"prior-item").disabled=!index;
+        one(d,"next-item").disabled=!hasNext;
+        one(d,"prior-item").onclick=()=>jump(-1);
+        one(d,"next-item").onclick=()=>jump(1);
+        window.MatrixFlow.shortcuts(d,"prior-item","next-item");
+      }
       one(d,"close").onclick=()=>d.close();
       one(d,"evidence").onclick=()=>{d.close();showEvidence(id);};
       if(p.valid){
@@ -295,11 +342,19 @@
           const selected=window.getSelection(), quote=body.querySelector(".qa-quote");
           return selected && !selected.isCollapsed && quote.contains(selected.anchorNode) && quote.contains(selected.focusNode)
             ?selected.toString():x.exact;
-        },x.marks);
-        action(d,"assign",async()=>{
-          await post(scope,"assign",{id,rev:x.rev,...read()});
-          d.close();done();
-        });
+        },x.marks,queue?.recent);
+        async function save(advance){
+          if(d.querySelectorAll('[aria-busy="true"]').length>1)return;
+          const result=await post(scope,"assign",{id,rev:x.rev,...read()});
+          if(queue){
+            queue.recent.splice(0,queue.recent.length,...result.added.map(id=>({id,rev:book.codes.find(c=>c.id===id)?.rev||1})));
+            changedList=true;
+          }
+          if(!queue||!d.open)done();
+          if(advance)move(1);else d.close();
+        }
+        action(d,"assign",()=>save(false));
+        action(d,"assign-next",()=>save(true));
       }
       window.ResearchComparison?.connectItem(d,scope,x,changed);
       x.marks.forEach((m,n)=>{
@@ -340,7 +395,14 @@
     const root=$("qa-workbench"),tree=$("qa-tree"),list=$("qa-list");
     const status=$("qa-status"),top=$("qa-top"),find=$("qa-search"),keyword=$("qa-key");
     let book,chosen="",direct=false,next=null,seq=0,kill;
-    const collapsed=new Set();
+    const collapsed=new Set(),recent=[];
+    const locate=id=>{
+      const entry=[...list.querySelectorAll(".qa-entry")].find(b=>b.dataset.excerpt===id);
+      if(entry&&!document.querySelector("dialog[open]")){
+        entry.focus({preventScroll:true});
+        entry.scrollIntoView({block:"nearest"});
+      }
+    };
     const current=()=>book?.codes.find(c=>c.id===chosen);
     const live=()=>root.isConnected;
     const activeCode=()=>current()&&open(current());
@@ -461,7 +523,19 @@
           b.className="qa-entry";
           b.innerHTML=`<span class="ev-note">${esc(x.title_snapshot)} · ${esc(window.EvidenceUI.editions[x.edition])} · ${esc(locationLabel(x.selector.location))}</span>
             <span class="qa-text">${esc(x.exact)}</span><span>${x.marks.filter(m=>open(m)).map(m=>marker(shortName.get(m.code_id)+(m.pending?" · 待复核":""))).join("")||"点击赋码"}</span>`;
-          b.onclick=()=>itemDialog(scope,x.id,()=>refresh(),showEvidence);
+          b.dataset.excerpt=x.id;
+          b.onclick=()=>{
+            const ids=[...list.querySelectorAll(".qa-entry")].map(row=>row.dataset.excerpt);
+            const queue={ids,recent,locate};
+            itemDialog(scope,x.id,async()=>{
+              const last=window.MatrixFlow.position(scope)?.key;
+              const offset=list.scrollTop;
+              await refresh();
+              if(!live())return;
+              list.scrollTop=offset;
+              locate(last);
+            },showEvidence,queue);
+          };
           list.append(b);
         }
         if(next){

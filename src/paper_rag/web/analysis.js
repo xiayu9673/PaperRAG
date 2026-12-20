@@ -183,12 +183,17 @@
 
   function human(env,t,c){
     const p=c.proposal,prev=last(c),adopted=prev?.decision==="accept";
+    const queue=env.mode==="ai"?t.candidates.filter(x=>pending(x)||x===c):[c];
+    const index=queue.indexOf(c),hasNext=index+1<queue.length;
     const state=p?(p.new||t.codes[p.code]):null;
     const known=env.cat.codes.filter(x=>!x.category);
     const history=c.history.map(h=>`<p>${esc(stamp(h.stamp))} · ${decisions[h.decision]}
        ${h.details.name?" · "+esc(h.details.name):""}${h.details.note?"　"+esc(h.details.note):""}</p>`).join("");
     const d=newDialog("核对助手回交",`
-      <div class="ev-note">${esc(c.recipient)} · 第 ${c.turn} 次授权 · ${esc(c.batch)} / ${esc(c.unit)}</div>
+      ${queue.length>1?`<div class="qw-actions">${btn("prior-review","上一个待审")}
+        <span class="qw-position">另有 ${queue.length-1} 条待审</span>${btn("next-review","下一个待审")}</div>
+        ${hasNext&&!adopted?'<label class="qa-check"><input type="checkbox" name="advance">决定后打开下一条待审建议</label>':""}`:""}
+      <div class="ev-note">${esc(c.recipient)} · 第 ${c.turn} 次授权 · 第 ${esc(c.batch.slice(1))} 批，材料片段 ${esc(c.unit.slice(1))}</div>
       <section class="qai-local"><small role="status">正在核对本机原句和版本…</small></section>
       <h3>${outcomes[c.outcome]}${state?" · "+esc(state.name):""}</h3>
       ${state?.definition?`<p>${esc(state.definition)}</p>`:""}
@@ -208,6 +213,25 @@
       adopted?btn("undo","撤回采纳","secondary"):
         btn("defer","暂缓")+btn("reject","退回")+btn("approve",p?"采纳并赋码":"标为已核对","primary"),true);
     const local=d.querySelector(".qai-local");
+    if(queue.length>1){
+      const advance=ctrl(d,"advance");
+      if(advance){
+        advance.checked=env.continuousTask===t.id;
+        advance.onchange=()=>{env.continuousTask=advance.checked?t.id:null;};
+      }
+      let editing=false;
+      d.oninput=e=>{if(e.target!==advance)editing=true;};
+      for(const [key,by] of [["prior-review",-1],["next-review",1]]){
+        const b=one(d,key);
+        b.disabled=!queue[index+by];
+        b.onclick=async()=>{
+          if(d.querySelector('[aria-busy="true"]'))return;
+          if(editing&&!await confirmAction("切换建议？","这条尚未提交的改动会丢失。","放弃并切换"))return;
+          if(d.open){d.close();human(env,t,queue[index+by]);}
+        };
+      }
+      window.MatrixFlow.shortcuts(d,"prior-review","next-review");
+    }
     if(one(d,"approve"))one(d,"approve").disabled=true;
     if(ctrl(d,"target")){
       const el=ctrl(d,"target");
@@ -250,6 +274,9 @@
         if(decision==="revoke"&&!await confirmAction("撤回这一处赋码？","保留原句、码本和历次决定。后续单独修改过的赋码不会被覆盖。","撤回"))return;
         if(!d.open)return;
         await header(env.scope,"decide",args);
+        if(d.open&&ctrl(d,"advance")?.checked&&env.mode==="ai"){
+          env.nextReview={task:t.id,id:queue[index+1].id};
+        }
         d.close();env.refresh();
       });
     }
@@ -322,7 +349,7 @@
         list.innerHTML=`<p class="ev-note">${t.candidates.length?"当前条件没有匹配结果。":"助手交回后，建议和未编码理由会出现在这里。"}</p>`;
         return;
       }
-      list.innerHTML=subset.map((c,n)=>{
+      window.MatrixFlow.more(list,subset,(c,n)=>{
         const prev=last(c),p=c.proposal;
         const label=p?(p.new?.name||t.codes[p.code]?.name):outcomes[c.outcome];
         return `<section class="qai-reply"><button type="button" class="qa-entry" data-review="${n}">
@@ -330,9 +357,10 @@
           ${p?`<span class="qa-text">${esc(p.quote)}</span>`:""}
           <span class="ev-note">第 ${esc(c.unit.slice(1))} 片 · ${esc(p?.reason||c.reason||"未附理由")}</span></button>
           ${prev?.decision==="accept"?`<button class="ev-go" data-item="${esc(prev.details.item)}">查看采纳的原句 · ${esc(prev.details.name)}</button>`:""}</section>`;
-      }).join("");
-      list.querySelectorAll("[data-review]").forEach(b=>b.onclick=()=>human(env,t,subset[Number(b.dataset.review)]));
-      list.querySelectorAll("[data-item]").forEach(b=>b.onclick=()=>window.Qualitative.itemDialog(env.scope,b.dataset.item,env.refresh,env.showEvidence));
+      },part=>{
+        part.querySelectorAll("[data-review]").forEach(b=>b.onclick=()=>human(env,t,subset[Number(b.dataset.review)]));
+        part.querySelectorAll("[data-item]").forEach(b=>b.onclick=()=>window.Qualitative.itemDialog(env.scope,b.dataset.item,env.refresh,env.showEvidence));
+      });
     };
     filter.onchange();
     action(main,"query-ideas",()=>window.ExploreUI.suggestions(env,t));
@@ -405,6 +433,11 @@
           chosen.rev=t.rev;chosen.active=t.active;
           detail(env,t,main);
           main.scrollTop=offset;
+          const next=env.nextReview;env.nextReview=null;
+          if(next?.task===id&&!document.querySelector("dialog[open]")){
+            const candidate=t.candidates.find(c=>c.id===next.id&&pending(c));
+            if(candidate)human(env,t,candidate);
+          }
           list.querySelector('[aria-pressed="true"] span').textContent=status(t)+" · 已核收 "+t.coverage.received+"/"+t.coverage.total;
         }
         if(t.active)timer=setTimeout(update,2500);

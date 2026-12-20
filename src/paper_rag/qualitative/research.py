@@ -138,12 +138,31 @@ class Research:
                 r["cell"] = json.loads(r["cell"])
         return rows
 
-    def catalog(self):
-        items = self.rec.rows("""SELECT id,source_id,source_rev,edition,title_snapshot title,CASE WHEN length(exact)>160
+    def case_headers(self):
+        cases = self.rec.rows("""SELECT id,name,kind,period,attributes,archived,rev
+            FROM qa_cases WHERE space_id=? AND archived=0 ORDER BY name_key,id""")
+        for case in cases:
+            case["attributes"] = json.loads(case["attributes"])
+        return cases
+
+    def catalog(self, *, brief=False):
+        if brief:
+            cases = self.case_headers()
+            notes = self.rec.rows(
+                "SELECT id,rev,body FROM qa_notes WHERE space_id=? AND archived=0 AND cell_key IS NOT NULL"
+            )
+        else:
+            cases = self.records("case")
+            notes = self.records("note")
+        items = (
+            []
+            if brief
+            else self.rec.rows("""SELECT id,source_id,source_rev,edition,title_snapshot title,CASE WHEN length(exact)>160
             THEN substr(exact,1,160)||'…' ELSE exact END quote,
             json_extract(selector_json,'$.location') location FROM evidence_items
             WHERE space_id=? ORDER BY title_snapshot,source_id,json_extract(selector_json,'$.unit'),
             json_extract(selector_json,'$.start'),id""")
+        )
         categories = {
             c["code_id"]
             for c in self.rec.rows(
@@ -152,8 +171,8 @@ class Research:
         }
         return {
             "serial": self.rec.serial,
-            "cases": self.records("case"),
-            "notes": self.records("note"),
+            "cases": cases,
+            "notes": notes,
             "items": items,
             "topics": self.rec.topics(),
             "codes": [

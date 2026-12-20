@@ -242,12 +242,13 @@
         return;
       }
       env.chosen[mode]=r.id;
-      list.innerHTML=filtered.map(x=>`<button class="qa-entry" data-pick="${x.id}" aria-pressed="${x===r}">
+      window.MatrixFlow.position(scope,mode,r.id);
+      window.MatrixFlow.more(list,filtered,x=>`<button class="qa-entry" data-pick="${x.id}" aria-pressed="${x===r}">
           <b>${esc(x.name||x.title)}</b>
-          <span class="ev-note">${esc(x.kind)}${x.period?" · "+esc(x.period):""} · ${x.items.length} 条摘录</span></button>`).join("");
-      list.querySelectorAll("[data-pick]").forEach(b=>b.onclick=()=>{
-        env.chosen[mode]=b.dataset.pick;show();list.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
-      });
+          <span class="ev-note">${esc(x.kind)}${x.period?" · "+esc(x.period):""} · ${x.items.length} 条摘录</span></button>`,
+        part=>part.querySelectorAll("[data-pick]").forEach(b=>b.onclick=()=>{
+          env.chosen[mode]=b.dataset.pick;show();list.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
+        }),50,filtered.indexOf(r));
       const related=isCase?cat.notes.filter(n=>!n.archived&&n.cases.includes(r.id)):r.cases.map(id=>cat.byCase.get(id)).filter(Boolean);
       const cell=!!r.cell;
       main.innerHTML=`<div class="ev-between"><h2>${esc(r.name||r.title)}</h2>
@@ -263,10 +264,11 @@
           ${related.map(x=>recordLink(isCase?"note":"case",x)).join("")}
           ${isCase&&!r.archived?btn("attach-note","＋ 写备忘"):""}</div>`:""}
         <h3>关联摘录 · ${r.items.length}</h3>
-        ${cat.ordered(r.items).map(x=>quote(cat.byItem.get(x.id||x),x.relation)).join("")||
-          '<p class="ev-note">尚未关联。可在编辑时勾选原句。</p>'}`;
+        <div class="qw-links"><p class="ev-note">尚未关联。可在编辑时勾选原句。</p></div>`;
       main.scrollTop=0;
       linkClicks(main,env);
+      if(r.items.length)window.MatrixFlow.more(main.querySelector(".qw-links"),cat.ordered(r.items),
+        x=>quote(cat.byItem.get(x.id||x),x.relation),part=>linkClicks(part,env));
       action(main,"arg-note",()=>window.ArgumentUI.edit(env,null,{title:r.title,text:r.body,items:r.items,origin:{kind:"note",id:r.id,rev:r.rev}}));
       action(main,"record-edit",()=>edit(scope,cat,mode,r,id=>env.go(mode,id)));
       action(main,"attach-note",()=>edit(scope,cat,"note",null,id=>env.go("note",id),{cases:[r.id]}));
@@ -414,11 +416,12 @@
     });
   }
 
-  function detail(env){
-    const {host,cat,matrix:m}=env;
+  function detail(env,loaded=null){
+    const {host,matrix:m}=env,cat=loaded?.cat||env.cat;
+    if(m.compact&&!loaded)return window.MatrixFlow.cells(env);
     const panels=env.detail.map(ref=>{
       const row=m.rows.find(r=>r.case_id===ref.case_id);
-      const cell=row?.cells.find(c=>c.code_id===ref.code_id);
+      const cell=loaded?loaded.cells.find(x=>same(ref,x)):row?.cells.find(c=>c.code_id===ref.code_id);
       if(!cell)return null;
       return {ref,cell,note:cat.byNote.get(cell.summary)};
     }).filter(Boolean);
@@ -433,6 +436,7 @@
         <h2>${esc(cat.byCase.get(ref.case_id).name)} · ${esc(cat.paths.get(ref.code_id))}</h2>
         <div class="ev-between"><span class="ev-note">${counts(cell.counts)}</span>
         ${cell.counts.items?btn("summarize-"+index,note?"更新概括":"写格内概括","secondary"):""}</div>
+        ${window.MatrixFlow.pager(cell,index)}
         ${cell.outdated?'<p class="ev-warn">依据已变，原概括待复核。</p>':""}
         ${note?`<p class="qc-note-text">${esc(note.body)}</p>`:""}
         ${cell.empty?`<p class="ev-note">${esc(cell.empty)}。当前资料无法据此断定现象不存在。</p>`:""}
@@ -442,29 +446,30 @@
             v.pending.length?v.pending.length+" 项待复核赋码未计入":""].filter(Boolean).join("　");
           return quote(cat.byItem.get(v.id),label);
         }).join("")}
-        ${cell.witnesses?.length?`<details><summary>交集依据 · ${cell.witnesses.length} 条</summary>
+        ${cell.witnesses?.length?`<details><summary>交集依据 · ${cell.lengths?.witnesses??cell.witnesses.length} 条</summary>
           <small class="ev-note">共同出现的依据，未另加到列合计。</small>
           ${cat.ordered(cell.witnesses).map(v=>quote(cat.byItem.get(v.id),v.codes.map(k=>cat.paths.get(k)).join("、"))).join("")}</details>`:""}
         <div class="qa-row">${cell.evidence.length?btn("arg-cell-"+index,"从本格提出命题"):""}
         ${cell.evidence.length&&env.matrix.filters.intersect&&env.matrix.filters.intersect!==cell.code_id?btn("map-cell-"+index,"对照概念关系"):""}</div>
-        ${cell.blocked.length?`<details><summary>未计入 · ${cell.blocked.length} 条</summary>
+        ${cell.blocked.length?`<details><summary>未计入 · ${cell.lengths?.blocked??cell.blocked.length} 条</summary>
           ${cat.ordered(cell.blocked).map(b=>quote(cat.byItem.get(b.id),b.reason)).join("")}</details>`:""}
       </article>`).join("")}</div>`;
+    window.MatrixFlow.bindPages(env,panels);
     one(host,"to-grid").onclick=back;
     if(one(host,"compare"))one(host,"compare").onclick=()=>{
       env.pin=panels[0].ref;env.detail=[];matrixView(env);
     };
-    panels.forEach(({ref,cell},i)=>action(host,"map-cell-"+i,()=>{
+    panels.forEach(({ref,cell},i)=>action(host,"map-cell-"+i,()=>window.MatrixFlow.material(env,ref,cell,complete=>{
       const second=env.matrix.filters.intersect;
       return window.DiagramUI.start(env,{kind:"concept",title:cat.paths.get(ref.code_id)+"与"+cat.paths.get(second),
         edges:[{left:"code:"+ref.code_id,right:"code:"+second,relation:"相关",scope:describeQuery(env),
-          refs:unique([...cell.evidence,...cell.witnesses].map(x=>x.id)).map(id=>({id,role:"待核"}))}]});
-    }));
-    panels.forEach(({ref,cell,note},i)=>action(host,"arg-cell-"+i,()=>window.ArgumentUI.edit(env,null,{
+          refs:unique([...complete.evidence,...complete.witnesses].map(x=>x.id)).map(id=>({id,role:"待核"}))}]});
+    })));
+    panels.forEach(({ref,cell,note},i)=>action(host,"arg-cell-"+i,()=>window.MatrixFlow.material(env,ref,cell,complete=>window.ArgumentUI.edit(env,null,{
       title:cat.paths.get(ref.code_id),text:note&&!cell.outdated?note.body:"",
       origin:{kind:"cell",...ref,basis:cell.basis,filters:env.matrix.filters},
-      items:unique([...cell.evidence,...cell.witnesses].map(x=>x.id))
-    })));
+      items:unique([...complete.evidence,...complete.witnesses].map(x=>x.id))
+    }))));
     panels.forEach(({ref,cell,note},i)=>action(host,"summarize-"+i,()=>writeSummary(env,ref,cell,note)));
     linkClicks(host,env);
     one(host,"to-grid").focus({preventScroll:true});
@@ -473,6 +478,7 @@
   function matrixView(env){
     const {host,cat,matrix:m}=env;
     if(env.detail.length)return detail(env);
+    if(m.compact&&!env.pin&&["timeline","pairs","list"].includes(env.chart))return window.MatrixFlow.full(env);
     if(!env.pin&&env.chart&&env.chart!=="matrix")return window.ExploreUI.show(env);
     const n=m.columns.length;
     const limit=Math.max(1,Math.floor((host.clientWidth-188)/(env.unit==="summary"?176:132)));
@@ -556,6 +562,7 @@
     one(root,"tidy").onclick=()=>{env.tidy={mode:"book",origin:"coding"};go("tidy");};
     const env={scope,showEvidence,root,host,mode:"coding",chosen:{},listFilters:{case:{},note:{}},
       query:{},unit:"items",page:0,detail:[],pin:null,go,refresh};
+    window.MatrixFlow.navigation(env,tabs,labels);
     function go(mode,id){
       if(!root.isConnected)return;
       if(mode!==env.mode&&mode!=="matrix"){env.detail=[];env.pin=null;env.last=null;}
@@ -564,6 +571,10 @@
         const row=mode==="case"?env.cat?.byCase.get(id):mode==="note"?env.cat?.byNote.get(id):null;
         env.listFilters[mode]={archived:!!row?.archived};
       }
+      if(mode!==env.mode)env.nextReview=null;
+      one(header,"continue")?.remove();
+      if(labels[mode]&&mode!=="coding")window.MatrixFlow.position(scope,mode,id||env.chosen[mode]);
+      else if(mode==="coding"&&env.mode!=="coding")window.MatrixFlow.position(scope,"coding");
       env.mode=mode;
       tabs.hidden=mode==="tidy";
       one(header,"back").hidden=tabs.hidden;
@@ -581,6 +592,7 @@
       go(b.dataset.panel);
     });
     async function refresh(){
+      window.MatrixFlow.stop(env);
       controller?.abort();
       env.closeAnalysis?.();env.closeAnalysis=null;
       const task=++seq,mode=env.mode;
@@ -590,6 +602,22 @@
       add.disabled=true;
       host.innerHTML='<div class="ev-note" role="status">正在读取本项目的研究记录…</div>';
       try{
+        if(mode==="matrix"){
+          return window.MatrixFlow.screen(env,({catalog,matrix})=>{
+            if(!valid())return;
+            const cat=env.cat=catalogMaps(catalog);
+            add.disabled=false;
+            add.onclick=()=>go("output");
+            if(!caseChoices(cat).length||!cat.codes.length){
+              const needCase=!caseChoices(cat).length;
+              host.innerHTML=`<div class="empty-state">${needCase?"先新建案例，关联需要比较的摘录。":"先给一条原句赋码，再比较案例。"}
+              ${btn("start",needCase?"去案例与属性":"去原句编码","secondary")}</div>`;
+              one(host,"start").onclick=()=>go(needCase?"case":"coding");
+              return;
+            }
+            env.matrix=matrix;matrixView(env);
+          });
+        }
         const cat=catalogMaps(await post(scope,"catalog",{},controller.signal));
         if(!valid())return;
         env.cat=cat;
@@ -620,21 +648,6 @@
           if(mode==="output")window.AnalysisFindings.mount(env,add);
           else if(mode==="argument")window.ArgumentUI.mount(env,add,controller.signal);
           else window.AnalysisProcess.mount(env,add);
-        }else if(mode==="matrix"){
-          add.disabled=false;
-          add.onclick=()=>go("output");
-          if(!caseChoices(cat).length||!cat.codes.length){
-            const needCase=!caseChoices(cat).length;
-            host.innerHTML=`<div class="empty-state">${needCase?"先新建案例，关联需要比较的摘录。":"先给一条原句赋码，再比较案例。"}
-            ${btn("start",needCase?"去案例与属性":"去原句编码","secondary")}</div>`;
-            one(host,"start").onclick=()=>go(needCase?"case":"coding");
-            return;
-          }
-          host.firstChild.textContent="正在按版本核对原句、归属和赋码…";
-          const matrix=await post(scope,"matrix",{...env.query,serial:cat.serial},controller.signal);
-          if(!valid())return;
-          env.matrix=matrix;
-          matrixView(env);
         }else{
           add.disabled=false;
           add.onclick=()=>edit(scope,cat,mode,null,id=>go(mode,id));
@@ -655,8 +668,8 @@
     observer.observe(host);
     return {refresh,resume:()=>env.mode==="coding"?coding.resume():refresh(),
       returnLabel:()=>env.mode==="coding"?null:env.mode==="tidy"?"← 返回码本整理":env.mode==="matrix"&&env.detail.length?"← 返回矩阵明细":"← 返回"+labels[env.mode],
-      destroy(){env.closeAnalysis?.();observer.disconnect();controller?.abort();seq++;}};
+      destroy(){window.MatrixFlow.stop(env);env.closeAnalysis?.();observer.disconnect();controller?.abort();seq++;}};
   }
   window.ResearchComparison={mount,itemActions,connectItem,
-    ui:{queryDialog,matrixView,detail,newDialog,option,options,checks,checked,pickItems,quote,linkClicks,recordLink,writable,counts,units,describeQuery}};
+    ui:{catalogMaps,queryDialog,matrixView,detail,newDialog,option,options,checks,checked,pickItems,quote,linkClicks,recordLink,writable,counts,units,describeQuery}};
 })();

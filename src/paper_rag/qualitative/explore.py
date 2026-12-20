@@ -67,7 +67,7 @@ def outline(rec):
         ) + code["name"]
         if code["state"] in OPEN:
             codes.append(code)
-    cases = [x for x in Research(rec).records("case") if not x["archived"]]
+    cases = Research(rec).case_headers()
     return codes, paths, cases
 
 
@@ -488,7 +488,8 @@ def handle(api, action, body):
                 ),
                 "这个查询名称已使用，请换一个名称。",
             )
-    result = m.run(api, rec.project)
+    compact = body.get("compact") is True
+    result = m.run(api, rec.project, compact=compact)
     with store._lock, db:
         current = Records(db, api.engine.config, rec.scope)
         check(current.serial == serial, STALE)
@@ -500,6 +501,17 @@ def handle(api, action, body):
             current.touch()
             result["serial"] = serial + 1
         api.tickets.pop(body["ticket"], None)
+        if compact:
+            from paper_rag.qualitative.overview import guard, packet
+
+            resp = packet(
+                api,
+                Records(db, api.engine.config, rec.scope),
+                plan["query"],
+                result,
+                guard(m),
+            )
+            return {"plan": plan, "result": resp["matrix"], "catalog": resp["catalog"]}
         result["ticket"] = api.remember(
             "matrix", current, (result["serial"], plan["query"])
         )

@@ -35,6 +35,10 @@ def matrix_action(api, action, body):
             query = {k: body[k] for k in ("filters", "cases", "columns") if k in body}
         plan = Matrix(rec, query)
     result = plan.run(api, rec.project)
+    if body.get("proof"):
+        from paper_rag.qualitative.overview import guard
+
+        check(body["proof"] == guard(plan), "原文或核验状态有变化，请重新核对矩阵。")
     with store._lock, db:
         if action == "summary":
             db.execute("BEGIN IMMEDIATE")
@@ -52,6 +56,10 @@ def matrix_action(api, action, body):
 def handle(api, action, body):
     from paper_rag.qualitative.research import Research, references
 
+    if action in ("overview", "drill", "overview-stream", "drill-stream"):
+        from paper_rag.qualitative import overview
+
+        return overview.handle(api, action, body)
     if action.startswith("exchange/"):
         from paper_rag.qualitative import exchange
 
