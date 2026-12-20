@@ -1,6 +1,6 @@
 # 跨访谈语义判别优化方案
 
-2026-12-20　｜　依据 [P3 验收](CROSS_INTERVIEW_P3.md)、[产品、源码与 Agent 调研](interview_semantics/RESEARCH.md)、[对照实测](interview_semantics/README.md)及[离线回放](interview_semantics/report.html)确定。**方案阶段，未修改产品、更新日常工作台或发布。**
+2026-12-20　｜　依据 [P3 验收](CROSS_INTERVIEW_P3.md)、[产品、源码与 Agent 调研](interview_semantics/RESEARCH.md)、[对照实测](interview_semantics/README.md)及[离线回放](interview_semantics/report.html)确定。**后续已完成 [S0–S3 开发和回归](CROSS_INTERVIEW_SUPPORT.md)。日常工作台未切换，未发布。**
 
 ## 一、决定
 
@@ -68,4 +68,4 @@
 | S3 | 同一提交在 Mac 与私有 Windows 验收两端及补证的定位、迁移、版本失效、撤回和证据回跳 | 两端与补证都能回查。旧回放不变，普通备份边界明确。 |
 | 真实研究质量 | 已有两份本机盲标包待独立交回，先裁决再开系统结果。补充经另行批准的真实政策原件与未参与调试的新来源 | 按来源组分别报告 T/C/R 的漏检、误提、同名误合并、上下文召回、未决与每小时核对量。外发需另行许可。 |
 
-**下一项开发任务**　先实现 S0 和 S1，在本机走通“选两处原话、补一处依据、指出可比条件、撤回后相关判断失效、离线复验”。本轮只确定方案和保留实验，不变更运行版本。
+**实施进度**　S0 至 S3 已接入开发分支，详见[开发记录、保留的失败样例和后续验收](CROSS_INTERVIEW_SUPPORT.md)。原方案和历史试验仍分别保留。下一步补充长稿的例外识别和可比性回归，待两份人工终稿齐备后继续真实质量验收。

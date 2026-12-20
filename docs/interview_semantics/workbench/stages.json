@@ -1,0 +1,988 @@
+{
+  "checksum": "cee89d03039fd863bd64c233680056371b291786019438ec75a34fc999f25f15",
+  "format": "PaperRAG/consistency/2",
+  "report": {
+    "created": "2026-12-20T10:21:14.249+00:00",
+    "label": "0、1 · 2 份",
+    "log": [
+      {
+        "accepted": 1,
+        "at": "2026-12-20T10:21:14.249+00:00",
+        "candidates": 3,
+        "rejected": 0,
+        "type": "local"
+      },
+      {
+        "actor": "gpt-6.3-astra · Codex CLI · 复核本机候选",
+        "at": "2026-12-20T10:21:14.273+00:00",
+        "automatic": false,
+        "chars": 59,
+        "chars_max": 89,
+        "client": "codex",
+        "dates": false,
+        "directory": true,
+        "discovery": 0,
+        "done": 0,
+        "failures": 0,
+        "mode": "local",
+        "model": "gpt-6.3-astra",
+        "policy": false,
+        "protocol": "cited-1",
+        "read_chars": 30,
+        "recipient": "Codex CLI",
+        "repeated_max": 59,
+        "requests": 2,
+        "supplement": "directory",
+        "targeted": true,
+        "terms": false,
+        "type": "start",
+        "units": 4,
+        "unknown": 0,
+        "verified_pairs": 0
+      },
+      {
+        "actor": "gpt-6.3-astra · Codex CLI · 复核本机候选",
+        "at": "2026-12-20T10:21:14.275+00:00",
+        "index": 1,
+        "key": "dd63106381",
+        "parts": 2,
+        "read_chars": 30,
+        "stage": "select",
+        "type": "request"
+      },
+      {
+        "actor": "gpt-6.3-astra · Codex CLI · 复核本机候选",
+        "at": "2026-12-20T10:21:26.447+00:00",
+        "checked": 0,
+        "elapsed": 12.167,
+        "fetched": 0,
+        "index": 1,
+        "key": "dd63106381",
+        "parts": 2,
+        "picked": 2,
+        "read_chars": 30,
+        "rejected": 0,
+        "reported": null,
+        "stage": "select",
+        "type": "batch",
+        "usage": {
+          "cache_tokens": 11904,
+          "input_tokens": 13366,
+          "output_tokens": 23
+        }
+      },
+      {
+        "actor": "gpt-6.3-astra · Codex CLI · 复核本机候选",
+        "at": "2026-12-20T10:21:26.451+00:00",
+        "index": 2,
+        "key": "6ef2d3670c",
+        "parts": 2,
+        "read_chars": 59,
+        "stage": "judge",
+        "type": "request"
+      },
+      {
+        "actor": "gpt-6.3-astra · Codex CLI · 复核本机候选",
+        "at": "2026-12-20T10:21:35.687+00:00",
+        "checked": 1,
+        "elapsed": 9.234,
+        "fetched": 0,
+        "index": 2,
+        "key": "6ef2d3670c",
+        "parts": 2,
+        "picked": 0,
+        "read_chars": 59,
+        "rejected": 0,
+        "reported": null,
+        "stage": "judge",
+        "type": "batch",
+        "usage": {
+          "cache_tokens": 12544,
+          "input_tokens": 13635,
+          "output_tokens": 62
+        }
+      },
+      {
+        "actor": "gpt-6.3-astra · Codex CLI · 复核本机候选",
+        "at": "2026-12-20T10:21:35.688+00:00",
+        "delivered": 4,
+        "detail": "本轮已完成，模型判读 1 对。请回到跨访谈核对查看。",
+        "judged": 1,
+        "read_chars": 89,
+        "request_count": 2,
+        "requested_count": 1,
+        "status": "done",
+        "type": "end"
+      },
+      {
+        "actor": "gemini-4-neon-high · Google Antigravity CLI · 复核本机候选",
+        "at": "2026-12-20T10:21:37.932+00:00",
+        "automatic": false,
+        "chars": 59,
+        "chars_max": 59,
+        "client": "antigravity",
+        "dates": false,
+        "directory": false,
+        "discovery": 0,
+        "done": 0,
+        "failures": 0,
+        "mode": "local",
+        "model": "gemini-4-neon-high",
+        "policy": false,
+        "protocol": "cited-1",
+        "read_chars": 30,
+        "recipient": "Google Antigravity CLI",
+        "repeated_max": 0,
+        "requests": 1,
+        "supplement": "bounded",
+        "targeted": true,
+        "terms": false,
+        "type": "start",
+        "units": 4,
+        "unknown": 0,
+        "verified_pairs": 0
+      },
+      {
+        "actor": "gemini-4-neon-high · Google Antigravity CLI · 复核本机候选",
+        "at": "2026-12-20T10:21:38.789+00:00",
+        "index": 1,
+        "key": "6e8ab7689f",
+        "parts": 2,
+        "read_chars": 59,
+        "stage": "judge",
+        "type": "request"
+      },
+      {
+        "actor": "gemini-4-neon-high · Google Antigravity CLI · 复核本机候选",
+        "at": "2026-12-20T10:22:26.890+00:00",
+        "checked": 1,
+        "elapsed": 48.098,
+        "fetched": 0,
+        "index": 1,
+        "key": "6e8ab7689f",
+        "parts": 2,
+        "picked": 0,
+        "read_chars": 59,
+        "rejected": 0,
+        "reported": null,
+        "stage": "judge",
+        "type": "batch",
+        "usage": {
+          "cache_tokens": 19354,
+          "input_tokens": 2878,
+          "output_tokens": 2083
+        }
+      },
+      {
+        "actor": "gemini-4-neon-high · Google Antigravity CLI · 复核本机候选",
+        "at": "2026-12-20T10:22:26.890+00:00",
+        "delivered": 4,
+        "detail": "本轮已完成，模型判读 1 对。请回到跨访谈核对查看。",
+        "judged": 1,
+        "read_chars": 59,
+        "request_count": 1,
+        "requested_count": 1,
+        "status": "done",
+        "type": "end"
+      }
+    ],
+    "pairs": [
+      {
+        "assessment": {
+          "criteria": [
+            {
+              "name": "主体",
+              "reason": "未发现需要单独辨别身份的线索。",
+              "refs": [],
+              "status": "na",
+              "values": {
+                "identifiers": [
+                  [],
+                  []
+                ],
+                "roles": [
+                  [],
+                  []
+                ],
+                "units": [
+                  [],
+                  []
+                ]
+              }
+            },
+            {
+              "name": "事件",
+              "reason": "分别谈开工和完工，两个阶段可以并存。",
+              "refs": [
+                "c4be94a61e5a58c2bc21bf98a9c6a782be13a0631057472edd0351d4e0030784",
+                "563a7455fa10b183ddb5bdf7b934873ac11be889c2efd391479e8a1b9b5d0088"
+              ],
+              "status": "excluded",
+              "values": {
+                "basis": [
+                  [],
+                  []
+                ],
+                "batch": [
+                  [],
+                  []
+                ],
+                "phase": [
+                  [
+                    "开工"
+                  ],
+                  [
+                    "完工"
+                  ]
+                ],
+                "recipient": [
+                  [],
+                  []
+                ],
+                "time": [
+                  {
+                    "end": "2014-12-31",
+                    "start": "2014-01-01",
+                    "word": "2014年"
+                  },
+                  {
+                    "end": "2019-12-31",
+                    "start": "2019-01-01",
+                    "word": "2019年"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "政策",
+              "reason": "未引用政策原件。",
+              "refs": [
+                "c4be94a61e5a58c2bc21bf98a9c6a782be13a0631057472edd0351d4e0030784",
+                "563a7455fa10b183ddb5bdf7b934873ac11be889c2efd391479e8a1b9b5d0088"
+              ],
+              "status": "na",
+              "values": {
+                "actions": [],
+                "documents": [],
+                "duration": [],
+                "exceptions": [],
+                "issuer": [],
+                "limits": [],
+                "locations": [],
+                "risk": false,
+                "subject": [],
+                "trigger": [
+                  "2014年",
+                  "2019年"
+                ],
+                "units": []
+              }
+            }
+          ],
+          "depends": [
+            "c4be94a61e5a58c2bc21bf98a9c6a782be13a0631057472edd0351d4e0030784",
+            "563a7455fa10b183ddb5bdf7b934873ac11be889c2efd391479e8a1b9b5d0088"
+          ],
+          "reason": "分别谈开工和完工，两个阶段可以并存。",
+          "status": "excluded"
+        },
+        "basis_revision": 2,
+        "checks": [],
+        "decision": null,
+        "decisions": [],
+        "disagreement": true,
+        "ends": [
+          {
+            "exact": "木廊引水渠是在2014年弄的。",
+            "id": "S1.0",
+            "start": 0,
+            "stop": 15
+          },
+          {
+            "exact": "木廊引水渠到2019年才弄好。",
+            "id": "S2.0",
+            "start": 0,
+            "stop": 15
+          }
+        ],
+        "id": "74d5d50957949a77947289fafd5fc86dc1c328a44998e72d7d391062d5dd0eb8",
+        "must_review": false,
+        "opinions": [
+          {
+            "actor": "local",
+            "at": "2026-12-20T10:21:14.249+00:00",
+            "kind": "T",
+            "pair_id": "74d5d50957949a77947289fafd5fc86dc1c328a44998e72d7d391062d5dd0eb8",
+            "reason": "时间写法不一致，请核对是否同一事件、同一阶段。",
+            "type": "opinion"
+          },
+          {
+            "actor": "manual",
+            "at": "2026-12-20T10:21:14.253+00:00",
+            "kind": "T",
+            "pair_id": "74d5d50957949a77947289fafd5fc86dc1c328a44998e72d7d391062d5dd0eb8",
+            "reason": "盲审不得看见的观点",
+            "type": "opinion"
+          },
+          {
+            "actor": "basis",
+            "assessment": {
+              "criteria": [
+                {
+                  "name": "主体",
+                  "reason": "未发现需要单独辨别身份的线索。",
+                  "refs": [],
+                  "status": "na",
+                  "values": {
+                    "identifiers": [
+                      [],
+                      []
+                    ],
+                    "roles": [
+                      [],
+                      []
+                    ],
+                    "units": [
+                      [],
+                      []
+                    ]
+                  }
+                },
+                {
+                  "name": "事件",
+                  "reason": "时间不同，但另一端动作含义不明，请核对原问句。",
+                  "refs": [
+                    "c4be94a61e5a58c2bc21bf98a9c6a782be13a0631057472edd0351d4e0030784"
+                  ],
+                  "status": "missing",
+                  "values": {
+                    "basis": [
+                      [],
+                      []
+                    ],
+                    "batch": [
+                      [],
+                      []
+                    ],
+                    "disjoint": true,
+                    "phase": [
+                      [
+                        "开工"
+                      ],
+                      []
+                    ],
+                    "recipient": [
+                      [],
+                      []
+                    ],
+                    "time": [
+                      {
+                        "end": "2014-12-31",
+                        "start": "2014-01-01",
+                        "word": "2014年"
+                      },
+                      {
+                        "end": "2019-12-31",
+                        "start": "2019-01-01",
+                        "word": "2019年"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "name": "政策",
+                  "reason": "未引用政策原件。",
+                  "refs": [
+                    "c4be94a61e5a58c2bc21bf98a9c6a782be13a0631057472edd0351d4e0030784"
+                  ],
+                  "status": "na",
+                  "values": {
+                    "actions": [],
+                    "documents": [],
+                    "duration": [],
+                    "exceptions": [],
+                    "issuer": [],
+                    "limits": [],
+                    "locations": [],
+                    "risk": false,
+                    "subject": [],
+                    "trigger": [
+                      "2014年",
+                      "2019年"
+                    ],
+                    "units": []
+                  }
+                }
+              ],
+              "depends": [
+                "c4be94a61e5a58c2bc21bf98a9c6a782be13a0631057472edd0351d4e0030784"
+              ],
+              "reason": "时间不同，但另一端动作含义不明，请核对原问句。",
+              "status": "missing"
+            },
+            "at": "2026-12-20T10:21:14.257+00:00",
+            "depends": [
+              "c4be94a61e5a58c2bc21bf98a9c6a782be13a0631057472edd0351d4e0030784"
+            ],
+            "invalid": false,
+            "kind": "U",
+            "pair_id": "74d5d50957949a77947289fafd5fc86dc1c328a44998e72d7d391062d5dd0eb8",
+            "reason": "时间不同，但另一端动作含义不明，请核对原问句。",
+            "type": "opinion"
+          },
+          {
+            "actor": "basis",
+            "assessment": {
+              "criteria": [
+                {
+                  "name": "主体",
+                  "reason": "未发现需要单独辨别身份的线索。",
+                  "refs": [],
+                  "status": "na",
+                  "values": {
+                    "identifiers": [
+                      [],
+                      []
+                    ],
+                    "roles": [
+                      [],
+                      []
+                    ],
+                    "units": [
+                      [],
+                      []
+                    ]
+                  }
+                },
+                {
+                  "name": "事件",
+                  "reason": "分别谈开工和完工，两个阶段可以并存。",
+                  "refs": [
+                    "c4be94a61e5a58c2bc21bf98a9c6a782be13a0631057472edd0351d4e0030784",
+                    "563a7455fa10b183ddb5bdf7b934873ac11be889c2efd391479e8a1b9b5d0088"
+                  ],
+                  "status": "excluded",
+                  "values": {
+                    "basis": [
+                      [],
+                      []
+                    ],
+                    "batch": [
+                      [],
+                      []
+                    ],
+                    "phase": [
+                      [
+                        "开工"
+                      ],
+                      [
+                        "完工"
+                      ]
+                    ],
+                    "recipient": [
+                      [],
+                      []
+                    ],
+                    "time": [
+                      {
+                        "end": "2014-12-31",
+                        "start": "2014-01-01",
+                        "word": "2014年"
+                      },
+                      {
+                        "end": "2019-12-31",
+                        "start": "2019-01-01",
+                        "word": "2019年"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "name": "政策",
+                  "reason": "未引用政策原件。",
+                  "refs": [
+                    "c4be94a61e5a58c2bc21bf98a9c6a782be13a0631057472edd0351d4e0030784",
+                    "563a7455fa10b183ddb5bdf7b934873ac11be889c2efd391479e8a1b9b5d0088"
+                  ],
+                  "status": "na",
+                  "values": {
+                    "actions": [],
+                    "documents": [],
+                    "duration": [],
+                    "exceptions": [],
+                    "issuer": [],
+                    "limits": [],
+                    "locations": [],
+                    "risk": false,
+                    "subject": [],
+                    "trigger": [
+                      "2014年",
+                      "2019年"
+                    ],
+                    "units": []
+                  }
+                }
+              ],
+              "depends": [
+                "c4be94a61e5a58c2bc21bf98a9c6a782be13a0631057472edd0351d4e0030784",
+                "563a7455fa10b183ddb5bdf7b934873ac11be889c2efd391479e8a1b9b5d0088"
+              ],
+              "reason": "分别谈开工和完工，两个阶段可以并存。",
+              "status": "excluded"
+            },
+            "at": "2026-12-20T10:21:14.262+00:00",
+            "depends": [
+              "c4be94a61e5a58c2bc21bf98a9c6a782be13a0631057472edd0351d4e0030784",
+              "563a7455fa10b183ddb5bdf7b934873ac11be889c2efd391479e8a1b9b5d0088"
+            ],
+            "invalid": false,
+            "kind": "N",
+            "pair_id": "74d5d50957949a77947289fafd5fc86dc1c328a44998e72d7d391062d5dd0eb8",
+            "reason": "分别谈开工和完工，两个阶段可以并存。",
+            "type": "opinion"
+          },
+          {
+            "actor": "gpt-6.3-astra · Codex CLI · 复核本机候选",
+            "assessment": {
+              "criteria": [
+                {
+                  "name": "主体",
+                  "reason": "未发现需要单独辨别身份的线索。",
+                  "refs": [],
+                  "status": "na",
+                  "values": {
+                    "identifiers": [
+                      [],
+                      []
+                    ],
+                    "roles": [
+                      [],
+                      []
+                    ],
+                    "units": [
+                      [],
+                      []
+                    ]
+                  }
+                },
+                {
+                  "name": "事件",
+                  "reason": "分别谈开工和完工，两个阶段可以并存。",
+                  "refs": [
+                    "c4be94a61e5a58c2bc21bf98a9c6a782be13a0631057472edd0351d4e0030784",
+                    "563a7455fa10b183ddb5bdf7b934873ac11be889c2efd391479e8a1b9b5d0088"
+                  ],
+                  "status": "excluded",
+                  "values": {
+                    "basis": [
+                      [],
+                      []
+                    ],
+                    "batch": [
+                      [],
+                      []
+                    ],
+                    "phase": [
+                      [
+                        "开工"
+                      ],
+                      [
+                        "完工"
+                      ]
+                    ],
+                    "recipient": [
+                      [],
+                      []
+                    ],
+                    "time": [
+                      {
+                        "end": "2014-12-31",
+                        "start": "2014-01-01",
+                        "word": "2014年"
+                      },
+                      {
+                        "end": "2019-12-31",
+                        "start": "2019-01-01",
+                        "word": "2019年"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "name": "政策",
+                  "reason": "未引用政策原件。",
+                  "refs": [
+                    "c4be94a61e5a58c2bc21bf98a9c6a782be13a0631057472edd0351d4e0030784",
+                    "563a7455fa10b183ddb5bdf7b934873ac11be889c2efd391479e8a1b9b5d0088"
+                  ],
+                  "status": "na",
+                  "values": {
+                    "actions": [],
+                    "documents": [],
+                    "duration": [],
+                    "exceptions": [],
+                    "issuer": [],
+                    "limits": [],
+                    "locations": [],
+                    "risk": false,
+                    "subject": [],
+                    "trigger": [
+                      "2014年",
+                      "2019年"
+                    ],
+                    "units": []
+                  }
+                }
+              ],
+              "depends": [
+                "c4be94a61e5a58c2bc21bf98a9c6a782be13a0631057472edd0351d4e0030784",
+                "563a7455fa10b183ddb5bdf7b934873ac11be889c2efd391479e8a1b9b5d0088"
+              ],
+              "reason": "分别谈开工和完工，两个阶段可以并存。",
+              "status": "excluded"
+            },
+            "at": "2026-12-20T10:21:35.687+00:00",
+            "attempt": "77521cb5d083fa9afb14dc3f",
+            "depends": [
+              "c4be94a61e5a58c2bc21bf98a9c6a782be13a0631057472edd0351d4e0030784",
+              "563a7455fa10b183ddb5bdf7b934873ac11be889c2efd391479e8a1b9b5d0088"
+            ],
+            "incomplete": false,
+            "invalid": false,
+            "kind": "N",
+            "pair_id": "74d5d50957949a77947289fafd5fc86dc1c328a44998e72d7d391062d5dd0eb8",
+            "protocol": "cited-1",
+            "read_support": true,
+            "reason": "同一工程西段首次动工与全部竣工属不同阶段，时间兼容",
+            "reported_kind": "N",
+            "reported_reason": "同一工程西段首次动工与全部竣工属不同阶段，时间兼容",
+            "type": "opinion",
+            "witness": [
+              {
+                "exact": "是在2014年弄的",
+                "id": "S1.0",
+                "start": 5,
+                "stop": 14
+              },
+              {
+                "exact": "到2019年才弄好",
+                "id": "S2.0",
+                "start": 5,
+                "stop": 14
+              }
+            ]
+          },
+          {
+            "actor": "gemini-4-neon-high · Google Antigravity CLI · 复核本机候选",
+            "assessment": {
+              "criteria": [
+                {
+                  "name": "主体",
+                  "reason": "未发现需要单独辨别身份的线索。",
+                  "refs": [],
+                  "status": "na",
+                  "values": {
+                    "identifiers": [
+                      [],
+                      []
+                    ],
+                    "roles": [
+                      [],
+                      []
+                    ],
+                    "units": [
+                      [],
+                      []
+                    ]
+                  }
+                },
+                {
+                  "name": "事件",
+                  "reason": "分别谈开工和完工，两个阶段可以并存。",
+                  "refs": [
+                    "c4be94a61e5a58c2bc21bf98a9c6a782be13a0631057472edd0351d4e0030784",
+                    "563a7455fa10b183ddb5bdf7b934873ac11be889c2efd391479e8a1b9b5d0088"
+                  ],
+                  "status": "excluded",
+                  "values": {
+                    "basis": [
+                      [],
+                      []
+                    ],
+                    "batch": [
+                      [],
+                      []
+                    ],
+                    "phase": [
+                      [
+                        "开工"
+                      ],
+                      [
+                        "完工"
+                      ]
+                    ],
+                    "recipient": [
+                      [],
+                      []
+                    ],
+                    "time": [
+                      {
+                        "end": "2014-12-31",
+                        "start": "2014-01-01",
+                        "word": "2014年"
+                      },
+                      {
+                        "end": "2019-12-31",
+                        "start": "2019-01-01",
+                        "word": "2019年"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "name": "政策",
+                  "reason": "未引用政策原件。",
+                  "refs": [
+                    "c4be94a61e5a58c2bc21bf98a9c6a782be13a0631057472edd0351d4e0030784",
+                    "563a7455fa10b183ddb5bdf7b934873ac11be889c2efd391479e8a1b9b5d0088"
+                  ],
+                  "status": "na",
+                  "values": {
+                    "actions": [],
+                    "documents": [],
+                    "duration": [],
+                    "exceptions": [],
+                    "issuer": [],
+                    "limits": [],
+                    "locations": [],
+                    "risk": false,
+                    "subject": [],
+                    "trigger": [
+                      "2014年",
+                      "2019年"
+                    ],
+                    "units": []
+                  }
+                }
+              ],
+              "depends": [
+                "c4be94a61e5a58c2bc21bf98a9c6a782be13a0631057472edd0351d4e0030784",
+                "563a7455fa10b183ddb5bdf7b934873ac11be889c2efd391479e8a1b9b5d0088"
+              ],
+              "reason": "分别谈开工和完工，两个阶段可以并存。",
+              "status": "excluded"
+            },
+            "at": "2026-12-20T10:22:26.889+00:00",
+            "attempt": "cb356e8bbf71dc8ee36392e8",
+            "depends": [
+              "c4be94a61e5a58c2bc21bf98a9c6a782be13a0631057472edd0351d4e0030784",
+              "563a7455fa10b183ddb5bdf7b934873ac11be889c2efd391479e8a1b9b5d0088"
+            ],
+            "incomplete": false,
+            "invalid": false,
+            "kind": "N",
+            "pair_id": "74d5d50957949a77947289fafd5fc86dc1c328a44998e72d7d391062d5dd0eb8",
+            "protocol": "cited-1",
+            "read_support": true,
+            "reason": "左指西段首次动工，右指西段全部竣工，分属开工与完工不同阶段，时间兼容可同时成立。",
+            "reported_kind": "N",
+            "reported_reason": "左指西段首次动工，右指西段全部竣工，分属开工与完工不同阶段，时间兼容可同时成立。",
+            "type": "opinion",
+            "witness": [
+              {
+                "exact": "木廊引水渠是在2014年弄的",
+                "id": "S1.0",
+                "start": 0,
+                "stop": 14
+              },
+              {
+                "exact": "木廊引水渠到2019年才弄好",
+                "id": "S2.0",
+                "start": 0,
+                "stop": 14
+              }
+            ]
+          }
+        ],
+        "related": [],
+        "saved": [],
+        "stale": false,
+        "supports": [
+          {
+            "anchor": {
+              "exact": "我说的是西段首次动工，不是完工。",
+              "id": "S1.1",
+              "start": 0,
+              "stop": 16
+            },
+            "at": "2026-12-20T10:21:14.256+00:00",
+            "binding": {
+              "date": "",
+              "digest": "1eb32f0f2e97a6550877a35970c6b67399678ec8cd497c195bac1d2ef85cc2d5",
+              "edition": "original",
+              "group": "S1",
+              "location": "第 2 发言段 · L3-L4 · 段起 00:01:00",
+              "path": "0.txt",
+              "quote_hash": "4c5ffafd90e5d2c8944e71dee1629ed50897956100e04801ec69fcf2041dae6d",
+              "rev": "8c3accd8df75f05a1feec98d69fda66bc60141dba1682efb07d30f400463e82a",
+              "segment": "S000002",
+              "source": "S1",
+              "speaker": "发言人",
+              "unit": 1,
+              "version": ""
+            },
+            "citation": {
+              "location": "第 2 发言段 · L3-L4 · 段起 00:01:00",
+              "page": null
+            },
+            "id": "c4be94a61e5a58c2bc21bf98a9c6a782be13a0631057472edd0351d4e0030784",
+            "origin": "manual",
+            "proof": "9ed338b952f3dc3a1f19c6685e684771386fb50ff74c2696e68727b064368ba6",
+            "purpose": "stage",
+            "required": true,
+            "serial": 1,
+            "stale": false,
+            "target": "S1.0",
+            "withdrawn": false
+          },
+          {
+            "anchor": {
+              "exact": "这里是说西段工程全部竣工。",
+              "id": "S2.1",
+              "start": 0,
+              "stop": 13
+            },
+            "at": "2026-12-20T10:21:14.261+00:00",
+            "binding": {
+              "date": "",
+              "digest": "e00c0269645bbba0d7de3a065acd547650416b3b1fc0f0a5a92cc17f7d81b95a",
+              "edition": "original",
+              "group": "S2",
+              "location": "第 2 发言段 · L3-L4 · 段起 00:01:00",
+              "path": "1.txt",
+              "quote_hash": "1b4b8caef0601f3c9970f40bef37023f3e18cd20bf24f94b53f0e771390d7689",
+              "rev": "415c347d16b0dd509101727225f63045e29d15be44271e64730275f54eeb4230",
+              "segment": "S000002",
+              "source": "S2",
+              "speaker": "发言人",
+              "unit": 1,
+              "version": ""
+            },
+            "citation": {
+              "location": "第 2 发言段 · L3-L4 · 段起 00:01:00",
+              "page": null
+            },
+            "id": "563a7455fa10b183ddb5bdf7b934873ac11be889c2efd391479e8a1b9b5d0088",
+            "origin": "manual",
+            "proof": "9ed338b952f3dc3a1f19c6685e684771386fb50ff74c2696e68727b064368ba6",
+            "purpose": "stage",
+            "required": true,
+            "serial": 2,
+            "stale": false,
+            "target": "S2.0",
+            "withdrawn": false
+          }
+        ]
+      }
+    ],
+    "project": "test",
+    "review_counts": [
+      {
+        "actor": "gpt-6.3-astra · Codex CLI · 复核本机候选",
+        "compared": 1,
+        "negative": 1
+      },
+      {
+        "actor": "gemini-4-neon-high · Google Antigravity CLI · 复核本机候选",
+        "compared": 1,
+        "negative": 1
+      }
+    ],
+    "run_id": "677c49c584b098cb76ecc3b4a0c0d1c5",
+    "snapshot": {
+      "sources": {
+        "S1": {
+          "date": "",
+          "digest": "1eb32f0f2e97a6550877a35970c6b67399678ec8cd497c195bac1d2ef85cc2d5",
+          "edition": "original",
+          "group": "S1",
+          "label": "原始转录",
+          "rel_path": "0.txt",
+          "rev": "8c3accd8df75f05a1feec98d69fda66bc60141dba1682efb07d30f400463e82a",
+          "terms": [],
+          "title": "0",
+          "total": 3,
+          "units": [
+            "S1.0",
+            "S1.1"
+          ],
+          "version": ""
+        },
+        "S2": {
+          "date": "",
+          "digest": "e00c0269645bbba0d7de3a065acd547650416b3b1fc0f0a5a92cc17f7d81b95a",
+          "edition": "original",
+          "group": "S2",
+          "label": "原始转录",
+          "rel_path": "1.txt",
+          "rev": "415c347d16b0dd509101727225f63045e29d15be44271e64730275f54eeb4230",
+          "terms": [],
+          "title": "1",
+          "total": 3,
+          "units": [
+            "S2.0",
+            "S2.1"
+          ],
+          "version": ""
+        }
+      },
+      "terms": false,
+      "units": {
+        "S1.0": {
+          "location": "第 1 发言段 · L1-L2 · 段起 00:00:01",
+          "segment": "S000001",
+          "source": "S1",
+          "speaker": "发言人",
+          "text": "木廊引水渠是在2014年弄的。",
+          "unit": 0
+        },
+        "S1.1": {
+          "excerpt": true,
+          "location": "第 2 发言段 · L3-L4 · 段起 00:01:00",
+          "segment": "S000002",
+          "source": "S1",
+          "speaker": "发言人",
+          "text": "我说的是西段首次动工，不是完工。",
+          "unit": 1
+        },
+        "S2.0": {
+          "location": "第 1 发言段 · L1-L2 · 段起 00:00:01",
+          "segment": "S000001",
+          "source": "S2",
+          "speaker": "发言人",
+          "text": "木廊引水渠到2019年才弄好。",
+          "unit": 0
+        },
+        "S2.1": {
+          "excerpt": true,
+          "location": "第 2 发言段 · L3-L4 · 段起 00:01:00",
+          "segment": "S000002",
+          "source": "S2",
+          "speaker": "发言人",
+          "text": "这里是说西段工程全部竣工。",
+          "unit": 1
+        }
+      }
+    },
+    "summary": {
+      "disagreement": 1,
+      "local": 3,
+      "pairs": 1,
+      "sources": 2,
+      "stale": 0,
+      "units": 4,
+      "unresolved": 1
+    },
+    "vector": false
+  }
+}

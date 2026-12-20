@@ -1,0 +1,700 @@
+{
+  "checksum": "9e14aebea8d1f85ff5709b24f2c158e9ba17bdbe9d10c880b258255d360510b4",
+  "format": "PaperRAG/consistency/2",
+  "report": {
+    "created": "2026-12-20T10:22:33.054+00:00",
+    "label": "example0、example1 · 2 份",
+    "log": [
+      {
+        "accepted": 1,
+        "at": "2026-12-20T10:22:33.054+00:00",
+        "candidates": 4,
+        "rejected": 0,
+        "type": "local"
+      },
+      {
+        "actor": "gpt-6.3-astra · Codex CLI · 自主配对",
+        "at": "2026-12-20T10:22:33.061+00:00",
+        "automatic": true,
+        "chars": 76,
+        "chars_max": 3604,
+        "client": "codex",
+        "dates": false,
+        "directory": false,
+        "discovery": 1,
+        "done": 0,
+        "failures": 0,
+        "mode": "agent",
+        "model": "gpt-6.3-astra",
+        "policy": false,
+        "protocol": "cited-1",
+        "read_chars": 76,
+        "recipient": "Codex CLI",
+        "repeated_max": 3528,
+        "requests": 2,
+        "supplement": "bounded",
+        "targeted": false,
+        "terms": false,
+        "type": "start",
+        "units": 4,
+        "unknown": 0,
+        "verified_pairs": 0
+      },
+      {
+        "actor": "gpt-6.3-astra · Codex CLI · 自主配对",
+        "at": "2026-12-20T10:22:33.062+00:00",
+        "index": 1,
+        "key": "f0",
+        "parts": 4,
+        "read_chars": 76,
+        "stage": "find",
+        "type": "request"
+      },
+      {
+        "actor": "gpt-6.3-astra · Codex CLI · 自主配对",
+        "at": "2026-12-20T10:22:41.320+00:00",
+        "checked": 0,
+        "elapsed": 8.254,
+        "fetched": 1,
+        "index": 1,
+        "key": "f0",
+        "parts": 4,
+        "picked": 0,
+        "read_chars": 76,
+        "rejected": 0,
+        "reported": null,
+        "stage": "find",
+        "type": "batch",
+        "usage": {
+          "cache_tokens": 12544,
+          "input_tokens": 13398,
+          "output_tokens": 31
+        }
+      },
+      {
+        "actor": "gpt-6.3-astra · Codex CLI · 自主配对",
+        "at": "2026-12-20T10:22:41.324+00:00",
+        "index": 2,
+        "key": "21733577dd",
+        "parts": 2,
+        "read_chars": 76,
+        "stage": "judge",
+        "type": "request"
+      },
+      {
+        "actor": "gpt-6.3-astra · Codex CLI · 自主配对",
+        "at": "2026-12-20T10:22:50.391+00:00",
+        "checked": 1,
+        "elapsed": 9.061,
+        "fetched": 0,
+        "index": 2,
+        "key": "21733577dd",
+        "parts": 2,
+        "picked": 0,
+        "read_chars": 76,
+        "rejected": 0,
+        "reported": null,
+        "stage": "judge",
+        "type": "batch",
+        "usage": {
+          "cache_tokens": 12544,
+          "input_tokens": 13639,
+          "output_tokens": 63
+        }
+      },
+      {
+        "actor": "gpt-6.3-astra · Codex CLI · 自主配对",
+        "at": "2026-12-20T10:22:50.391+00:00",
+        "delivered": 4,
+        "detail": "本轮已完成，模型判读 1 对。请回到跨访谈核对查看。",
+        "judged": 1,
+        "read_chars": 152,
+        "request_count": 2,
+        "requested_count": 1,
+        "status": "done",
+        "type": "end"
+      }
+    ],
+    "pairs": [
+      {
+        "assessment": {
+          "criteria": [
+            {
+              "name": "主体",
+              "reason": "未发现需要单独辨别身份的线索。",
+              "refs": [],
+              "status": "na",
+              "values": {
+                "identifiers": [
+                  [],
+                  []
+                ],
+                "roles": [
+                  [],
+                  []
+                ],
+                "units": [
+                  [
+                    "河东站"
+                  ],
+                  [
+                    "河东站"
+                  ]
+                ]
+              }
+            },
+            {
+              "name": "事件",
+              "reason": "两段日期不重叠，请确认所说的是同一次动作。",
+              "refs": [],
+              "status": "supported",
+              "values": {
+                "basis": [
+                  [],
+                  []
+                ],
+                "batch": [
+                  [
+                    "一次"
+                  ],
+                  [
+                    "第一次"
+                  ]
+                ],
+                "disjoint": true,
+                "phase": [
+                  [],
+                  []
+                ],
+                "recipient": [
+                  [],
+                  []
+                ],
+                "time": [
+                  {
+                    "end": "2019-05-31",
+                    "start": "2019-05-01",
+                    "word": "2019年五月"
+                  },
+                  {
+                    "end": "2021-08-31",
+                    "start": "2021-08-01",
+                    "word": "2021年8月"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "政策",
+              "reason": "未引用政策原件。",
+              "refs": [],
+              "status": "na",
+              "values": {
+                "actions": [],
+                "documents": [],
+                "duration": [],
+                "exceptions": [],
+                "issuer": [],
+                "limits": [],
+                "locations": [
+                  "河东站"
+                ],
+                "risk": false,
+                "subject": [],
+                "trigger": [
+                  "2019年五月",
+                  "2021年8月"
+                ],
+                "units": [
+                  "一次",
+                  "一次"
+                ]
+              }
+            }
+          ],
+          "depends": [],
+          "reason": "两段日期不重叠，请确认所说的是同一次动作。",
+          "status": "supported"
+        },
+        "basis_revision": 0,
+        "checks": [],
+        "decision": null,
+        "decisions": [],
+        "disagreement": false,
+        "ends": [
+          {
+            "exact": "河东站头一次卖票是2019年五月。",
+            "id": "S1.1",
+            "start": 0,
+            "stop": 17
+          },
+          {
+            "exact": "河东站第一次卖票是在2021年8月。",
+            "id": "S2.1",
+            "start": 0,
+            "stop": 18
+          }
+        ],
+        "id": "c98ad54865fb77b5150ff509f7a3bbaa829e30ec34845145129eb45133ccc4cf",
+        "must_review": false,
+        "opinions": [
+          {
+            "actor": "local",
+            "at": "2026-12-20T10:22:33.054+00:00",
+            "kind": "T",
+            "pair_id": "c98ad54865fb77b5150ff509f7a3bbaa829e30ec34845145129eb45133ccc4cf",
+            "reason": "时间写法不一致，请核对是否同一事件、同一阶段。",
+            "type": "opinion"
+          }
+        ],
+        "related": [
+          "7e0d40005c4cc4902155602270c6f46d7da29d534b86c8ea47d098ee541bd974"
+        ],
+        "saved": [],
+        "stale": false,
+        "supports": []
+      },
+      {
+        "assessment": {
+          "criteria": [
+            {
+              "name": "主体",
+              "reason": "未发现需要单独辨别身份的线索。",
+              "refs": [],
+              "status": "na",
+              "values": {
+                "identifiers": [
+                  [],
+                  []
+                ],
+                "roles": [
+                  [],
+                  []
+                ],
+                "units": [
+                  [
+                    "请问河东站"
+                  ],
+                  [
+                    "河东站"
+                  ]
+                ]
+              }
+            },
+            {
+              "name": "事件",
+              "reason": "两段日期不重叠，请确认所说的是同一次动作。",
+              "refs": [
+                "d445eef1b834d765558d136e5b998b4923de4f56357db4241ac70082426bddf8",
+                "e3caefddf0e2a4f68c2caee04b106795180ed3a171167f932849043e6071dd14"
+              ],
+              "status": "supported",
+              "values": {
+                "basis": [
+                  [],
+                  []
+                ],
+                "batch": [
+                  [
+                    "一次",
+                    "第一次"
+                  ],
+                  [
+                    "第一次"
+                  ]
+                ],
+                "disjoint": true,
+                "phase": [
+                  [],
+                  []
+                ],
+                "recipient": [
+                  [],
+                  []
+                ],
+                "time": [
+                  {
+                    "end": "2019-05-31",
+                    "start": "2019-05-01",
+                    "word": "2019年五月"
+                  },
+                  {
+                    "end": "2021-08-31",
+                    "start": "2021-08-01",
+                    "word": "2021年8月"
+                  }
+                ]
+              }
+            },
+            {
+              "name": "政策",
+              "reason": "未引用政策原件。",
+              "refs": [],
+              "status": "na",
+              "values": {
+                "actions": [],
+                "documents": [],
+                "duration": [],
+                "exceptions": [],
+                "issuer": [],
+                "limits": [],
+                "locations": [],
+                "risk": false,
+                "subject": [],
+                "trigger": [
+                  "2019年五月",
+                  "2021年8月"
+                ],
+                "units": [
+                  "一次",
+                  "一次"
+                ]
+              }
+            }
+          ],
+          "depends": [
+            "d445eef1b834d765558d136e5b998b4923de4f56357db4241ac70082426bddf8",
+            "e3caefddf0e2a4f68c2caee04b106795180ed3a171167f932849043e6071dd14"
+          ],
+          "reason": "两段日期不重叠，请确认所说的是同一次动作。",
+          "status": "supported"
+        },
+        "basis_revision": 2,
+        "checks": [],
+        "decision": null,
+        "decisions": [],
+        "disagreement": false,
+        "ends": [
+          {
+            "exact": "头一次卖票是2019年五月",
+            "id": "S1.1",
+            "start": 3,
+            "stop": 16
+          },
+          {
+            "exact": "第一次卖票是在2021年8月",
+            "id": "S2.1",
+            "start": 3,
+            "stop": 17
+          }
+        ],
+        "id": "7e0d40005c4cc4902155602270c6f46d7da29d534b86c8ea47d098ee541bd974",
+        "must_review": false,
+        "opinions": [
+          {
+            "actor": "gpt-6.3-astra · Codex CLI · 自主配对",
+            "assessment": {
+              "criteria": [
+                {
+                  "name": "主体",
+                  "reason": "未发现需要单独辨别身份的线索。",
+                  "refs": [],
+                  "status": "na",
+                  "values": {
+                    "identifiers": [
+                      [],
+                      []
+                    ],
+                    "roles": [
+                      [],
+                      []
+                    ],
+                    "units": [
+                      [
+                        "请问河东站"
+                      ],
+                      [
+                        "河东站"
+                      ]
+                    ]
+                  }
+                },
+                {
+                  "name": "事件",
+                  "reason": "两段日期不重叠，请确认所说的是同一次动作。",
+                  "refs": [
+                    "d445eef1b834d765558d136e5b998b4923de4f56357db4241ac70082426bddf8",
+                    "e3caefddf0e2a4f68c2caee04b106795180ed3a171167f932849043e6071dd14"
+                  ],
+                  "status": "supported",
+                  "values": {
+                    "basis": [
+                      [],
+                      []
+                    ],
+                    "batch": [
+                      [
+                        "一次",
+                        "第一次"
+                      ],
+                      [
+                        "第一次"
+                      ]
+                    ],
+                    "disjoint": true,
+                    "phase": [
+                      [],
+                      []
+                    ],
+                    "recipient": [
+                      [],
+                      []
+                    ],
+                    "time": [
+                      {
+                        "end": "2019-05-31",
+                        "start": "2019-05-01",
+                        "word": "2019年五月"
+                      },
+                      {
+                        "end": "2021-08-31",
+                        "start": "2021-08-01",
+                        "word": "2021年8月"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "name": "政策",
+                  "reason": "未引用政策原件。",
+                  "refs": [],
+                  "status": "na",
+                  "values": {
+                    "actions": [],
+                    "documents": [],
+                    "duration": [],
+                    "exceptions": [],
+                    "issuer": [],
+                    "limits": [],
+                    "locations": [],
+                    "risk": false,
+                    "subject": [],
+                    "trigger": [
+                      "2019年五月",
+                      "2021年8月"
+                    ],
+                    "units": [
+                      "一次",
+                      "一次"
+                    ]
+                  }
+                }
+              ],
+              "depends": [
+                "d445eef1b834d765558d136e5b998b4923de4f56357db4241ac70082426bddf8",
+                "e3caefddf0e2a4f68c2caee04b106795180ed3a171167f932849043e6071dd14"
+              ],
+              "reason": "两段日期不重叠，请确认所说的是同一次动作。",
+              "status": "supported"
+            },
+            "at": "2026-12-20T10:22:50.390+00:00",
+            "attempt": "e54cdebcf4d8be0ab9c2815b",
+            "depends": [
+              "d445eef1b834d765558d136e5b998b4923de4f56357db4241ac70082426bddf8",
+              "e3caefddf0e2a4f68c2caee04b106795180ed3a171167f932849043e6071dd14"
+            ],
+            "incomplete": false,
+            "invalid": false,
+            "kind": "T",
+            "pair_id": "7e0d40005c4cc4902155602270c6f46d7da29d534b86c8ea47d098ee541bd974",
+            "protocol": "cited-1",
+            "read_support": true,
+            "reason": "两处均指该站首次正式对外售票，年月明确不相容",
+            "reported_kind": "T",
+            "reported_reason": "两处均指该站首次正式对外售票，年月明确不相容",
+            "type": "opinion",
+            "witness": [
+              {
+                "exact": "头一次卖票是2019年五月",
+                "id": "S1.1",
+                "start": 3,
+                "stop": 16
+              },
+              {
+                "exact": "第一次卖票是在2021年8月",
+                "id": "S2.1",
+                "start": 3,
+                "stop": 17
+              }
+            ]
+          }
+        ],
+        "related": [
+          "c98ad54865fb77b5150ff509f7a3bbaa829e30ec34845145129eb45133ccc4cf"
+        ],
+        "saved": [],
+        "stale": false,
+        "supports": [
+          {
+            "anchor": {
+              "exact": "请问河东站第一次正式对外售票是什么时候？",
+              "id": "S1.0",
+              "start": 0,
+              "stop": 20
+            },
+            "at": "2026-12-20T10:22:50.389+00:00",
+            "binding": {
+              "date": "",
+              "digest": "638c8e1dad5b91047cb56ade769065bba7d297a75d432b13dcd7e45f2dd19ec1",
+              "edition": "original",
+              "group": "S1",
+              "location": "第 1 发言段 · L1-L2 · 段起 00:00:05",
+              "path": "example0.txt",
+              "quote_hash": "0cbb164b1c21635b2f12b27b1558d092aba3bd8a8133e51a9fc4bba6c0618970",
+              "rev": "667ef10e26e5fac13b05278c5743a55a099620d83a774537282abea76664fbcc",
+              "segment": "S000001",
+              "source": "S1",
+              "speaker": "访谈员",
+              "unit": 0,
+              "version": ""
+            },
+            "citation": {
+              "location": "第 1 发言段 · L1-L2 · 段起 00:00:05",
+              "page": null
+            },
+            "id": "d445eef1b834d765558d136e5b998b4923de4f56357db4241ac70082426bddf8",
+            "origin": "agent",
+            "proof": "629f9978ce8656e71083848424c51883351930e748028ec5581dfc558739991b",
+            "purpose": "question",
+            "required": true,
+            "serial": 1,
+            "stale": false,
+            "target": "S1.1",
+            "withdrawn": false
+          },
+          {
+            "anchor": {
+              "exact": "这里问的是河东站首次正式向公众售票的日期。",
+              "id": "S2.0",
+              "start": 0,
+              "stop": 21
+            },
+            "at": "2026-12-20T10:22:50.390+00:00",
+            "binding": {
+              "date": "",
+              "digest": "db1b86a2af44beb07e2332b9524fbf062ff619cf27a3cd0803e458c955787fa0",
+              "edition": "original",
+              "group": "S2",
+              "location": "第 1 发言段 · L1-L2 · 段起 00:00:05",
+              "path": "example1.txt",
+              "quote_hash": "3160304bb3bd8934d2f18cf63ecc6404ef9fa9dc4e1845704edcac40297e959a",
+              "rev": "61a20c6eade5815fe1e225ffd4790b5376b9bbcbb36d041ef4b6694edfe79941",
+              "segment": "S000001",
+              "source": "S2",
+              "speaker": "访谈员",
+              "unit": 0,
+              "version": ""
+            },
+            "citation": {
+              "location": "第 1 发言段 · L1-L2 · 段起 00:00:05",
+              "page": null
+            },
+            "id": "e3caefddf0e2a4f68c2caee04b106795180ed3a171167f932849043e6071dd14",
+            "origin": "agent",
+            "proof": "629f9978ce8656e71083848424c51883351930e748028ec5581dfc558739991b",
+            "purpose": "question",
+            "required": true,
+            "serial": 2,
+            "stale": false,
+            "target": "S2.1",
+            "withdrawn": false
+          }
+        ]
+      }
+    ],
+    "project": "fictional",
+    "review_counts": [
+      {
+        "actor": "gpt-6.3-astra · Codex CLI · 自主配对",
+        "compared": 1,
+        "negative": 0
+      }
+    ],
+    "run_id": "c815356f4482843bce9941fbce06a610",
+    "snapshot": {
+      "sources": {
+        "S1": {
+          "date": "",
+          "digest": "638c8e1dad5b91047cb56ade769065bba7d297a75d432b13dcd7e45f2dd19ec1",
+          "edition": "original",
+          "group": "S1",
+          "label": "原始转录",
+          "rel_path": "example0.txt",
+          "rev": "667ef10e26e5fac13b05278c5743a55a099620d83a774537282abea76664fbcc",
+          "terms": [],
+          "title": "example0",
+          "total": 3,
+          "units": [
+            "S1.0",
+            "S1.1"
+          ],
+          "version": ""
+        },
+        "S2": {
+          "date": "",
+          "digest": "db1b86a2af44beb07e2332b9524fbf062ff619cf27a3cd0803e458c955787fa0",
+          "edition": "original",
+          "group": "S2",
+          "label": "原始转录",
+          "rel_path": "example1.txt",
+          "rev": "61a20c6eade5815fe1e225ffd4790b5376b9bbcbb36d041ef4b6694edfe79941",
+          "terms": [],
+          "title": "example1",
+          "total": 3,
+          "units": [
+            "S2.0",
+            "S2.1"
+          ],
+          "version": ""
+        }
+      },
+      "terms": false,
+      "units": {
+        "S1.0": {
+          "excerpt": true,
+          "location": "第 1 发言段 · L1-L2 · 段起 00:00:05",
+          "segment": "S000001",
+          "source": "S1",
+          "speaker": "访谈员",
+          "text": "请问河东站第一次正式对外售票是什么时候？",
+          "unit": 0
+        },
+        "S1.1": {
+          "location": "第 2 发言段 · L3-L4 · 段起 00:00:20",
+          "segment": "S000002",
+          "source": "S1",
+          "speaker": "受访者",
+          "text": "河东站头一次卖票是2019年五月。",
+          "unit": 1
+        },
+        "S2.0": {
+          "excerpt": true,
+          "location": "第 1 发言段 · L1-L2 · 段起 00:00:05",
+          "segment": "S000001",
+          "source": "S2",
+          "speaker": "访谈员",
+          "text": "这里问的是河东站首次正式向公众售票的日期。",
+          "unit": 0
+        },
+        "S2.1": {
+          "location": "第 2 发言段 · L3-L4 · 段起 00:00:20",
+          "segment": "S000002",
+          "source": "S2",
+          "speaker": "受访者",
+          "text": "河东站第一次卖票是在2021年8月。",
+          "unit": 1
+        }
+      }
+    },
+    "summary": {
+      "disagreement": 0,
+      "local": 4,
+      "pairs": 2,
+      "sources": 2,
+      "stale": 0,
+      "units": 4,
+      "unresolved": 2
+    },
+    "vector": false
+  }
+}

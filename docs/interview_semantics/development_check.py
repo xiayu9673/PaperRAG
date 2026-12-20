@@ -14,6 +14,8 @@ def build():
     data = {k: z for k, z in corpus().items() if k[0] in "PD"}
     for i, (domain, label, a, b) in enumerate(read_rows(HOME / "development_cases.txt"), 1):
         data[f"H{i:02}"] = dict(domain=domain, expect=label, text=[a, b], policy=domain == "规", date="")
+    for i, (domain, label, a, b) in enumerate(read_rows(HOME / "unseen.txt"), 1):
+        data[f"X{i:02}"] = dict(domain=domain, expect=label, text=[a, b], policy=domain == "规", date="")
     rows = []
     for k, case in data.items():
         snap = dict(sources={}, units={})
@@ -70,7 +72,7 @@ def summary(rows, method):
 
 if __name__ == "__main__":
     rows = build()
-    for group in ["P", "D", "H"]:
+    for group in ["P", "D", "H", "X"]:
         subset = [r for r in rows if r["id"].startswith(group)]
         print(group, *[summary(subset, m) for m in ("before", "after")])
         print([(r["id"], r["expect"], r["after"]) for r in subset if r["after"] != [r["expect"]]])
