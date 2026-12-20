@@ -85,7 +85,7 @@
 
 ## 四、当前归档基线与后续规划
 
-- **访谈稿清洗质量评测（架构实验完成）**　[四组对照实测](REVIEW_ARCHITECTURE_EXPERIMENT.md) · [正式开发方案](REVIEW_WORKBENCH_PLAN.md) · [逐条回放](review_eval/architecture_v1/report.html) · [评测方法与八个开源仓库](REVIEW_EVALUATION_RESEARCH.md) · [执行规程与选型标准](REVIEW_EVALUATION.md) · [合成试标包](review_eval/README.md)。按首次提交、实际入队、人工处理及确认稿四个时点评价。先做独立回放和逐点评分，语义主评逐段通读，风险分歧由研究者裁决。现有结果仅为合成文本的评审器对照，真实样本试标与清洗助手排名未做。
+- **访谈稿清洗质量评测（已更新本机，尚未正式发布）**　[评测引擎与离线复算](REVIEW_EVAL_ENGINE.md) · [正式方案](REVIEW_WORKBENCH_PLAN.md) · [评测规程](REVIEW_EVALUATION.md) · [架构实测](REVIEW_ARCHITECTURE_EXPERIMENT.md) · [使用说明](../USAGE.md#访谈稿清洗质量评测本地开发版)。技术验收已通过，开发版沿用 2.2.0，评测不自动审批、改写或进入检索。六组脱敏访谈的两家盲评已封存。人工双标和真实质量验收暂缓，收到 A、B 两份独立终稿后再核对、裁决和计分。[工作日志和待办](CHANGELOG_2026-12-20_v2.2.0.md#五待后续更新内容roadmap)中的下一项开发任务为跨访谈一致性检查。
 
 - **[v2.2.0 研究证据管理工作台](CHANGELOG_2026-12-20_v2.2.0.md)（已更新本机，尚未发布）**　[方案与验收](EVIDENCE_WORKBENCH.md) · [产品及源码调研](EVIDENCE_RESEARCH.md) · [独立交互样例](EVIDENCE_DEMO.html) · [已接入工作台的操作说明](../USAGE.md#研究证据工作台v220-本地开发中)。`evidence_store.py` 管理 Studio 六表及项目内关系，`evidence_resolver.py` 重读原件与确认版本，`evidence_routes.py` 处理本机操作和授权，`evidence_output.py` 统一出口，`evidence_mcp.py` 提供独立只读连接。新包格式 `PaperRAG/2`，可读旧包。独立候选 39581f0 的[双平台验收](https://github.com/xiayu9673/PaperRAG/actions/runs/50569393811)和两种合成备份双向交换均通过。本机已更新，保留升级前副本。下一阶段先建立获准的脱敏访谈评测集，再做跨访谈一致性与本机半自动脱敏。
 - **[v2.1.2 测试分支](CHANGELOG_2026-12-19_v2.1.2.md)**　ranking.py 管理完整片段评分、问题分段与低频词补查。store.py 只在既定范围内提供候选，校对稿继续通过 ReviewIndex 过滤。短期复用问题向量和相同批次的精排分数。[本机检索评测](RETRIEVAL_EVALUATION.md)可复核证据排名。scan_pages.py 管理影印页缓存和按原句保存的独立核验记录。核验记录需匹配两份源文件内容和原片段。
@@ -94,4 +94,4 @@
 - **真实科研压测与跨平台复验**：在获准脱敏田野样本上实测 Claude Code / Codex / DeepSeek Harness 清洗效果与 Token 消耗；在论文写作流中联调通用 MCP `edition="confirmed"` 与原文对照；补充 Windows 10 / 11 真机安装、开机自启、RapidOCR 批次单页定位、校园 WebVPN、万方真实题录与验证码下载复验。
 - **下一阶段轻量性能与体验优化**　扩大跨语种和长文精排质量评测，按实机反馈微调全局检索面板（`⌘K`）、通知中心与批量导入弹窗排版。
 - **历史里程碑参考**：`v1.0.0` 至 `v1.0.3`（含 `v1.0.2` 质量加固）完成 Windows 11 验收、64 项深度审计修复与 Full/Lite 自动发布；`v1.1.0` 完成三站直连采集、原生模型接口与 MCP 接入；`v2.0.0` 完成一手资料清洗工作台。
-- **产品自检与更新日志**　每次更新后按[产品设计原则](DESIGN_PRINCIPLES.md)的 11 问自检，特别检查失败提示和重试流程。将变更记入当期日志，逐项核对软件内文案与 GitHub 说明，记录已修正、无需改动或待同步的内容。按[第三节规范](DESIGN_PRINCIPLES.md#三更新日志编写与维护规则)保留「待后续更新内容（Roadmap）」并滚动核对上一期未完成事项。
+- **产品自检与更新日志**　每次更新后按[产品设计原则](DESIGN_PRINCIPLES.md)的自检清单，特别检查失败提示和重试流程。将变更记入当期日志，逐项核对软件内文案与 GitHub 说明，记录已修正、无需改动或待同步的内容。按[第三节规范](DESIGN_PRINCIPLES.md#三更新日志编写与维护规则)保留「待后续更新内容（Roadmap）」并滚动核对上一期未完成事项。
