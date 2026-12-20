@@ -405,7 +405,7 @@ function renderTaskProgressHtml(task, { compact = false, showSteps = true, isQue
 
   const displayDetail = isErr
     ? task.error || task.detail
-    : isDone && task.kind === "summary_batch"
+    : isDone && (task.kind === "summary_batch" || task.kind === "transcription")
     ? task.detail
     : isDone && task.summary
     ? task.summary
@@ -592,6 +592,7 @@ function renderTaskDock() {
           return `<div class="task-card ${esc(t.status || "running")}" data-task-id="${esc(t.task_id)}">
             ${t.title && t.stage_label ? `<div class="tiny-meta" style="margin-bottom:3px;color:var(--ink-muted)">${esc(t.title)}</div>` : ""}
             ${renderTaskProgressHtml(t, { compact: true, showSteps: t.status === "running", isQueued: queued })}
+            ${t.kind === "transcription" ? window.TranscriptionUI?.buttons(t) || "" : ""}
             ${t.kind === "summary_batch" ? batchTaskActions(t) : ""}
             ${t.kind === "gap_analysis" ? `
               <button type="button" class="btn btn-xs btn-ghost gap-open">查看诊断</button>
@@ -609,6 +610,10 @@ function renderTaskDock() {
 
   dock.querySelectorAll?.(".task-card details").forEach(el => {
     el.open = expanded.has(el.closest(".task-card").dataset.taskId);
+  });
+  dock.querySelectorAll?.("[data-transcription]").forEach(btn => btn.onclick = () => {
+    const task = map.get(btn.closest(".task-card").dataset.taskId);
+    if (task) window.TranscriptionUI.action(task, btn);
   });
   dock.querySelectorAll?.(".batch-stop").forEach((btn) => btn.addEventListener("click", async () => {
     btn.disabled = true;
@@ -661,6 +666,7 @@ function applyTaskSnapshot(snap) {
   const active = Array.isArray(snap.active) ? snap.active : [];
   const recent = Array.isArray(snap.recent) ? snap.recent : [];
   // Active first, then newest results. A retry supersedes the old attempt, even on reload.
+  window.TranscriptionUI?.snapshot(active, recent);
   const seenReviews = new Set();
   for (const t of [...active, ...recent]) {
     if (t.kind !== "review" || !t.meta?.job_id) continue;
@@ -4719,7 +4725,7 @@ function mcpAgentPrompt(connection) {
 }
 
 async function openSettingsModal(initialTab = "clipper", onClose = null) {
-  const validTab = ["clipper", "llm", "reranker", "mcp", "backup"].includes(initialTab) ? initialTab : "clipper";
+  const validTab = ["clipper", "llm", "transcription", "reranker", "mcp", "backup"].includes(initialTab) ? initialTab : "clipper";
   let savedModel = false;
   let cur = state.overview?.llm || {};
   try {
@@ -4753,11 +4759,14 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
     <div class="settings-tabs" role="tablist" aria-label="扩展与设置分类">
       <button type="button" class="settings-tab-btn ${validTab === "clipper" ? "active" : ""}" data-settings-tab="clipper" role="tab" aria-selected="${validTab === "clipper"}">浏览器文献采集</button>
       <button type="button" class="settings-tab-btn ${validTab === "llm" ? "active" : ""}" data-settings-tab="llm" role="tab" aria-selected="${validTab === "llm"}">AI 模型接口</button>
+      <button type="button" class="settings-tab-btn ${validTab === "transcription" ? "active" : ""}" data-settings-tab="transcription" role="tab" aria-selected="${validTab === "transcription"}">语音转录</button>
       <button type="button" class="settings-tab-btn ${validTab === "reranker" ? "active" : ""}" data-settings-tab="reranker" role="tab" aria-selected="${validTab === "reranker"}">检索精排</button>
       <button type="button" class="settings-tab-btn ${validTab === "mcp" ? "active" : ""}" data-settings-tab="mcp" role="tab" aria-selected="${validTab === "mcp"}">MCP 接入</button>
       <button type="button" class="settings-tab-btn ${validTab === "backup" ? "active" : ""}" data-settings-tab="backup" role="tab" aria-selected="${validTab === "backup"}">备份与迁移</button>
     </div>
     <div class="settings-pane ${validTab === "backup" ? "" : "hidden"}" data-settings-pane="backup"></div>
+
+    <div class="settings-pane ${validTab === "transcription" ? "" : "hidden"}" data-settings-pane="transcription"></div>
 
     <!-- Tab 1: Browser Literature Clipper -->
     <div class="settings-pane ${validTab === "clipper" ? "" : "hidden"}" data-settings-pane="clipper">
@@ -5005,9 +5014,11 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
         preview.select();
         copyPlainText(preview.value, "已复制本机 MCP 配置");
       });
+      if (validTab === "transcription") window.TranscriptionUI?.settings(root);
       if (validTab === "mcp") showMcp();
       if (validTab === "backup") backupSettings(root);
       const switchSettingsTab = (tabName) => {
+        if (tabName === "transcription") window.TranscriptionUI?.settings(root);
         if (tabName === "mcp") showMcp();
         if (tabName === "backup") backupSettings(root);
         tabBtns.forEach((b) => {
@@ -7084,6 +7095,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     await refreshOverview();
     pushNavHistory();
     await restoreStudioPosition();
+    if (window.location?.hash === "#transcription") await openSettingsModal("transcription");
     if (window.location?.hash === "#clipper") await openSettingsModal("clipper");
     if (window.location?.hash === "#mcp") await openSettingsModal("mcp");
   } catch (err) {

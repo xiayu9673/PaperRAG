@@ -683,7 +683,8 @@ class ReviewCore:
                     row = self._record(project, path)
                 row = row or self._new_record(project, path, target, digest)
                 repair = row["digest"] == digest and self._old_clock_parse(row, target)
-                return {**self._document(row, row["digest"] != digest or repair), "clock_repair": repair}
+                return {**self._document(row, row["digest"] != digest or repair), "clock_repair": repair,
+                        "source_digest": row["digest"]}
             if not row or row["version"] != body.get("version"):
                 raise InputProblem(STALE)
             if action == "rebase":

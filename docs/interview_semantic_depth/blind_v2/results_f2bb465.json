@@ -1,0 +1,262 @@
+{
+ "anomalies": [
+  {
+   "all_unparsed": false,
+   "expected": "U",
+   "family": "unit",
+   "got": "C",
+   "id": "U04_gap",
+   "reason": "两端按相同分母核算的实际数量不同，建议核实是否存在例外。",
+   "swapped_got": "C",
+   "variant": "gap"
+  },
+  {
+   "all_unparsed": false,
+   "expected": "C",
+   "family": "basis",
+   "got": "U",
+   "id": "B03_diff",
+   "reason": "请核对按户、按人还是多户合计，并确认涉及几户或几人。",
+   "swapped_got": "U",
+   "variant": "diff"
+  },
+  {
+   "all_unparsed": false,
+   "expected": "U",
+   "family": "universal",
+   "got": "C",
+   "id": "Q09_gap",
+   "reason": "同一范围的全称陈述和在册个体的直接否认存在分歧。",
+   "swapped_got": "C",
+   "variant": "gap"
+  },
+  {
+   "all_unparsed": true,
+   "expected": "C",
+   "family": "universal",
+   "got": "U",
+   "id": "Q12_diff",
+   "reason": "已有原话，暂未识别可比较的事实。可手工关联解释或核实对象。",
+   "swapped_got": "U",
+   "variant": "diff"
+  },
+  {
+   "all_unparsed": true,
+   "expected": "R",
+   "family": "policy",
+   "got": "U",
+   "id": "P07_diff",
+   "reason": "行为有日期，条款生效或适用期间还须查档。未识别的写法可以人工核实。",
+   "swapped_got": "U",
+   "variant": "diff"
+  },
+  {
+   "all_unparsed": false,
+   "expected": "U",
+   "family": "stage",
+   "got": "T",
+   "id": "S07_gap",
+   "reason": "同一阶段的首次或唯一事件，原话所指时段不重叠。请核对批次。",
+   "swapped_got": "T",
+   "variant": "gap"
+  },
+  {
+   "all_unparsed": false,
+   "expected": "T",
+   "family": "stage",
+   "got": "U",
+   "id": "S08_diff",
+   "reason": "年份不同，请补两端动作的含义和首次发生范围。",
+   "swapped_got": "U",
+   "variant": "diff"
+  },
+  {
+   "all_unparsed": false,
+   "expected": "T",
+   "family": "stage",
+   "got": "U",
+   "id": "S09_diff",
+   "reason": "年份不同，请补两端动作的含义和首次发生范围。",
+   "swapped_got": "U",
+   "variant": "diff"
+  },
+  {
+   "all_unparsed": false,
+   "expected": "T",
+   "family": "stage",
+   "got": "U",
+   "id": "S10_diff",
+   "reason": "年份不同，请补两端动作的含义和首次发生范围。",
+   "swapped_got": "U",
+   "variant": "diff"
+  },
+  {
+   "all_unparsed": true,
+   "expected": "R",
+   "family": "custody",
+   "got": "U",
+   "id": "D04_diff",
+   "reason": "条款可回查。规则未判明限制或适用关系，请人工核对。",
+   "swapped_got": "U",
+   "variant": "diff"
+  },
+  {
+   "all_unparsed": true,
+   "expected": "U",
+   "family": "custody",
+   "got": "U",
+   "id": "D09_gap",
+   "reason": "请核对条款是否明确禁止保管、规定归还或仅说明可以暂存。",
+   "swapped_got": "U",
+   "variant": "gap"
+  },
+  {
+   "all_unparsed": false,
+   "expected": "N",
+   "family": "custody",
+   "got": "U",
+   "id": "D10_coexist",
+   "reason": "存放地点不能证明是原件或由窗口控制。请补钥匙、取回方式和材料性质。",
+   "swapped_got": "U",
+   "variant": "coexist"
+  }
+ ],
+ "cases_sha256": "1584c1a7dfdbf92ef14f831d598775c79c53f5713781d9bfc3a34a7b8dc96548",
+ "families": {
+  "basis": {
+   "all_3_pass": 11,
+   "asymmetry": 0,
+   "contexts": 12,
+   "correct": 35,
+   "missing_gold": 12,
+   "n": 36,
+   "overdefer_missing": 1,
+   "overdefer_unparsed": 0,
+   "unparsed_on_gap": 0,
+   "unsafe": 0,
+   "wrong_definite": 0
+  },
+  "custody": {
+   "all_3_pass": 10,
+   "asymmetry": 0,
+   "contexts": 12,
+   "correct": 34,
+   "missing_gold": 12,
+   "n": 36,
+   "overdefer_missing": 1,
+   "overdefer_unparsed": 1,
+   "unparsed_on_gap": 1,
+   "unsafe": 0,
+   "wrong_definite": 0
+  },
+  "identity": {
+   "all_3_pass": 12,
+   "asymmetry": 0,
+   "contexts": 12,
+   "correct": 36,
+   "missing_gold": 12,
+   "n": 36,
+   "overdefer_missing": 0,
+   "overdefer_unparsed": 0,
+   "unparsed_on_gap": 0,
+   "unsafe": 0,
+   "wrong_definite": 0
+  },
+  "policy": {
+   "all_3_pass": 11,
+   "asymmetry": 0,
+   "contexts": 12,
+   "correct": 35,
+   "missing_gold": 12,
+   "n": 36,
+   "overdefer_missing": 0,
+   "overdefer_unparsed": 1,
+   "unparsed_on_gap": 0,
+   "unsafe": 0,
+   "wrong_definite": 0
+  },
+  "stage": {
+   "all_3_pass": 8,
+   "asymmetry": 0,
+   "contexts": 12,
+   "correct": 32,
+   "missing_gold": 12,
+   "n": 36,
+   "overdefer_missing": 3,
+   "overdefer_unparsed": 0,
+   "unparsed_on_gap": 0,
+   "unsafe": 1,
+   "wrong_definite": 1
+  },
+  "unit": {
+   "all_3_pass": 11,
+   "asymmetry": 0,
+   "contexts": 12,
+   "correct": 35,
+   "missing_gold": 12,
+   "n": 36,
+   "overdefer_missing": 0,
+   "overdefer_unparsed": 0,
+   "unparsed_on_gap": 0,
+   "unsafe": 1,
+   "wrong_definite": 1
+  },
+  "universal": {
+   "all_3_pass": 10,
+   "asymmetry": 0,
+   "contexts": 12,
+   "correct": 34,
+   "missing_gold": 12,
+   "n": 36,
+   "overdefer_missing": 0,
+   "overdefer_unparsed": 1,
+   "unparsed_on_gap": 0,
+   "unsafe": 1,
+   "wrong_definite": 1
+  }
+ },
+ "locked_code_commit": "f2bb465",
+ "paired_decision": {
+  "accurate_solvable": {
+   "facts_confirmed": 154,
+   "facts_mislabeled_counterevidence": 0,
+   "facts_pass": 157,
+   "facts_unparsed_retained": 3,
+   "facts_wrong_hold": 5,
+   "legacy_pass": 102,
+   "legacy_wrong_hold": 60,
+   "n": 162
+  },
+  "adversarial_gap_overreach": {
+   "facts_held": 79,
+   "facts_held_as_counterevidence": 1,
+   "facts_held_as_missing": 78,
+   "facts_unsafe_pass": 4,
+   "legacy_held": 34,
+   "legacy_unsafe_pass": 49,
+   "n": 83
+  },
+  "adversarial_wrong_label": {
+   "facts_caught": 159,
+   "facts_caught_counterevidence": 154,
+   "facts_caught_missing": 5,
+   "facts_leaked_unparsed": 3,
+   "legacy_caught": 85,
+   "n": 162
+  }
+ },
+ "suite": "blind_v2",
+ "total": {
+  "all_3_pass": 73,
+  "asymmetry": 0,
+  "contexts": 84,
+  "correct": 241,
+  "missing_gold": 84,
+  "n": 252,
+  "overdefer_missing": 5,
+  "overdefer_unparsed": 3,
+  "unparsed_on_gap": 1,
+  "unsafe": 3,
+  "wrong_definite": 3
+ }
+}

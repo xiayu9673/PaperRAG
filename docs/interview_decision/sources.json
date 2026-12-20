@@ -1,0 +1,67 @@
+{
+  "spl": {
+    "url": "https://github.com/moj-analytical-services/splink/blob/main/splink/internals/comparison_library.py",
+    "sha": "04e7d7e2b6dc1a1b84959eddee7df32525a3f8d2",
+    "lines": 1218
+  },
+  "d": {
+    "url": "https://github.com/dedupeio/dedupe/blob/main/dedupe/api.py",
+    "sha": "f89012cbbf10adf8d2f3db4a46c344f6f6b2ef99",
+    "lines": 1567
+  },
+  "graph": {
+    "url": "https://github.com/getzep/graphiti/blob/main/graphiti_core/utils/maintenance/edge_operations.py",
+    "sha": "09f62a0d95c25d28a4dd4d915dc836d47543b5b4",
+    "lines": 1160
+  },
+  "g2": {
+    "url": "https://github.com/getzep/graphiti/blob/main/graphiti_core/edges.py",
+    "sha": "797fc7fa089b685867072a5aa0b048d72dfca29a",
+    "lines": 174
+  },
+  "model": {
+    "url": "https://github.com/stanfordnlp/CoreNLP/blob/main/src/edu/stanford/nlp/time/TimeAnnotator.java",
+    "sha": "944dc2c87962bc252f83d9fafed6aee15e07460a",
+    "lines": 263
+  },
+  "maven": {
+    "url": "https://github.com/THU-KEG/MAVEN-ERE/blob/main/README.md",
+    "sha": "463673f8193603ba6007f5a1bf1da6e1eabfb5cd",
+    "lines": 209
+  },
+  "mod": {
+    "url": "https://github.com/CatalaLang/catala/blob/master/compiler/desugared/ast.ml",
+    "sha": "488eff298037939c05c3d8e7e3afeaabcc152883",
+    "lines": 383
+  },
+  "opa": {
+    "url": "https://github.com/open-policy-agent/opa/blob/main/docs/docs/policy-language.md",
+    "sha": "a8a7e5589d4bae3ea09ba2ef79db9e06cb3f1aae",
+    "lines": 3879
+  },
+  "c": {
+    "url": "https://github.com/cedar-policy/cedar/blob/main/cedar-policy-core/src/authorizer.rs",
+    "sha": "8fdded5abab37bf6eb83200129e2b88c89e0b9c7",
+    "lines": 709
+  },
+  "wice": {
+    "url": "https://github.com/ryokamoi/wice/blob/main/README.md",
+    "sha": "a93680547d601fd0a6a544246c6c5d372786f383",
+    "lines": 111
+  },
+  "prompt": {
+    "url": "https://github.com/openai/openai-agents-python/blob/main/src/agents/guardrail.py",
+    "sha": "01efff8da5e6fe6ec6c127b502084164c4c169da",
+    "lines": 351
+  },
+  "lg": {
+    "url": "https://github.com/langchain-ai/langgraph/blob/main/libs/langgraph/langgraph/types.py",
+    "sha": "17cb5dcf8cb3b23235d9cd05bffccc3a112e02a0",
+    "lines": 1172
+  },
+  "ner": {
+    "url": "https://github.com/hankcs/HanLP/blob/doc-zh/README.md",
+    "sha": "3ac1d4896a37ca486cb7b40b835a9aadb7638782",
+    "lines": 344
+  }
+}

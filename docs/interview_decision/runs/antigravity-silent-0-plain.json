@@ -1,0 +1,22 @@
+{
+ "requested": "gemini-4-neon-high",
+ "client": "antigravity",
+ "mode": "plain",
+ "cohort": "silent",
+ "batch": 0,
+ "digest": "1c8226e719a09cb4bde3404b27cdecdf8e189a4b535581ee74de4cbe62b3205f",
+ "system_chars": 787,
+ "user_chars": 1008,
+ "attempts": [
+  {
+   "status": "transport",
+   "error": "TimeoutError",
+   "seconds": 125.02
+  },
+  {
+   "status": "transport",
+   "error": "TimeoutError",
+   "seconds": 125.02
+  }
+ ]
+}

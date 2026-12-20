@@ -142,6 +142,9 @@ jobs:
           for suite in browser_qualitative_e2e browser_comparison_e2e browser_findings_e2e browser_analysis_e2e browser_insights_e2e browser_curation_e2e browser_arguments_e2e browser_explore_e2e browser_exchange_e2e browser_closing_e2e browser_scale_e2e; do
             uv run --with playwright==1.56.0 python -m "tests.$suite" || failed=1
           done
+          for suite in browser_consistency_retrieval_e2e browser_consistency_decision_e2e browser_transcription_e2e; do
+            uv run --with playwright==1.56.0 python -m "tests.$suite" || failed=1
+          done
           exit "$failed"
 
       - name: Verify macOS & Windows packaging guardrails

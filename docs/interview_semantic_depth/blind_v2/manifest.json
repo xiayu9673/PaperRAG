@@ -1,0 +1,16 @@
+{
+  "cases_sha256": "1584c1a7dfdbf92ef14f831d598775c79c53f5713781d9bfc3a34a7b8dc96548",
+  "contexts": 84,
+  "families": [
+    "basis",
+    "custody",
+    "identity",
+    "policy",
+    "stage",
+    "unit",
+    "universal"
+  ],
+  "locked_code_commit": "f2bb465",
+  "suite": "blind_v2",
+  "versions": 252
+}

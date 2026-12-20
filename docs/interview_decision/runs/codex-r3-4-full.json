@@ -1,0 +1,23 @@
+{
+ "requested": "gpt-6.3-astra",
+ "client": "codex",
+ "mode": "full",
+ "cohort": "r3",
+ "batch": 4,
+ "digest": "9bf13c1ec88ce3c4b43974bb52c270366f76cf56d93b741e9571cbd27e1447b4",
+ "system_chars": 798,
+ "user_chars": 9596,
+ "attempts": [
+  {
+   "raw": "{\"1\":[\"差异\",\"-\",\"-\",\"2025年在秋岚站取走原证，现场没签字\",\"《秋岚站原证领取规程》领回原证须现场签字\",[[\"R315\",\"《秋岚站原证领取规程》自2020年起一直施行，无免签例外\"]]]}",
+   "reported": null,
+   "usage": {
+    "input_tokens": 20484,
+    "output_tokens": 83,
+    "cache_tokens": 6656
+   },
+   "status": "ok",
+   "seconds": 9.06
+  }
+ ]
+}

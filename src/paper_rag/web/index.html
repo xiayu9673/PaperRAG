@@ -7,6 +7,7 @@
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none'%3E%3Cpath d='M5.4 10.6C9.1 10.3 11.0 12.6 10.8 16.8C10.6 20.6 11.8 23.4 14.9 25.2C11.0 24.6 8.5 21.5 8.3 17.2C8.2 14.0 7.3 12.0 5.4 10.6Z' fill='%233b668c'/%3E%3Cpath d='M15.0 25.2C12.5 21.0 13.8 15.6 18.3 10.8C20.2 8.7 21.6 6.4 22.0 4.0C23.7 7.1 22.7 11.0 19.8 14.5C16.7 18.1 15.2 21.5 15.6 24.9Z' fill='%23b45309'/%3E%3Cpath d='M16.2 22.6C16.2 19.3 17.9 16.1 21.2 13.7C22.8 12.6 24.4 11.8 26.0 11.5C24.3 13.5 22.7 15.2 20.7 17.1C18.7 19.0 17.2 20.8 16.2 22.6Z' fill='%230f766e'/%3E%3Cg transform='translate(21.4 22.0) rotate(-38)'%3E%3Crect x='-5.2' y='-2.4' width='10.4' height='4.8' rx='2.4' fill='%23efece4' stroke='%23b45309' stroke-width='1.65'/%3E%3Cellipse cx='-3.0' cy='0' rx='1.6' ry='2.4' fill='%23fef3c7' stroke='%23b45309' stroke-width='1.5'/%3E%3Ccircle cx='-3.0' cy='0' r='0.7' fill='%23b45309'/%3E%3C/g%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/assets/styles.css" />
   <link rel="stylesheet" href="/assets/review.css" />
+  <link rel="stylesheet" href="/assets/transcription.css" />
 </head>
 <body>
   <div class="app-shell">
@@ -126,7 +127,7 @@
       <div class="sidebar-footer">
         <button class="btn btn-primary btn-full sidebar-sync-btn" id="btn-sync-all" title="正在读取索引状态…">立即增量同步双库</button>
         <div class="footer-actions">
-          <button type="button" class="footer-settings-btn" id="btn-open-settings" title="网页快照、文献采集、AI 模型接口、本地精排、MCP 接入与数据备份">
+          <button type="button" class="footer-settings-btn" id="btn-open-settings" title="网页快照、文献采集、AI 模型接口、语音转录、本地精排、MCP 接入与数据备份">
             <span class="footer-settings-left">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <circle cx="12" cy="12" r="3" />
@@ -409,6 +410,7 @@
           <div class="header-actions">
             <button type="button" class="btn btn-ghost" id="review-files-toggle" aria-controls="review-files">访谈稿</button>
             <button type="button" class="btn btn-secondary hidden" id="review-import">导入访谈稿</button>
+            <button type="button" class="btn btn-ghost hidden" id="review-transcribe">录音转写</button>
             <button type="button" class="btn btn-ghost" id="review-glossary">词表管理</button>
             <button type="button" class="btn btn-ghost" id="review-history">执行记录</button>
             <button type="button" class="btn btn-secondary" id="review-export">导出</button>
@@ -440,6 +442,7 @@
               <option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2×</option>
             </select>
             <button type="button" class="btn btn-xs btn-ghost" id="review-repeat" aria-pressed="false" title="循环当前发言">段落循环</button>
+            <button type="button" class="btn btn-xs btn-ghost hidden" id="review-follow" aria-pressed="true">跟随原音</button>
             <button type="button" class="icon-btn" id="review-unlink" aria-label="解除录音关联" title="解除录音关联">✕</button>
           </div>
         </div>
@@ -571,6 +574,7 @@
   <script src="/assets/backup.js"></script>
   <script src="/assets/citations.js"></script>
   <script src="/assets/review.js"></script>
+  <script src="/assets/transcription.js"></script>
   <!-- evidence-assets -->
   <!-- review-eval-assets -->
   <!-- privacy-assets -->

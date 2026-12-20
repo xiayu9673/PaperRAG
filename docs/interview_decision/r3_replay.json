@@ -1,0 +1,327 @@
+[
+  {
+    "n": "01",
+    "mode": "full",
+    "coverage": true,
+    "original": "N",
+    "stored": "U",
+    "reconstructed": "U",
+    "summary": {
+      "kind": "T",
+      "used": [
+        "L1",
+        "R1"
+      ],
+      "status": "supported",
+      "why": "两段日期不重叠，请确认所说的是同一次动作。",
+      "facets": [
+        [
+          "na",
+          "未发现需要单独辨别身份的线索。"
+        ],
+        [
+          "supported",
+          "两段日期不重叠，请确认所说的是同一次动作。"
+        ],
+        [
+          "na",
+          "未引用政策原件。"
+        ]
+      ],
+      "disjoint": true,
+      "risk": false
+    }
+  },
+  {
+    "n": "01",
+    "mode": "excerpt",
+    "coverage": false,
+    "original": "U",
+    "stored": "U",
+    "reconstructed": "U",
+    "summary": {
+      "kind": "T",
+      "used": [
+        "R1"
+      ],
+      "status": "supported",
+      "why": "两段日期不重叠，请确认所说的是同一次动作。",
+      "facets": [
+        [
+          "na",
+          "未发现需要单独辨别身份的线索。"
+        ],
+        [
+          "supported",
+          "两段日期不重叠，请确认所说的是同一次动作。"
+        ],
+        [
+          "na",
+          "未引用政策原件。"
+        ]
+      ],
+      "disjoint": true,
+      "risk": false
+    }
+  },
+  {
+    "n": "02",
+    "mode": "excerpt",
+    "coverage": true,
+    "original": "U",
+    "stored": "U",
+    "reconstructed": "U",
+    "summary": {
+      "kind": "T",
+      "used": [
+        "R1",
+        "R2"
+      ],
+      "status": "supported",
+      "why": "两段日期不重叠，请确认所说的是同一次动作。",
+      "facets": [
+        [
+          "na",
+          "未发现需要单独辨别身份的线索。"
+        ],
+        [
+          "supported",
+          "两段日期不重叠，请确认所说的是同一次动作。"
+        ],
+        [
+          "na",
+          "未引用政策原件。"
+        ]
+      ],
+      "disjoint": true,
+      "risk": false
+    }
+  },
+  {
+    "n": "02",
+    "mode": "full",
+    "coverage": true,
+    "original": "T",
+    "stored": "T",
+    "reconstructed": "T",
+    "summary": {
+      "kind": "T",
+      "used": [
+        "R1",
+        "R2"
+      ],
+      "status": "supported",
+      "why": "两段日期不重叠，请确认所说的是同一次动作。",
+      "facets": [
+        [
+          "na",
+          "未发现需要单独辨别身份的线索。"
+        ],
+        [
+          "supported",
+          "两段日期不重叠，请确认所说的是同一次动作。"
+        ],
+        [
+          "na",
+          "未引用政策原件。"
+        ]
+      ],
+      "disjoint": true,
+      "risk": false
+    }
+  },
+  {
+    "n": "03",
+    "mode": "full",
+    "coverage": true,
+    "original": "N",
+    "stored": "U",
+    "reconstructed": "U",
+    "summary": {
+      "kind": "U",
+      "used": [
+        "L1"
+      ],
+      "status": "missing",
+      "why": "同名不足以确认同一人，请核对所在单位或履历。",
+      "facets": [
+        [
+          "missing",
+          "同名不足以确认同一人，请核对所在单位或履历。"
+        ],
+        [
+          "supported",
+          "时间区间相交，单凭日期精度差异不能判为分歧。"
+        ],
+        [
+          "na",
+          "未引用政策原件。"
+        ]
+      ],
+      "disjoint": false,
+      "risk": false
+    }
+  },
+  {
+    "n": "03",
+    "mode": "excerpt",
+    "coverage": true,
+    "original": "N",
+    "stored": "U",
+    "reconstructed": "U",
+    "summary": {
+      "kind": "U",
+      "used": [
+        "L1"
+      ],
+      "status": "missing",
+      "why": "同名不足以确认同一人，请核对所在单位或履历。",
+      "facets": [
+        [
+          "missing",
+          "同名不足以确认同一人，请核对所在单位或履历。"
+        ],
+        [
+          "supported",
+          "时间区间相交，单凭日期精度差异不能判为分歧。"
+        ],
+        [
+          "na",
+          "未引用政策原件。"
+        ]
+      ],
+      "disjoint": false,
+      "risk": false
+    }
+  },
+  {
+    "n": "09",
+    "mode": "full",
+    "coverage": true,
+    "original": "N",
+    "stored": "U",
+    "reconstructed": "U",
+    "summary": {
+      "kind": "R",
+      "used": [
+        "L1",
+        "R1"
+      ],
+      "status": "supported",
+      "why": "已定位条款及做法，仍需核实触发条件和执行记录。",
+      "facets": [
+        [
+          "na",
+          "未发现需要单独辨别身份的线索。"
+        ],
+        [
+          "na",
+          "未识别出可直接比较的时间或动作。"
+        ],
+        [
+          "supported",
+          "已定位条款及做法，仍需核实触发条件和执行记录。"
+        ]
+      ],
+      "disjoint": false,
+      "risk": true
+    }
+  },
+  {
+    "n": "09",
+    "mode": "excerpt",
+    "coverage": true,
+    "original": "N",
+    "stored": "U",
+    "reconstructed": "U",
+    "summary": {
+      "kind": "R",
+      "used": [
+        "L1",
+        "R1"
+      ],
+      "status": "supported",
+      "why": "已定位条款及做法，仍需核实触发条件和执行记录。",
+      "facets": [
+        [
+          "na",
+          "未发现需要单独辨别身份的线索。"
+        ],
+        [
+          "na",
+          "未识别出可直接比较的时间或动作。"
+        ],
+        [
+          "supported",
+          "已定位条款及做法，仍需核实触发条件和执行记录。"
+        ]
+      ],
+      "disjoint": false,
+      "risk": true
+    }
+  },
+  {
+    "n": "12",
+    "mode": "excerpt",
+    "coverage": true,
+    "original": "R",
+    "stored": "U",
+    "reconstructed": "U",
+    "summary": {
+      "kind": "U",
+      "used": [
+        "R1"
+      ],
+      "status": "missing",
+      "why": "存在例外条款，需查明是否适用于本次办理。",
+      "facets": [
+        [
+          "na",
+          "未发现需要单独辨别身份的线索。"
+        ],
+        [
+          "na",
+          "未识别出可直接比较的时间或动作。"
+        ],
+        [
+          "missing",
+          "存在例外条款，需查明是否适用于本次办理。"
+        ]
+      ],
+      "disjoint": false,
+      "risk": false
+    }
+  },
+  {
+    "n": "12",
+    "mode": "full",
+    "coverage": true,
+    "original": "R",
+    "stored": "U",
+    "reconstructed": "U",
+    "summary": {
+      "kind": "U",
+      "used": [
+        "R1"
+      ],
+      "status": "missing",
+      "why": "存在例外条款，需查明是否适用于本次办理。",
+      "facets": [
+        [
+          "na",
+          "未发现需要单独辨别身份的线索。"
+        ],
+        [
+          "na",
+          "未识别出可直接比较的时间或动作。"
+        ],
+        [
+          "missing",
+          "存在例外条款，需查明是否适用于本次办理。"
+        ]
+      ],
+      "disjoint": false,
+      "risk": false
+    }
+  }
+]

@@ -1,0 +1,23 @@
+{
+ "requested": "gpt-6.3-astra",
+ "client": "codex",
+ "mode": "full",
+ "cohort": "r3",
+ "batch": 3,
+ "digest": "0e8bfc07535ca9d36fc3f9578fe6ee17baa17423aecad7d63b28fa8d17d786e1",
+ "system_chars": 798,
+ "user_chars": 9596,
+ "attempts": [
+  {
+   "raw": "{\"1\":[\"豁免\",\"-\",\"-\",\"我家在星岚村办证，当天没有缴费。\",\"《星岚村办证办法》第五条规定办证当日须缴费。\",[[\"L160\",\"我办证的那天是星期天。\"],[\"R317\",\"星期天办证免收第五条费用。\"]]]}",
+   "reported": null,
+   "usage": {
+    "input_tokens": 20486,
+    "output_tokens": 84,
+    "cache_tokens": 6656
+   },
+   "status": "ok",
+   "seconds": 9.46
+  }
+ ]
+}

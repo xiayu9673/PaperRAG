@@ -239,6 +239,12 @@ def freeze(core, project, body):
     return dict(sources=sources, units=units, terms=body.get("terms") is True)
 
 
+class Snapshot(dict):
+    """Transient revocations do not change the hash of frozen source bytes."""
+
+    retired = frozenset()
+
+
 def refresh(core, project, snapshot, keys=None):
     """Never reuse live objects across actions. Reopening checks the full file, not mtime alone."""
     current = {}
@@ -248,6 +254,7 @@ def refresh(core, project, snapshot, keys=None):
         if keys is not None and sid not in keys:
             continue
         try:
+            check(sid not in getattr(snapshot, "retired", ()), STALE)
             src = open_source(core, project, entry)
             check(src.rev == entry["rev"], STALE)
             if entry["edition"] != "policy":

@@ -11,7 +11,7 @@ from collections import defaultdict
 from paper_rag.evidence_store import check, encode, fingerprint
 from paper_rag.feedback import InputProblem
 
-from . import agent, scope, support
+from . import agent, gaps, scope, support
 
 PROTOCOL = "cited-1"
 SELECT = (
@@ -52,7 +52,11 @@ def target_scope(ledger, body):
         "定向复核每段最多 420 字。请重新选取完整、较短的原话，不要截断政策条件。",
     )
     require = sorted(r["id"] for r in support.active(history).values() if r["required"])
+    requirements = gaps.index(events)[pid]
+    gaps.verify_version(body, requirements)
     target = dict(pair_id=pid, ends=ends, refs=refs, revision=len(history), needed=require)
+    if requirements:
+        target["gap_revision"] = len(requirements)
     live, invalid = scope.refresh(ledger.core, rec.project, snap, sources(snap, target))
     check(not invalid, scope.STALE)
     validate_target(snap, body["run_id"], target, events, live)
@@ -68,6 +72,7 @@ def sources(snap, target):
 def validate_target(snap, rid, target, events, live):
     pid = target["pair_id"]
     check(len(support.index(events)[pid]) == target["revision"], support.CHANGED)
+    check(len(gaps.index(events)[pid]) == target.get("gap_revision", 0), gaps.CHANGED)
     scope.verify_ends(snap, target["ends"], live)
     for ref in target["refs"]:
         support.prove(snap, rid, pid, target["ends"], ref, live)
@@ -413,8 +418,16 @@ class CitedPacket(agent.Packet):
                     for e in ends
                 ):
                     missing |= label not in ("R", "U", "N")
+                custody = (
+                    gaps.custody_gap(target["ends"] if target else ends, refs)
+                    if label == "C" and not missing
+                    else None
+                )
+                missing |= bool(custody)
                 kind = "U" if missing else label
                 note = "必要补证尚未完整引用，请核对缺少的依据。" if missing else why
+                if custody:
+                    note = "请补查原件或副本、持有时段与实际控制人。"
                 hits.append(
                     dict(
                         ends=target["ends"] if target else ends,

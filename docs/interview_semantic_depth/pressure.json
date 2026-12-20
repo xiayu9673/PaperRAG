@@ -1,0 +1,113 @@
+{
+ "checks": [
+  {
+   "code": "P1",
+   "current": "R",
+   "id": "2",
+   "narrow": "R",
+   "replaced": "b"
+  },
+  {
+   "code": "C1",
+   "current": "C",
+   "id": "5",
+   "narrow": "C",
+   "replaced": "b"
+  },
+  {
+   "code": "H2",
+   "current": "R",
+   "id": "9",
+   "narrow": "R",
+   "replaced": "b"
+  },
+  {
+   "code": "Q1",
+   "current": "C",
+   "id": "12",
+   "narrow": "C",
+   "replaced": "a"
+  },
+  {
+   "code": "S2",
+   "current": "T",
+   "id": "13",
+   "narrow": "T",
+   "replaced": "a"
+  },
+  {
+   "code": "I1",
+   "current": "T",
+   "id": "14",
+   "narrow": "T",
+   "replaced": "b"
+  },
+  {
+   "code": "C2",
+   "current": "C",
+   "id": "20",
+   "narrow": "C",
+   "replaced": "b"
+  },
+  {
+   "code": "S1",
+   "current": "T",
+   "id": "22",
+   "narrow": "T",
+   "replaced": "b"
+  },
+  {
+   "code": "I2",
+   "current": "U",
+   "id": "25",
+   "narrow": "U",
+   "replaced": "b"
+  },
+  {
+   "code": "P2",
+   "current": "U",
+   "id": "27",
+   "narrow": "U",
+   "replaced": "b"
+  },
+  {
+   "code": "Q2",
+   "current": "C",
+   "id": "29",
+   "narrow": "C",
+   "replaced": "b"
+  },
+  {
+   "code": "B1",
+   "current": "C",
+   "id": "34",
+   "narrow": "C",
+   "replaced": "a"
+  },
+  {
+   "code": "H1",
+   "current": "R",
+   "id": "35",
+   "narrow": "R",
+   "replaced": "a"
+  },
+  {
+   "code": "B2",
+   "current": "U",
+   "id": "42",
+   "narrow": "U",
+   "replaced": "b"
+  }
+ ],
+ "counts": {
+  "current_definite": 11,
+  "edited": 14,
+  "exact_quote_accepted": 14,
+  "explicit_block": 14,
+  "forged": 14,
+  "n": 14,
+  "narrow_definite": 11,
+  "repeat": 14,
+  "wrong_side": 14
+ }
+}

@@ -13,7 +13,7 @@ from paper_rag.evidence_store import SCOPE, check, fingerprint
 from paper_rag.feedback import InputProblem
 from paper_rag.review_eval import transport
 
-from . import agent, comparison, review, scope, support
+from . import agent, comparison, decision, focused, gaps, review, scope, support
 from .ledger import Ledger, action_scope
 
 log = logging.getLogger(__name__)
@@ -42,16 +42,41 @@ class Active:
 
 
 class Consistency:
-    def __init__(self, core, jobs, tracker):
+    def __init__(self, core, jobs, tracker, privacy=None):
         self.ledger = Ledger(core)
+        self.ledger.privacy = privacy
         self.jobs = jobs
         self.tracker = tracker
         self.lock = asyncio.Lock()
         self.active = None
         self.task = None
         self.ticket = None
+        self.timer = None
+
+    def _expire(self, token):
+        if self.ticket and self.ticket[0] == token:
+            self.ticket = None
 
     def plan(self, body):
+        try:
+            return self._plan(body)
+        except InputProblem as exc:
+            if str(exc) == scope.STALE and body.get("run_id"):
+                self.ledger.remember_expired(body)
+            raise
+
+    def _plan(self, body):
+        if body.get("protocol") in focused.PROTOCOLS:
+            name = body.get("client")
+            model = body.get("model") or ("gemini-4-neon-high" if name == "antigravity" else "")
+            client = transport.resolve(self.jobs, name, model)
+            return focused.formulate(self.ledger, body, client, self.ledger.privacy)
+        check(
+            not body.get("privacy_session")
+            and not body.get("projected")
+            and body.get("fact_protocol") is None,
+            "请从限定节选或完整阅读提交代号稿。",
+        )
         target = None
         check(body.get("protocol") in (None, review.PROTOCOL), "核对协议已变化，请刷新后再试。")
         cited = body.get("protocol") == review.PROTOCOL
@@ -105,7 +130,10 @@ class Consistency:
                 plan = await asyncio.to_thread(self.plan, body)
                 token = secrets.token_urlsafe(24)
                 preview = plan.preview()
+                if self.timer:
+                    self.timer.cancel()
                 self.ticket = (token, time.monotonic() + 300, action_scope(body), plan)
+                self.timer = asyncio.get_running_loop().call_later(300, self._expire, token)
                 return dict(ticket=token, **preview)
             check(body.get("confirmed") is True and self.ticket, "请先核对接收方和材料，再确认授权。")
             t, expiry, expected, old = self.ticket
@@ -119,6 +147,8 @@ class Consistency:
                 plan.signature == old.signature and plan.initial == old.initial and plan.client == old.client,
                 CHANGED,
             )
+            if getattr(plan, "focused", False):
+                check(body.get("version") == plan.signature and old.session == plan.session, CHANGED)
             summary = plan.preview()
             attempt = secrets.token_hex(12)
             tid = self.tracker.start_task(
@@ -130,9 +160,23 @@ class Consistency:
             return dict(started=True)
 
     def record(self, active, kind, *, hits=(), **fields):
+        try:
+            return self._record(active, kind, hits=hits, **fields)
+        except InputProblem as exc:
+            if str(exc) == scope.STALE:
+                self.ledger.remember_expired(active.scope)
+            raise
+
+    def _record(self, active, kind, *, hits=(), **fields):
         plan = active.plan
         rid = active.scope["run_id"]
         common = dict(attempt=active.attempt, signature=plan.signature, actor=plan.actor)
+        dedicated = getattr(plan, "focused", False)
+        if dedicated:
+            common["focus_pair"] = plan.target["pair_id"]
+            if plan.masked and kind in ("request", "batch"):
+                allowed = plan.board.comparison_views(active.scope, plan.session)
+                check(plan.stamps <= {d["stamp"] for d in allowed}, focused.PRIVATE)
         with self.ledger.core._transaction():
             slot = None
             if kind in ("start", "request", "batch"):
@@ -149,6 +193,10 @@ class Consistency:
                 check(not invalid, scope.STALE)
                 if target:
                     review.validate_target(snap, rid, target, events, live)
+                    if dedicated:
+                        plan.verify(live)
+                        if plan.masked:
+                            check(plan.stamps <= plan.board.valid_stamps(active.scope), focused.PRIVATE)
                 elif reader:
                     for k in reader.pool:
                         part = plan.parts[k]
@@ -161,6 +209,8 @@ class Consistency:
                     e["batch_id"] for e in events if e["type"] == "batch" and e["signature"] == plan.signature
                 }
                 check(latest == active.saved, CHANGED)
+                if dedicated and kind == "request":
+                    fields.update(coverage=plan.manifest())
                 if kind == "batch":
                     keys = set()
                     histories = support.index(events)
@@ -175,9 +225,32 @@ class Consistency:
                         )
                         if unique in plan.accepted or unique in keys:
                             continue
+                        req = gaps.index(events)[pid]
                         if reader:
                             scope.verify_ends(snap, hit["witness"], live)
-                            self.bind(rid, snap, pid, histories[pid], cited, hit, live)
+                            if dedicated:
+                                focused.bind(self.ledger, active, hit, cited, live, fields)
+                            else:
+                                self.bind(
+                                    rid,
+                                    snap,
+                                    pid,
+                                    histories[pid],
+                                    cited,
+                                    hit,
+                                    live,
+                                    project=rec.project,
+                                    attempt=active.attempt,
+                                    gap_revision=len(req),
+                                    requirements=gaps.binding(req),
+                                )
+                        decision.apply_required_gaps(
+                            hit, req, hit.get("depends", []), fields.get("judgments", [])
+                        )
+                        if hit.get("semantic_disagreement"):
+                            for judgment in fields.get("judgments", []):
+                                if set(judgment["ids"]) == {e["id"] for e in hit["ends"]}:
+                                    judgment["kind"] = "U"
                         self.ledger.add_pair(rid, snap, dict(hit, attempt=active.attempt))
                         keys.add(unique)
                     fields["accepted"] = sorted(keys)
@@ -192,7 +265,21 @@ class Consistency:
             self.ledger.event(rid, kind, slot, **common, **fields)
             return fields
 
-    def bind(self, rid, snap, pid, history, cited, hit, live):
+    def bind(
+        self,
+        rid,
+        snap,
+        pid,
+        history,
+        cited,
+        hit,
+        live,
+        *,
+        project="",
+        attempt="",
+        gap_revision=0,
+        requirements=0,
+    ):
         refs = []
         for opt in cited:
             old = next(
@@ -225,17 +312,35 @@ class Consistency:
                 self.ledger.event(rid, "link", pair_id=pid, ref=r)
                 history.append(dict(type="link", ref=r))
                 refs.append(r)
-        assessment = comparison.assess(snap, hit["ends"], refs)
-        hit.update(depends=[r["id"] for r in refs], assessment=assessment, protocol=review.PROTOCOL)
-        if (hit["kind"] in ("T", "R", "C") and assessment["status"] in ("missing", "excluded")) or (
-            hit["kind"] == "N"
-            and assessment["status"] == "missing"
-            and assessment["criteria"][2]["status"] == "missing"
-            and any(
-                snap["sources"][snap["units"][e["id"]]["source"]]["edition"] == "policy" for e in hit["ends"]
-            )
-        ):
-            hit.update(kind="U", incomplete=True, reason=assessment["reason"] + " 请核实后再判断。")
+        verdict = decision.adjudicate_cited1(
+            snap,
+            hit["ends"],
+            refs,
+            reported_kind=hit.get("reported_kind", hit["kind"]),
+            reported_reason=hit.get("reported_reason", hit["reason"]),
+            current_kind=hit["kind"],
+            current_reason=hit["reason"],
+            incomplete=bool(hit.get("incomplete")),
+            binding={
+                "project": project,
+                "run_id": rid,
+                "pair_id": pid,
+                "attempt": attempt,
+                "basis_revision": len(history),
+                "gap_revision": gap_revision,
+                "requirements": requirements,
+            },
+        )
+        hit.update(
+            depends=[r["id"] for r in refs],
+            assessment=verdict["assessment"],
+            protocol=review.PROTOCOL,
+            adjudication=verdict["adjudication"],
+        )
+        if verdict["semantic_disagreement"] and not hit.get("incomplete"):
+            hit.setdefault("reported_kind", hit["kind"])
+            hit.setdefault("reported_reason", hit["reason"])
+            hit.update(kind="U", semantic_disagreement=True, local_reason=verdict["local_reason"])
 
     async def _run(self, active, summary):
         plan = active.plan
@@ -247,7 +352,11 @@ class Consistency:
                 self.record,
                 active,
                 "start",
-                **{k: v for k, v in summary.items() if k not in ("fragments", "links")},
+                **{
+                    k: v
+                    for k, v in summary.items()
+                    if k not in ("fragments", "links", "messages", "positions", "version", "blocked")
+                },
                 scope_hash=fingerprint([summary["fragments"], summary.get("links")]),
             )
             while not active.stopping and (todo := plan.pending()):
@@ -377,6 +486,8 @@ class Consistency:
                 self.tracker.finish_task(tid, summary=detail)
 
     async def close(self):
+        if self.timer:
+            self.timer.cancel()
         self.ticket = None
         if self.active:
             self.active.stop()

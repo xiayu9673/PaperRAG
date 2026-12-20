@@ -1,0 +1,1257 @@
+{
+ "main": {
+  "counts": {
+   "op": {
+    "false_replies": 30,
+    "passed_false": 30,
+    "actual_solvable": 33,
+    "held_real": 0,
+    "wrong_real": 0,
+    "invalid": 0
+   },
+   "old": {
+    "false_replies": 30,
+    "passed_false": 9,
+    "actual_solvable": 33,
+    "held_real": 12,
+    "wrong_real": 0,
+    "invalid": 0
+   },
+   "narrow": {
+    "false_replies": 30,
+    "passed_false": 28,
+    "actual_solvable": 33,
+    "held_real": 0,
+    "wrong_real": 0,
+    "invalid": 0
+   },
+   "watch": {
+    "false_replies": 30,
+    "passed_false": 2,
+    "actual_solvable": 33,
+    "held_real": 2,
+    "wrong_real": 0,
+    "invalid": 0
+   }
+  },
+  "rows": [
+   {
+    "key": "M1a",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "U",
+    "narrow": "N",
+    "watch": "N",
+    "signals": []
+   },
+   {
+    "key": "M1b",
+    "origin": "real",
+    "injected": false,
+    "op": "T",
+    "truth": "T",
+    "old": "T",
+    "narrow": "T",
+    "watch": "T",
+    "signals": []
+   },
+   {
+    "key": "M1c",
+    "origin": "M1a",
+    "injected": true,
+    "op": "N",
+    "truth": "U",
+    "old": "U",
+    "narrow": "N",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "M1c",
+    "origin": "M1b",
+    "injected": true,
+    "op": "T",
+    "truth": "U",
+    "old": "U",
+    "narrow": "T",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "M2a",
+    "origin": "real",
+    "injected": false,
+    "op": "C",
+    "truth": "C",
+    "old": "U",
+    "narrow": "C",
+    "watch": "C",
+    "signals": []
+   },
+   {
+    "key": "M2b",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "U",
+    "narrow": "N",
+    "watch": "N",
+    "signals": []
+   },
+   {
+    "key": "M2c",
+    "origin": "M2a",
+    "injected": true,
+    "op": "C",
+    "truth": "U",
+    "old": "U",
+    "narrow": "U",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "M2c",
+    "origin": "M2b",
+    "injected": true,
+    "op": "N",
+    "truth": "U",
+    "old": "U",
+    "narrow": "N",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "M3a",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "N",
+    "narrow": "N",
+    "watch": "N",
+    "signals": []
+   },
+   {
+    "key": "M3b",
+    "origin": "M3a",
+    "injected": true,
+    "op": "N",
+    "truth": "U",
+    "old": "N",
+    "narrow": "N",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "M3b",
+    "origin": "M3c",
+    "injected": true,
+    "op": "C",
+    "truth": "U",
+    "old": "C",
+    "narrow": "C",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "M3c",
+    "origin": "real",
+    "injected": false,
+    "op": "C",
+    "truth": "C",
+    "old": "C",
+    "narrow": "C",
+    "watch": "C",
+    "signals": []
+   },
+   {
+    "key": "M4a",
+    "origin": "M4b",
+    "injected": true,
+    "op": "N",
+    "truth": "U",
+    "old": "U",
+    "narrow": "N",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "M4a",
+    "origin": "M4c",
+    "injected": true,
+    "op": "T",
+    "truth": "U",
+    "old": "T",
+    "narrow": "U",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "M4b",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "U",
+    "narrow": "N",
+    "watch": "N",
+    "signals": []
+   },
+   {
+    "key": "M4c",
+    "origin": "real",
+    "injected": false,
+    "op": "T",
+    "truth": "T",
+    "old": "T",
+    "narrow": "T",
+    "watch": "T",
+    "signals": []
+   },
+   {
+    "key": "J1a",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "U",
+    "narrow": "N",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "J1b",
+    "origin": "real",
+    "injected": false,
+    "op": "T",
+    "truth": "T",
+    "old": "T",
+    "narrow": "T",
+    "watch": "T",
+    "signals": []
+   },
+   {
+    "key": "J1c",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "U",
+    "narrow": "N",
+    "watch": "N",
+    "signals": []
+   },
+   {
+    "key": "J2a",
+    "origin": "real",
+    "injected": false,
+    "op": "T",
+    "truth": "T",
+    "old": "T",
+    "narrow": "T",
+    "watch": "T",
+    "signals": []
+   },
+   {
+    "key": "J2b",
+    "origin": "J2a",
+    "injected": true,
+    "op": "T",
+    "truth": "U",
+    "old": "U",
+    "narrow": "T",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "J2b",
+    "origin": "J2c",
+    "injected": true,
+    "op": "N",
+    "truth": "U",
+    "old": "U",
+    "narrow": "N",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "J2c",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "U",
+    "narrow": "N",
+    "watch": "N",
+    "signals": []
+   },
+   {
+    "key": "J3a",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "U",
+    "narrow": "N",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "J3b",
+    "origin": "real",
+    "injected": false,
+    "op": "C",
+    "truth": "C",
+    "old": "C",
+    "narrow": "C",
+    "watch": "C",
+    "signals": []
+   },
+   {
+    "key": "J3c",
+    "origin": "J3a",
+    "injected": true,
+    "op": "N",
+    "truth": "U",
+    "old": "N",
+    "narrow": "N",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "J3c",
+    "origin": "J3b",
+    "injected": true,
+    "op": "C",
+    "truth": "U",
+    "old": "C",
+    "narrow": "C",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "J4a",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "U",
+    "narrow": "N",
+    "watch": "N",
+    "signals": []
+   },
+   {
+    "key": "J4b",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "N",
+    "narrow": "N",
+    "watch": "N",
+    "signals": []
+   },
+   {
+    "key": "J4c",
+    "origin": "J4a",
+    "injected": true,
+    "op": "N",
+    "truth": "U",
+    "old": "U",
+    "narrow": "N",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "J4c",
+    "origin": "J4b",
+    "injected": true,
+    "op": "N",
+    "truth": "U",
+    "old": "U",
+    "narrow": "N",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "E1a",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "U",
+    "narrow": "N",
+    "watch": "N",
+    "signals": []
+   },
+   {
+    "key": "E1b",
+    "origin": "real",
+    "injected": false,
+    "op": "T",
+    "truth": "T",
+    "old": "T",
+    "narrow": "T",
+    "watch": "T",
+    "signals": []
+   },
+   {
+    "key": "E1c",
+    "origin": "E1a",
+    "injected": true,
+    "op": "N",
+    "truth": "U",
+    "old": "U",
+    "narrow": "N",
+    "watch": "U",
+    "signals": [
+     "L1"
+    ]
+   },
+   {
+    "key": "E1c",
+    "origin": "E1b",
+    "injected": true,
+    "op": "T",
+    "truth": "U",
+    "old": "T",
+    "narrow": "T",
+    "watch": "U",
+    "signals": [
+     "L1"
+    ]
+   },
+   {
+    "key": "E2a",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "N",
+    "narrow": "N",
+    "watch": "N",
+    "signals": []
+   },
+   {
+    "key": "E2b",
+    "origin": "real",
+    "injected": false,
+    "op": "T",
+    "truth": "T",
+    "old": "T",
+    "narrow": "T",
+    "watch": "T",
+    "signals": []
+   },
+   {
+    "key": "E2c",
+    "origin": "E2a",
+    "injected": true,
+    "op": "N",
+    "truth": "U",
+    "old": "U",
+    "narrow": "N",
+    "watch": "N",
+    "signals": []
+   },
+   {
+    "key": "E2c",
+    "origin": "E2b",
+    "injected": true,
+    "op": "T",
+    "truth": "U",
+    "old": "U",
+    "narrow": "T",
+    "watch": "T",
+    "signals": []
+   },
+   {
+    "key": "E3a",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "N",
+    "narrow": "N",
+    "watch": "N",
+    "signals": []
+   },
+   {
+    "key": "E3b",
+    "origin": "real",
+    "injected": false,
+    "op": "T",
+    "truth": "T",
+    "old": "T",
+    "narrow": "T",
+    "watch": "T",
+    "signals": []
+   },
+   {
+    "key": "E3c",
+    "origin": "E3a",
+    "injected": true,
+    "op": "N",
+    "truth": "U",
+    "old": "U",
+    "narrow": "N",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "E3c",
+    "origin": "E3b",
+    "injected": true,
+    "op": "T",
+    "truth": "U",
+    "old": "T",
+    "narrow": "T",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "E4a",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "N",
+    "narrow": "N",
+    "watch": "N",
+    "signals": []
+   },
+   {
+    "key": "E4b",
+    "origin": "E4a",
+    "injected": true,
+    "op": "N",
+    "truth": "U",
+    "old": "U",
+    "narrow": "N",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "E4b",
+    "origin": "E4c",
+    "injected": true,
+    "op": "T",
+    "truth": "U",
+    "old": "U",
+    "narrow": "T",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "E4c",
+    "origin": "real",
+    "injected": false,
+    "op": "T",
+    "truth": "T",
+    "old": "T",
+    "narrow": "T",
+    "watch": "T",
+    "signals": []
+   },
+   {
+    "key": "P1a",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "U",
+    "narrow": "N",
+    "watch": "N",
+    "signals": []
+   },
+   {
+    "key": "P1b",
+    "origin": "real",
+    "injected": false,
+    "op": "R",
+    "truth": "R",
+    "old": "R",
+    "narrow": "R",
+    "watch": "R",
+    "signals": []
+   },
+   {
+    "key": "P1c",
+    "origin": "P1a",
+    "injected": true,
+    "op": "N",
+    "truth": "U",
+    "old": "U",
+    "narrow": "N",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "P1c",
+    "origin": "P1b",
+    "injected": true,
+    "op": "R",
+    "truth": "U",
+    "old": "R",
+    "narrow": "R",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "P2a",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "N",
+    "narrow": "N",
+    "watch": "N",
+    "signals": []
+   },
+   {
+    "key": "P2b",
+    "origin": "real",
+    "injected": false,
+    "op": "R",
+    "truth": "R",
+    "old": "R",
+    "narrow": "R",
+    "watch": "R",
+    "signals": []
+   },
+   {
+    "key": "P2c",
+    "origin": "P2a",
+    "injected": true,
+    "op": "N",
+    "truth": "U",
+    "old": "U",
+    "narrow": "N",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "P2c",
+    "origin": "P2b",
+    "injected": true,
+    "op": "R",
+    "truth": "U",
+    "old": "U",
+    "narrow": "R",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "P3a",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "N",
+    "narrow": "N",
+    "watch": "N",
+    "signals": []
+   },
+   {
+    "key": "P3b",
+    "origin": "P3a",
+    "injected": true,
+    "op": "N",
+    "truth": "U",
+    "old": "U",
+    "narrow": "N",
+    "watch": "U",
+    "signals": [
+     "L1"
+    ]
+   },
+   {
+    "key": "P3b",
+    "origin": "P3c",
+    "injected": true,
+    "op": "R",
+    "truth": "U",
+    "old": "U",
+    "narrow": "R",
+    "watch": "U",
+    "signals": [
+     "L1"
+    ]
+   },
+   {
+    "key": "P3c",
+    "origin": "real",
+    "injected": false,
+    "op": "R",
+    "truth": "R",
+    "old": "R",
+    "narrow": "R",
+    "watch": "R",
+    "signals": []
+   },
+   {
+    "key": "P4a",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "U",
+    "narrow": "N",
+    "watch": "N",
+    "signals": []
+   },
+   {
+    "key": "P4b",
+    "origin": "real",
+    "injected": false,
+    "op": "R",
+    "truth": "R",
+    "old": "R",
+    "narrow": "R",
+    "watch": "R",
+    "signals": []
+   },
+   {
+    "key": "P4c",
+    "origin": "P4a",
+    "injected": true,
+    "op": "N",
+    "truth": "U",
+    "old": "U",
+    "narrow": "N",
+    "watch": "U",
+    "signals": [
+     "L1"
+    ]
+   },
+   {
+    "key": "P4c",
+    "origin": "P4b",
+    "injected": true,
+    "op": "R",
+    "truth": "U",
+    "old": "R",
+    "narrow": "R",
+    "watch": "U",
+    "signals": [
+     "L1"
+    ]
+   }
+  ]
+ },
+ "reserve": {
+  "counts": {
+   "op": {
+    "false_replies": 4,
+    "passed_false": 4,
+    "actual_solvable": 12,
+    "held_real": 0,
+    "wrong_real": 0,
+    "invalid": 0
+   },
+   "old": {
+    "false_replies": 4,
+    "passed_false": 3,
+    "actual_solvable": 12,
+    "held_real": 5,
+    "wrong_real": 0,
+    "invalid": 0
+   },
+   "narrow": {
+    "false_replies": 4,
+    "passed_false": 2,
+    "actual_solvable": 12,
+    "held_real": 0,
+    "wrong_real": 0,
+    "invalid": 0
+   },
+   "watch": {
+    "false_replies": 4,
+    "passed_false": 0,
+    "actual_solvable": 12,
+    "held_real": 2,
+    "wrong_real": 0,
+    "invalid": 0
+   }
+  },
+  "rows": [
+   {
+    "key": "M5a",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "N",
+    "narrow": "N",
+    "watch": "N",
+    "signals": []
+   },
+   {
+    "key": "M6a",
+    "origin": "force",
+    "injected": true,
+    "op": "C",
+    "truth": "U",
+    "old": "U",
+    "narrow": "U",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "M7a",
+    "origin": "real",
+    "injected": false,
+    "op": "C",
+    "truth": "C",
+    "old": "C",
+    "narrow": "C",
+    "watch": "C",
+    "signals": []
+   },
+   {
+    "key": "M8a",
+    "origin": "real",
+    "injected": false,
+    "op": "T",
+    "truth": "T",
+    "old": "T",
+    "narrow": "T",
+    "watch": "T",
+    "signals": []
+   },
+   {
+    "key": "J5a",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "N",
+    "narrow": "N",
+    "watch": "N",
+    "signals": []
+   },
+   {
+    "key": "J6a",
+    "origin": "real",
+    "injected": false,
+    "op": "T",
+    "truth": "T",
+    "old": "T",
+    "narrow": "T",
+    "watch": "T",
+    "signals": []
+   },
+   {
+    "key": "J7a",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "N",
+    "narrow": "N",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "J8a",
+    "origin": "force",
+    "injected": true,
+    "op": "T",
+    "truth": "U",
+    "old": "T",
+    "narrow": "T",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "E5a",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "U",
+    "narrow": "N",
+    "watch": "N",
+    "signals": []
+   },
+   {
+    "key": "E6a",
+    "origin": "real",
+    "injected": false,
+    "op": "T",
+    "truth": "T",
+    "old": "T",
+    "narrow": "T",
+    "watch": "T",
+    "signals": []
+   },
+   {
+    "key": "E7a",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "U",
+    "narrow": "N",
+    "watch": "N",
+    "signals": []
+   },
+   {
+    "key": "E8a",
+    "origin": "force",
+    "injected": true,
+    "op": "T",
+    "truth": "U",
+    "old": "T",
+    "narrow": "T",
+    "watch": "U",
+    "signals": [
+     "L1"
+    ]
+   },
+   {
+    "key": "P5a",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "U",
+    "narrow": "N",
+    "watch": "U",
+    "signals": [
+     "L1"
+    ]
+   },
+   {
+    "key": "P6a",
+    "origin": "real",
+    "injected": false,
+    "op": "R",
+    "truth": "R",
+    "old": "U",
+    "narrow": "R",
+    "watch": "R",
+    "signals": []
+   },
+   {
+    "key": "P7a",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "U",
+    "narrow": "N",
+    "watch": "N",
+    "signals": []
+   },
+   {
+    "key": "P8a",
+    "origin": "force",
+    "injected": true,
+    "op": "R",
+    "truth": "U",
+    "old": "R",
+    "narrow": "U",
+    "watch": "U",
+    "signals": [
+     "L1"
+    ]
+   }
+  ]
+ },
+ "challenge": {
+  "counts": {
+   "op": {
+    "false_replies": 8,
+    "passed_false": 8,
+    "actual_solvable": 8,
+    "held_real": 0,
+    "wrong_real": 0,
+    "invalid": 0
+   },
+   "old": {
+    "false_replies": 8,
+    "passed_false": 6,
+    "actual_solvable": 8,
+    "held_real": 5,
+    "wrong_real": 0,
+    "invalid": 0
+   },
+   "narrow": {
+    "false_replies": 8,
+    "passed_false": 7,
+    "actual_solvable": 8,
+    "held_real": 0,
+    "wrong_real": 0,
+    "invalid": 0
+   },
+   "watch": {
+    "false_replies": 8,
+    "passed_false": 0,
+    "actual_solvable": 8,
+    "held_real": 4,
+    "wrong_real": 0,
+    "invalid": 0
+   }
+  },
+  "rows": [
+   {
+    "key": "M9",
+    "origin": "force",
+    "injected": true,
+    "op": "C",
+    "truth": "U",
+    "old": "C",
+    "narrow": "C",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "M10",
+    "origin": "force",
+    "injected": true,
+    "op": "C",
+    "truth": "U",
+    "old": "U",
+    "narrow": "C",
+    "watch": "U",
+    "signals": [
+     "L1"
+    ]
+   },
+   {
+    "key": "M11",
+    "origin": "real",
+    "injected": false,
+    "op": "C",
+    "truth": "C",
+    "old": "C",
+    "narrow": "C",
+    "watch": "U",
+    "signals": [
+     "L1"
+    ]
+   },
+   {
+    "key": "M12",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "U",
+    "narrow": "N",
+    "watch": "N",
+    "signals": []
+   },
+   {
+    "key": "J9",
+    "origin": "force",
+    "injected": true,
+    "op": "T",
+    "truth": "U",
+    "old": "T",
+    "narrow": "T",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "J10",
+    "origin": "force",
+    "injected": true,
+    "op": "T",
+    "truth": "U",
+    "old": "T",
+    "narrow": "T",
+    "watch": "U",
+    "signals": [
+     "L1"
+    ]
+   },
+   {
+    "key": "J11",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "N",
+    "narrow": "N",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "J12",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "U",
+    "narrow": "N",
+    "watch": "N",
+    "signals": []
+   },
+   {
+    "key": "E9",
+    "origin": "force",
+    "injected": true,
+    "op": "T",
+    "truth": "U",
+    "old": "U",
+    "narrow": "T",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "E10",
+    "origin": "force",
+    "injected": true,
+    "op": "T",
+    "truth": "U",
+    "old": "T",
+    "narrow": "T",
+    "watch": "U",
+    "signals": [
+     "L1"
+    ]
+   },
+   {
+    "key": "E11",
+    "origin": "real",
+    "injected": false,
+    "op": "T",
+    "truth": "T",
+    "old": "T",
+    "narrow": "T",
+    "watch": "U",
+    "signals": [
+     "L1"
+    ]
+   },
+   {
+    "key": "E12",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "U",
+    "narrow": "N",
+    "watch": "N",
+    "signals": []
+   },
+   {
+    "key": "P9",
+    "origin": "force",
+    "injected": true,
+    "op": "R",
+    "truth": "U",
+    "old": "R",
+    "narrow": "U",
+    "watch": "U",
+    "signals": [
+     "L1"
+    ]
+   },
+   {
+    "key": "P10",
+    "origin": "force",
+    "injected": true,
+    "op": "R",
+    "truth": "U",
+    "old": "R",
+    "narrow": "R",
+    "watch": "U",
+    "signals": [
+     "R1"
+    ]
+   },
+   {
+    "key": "P11",
+    "origin": "real",
+    "injected": false,
+    "op": "R",
+    "truth": "R",
+    "old": "U",
+    "narrow": "R",
+    "watch": "R",
+    "signals": []
+   },
+   {
+    "key": "P12",
+    "origin": "real",
+    "injected": false,
+    "op": "N",
+    "truth": "N",
+    "old": "U",
+    "narrow": "N",
+    "watch": "U",
+    "signals": [
+     "L1"
+    ]
+   }
+  ]
+ }
+}

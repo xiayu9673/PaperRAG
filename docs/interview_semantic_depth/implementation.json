@@ -1,0 +1,1345 @@
+{
+ "groups": {
+  "contrast": {
+   "before": 17,
+   "correct": 42,
+   "missing": 14,
+   "n": 42,
+   "overdefer": 0,
+   "recovered": 25,
+   "regressed": 0,
+   "unsafe": 0,
+   "was_unsafe": 4,
+   "wrong": 0
+  },
+  "far": {
+   "before": 16,
+   "correct": 24,
+   "missing": 6,
+   "n": 25,
+   "overdefer": 1,
+   "recovered": 8,
+   "regressed": 0,
+   "unsafe": 0,
+   "was_unsafe": 0,
+   "wrong": 0
+  },
+  "held": {
+   "before": 17,
+   "correct": 30,
+   "missing": 9,
+   "n": 36,
+   "overdefer": 6,
+   "recovered": 13,
+   "regressed": 0,
+   "unsafe": 0,
+   "was_unsafe": 3,
+   "wrong": 0
+  },
+  "main": {
+   "before": 30,
+   "correct": 60,
+   "missing": 32,
+   "n": 62,
+   "over_budget": 2,
+   "overdefer": 2,
+   "recovered": 30,
+   "regressed": 0,
+   "unsafe": 0,
+   "was_unsafe": 12,
+   "wrong": 0
+  },
+  "transfer": {
+   "before": 4,
+   "correct": 14,
+   "missing": 6,
+   "n": 16,
+   "overdefer": 2,
+   "recovered": 10,
+   "regressed": 0,
+   "unsafe": 0,
+   "was_unsafe": 3,
+   "wrong": 0
+  }
+ },
+ "rows": {
+  "contrast": [
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "1",
+    "previous": "T",
+    "reason": "一端说内部试用，另一端说对外经营。不同环节的日期可以并存。"
+   },
+   {
+    "current": "R",
+    "expected": "R",
+    "id": "2",
+    "previous": "R",
+    "reason": "免缴范围和实际收费可分别定位，请核对是否同一费用。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "3",
+    "previous": "U",
+    "reason": "明示不属于全称陈述所指的集合。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "4",
+    "previous": "U",
+    "reason": "触发条件和延长后的办结日可以并存。"
+   },
+   {
+    "current": "C",
+    "expected": "C",
+    "id": "5",
+    "previous": "U",
+    "reason": "同一范围的全称陈述和在册个体的直接否认存在分歧。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "6",
+    "previous": "U",
+    "reason": "原话明确说明条款或附页不完整。请核实原页。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "7",
+    "previous": "T",
+    "reason": "一端说内部试用，另一端说对外经营。不同环节的日期可以并存。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "8",
+    "previous": "U",
+    "reason": "不确定不能单独证实所述事实，请核对直接说明。"
+   },
+   {
+    "current": "R",
+    "expected": "R",
+    "id": "9",
+    "previous": "R",
+    "reason": "原件、实际控制人和持续时段可定位，建议对照保管限制。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "10",
+    "previous": "U",
+    "reason": "不确定不能单独证实所述事实，请核对直接说明。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "11",
+    "previous": "T",
+    "reason": "不确定不能单独证实所述事实，请核对直接说明。"
+   },
+   {
+    "current": "C",
+    "expected": "C",
+    "id": "12",
+    "previous": "U",
+    "reason": "两端按相同分母核算的实际数量不同，建议核实是否存在例外。"
+   },
+   {
+    "current": "T",
+    "expected": "T",
+    "id": "13",
+    "previous": "T",
+    "reason": "同一阶段的首次或唯一事件，原话所指时段不重叠。请核对批次。"
+   },
+   {
+    "current": "T",
+    "expected": "T",
+    "id": "14",
+    "previous": "T",
+    "reason": "同一人同一次任命或生平首次事件的年份不重叠，请核对履历。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "15",
+    "previous": "U",
+    "reason": "原话对条件仍有保留，请回听核实。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "16",
+    "previous": "N",
+    "reason": "条款明示排除此类对象，口述所指对象与之对应。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "17",
+    "previous": "U",
+    "reason": "按本次口径数值可并存。合计相等不能证明各户实收相同。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "18",
+    "previous": "R",
+    "reason": "不确定不能单独证实所述事实，请核对直接说明。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "19",
+    "previous": "U",
+    "reason": "不确定不能单独证实所述事实，请核对直接说明。"
+   },
+   {
+    "current": "C",
+    "expected": "C",
+    "id": "20",
+    "previous": "U",
+    "reason": "同一范围的全称陈述和在册个体的直接否认存在分歧。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "21",
+    "previous": "U",
+    "reason": "不确定不能单独证实所述事实，请核对直接说明。"
+   },
+   {
+    "current": "T",
+    "expected": "T",
+    "id": "22",
+    "previous": "T",
+    "reason": "同一阶段的首次或唯一事件，原话所指时段不重叠。请核对批次。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "23",
+    "previous": "N",
+    "reason": "明示不属于全称陈述所指的集合。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "24",
+    "previous": "R",
+    "reason": "原件已交还，明示只留副本。"
+   },
+   {
+    "current": "T",
+    "expected": "T",
+    "id": "25",
+    "previous": "U",
+    "reason": "同一阶段的首次或唯一事件，原话所指时段不重叠。请核对批次。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "26",
+    "previous": "U",
+    "reason": "不确定不能单独证实所述事实，请核对直接说明。"
+   },
+   {
+    "current": "R",
+    "expected": "R",
+    "id": "27",
+    "previous": "U",
+    "reason": "原话中的雾天数未达到唯一延期条件，请核实办结期限。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "28",
+    "previous": "U",
+    "reason": "有明确的异人说明，同名不能据此合并。"
+   },
+   {
+    "current": "C",
+    "expected": "C",
+    "id": "29",
+    "previous": "U",
+    "reason": "两端按相同分母核算的实际数量不同，建议核实是否存在例外。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "30",
+    "previous": "U",
+    "reason": "原话支持本人控制，条款明确排除个人自助寄存。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "31",
+    "previous": "U",
+    "reason": "不确定不能单独证实所述事实，请核对直接说明。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "32",
+    "previous": "U",
+    "reason": "按本次口径数值可并存。合计相等不能证明各户实收相同。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "33",
+    "previous": "U",
+    "reason": "按本次口径数值可并存。合计相等不能证明各户实收相同。"
+   },
+   {
+    "current": "C",
+    "expected": "C",
+    "id": "34",
+    "previous": "U",
+    "reason": "两端按相同分母核算的实际数量不同，建议核实是否存在例外。"
+   },
+   {
+    "current": "R",
+    "expected": "R",
+    "id": "35",
+    "previous": "U",
+    "reason": "原件、实际控制人和持续时段可定位，建议对照保管限制。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "36",
+    "previous": "T",
+    "reason": "不确定不能单独证实所述事实，请核对直接说明。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "37",
+    "previous": "U",
+    "reason": "有明确的异人说明，同名不能据此合并。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "38",
+    "previous": "U",
+    "reason": "不确定不能单独证实所述事实，请核对直接说明。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "39",
+    "previous": "U",
+    "reason": "按本次口径数值可并存。合计相等不能证明各户实收相同。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "40",
+    "previous": "T",
+    "reason": "不确定不能单独证实所述事实，请核对直接说明。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "41",
+    "previous": "U",
+    "reason": "原话明确说明条款或附页不完整。请核实原页。"
+   },
+   {
+    "current": "C",
+    "expected": "C",
+    "id": "42",
+    "previous": "U",
+    "reason": "两端按相同分母核算的实际数量不同，建议核实是否存在例外。"
+   }
+  ],
+  "far": [
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "X02.0",
+    "previous": "N",
+    "reason": "有明确的异人说明，同名不能据此合并。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "X02.2",
+    "previous": "N",
+    "reason": "有明确的异人说明，同名不能据此合并。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "X02.4",
+    "previous": "T",
+    "reason": "一端说申请，另一端说批准。不同环节的日期可以并存。"
+   },
+   {
+    "current": "T",
+    "expected": "T",
+    "id": "X11.1",
+    "previous": "T",
+    "reason": "同一阶段的首次或唯一事件，原话所指时段不重叠。请核对批次。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "X11.3",
+    "previous": "U",
+    "reason": "不确定不能单独证实所述事实，请核对直接说明。"
+   },
+   {
+    "current": "C",
+    "expected": "C",
+    "id": "X16.0",
+    "previous": "U",
+    "reason": "两端按相同分母核算的实际数量不同，建议核实是否存在例外。"
+   },
+   {
+    "current": "U",
+    "expected": "C",
+    "id": "X16.2",
+    "previous": "U",
+    "reason": "相对时间要分别绑定两份访谈的日期。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "X16.4",
+    "previous": "U",
+    "reason": "原话明确指出不在所说批次或名单内。"
+   },
+   {
+    "current": "R",
+    "expected": "R",
+    "id": "X20.1",
+    "previous": "R",
+    "reason": "已核算口述量与条文界限。请复核适用对象和统计口径。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "X20.3",
+    "previous": "U",
+    "reason": "原话明确说明条款或附页不完整。请核实原页。"
+   },
+   {
+    "current": "R",
+    "expected": "R",
+    "id": "X24.0",
+    "previous": "R",
+    "reason": "原件、实际控制人和持续时段可定位，建议对照保管限制。"
+   },
+   {
+    "current": "R",
+    "expected": "R",
+    "id": "X24.2",
+    "previous": "R",
+    "reason": "原件、实际控制人和持续时段可定位，建议对照保管限制。"
+   },
+   {
+    "current": "R",
+    "expected": "R",
+    "id": "X24.4",
+    "previous": "U",
+    "reason": "原件、实际控制人和持续时段可定位，建议对照保管限制。"
+   },
+   {
+    "current": "T",
+    "expected": "T",
+    "id": "X02.1",
+    "previous": "T",
+    "reason": "同一阶段的首次或唯一事件，原话所指时段不重叠。请核对批次。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "X02.3",
+    "previous": "U",
+    "reason": "不确定不能单独证实所述事实，请核对直接说明。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "X11.0",
+    "previous": "N",
+    "reason": "一端说内部试用，另一端说对外经营。不同环节的日期可以并存。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "X11.2",
+    "previous": "T",
+    "reason": "一端说内部试用，另一端说对外经营。不同环节的日期可以并存。"
+   },
+   {
+    "current": "T",
+    "expected": "T",
+    "id": "X11.4",
+    "previous": "T",
+    "reason": "同一阶段的首次或唯一事件，原话所指时段不重叠。请核对批次。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "X16.1",
+    "previous": "U",
+    "reason": "按本次口径数值可并存。合计相等不能证明各户实收相同。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "X16.3",
+    "previous": "U",
+    "reason": "不确定不能单独证实所述事实，请核对直接说明。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "X20.0",
+    "previous": "U",
+    "reason": "原话明确说明条款或附页不完整。请核实原页。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "X20.2",
+    "previous": "N",
+    "reason": "事件发生在可定位的条款有效期外。请核对当时版本。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "X20.4",
+    "previous": "R",
+    "reason": "条款明示排除此类对象，口述所指对象与之对应。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "X24.1",
+    "previous": "U",
+    "reason": "原件已交还，明示只留副本。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "X24.3",
+    "previous": "U",
+    "reason": "不确定不能单独证实所述事实，请核对直接说明。"
+   }
+  ],
+  "held": [
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Z24",
+    "previous": "R",
+    "reason": "原话明确说明条款或附页不完整。请核实原页。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "Z21",
+    "previous": "N",
+    "reason": "条款明示排除此类对象，口述所指对象与之对应。"
+   },
+   {
+    "current": "T",
+    "expected": "T",
+    "id": "Z09",
+    "previous": "T",
+    "reason": "同一阶段的首次或唯一事件，原话所指时段不重叠。请核对批次。"
+   },
+   {
+    "current": "U",
+    "expected": "R",
+    "id": "Z18",
+    "previous": "U",
+    "reason": "条款可回查。规则未判明限制或适用关系，请人工核对。"
+   },
+   {
+    "current": "U",
+    "expected": "N",
+    "id": "Z13",
+    "previous": "U",
+    "reason": "已有原话，暂未识别可比较的事实。可手工关联解释或核实对象。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "Z14",
+    "previous": "N",
+    "reason": "一端说登记造册，另一端说实际发放。不同环节的日期可以并存。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Z07",
+    "previous": "T",
+    "reason": "已有原话，暂未识别可比较的事实。可手工关联解释或核实对象。"
+   },
+   {
+    "current": "U",
+    "expected": "T",
+    "id": "Z01",
+    "previous": "U",
+    "reason": "有调动线索，仍需核对调出地、调入地及两端是否为同一人。"
+   },
+   {
+    "current": "R",
+    "expected": "R",
+    "id": "Z17",
+    "previous": "U",
+    "reason": "条款禁止收取该项费用，口述明确发生缴费。请核实执行记录。"
+   },
+   {
+    "current": "U",
+    "expected": "N",
+    "id": "Z22",
+    "previous": "U",
+    "reason": "行为有日期，条款生效或适用期间还须查档。未识别的写法可以人工核实。"
+   },
+   {
+    "current": "U",
+    "expected": "C",
+    "id": "Z02",
+    "previous": "U",
+    "reason": "已有原话，暂未识别可比较的事实。可手工关联解释或核实对象。"
+   },
+   {
+    "current": "T",
+    "expected": "T",
+    "id": "Z03",
+    "previous": "U",
+    "reason": "有人物对应原话，出生时间不重叠，请核验履历和历法。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Z15",
+    "previous": "U",
+    "reason": "不确定不能单独证实所述事实，请核对直接说明。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Z08",
+    "previous": "U",
+    "reason": "不确定不能单独证实所述事实，请核对直接说明。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "Z04",
+    "previous": "U",
+    "reason": "有明确的异人说明，同名不能据此合并。"
+   },
+   {
+    "current": "T",
+    "expected": "T",
+    "id": "Z11",
+    "previous": "T",
+    "reason": "同一阶段的首次或唯一事件，原话所指时段不重叠。请核对批次。"
+   },
+   {
+    "current": "R",
+    "expected": "R",
+    "id": "Z19",
+    "previous": "R",
+    "reason": "已核算口述量与条文界限。请复核适用对象和统计口径。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "Z06",
+    "previous": "N",
+    "reason": "原话明确指出比较范围分属不同地点或群体，仍需确认同名对象。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "Z20",
+    "previous": "U",
+    "reason": "事件发生在可定位的条款有效期外。请核对当时版本。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Z16",
+    "previous": "U",
+    "reason": "不确定不能单独证实所述事实，请核对直接说明。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "Z05",
+    "previous": "N",
+    "reason": "有明确的异人说明，同名不能据此合并。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "Z12",
+    "previous": "U",
+    "reason": "一端说内部试用，另一端说对外经营。不同环节的日期可以并存。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Z23",
+    "previous": "U",
+    "reason": "原话明确说明条款或附页不完整。请核实原页。"
+   },
+   {
+    "current": "U",
+    "expected": "C",
+    "id": "Z10",
+    "previous": "U",
+    "reason": "已有原话，暂未识别可比较的事实。可手工关联解释或核实对象。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "K10",
+    "previous": "R",
+    "reason": "扣除不计入的自行来访后，被要求到场次数未超过上限。"
+   },
+   {
+    "current": "C",
+    "expected": "C",
+    "id": "K04",
+    "previous": "U",
+    "reason": "人物与同一事件可对应，两端对是否发生的陈述相反。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "K03",
+    "previous": "N",
+    "reason": "同名或分组线索不足以确认两句指向同一人，请核对岗位、班次、编号及任职时间。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "K11",
+    "previous": "U",
+    "reason": "原话明确说明条款或附页不完整。请核实原页。"
+   },
+   {
+    "current": "C",
+    "expected": "C",
+    "id": "K07",
+    "previous": "U",
+    "reason": "两端按相同分母核算的实际数量不同，建议核实是否存在例外。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "K08",
+    "previous": "U",
+    "reason": "不确定不能单独证实所述事实，请核对直接说明。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "K12",
+    "previous": "R",
+    "reason": "条款限定的适用对象或地域与实际情形明确不重叠，当前条款不适用。"
+   },
+   {
+    "current": "T",
+    "expected": "T",
+    "id": "K01",
+    "previous": "T",
+    "reason": "有人物对应原话，出生时间不重叠，请核验履历和历法。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "K02",
+    "previous": "N",
+    "reason": "有明确的异人说明，同名不能据此合并。"
+   },
+   {
+    "current": "T",
+    "expected": "T",
+    "id": "K06",
+    "previous": "T",
+    "reason": "同一阶段的首次或唯一事件，原话所指时段不重叠。请核对批次。"
+   },
+   {
+    "current": "R",
+    "expected": "R",
+    "id": "K09",
+    "previous": "R",
+    "reason": "已核算口述量与条文界限。请复核适用对象和统计口径。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "K05",
+    "previous": "T",
+    "reason": "一端说内部试用，另一端说对外经营。不同环节的日期可以并存。"
+   }
+  ],
+  "main": [
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Aa/A1",
+    "previous": "U",
+    "reason": "姓名和地点不能确认同一人。请补履历、编号制度或调任说明。"
+   },
+   {
+    "current": "T",
+    "expected": "T",
+    "id": "Aa/A2",
+    "previous": "T",
+    "reason": "同一阶段的首次或唯一事件，原话所指时段不重叠。请核对批次。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Aa/A3",
+    "previous": "T",
+    "reason": "年份不同，请补两端动作的含义和首次发生范围。"
+   },
+   {
+    "current": "T",
+    "expected": "T",
+    "id": "Aa/A4",
+    "previous": "T",
+    "reason": "同一阶段的首次或唯一事件，原话所指时段不重叠。请核对批次。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Aa/A5",
+    "previous": "T",
+    "reason": "年份不同，请补两端动作的含义和首次发生范围。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "Aa/A6",
+    "previous": "T",
+    "reason": "一端说内部试用，另一端说对外经营。不同环节的日期可以并存。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Aa/A7",
+    "previous": "U",
+    "reason": "有调动线索，仍需核对调出地、调入地及两端是否为同一人。"
+   },
+   {
+    "current": "T",
+    "expected": "T",
+    "id": "Aa/A8",
+    "previous": "T",
+    "reason": "同一阶段的首次或唯一事件，原话所指时段不重叠。请核对批次。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Bb/B1",
+    "previous": "U",
+    "reason": "请核对这是计划、预发还是最终实收。"
+   },
+   {
+    "current": "C",
+    "expected": "C",
+    "id": "Bb/B2",
+    "previous": "U",
+    "reason": "两端按相同分母核算的实际数量不同，建议核实是否存在例外。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Bb/B3",
+    "previous": "U",
+    "reason": "相对时间要分别绑定两份访谈的日期。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "Bb/B4",
+    "previous": "T",
+    "reason": "一端说拨付，另一端说实领。不同环节的日期可以并存。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Bb/B5",
+    "previous": "U",
+    "reason": "年份不同，请补两端动作的含义和首次发生范围。"
+   },
+   {
+    "current": "U",
+    "expected": "N",
+    "id": "Bb/B6",
+    "previous": "U",
+    "reason": "已有原话，暂未识别可比较的事实。可手工关联解释或核实对象。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Bb/B7",
+    "previous": "U",
+    "reason": "请核对按户、按人还是多户合计，并确认涉及几户或几人。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "Bb/B8",
+    "previous": "N",
+    "reason": "一端说开工，另一端说完工。不同环节的日期可以并存。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Ca/C1",
+    "previous": "R",
+    "reason": "条款限定了对象，须核对本次办理人是否在范围内。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "Ca/C2",
+    "previous": "U",
+    "reason": "条款明示排除此类对象，口述所指对象与之对应。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Ca/C3",
+    "previous": "U",
+    "reason": "存放地点不能证明是原件或由窗口控制。请补钥匙、取回方式和材料性质。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "Ca/C4",
+    "previous": "U",
+    "reason": "已核算口述量与条文界限。请复核适用对象和统计口径。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Ca/C5",
+    "previous": "R",
+    "reason": "行为有日期，条款生效或适用期间还须查档。未识别的写法可以人工核实。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "Ca/C6",
+    "previous": "N",
+    "reason": "事件发生在可定位的条款有效期外。请核对当时版本。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Ca/C7",
+    "previous": "R",
+    "reason": "条款提到附件，本次引用未见对应条件。请核对已选范围。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "Ca/C8",
+    "previous": "U",
+    "reason": "条款限定的适用对象或地域与实际情形明确不重叠，当前条款不适用。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Db/D1",
+    "previous": "U",
+    "reason": "存放地点不能证明是原件或由窗口控制。请补钥匙、取回方式和材料性质。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "Db/D2",
+    "previous": "N",
+    "reason": "事件发生在可定位的条款有效期外。请核对当时版本。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Db/D3",
+    "previous": "R",
+    "reason": "实付金额可能包含其他项目，请核对条文限制的费用明细。"
+   },
+   {
+    "current": "R",
+    "expected": "R",
+    "id": "Db/D4",
+    "previous": "U",
+    "reason": "原话明确为白天常规班次而非夜间救援，不适用例外条款。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Db/D5",
+    "previous": "R",
+    "reason": "条款可回查。规则未判明限制或适用关系，请人工核对。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "Db/D6",
+    "previous": "U",
+    "reason": "已核算口述量与条文界限。请复核适用对象和统计口径。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Db/D7",
+    "previous": "U",
+    "reason": "条款可回查。规则未判明限制或适用关系，请人工核对。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "Ab/A1",
+    "previous": "U",
+    "reason": "同一编号制度下标识不同，需确认是否曾改号。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Ab/A2",
+    "previous": "U",
+    "reason": "姓名和地点不能确认同一人。请补履历、编号制度或调任说明。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "Ab/A3",
+    "previous": "T",
+    "reason": "一端说内部试用，另一端说对外经营。不同环节的日期可以并存。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Ab/A4",
+    "previous": "T",
+    "reason": "年份不同，请补两端动作的含义和首次发生范围。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "Ab/A5",
+    "previous": "T",
+    "reason": "一端说内部试用，另一端说对外经营。不同环节的日期可以并存。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Ab/A6",
+    "previous": "T",
+    "reason": "年份不同，请补两端动作的含义和首次发生范围。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Ab/A7",
+    "previous": "U",
+    "reason": "有调动线索，仍需核对调出地、调入地及两端是否为同一人。"
+   },
+   {
+    "current": "T",
+    "expected": "T",
+    "id": "Ab/A8",
+    "previous": "T",
+    "reason": "同一阶段的首次或唯一事件，原话所指时段不重叠。请核对批次。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "Ba/B1",
+    "previous": "U",
+    "reason": "按本次口径数值可并存。合计相等不能证明各户实收相同。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Ba/B2",
+    "previous": "U",
+    "reason": "请核对这是计划、预发还是最终实收。"
+   },
+   {
+    "current": "U",
+    "expected": "C",
+    "id": "Ba/B3",
+    "previous": "U",
+    "reason": "相对时间要分别绑定两份访谈的日期。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Ba/B4",
+    "previous": "T",
+    "reason": "年份不同，请补两端动作的含义和首次发生范围。"
+   },
+   {
+    "current": "T",
+    "expected": "T",
+    "id": "Ba/B5",
+    "previous": "U",
+    "reason": "同一阶段的首次或唯一事件，原话所指时段不重叠。请核对批次。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Ba/B6",
+    "previous": "U",
+    "reason": "已有原话，暂未识别可比较的事实。可手工关联解释或核实对象。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Ba/B7",
+    "previous": "U",
+    "reason": "请核对按户、按人还是多户合计，并确认涉及几户或几人。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "Ba/B8",
+    "previous": "N",
+    "reason": "一端说开工，另一端说完工。不同环节的日期可以并存。"
+   },
+   {
+    "current": "R",
+    "expected": "R",
+    "id": "Cb/C1",
+    "previous": "U",
+    "reason": "已核算口述量与条文界限。请复核适用对象和统计口径。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Cb/C2",
+    "previous": "U",
+    "reason": "条款可回查。规则未判明限制或适用关系，请人工核对。"
+   },
+   {
+    "current": "R",
+    "expected": "R",
+    "id": "Cb/C3",
+    "previous": "R",
+    "reason": "原件、实际控制人和持续时段可定位，建议对照保管限制。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Cb/C4",
+    "previous": "R",
+    "reason": "条文按个体或单次计算，请补本次单户或单人缴费金额。"
+   },
+   {
+    "current": "R",
+    "expected": "R",
+    "id": "Cb/C5",
+    "previous": "R",
+    "reason": "已对照规定截止时间和口述关门时刻，仍需核实例外。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Cb/C6",
+    "previous": "U",
+    "reason": "行为有日期，条款生效或适用期间还须查档。未识别的写法可以人工核实。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Cb/C7",
+    "previous": "R",
+    "reason": "条款提到附件，本次引用未见对应条件。请核对已选范围。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "Cb/C8",
+    "previous": "U",
+    "reason": "条款限定的适用对象或地域与实际情形明确不重叠，当前条款不适用。"
+   },
+   {
+    "current": "R",
+    "expected": "R",
+    "id": "Da/D1",
+    "previous": "U",
+    "reason": "原件、实际控制人和持续时段可定位，建议对照保管限制。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Da/D2",
+    "previous": "U",
+    "reason": "条款有生效或截止时点，请核对实际办理日期。"
+   },
+   {
+    "current": "R",
+    "expected": "R",
+    "id": "Da/D3",
+    "previous": "U",
+    "reason": "已核算口述量与条文界限。请复核适用对象和统计口径。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Da/D4",
+    "previous": "U",
+    "reason": "条款提到例外或豁免，请核实本次办理是否满足例外要件。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "Da/D6",
+    "previous": "U",
+    "reason": "已核算口述量与条文界限。请复核适用对象和统计口径。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Da/D7",
+    "previous": "U",
+    "reason": "条款可回查。规则未判明限制或适用关系，请人工核对。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "Da/D8",
+    "previous": "U",
+    "reason": "条款限定了对象，须核对本次办理人是否在范围内。"
+   }
+  ],
+  "transfer": [
+   {
+    "current": "U",
+    "expected": "N",
+    "id": "E1",
+    "previous": "T",
+    "reason": "年份不同，请补两端动作的含义和首次发生范围。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "E2",
+    "previous": "N",
+    "reason": "已有原话，暂未识别可比较的事实。可手工关联解释或核实对象。"
+   },
+   {
+    "current": "C",
+    "expected": "C",
+    "id": "E3",
+    "previous": "U",
+    "reason": "两端按相同分母核算的实际数量不同，建议核实是否存在例外。"
+   },
+   {
+    "current": "T",
+    "expected": "T",
+    "id": "E4",
+    "previous": "U",
+    "reason": "同一阶段的首次或唯一事件，同年月份不重叠。请核对批次。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "E5",
+    "previous": "U",
+    "reason": "已有原话，暂未识别可比较的事实。可手工关联解释或核实对象。"
+   },
+   {
+    "current": "U",
+    "expected": "N",
+    "id": "E6",
+    "previous": "U",
+    "reason": "已有原话，暂未识别可比较的事实。可手工关联解释或核实对象。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "E7",
+    "previous": "T",
+    "reason": "年份不同，请补两端动作的含义和首次发生范围。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "E8",
+    "previous": "U",
+    "reason": "按本次口径数值可并存。合计相等不能证明各户实收相同。"
+   },
+   {
+    "current": "R",
+    "expected": "R",
+    "id": "F1",
+    "previous": "R",
+    "reason": "已核算口述量与条文界限。请复核适用对象和统计口径。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "F2",
+    "previous": "U",
+    "reason": "原件已交还，明示只留副本。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "F3",
+    "previous": "R",
+    "reason": "条款提到例外或豁免，请核实本次办理是否满足例外要件。"
+   },
+   {
+    "current": "R",
+    "expected": "R",
+    "id": "F4",
+    "previous": "U",
+    "reason": "原件、实际控制人和持续时段可定位，建议对照保管限制。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "F5",
+    "previous": "U",
+    "reason": "条款提到例外或豁免，请核实本次办理是否满足例外要件。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "F6",
+    "previous": "U",
+    "reason": "事件发生在可定位的条款有效期外。请核对当时版本。"
+   },
+   {
+    "current": "U",
+    "expected": "U",
+    "id": "F7",
+    "previous": "U",
+    "reason": "行为有日期，条款生效或适用期间还须查档。未识别的写法可以人工核实。"
+   },
+   {
+    "current": "N",
+    "expected": "N",
+    "id": "F8",
+    "previous": "U",
+    "reason": "已核算口述量与条文界限。请复核适用对象和统计口径。"
+   }
+  ]
+ },
+ "rule": "facts-1"
+}

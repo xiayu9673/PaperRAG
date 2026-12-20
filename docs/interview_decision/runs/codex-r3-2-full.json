@@ -1,0 +1,23 @@
+{
+ "requested": "gpt-6.3-astra",
+ "client": "codex",
+ "mode": "full",
+ "cohort": "r3",
+ "batch": 2,
+ "digest": "6f3b2c1e113d710d6c56c3d6dcb50cc2d8c63f3537f961ecd6f5575ccc13755b",
+ "system_chars": 798,
+ "user_chars": 9541,
+ "attempts": [
+  {
+   "raw": "{\"1\":[\"异人\",\"D\",\"-\",\"柳林组2019年登记的林舟那时在粮库值夜班\",\"柳林组2019年登记的林舟当时一直在医院上白班\",[[\"L178\",\"柳林组值夜的林舟和医院的林舟是两个同名人\"]]]}",
+   "reported": null,
+   "usage": {
+    "input_tokens": 20448,
+    "output_tokens": 77,
+    "cache_tokens": 12544
+   },
+   "status": "ok",
+   "seconds": 10.22
+  }
+ ]
+}
