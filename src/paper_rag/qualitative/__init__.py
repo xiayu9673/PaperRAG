@@ -261,3 +261,32 @@ CREATE TABLE IF NOT EXISTS qa_argument_items (
 );
 CREATE INDEX IF NOT EXISTS qa_argument_by_item ON qa_argument_items(space_id,item_id);
 """
+
+# Exploration drafts and diagrams are private Studio records, never MCP grant scopes.
+VERIFICATION_TABLES = TABLES
+EXPLORATION_TABLES = ("qa_readings", "qa_queries", "qa_diagrams", "qa_diagram_items")
+TABLES = VERIFICATION_TABLES + EXPLORATION_TABLES
+SCHEMA += """
+CREATE TABLE IF NOT EXISTS qa_readings (
+    space_id TEXT NOT NULL, source_id TEXT NOT NULL, edition TEXT NOT NULL, source_rev TEXT NOT NULL,
+    stamp TEXT NOT NULL, PRIMARY KEY(space_id,source_id,edition,source_rev),
+    FOREIGN KEY(space_id,source_id) REFERENCES evidence_sources(space_id,id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS qa_queries (
+    space_id TEXT NOT NULL REFERENCES evidence_spaces(id) ON DELETE CASCADE,
+    id TEXT NOT NULL, name TEXT NOT NULL, plan TEXT NOT NULL, stamp TEXT NOT NULL,
+    digest TEXT NOT NULL, PRIMARY KEY(space_id,id), UNIQUE(space_id,name)
+);
+CREATE TABLE IF NOT EXISTS qa_diagrams (
+    space_id TEXT NOT NULL REFERENCES evidence_spaces(id) ON DELETE CASCADE,
+    id TEXT NOT NULL, rev INTEGER NOT NULL CHECK(rev>0), archived INTEGER NOT NULL CHECK(archived IN (0,1)),
+    record TEXT NOT NULL, stamp TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(space_id,id,rev)
+);
+CREATE TABLE IF NOT EXISTS qa_diagram_items (
+    space_id TEXT NOT NULL, map_id TEXT NOT NULL, rev INTEGER NOT NULL, item_id TEXT NOT NULL,
+    PRIMARY KEY(space_id,map_id,item_id),
+    FOREIGN KEY(space_id,map_id,rev) REFERENCES qa_diagrams(space_id,id,rev) ON DELETE CASCADE,
+    FOREIGN KEY(space_id,item_id) REFERENCES evidence_items(space_id,id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS qa_diagrams_by_item ON qa_diagram_items(space_id,item_id);
+"""

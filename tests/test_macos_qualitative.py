@@ -66,7 +66,15 @@ await wait('.qc-properties','有公交');
 await wait('.qc-note-text','还需走访代办人');
 (await wait('[data-panel="matrix"]')).click();
 await wait('.qc-totals','1 / 1 个案例');
-(await wait('[data-cell]','1')).click();
+(await wait('[data-qa="ask"]')).click();
+(await wait('textarea[name="question"]')).value='用条形图比较「这次有人代送。」的摘录数';
+(await wait('[data-qa="parse"]')).click();
+(await wait('[data-qa="apply-query"]')).click();
+(await wait('.action-dialog [value="ok"]')).click();
+await wait('.qx-bar','这次有人代送。');
+const chartMode=await wait('.qc-host select[name="view"]');
+chartMode.value='heat';chartMode.dispatchEvent(new Event('change'));
+(await wait('.qx-heat [data-point]','1')).click();
 await wait('.qc-quote','这次有人代送。');
 (await wait('[data-qa="summarize-0"]')).click();
 (await wait('.qc-dialog textarea[name="body"]')).value='已见代送';
@@ -94,6 +102,18 @@ await wait('.qv-editor','来自竞争性解释');
 (await wait('.action-dialog [value="ok"]')).click();
 await wait('.qv-board','流程简化');
 if(document.querySelectorAll('.qv-board .qv-point').length!==2)return 'assertions missing';
+(await wait('[data-panel="diagram"]')).click();
+await wait('.qd-board');
+(await wait('[data-qa="new-record"]','新建图')).click();
+(await wait('.qd-editor [name="title"]')).value='原生机制图';
+const startNode=await wait('.qd-editor [name="left"]');
+startNode.selectedIndex=1;
+const endNode=await wait('.qd-editor [name="right"]');
+endNode.value='custom';endNode.dispatchEvent(new Event('change'));
+(await wait('.qd-editor [name="right-custom"]')).value='出行负担';
+(await wait('[data-qa="save-map"]')).click();
+(await wait('.action-dialog [value="ok"]')).click();
+await wait('.qd-figure','出行负担');
 (await wait('[data-panel="ai"]')).click();
 await wait('.qai-layout');
 const bridge=async(tool,fields={})=>{
@@ -143,6 +163,7 @@ document.querySelector('.qv-focus').close();
 (await wait('.qc-dialog input[name="event"]')).click();
 (await wait('.qc-dialog input[name="contest"]')).click();
 (await wait('.qc-dialog input[name="arguments"]')).click();
+(await wait('.qc-dialog input[name="diagrams"]')).click();
 (await wait('[data-qa="preview-results"]')).click();
 await wait('.qf-preview','原生核对事件');
 (await wait('[data-qa="freeze"]')).click();
@@ -215,6 +236,7 @@ def test_coding_in_native_webkit(tmp_path):
             assert (
                 "原生核对事件" in text
                 and "流程简化" in text
+                and "原生机制图" in text
                 and "原生试用村" not in text
             )
             row = engine.studio_store._conn.execute(

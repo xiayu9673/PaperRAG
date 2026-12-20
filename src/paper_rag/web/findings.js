@@ -126,6 +126,9 @@
         return rows.length?`<details open><summary>${k==="event"?"事件时间线":"竞争性解释"}</summary>
           <div class="qa-row">${checks(rows,k,spec.process,x=>x.title)}</div></details>`:"";
       }).join("")}
+      ${index.diagrams?.some(x=>!x.archived)?`<details open><summary>概念关系与机制图</summary>
+      <div class="qa-row">${checks(index.diagrams.filter(x=>!x.archived),"diagrams",spec.diagrams,x=>x.title)}</div>
+      <small class="ev-note">列出关系、判断与依据。图名和节点可能含身份线索，导出前请核对。</small></details>`:""}
       ${index.arguments?.some(x=>!x.archived)?`<details open><summary>研究论证</summary><div class="qa-row">
         ${checks(index.arguments.filter(x=>!x.archived),"arguments",spec.arguments,x=>x.title)}</div>
         <small class="ev-note">包含命题、适用条件、理由及缺口。请检查文字中的身份线索。</small></details>`:""}
@@ -149,8 +152,8 @@
       const options={matrix:isOn("matrix"),layout:ctrl(d,"layout")?.value||"案例",
         unit:ctrl(d,"unit")?.value||"items",query,process:[...checked(d,"event"),...checked(d,"contest")],
         names:isOn("names"),quotes:isOn("quotes"),summaries:isOn("matrix")&&isOn("summaries"),
-        arguments:checked(d,"arguments"),notes:checked(d,"notes")};
-      if(!options.matrix&&!options.process.length&&!options.notes.length&&!options.arguments.length)throw new StudioProblem("请勾选矩阵、事件、解释、研究论证或备忘。");
+        diagrams:checked(d,"diagrams"),arguments:checked(d,"arguments"),notes:checked(d,"notes")};
+      if(!options.matrix&&!options.process.length&&!options.notes.length&&!options.arguments.length&&!options.diagrams.length)throw new StudioProblem("请勾选矩阵、事件、解释、研究论证、关系图或备忘。");
       const result=await writable(scope,cat,"results-preview",{title:ctrl(d,"title").value,settings:options});
       if(!d.open)return;
       d.close();preview(env,result,options);

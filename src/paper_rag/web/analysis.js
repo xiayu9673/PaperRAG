@@ -300,7 +300,7 @@
         <div class="ev-note">${v.returned_pieces} / ${v.pieces} 片有有效回执。已交付只说明工具提供了文字，不代表模型或研究者通读。</div>
         ${v.unknown_batches.length?`<div class="ev-note">${v.unknown_batches.length} 批可能已发送，尚未收到有效回执。</div>`:""}
         ${excluded(t)}
-        <div class="qa-row">${v.received?btn("focus","定向复核","secondary"):""}${btn("consistency","一致性复核")}${btn("manifest","覆盖明细")}${btn("audit","执行记录")}</div>
+        <div class="qa-row">${t.audit.some(x=>x.data.query)?btn("query-ideas","查询建议"):""}${v.received?btn("focus","定向复核","secondary"):""}${btn("consistency","一致性复核")}${btn("manifest","覆盖明细")}${btn("audit","执行记录")}</div>
       </section>
       ${t.focus?`<div class="qv-status">${esc(t.focus.kind)} · 原范围 ${t.focus.total} 处，选中 ${t.focus.selected} 处。已核收 ${t.focus.received} / ${t.focus.selected} 处主句，${t.focus.extra_received} / ${t.focus.extras} 条补证。
         ${t.focus.argument?btn("return-argument","回到研究命题"):t.finished&&env.aiTasks.some(x=>x.id===t.focus.parent)?btn("compare-prior","与首轮对读"):""}</div>`:""}
@@ -335,6 +335,7 @@
       list.querySelectorAll("[data-item]").forEach(b=>b.onclick=()=>window.Qualitative.itemDialog(env.scope,b.dataset.item,env.refresh,env.showEvidence));
     };
     filter.onchange();
+    action(main,"query-ideas",()=>window.ExploreUI.suggestions(env,t));
     action(main,"focus",()=>window.FocusUI.review(env,t));
     action(main,"return-argument",()=>{env.argumentArchive=false;env.argumentSearch="";env.go("argument",t.focus.argument);});
     action(main,"compare-prior",()=>{

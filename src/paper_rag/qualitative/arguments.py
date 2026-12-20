@@ -187,15 +187,19 @@ class Origin:
 
 
 def check_sources(api, rec, record):
+    return check_bindings(api, rec, record["proofs"])
+
+
+def check_bindings(api, rec, proofs):
     resolver = Resolver(api.engine, api.review, rec.project)
     invalid = {}
-    for k in refs(record):
+    for k in proofs:
         try:
             item = rec.item(k)
             info = resolver.resolve(item)
             if not info["valid"]:
                 invalid[k] = info["reason"]
-            elif proof_key(item) != record["proofs"].get(k):
+            elif proof_key(item) != proofs.get(k):
                 invalid[k] = "版本或影印页已变"
         except (OSError, ValueError, KeyError):
             invalid[k] = MISSING

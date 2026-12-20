@@ -297,11 +297,12 @@
 
   // Keep direct observation, mentions and comparative use distinct from argument roles.
   const ranges={item:"同一摘录",overlap:"选区重叠",segment:"同一发言段或正文块",source:"同一文档",case:"同一案例"};
-  function queryDialog(env){
-    const {cat,query}=env;
+  function queryDialog(env,draft=null,parent=null){
+    const {cat}=env,query=draft?.query||env.query,ex=window.ExploreUI;
     const f=query.filters||{},cases=caseChoices(cat);
     const select=(k,t,arr,empty)=>`<label>${t}<select name="${k}">${option("",empty)}${options(arr,f[k])}</select></label>`;
-    const d=newDialog("比较条件",`
+    const d=newDialog(draft?"核对查询条件":"比较条件",`
+      ${ex.draftIntro(draft)}
       <b>行 · 案例</b><div class="qa-row">${checks(cases,"case",query.cases)}</div>
       <small class="ev-note">不勾选时纳入全部可用案例。下列条件同时满足才纳入。</small>
       <div class="qc-pair">${select("kind","案例类型",unique(cases.map(c=>c.kind)),"全部类型")}
@@ -309,7 +310,7 @@
       <div class="qc-conditions"></div><div>${btn("add-filter","＋ 属性条件","secondary")}</div>
       <b>列 · 编码</b>
       <div class="qa-row">${checks(cat.codes,"column",query.columns,c=>cat.paths.get(c.id))}</div>
-      <small class="ev-note">默认展示顶层编码，包含子码。只统计已经人工赋码且无需复核的关系。</small>
+      <small class="ev-note">${draft?"所选编码并列展示，合计去重。":"默认展示顶层编码，包含子码。"}只计已核对的有效赋码。</small>
       <div class="qa-row"><label class="qa-check"><input type="checkbox" name="direct" ${f.direct?"checked":""}>只看直接赋码</label>
         <label class="qa-check"><input type="checkbox" name="formal" ${f.formal?"checked":""}>只计正式码的赋码</label></div>
       <div class="qc-pair"><label>还需具有<select name="intersect"><option value="">不限其他编码</option>
@@ -324,8 +325,10 @@
         ${select("role","论点用途",["支持","反例","限定","背景","待判"],"不限用途")}</div>
       <label>访谈版本（其他材料不受影响）<select name="edition">
         ${option("prefer","同一资料优先采用有效的确认稿摘录",f.edition)}
-        ${option("original","只用原始转录",f.edition)}${option("confirmed","只用已确认的校对稿",f.edition)}</select></label>`,
-        btn("reset-query","重置条件")+btn("apply-query","应用条件","primary"),true);
+        ${option("original","只用原始转录",f.edition)}${option("confirmed","只用已确认的校对稿",f.edition)}</select></label>
+        ${ex.extraFields(env,draft,f)}`,
+        btn("reset-query",draft?"返回修改":"重置条件")+btn("apply-query",draft?"核对范围":"应用条件","primary"),true);
+    ex.bindFields(d);
     const span=ctrl(d,"range"),extra=ctrl(d,"intersect");
     function explain(){
       span.disabled=!extra.value;
@@ -362,24 +365,27 @@
     one(d,"add-filter").onclick=()=>add();
     (f.attributes||[]).forEach(x=>add({...x}));
     function apply(spec){
-      d.close();env.query=spec;env.detail=[];env.pin=null;env.page=0;env.refresh();
+      d.close();env.query=spec;env.chart="matrix";env.detail=[];env.pin=null;env.page=0;env.refresh();
     }
-    one(d,"reset-query").onclick=()=>apply({});
-    one(d,"apply-query").onclick=()=>{
+    one(d,"reset-query").onclick=()=>draft?d.close():apply({});
+    action(d,"apply-query",async()=>{
       const filters={};
       for(const k of ["kind","period","role","relation","topic","edition","intersect"])filters[k]=ctrl(d,k).value;
       if(extra.value){filters.range=span.value;filters.also=checked(d,"also");}
       for(const k of ["direct","formal"])filters[k]=ctrl(d,k).checked;
       filters.attributes=[...box.children].map(row=>({name:ctrl(row,"attribute").value,
         period:ctrl(row,"attr-when").value,value:ctrl(row,"attr-is").value}));
-      apply({cases:checked(d,"case"),columns:checked(d,"column"),filters});
-    };
+      const spec={cases:checked(d,"case"),columns:checked(d,"column"),filters};
+      ex.readFields(d,spec,draft);
+      if(draft)return ex.submit(env,d,parent,spec);
+      apply(spec);
+    });
   }
 
   function describeQuery(env){
     const {cat,matrix:m,query}=env,f=m.filters;
     const topic=cat.topics.find(t=>t.id===f.topic);
-    return [query.cases?.length?"已选 "+query.cases.length+" 个案例":"",f.kind,f.period,
+    return [window.ExploreUI.describe(f,cat),query.cases?.length?"已选 "+query.cases.length+" 个案例":"",f.kind,f.period,
       ...f.attributes.map(a=>a.name+(a.period?"（"+a.period+"）":"")+"为"+(a.value||"未知或未填")),
       f.relation,topic?.title,f.role,f.formal?"仅正式码":"",f.direct?"仅直接赋码":"含子码",
       f.intersect?ranges[f.range||"item"]+"还含“"+[f.intersect,...(f.also||[])].map(k=>cat.paths.get(k)).join("、")+"”":"",
@@ -418,7 +424,7 @@
     }).filter(Boolean);
     if(!panels.length){env.detail=[];matrixView(env);return;}
     const back=()=>{env.detail=[];env.pin=null;matrixView(env);};
-    host.innerHTML=`<div class="ev-between"><div class="qa-row">${btn("to-grid","← 返回矩阵","secondary")}
+    host.innerHTML=`<div class="ev-between"><div class="qa-row">${btn("to-grid",env.chart&&env.chart!=="matrix"?"← 返回查询结果":"← 返回矩阵","secondary")}
         <b>${panels.length===2?"并排对读":"本格依据"}</b></div>
         ${panels.length===1?btn("compare","选择另一格对照"):""}</div>
       <div class="ev-note">${esc(describeQuery(env))}</div>
@@ -439,7 +445,8 @@
         ${cell.witnesses?.length?`<details><summary>交集依据 · ${cell.witnesses.length} 条</summary>
           <small class="ev-note">共同出现的依据，未另加到列合计。</small>
           ${cat.ordered(cell.witnesses).map(v=>quote(cat.byItem.get(v.id),v.codes.map(k=>cat.paths.get(k)).join("、"))).join("")}</details>`:""}
-        ${cell.evidence.length?btn("arg-cell-"+index,"从本格提出命题"):""}
+        <div class="qa-row">${cell.evidence.length?btn("arg-cell-"+index,"从本格提出命题"):""}
+        ${cell.evidence.length&&env.matrix.filters.intersect&&env.matrix.filters.intersect!==cell.code_id?btn("map-cell-"+index,"对照概念关系"):""}</div>
         ${cell.blocked.length?`<details><summary>未计入 · ${cell.blocked.length} 条</summary>
           ${cat.ordered(cell.blocked).map(b=>quote(cat.byItem.get(b.id),b.reason)).join("")}</details>`:""}
       </article>`).join("")}</div>`;
@@ -447,6 +454,12 @@
     if(one(host,"compare"))one(host,"compare").onclick=()=>{
       env.pin=panels[0].ref;env.detail=[];matrixView(env);
     };
+    panels.forEach(({ref,cell},i)=>action(host,"map-cell-"+i,()=>{
+      const second=env.matrix.filters.intersect;
+      return window.DiagramUI.start(env,{kind:"concept",title:cat.paths.get(ref.code_id)+"与"+cat.paths.get(second),
+        edges:[{left:"code:"+ref.code_id,right:"code:"+second,relation:"相关",scope:describeQuery(env),
+          refs:unique([...cell.evidence,...cell.witnesses].map(x=>x.id)).map(id=>({id,role:"待核"}))}]});
+    }));
     panels.forEach(({ref,cell,note},i)=>action(host,"arg-cell-"+i,()=>window.ArgumentUI.edit(env,null,{
       title:cat.paths.get(ref.code_id),text:note&&!cell.outdated?note.body:"",
       origin:{kind:"cell",...ref,basis:cell.basis,filters:env.matrix.filters},
@@ -460,6 +473,7 @@
   function matrixView(env){
     const {host,cat,matrix:m}=env;
     if(env.detail.length)return detail(env);
+    if(!env.pin&&env.chart&&env.chart!=="matrix")return window.ExploreUI.show(env);
     const n=m.columns.length;
     const limit=Math.max(1,Math.floor((host.clientWidth-188)/(env.unit==="summary"?176:132)));
     const pages=Math.ceil(n/limit);
@@ -483,12 +497,13 @@
     host.innerHTML=`<div class="ev-between qc-matrix-head">
         <div class="qa-row"><select class="qa-search" name="unit" aria-label="统计口径">
         ${Object.entries(units).map(([k,t])=>option(k,t,env.unit)).join("")}</select>
-        ${btn("filters","比较条件","secondary")}${btn("recalc","重新核对")}</div>
+        ${btn("ask","组合查询","secondary")}${btn("filters","比较条件")}${window.ExploreUI.viewMenu(env)}${btn("recalc","重新核对")}${m.read_pending?.length?"":btn("reads","通读记录")}</div>
         ${pages>1?`<div class="qa-row">${btn("prev","上一组")}<small>${env.page+1} / ${pages}</small>${btn("next","下一组")}</div>`:""}</div>
       <div class="qc-totals"><b>${m.matched} / ${m.rows.length} 个案例有命中</b>
         <span>${counts(m.counts)}</span></div>
       <div class="ev-note">${esc(describeQuery(env))} · 已核对 ${m.examined} 条${m.excluded?"，版本或出处排除 "+m.excluded+" 条":""}
         ${m.unassigned?" · 项目内 "+m.unassigned+" 条未归案例":""}</div>
+      ${window.ExploreUI.readingLine(m)}
       ${env.pin?`<div class="qa-row qc-pin">已选 ${esc(cat.byCase.get(env.pin.case_id)?.name)} · ${esc(cat.paths.get(env.pin.code_id))}，再选一格对读。${btn("cancel-pin","取消")}</div>`:""}
       ${m.rows.length&&n?`<div class="qc-scroll">
       <table class="qc-matrix"><thead><tr><th scope="col">案例</th>
@@ -501,6 +516,7 @@
         <div class="ev-note">点格子核对原句与反例。合计跨全部选中列去重${env.unit==="summary"?"，概括视图合计为摘录数":""}。未见记录不代表现象不存在。</div>`:
         `<div class="empty-state">${n?"没有符合条件的案例，请调整比较条件。":"先在「原句编码」为材料赋码。"}</div>`}`;
     ctrl(host,"unit").onchange=e=>{env.unit=e.target.value;env.page=0;matrixView(env);ctrl(host,"unit").focus();};
+    window.ExploreUI.bind(env);
     one(host,"filters").onclick=()=>queryDialog(env);
     one(host,"recalc").onclick=()=>env.refresh();
     if(env.pin)one(host,"cancel-pin").onclick=()=>{env.pin=null;matrixView(env);};
@@ -530,7 +546,7 @@
     tabs.className="qc-nav";tabs.setAttribute("aria-label","质性分析功能");
     host.className="qc-host";host.hidden=true;
     const labels={coding:"原句编码",case:"案例与属性",note:"研究备忘",matrix:"证据矩阵",
-      event:"事件时间线",contest:"竞争性解释",argument:"研究论证",output:"快照与导出",ai:"AI 辅助分析"};
+      event:"事件时间线",contest:"竞争性解释",argument:"研究论证",diagram:"概念与机制",output:"快照与导出",ai:"AI 辅助分析"};
     tabs.innerHTML=Object.entries(labels).map(([k,t])=>`<button data-panel="${k}" aria-pressed="${k==="coding"}">${t}</button>`).join("");
     create.insertAdjacentHTML("afterend",btn("new-record","＋ 新建案例","primary"));
     const add=one(header,"new-record");add.hidden=true;
@@ -556,7 +572,7 @@
       tabs.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.panel===mode)));
       codingView.hidden=mode!=="coding";create.hidden=codingView.hidden;
       host.hidden=!codingView.hidden;
-      const names={case:"＋ 新建案例",note:"＋ 新建备忘",event:"＋ 新建事件",contest:"＋ 比较解释",argument:"＋ 新建命题",output:"预览成果",matrix:"快照与导出",ai:"＋ 新建任务"};
+      const names={case:"＋ 新建案例",note:"＋ 新建备忘",event:"＋ 新建事件",contest:"＋ 比较解释",argument:"＋ 新建命题",diagram:"＋ 新建图",output:"预览成果",matrix:"快照与导出",ai:"＋ 新建任务"};
       add.hidden=!names[mode];add.textContent=names[mode]||"";
       refresh();
     }
@@ -588,6 +604,11 @@
           if(info.serial!==cat.serial)throw new StudioProblem("研究记录已变化，请重新读取。");
           add.disabled=false;
           env.closeAnalysis=window.QualitativeAI.mount(env,add,info);
+        }else if(mode==="diagram"){
+          const data=await post(scope,"diagram/list",{serial:cat.serial},controller.signal);
+          if(!valid())return;
+          add.disabled=false;
+          window.DiagramUI.mount(env,data,add,controller.signal);
         }else if(["event","contest","argument","output"].includes(mode)){
           const index=await post(scope,"process",{},controller.signal);
           if(!valid())return;
@@ -622,7 +643,7 @@
         host.innerHTML=`<div role="alert">${esc(issueMessage(e))}</div><div class="qa-row">
         ${btn("again","重新读取","secondary")}${mode==="matrix"?btn("clear","重置比较条件"):""}</div>`;
         one(host,"again").onclick=refresh;
-        if(one(host,"clear"))one(host,"clear").onclick=()=>{env.detail=[];env.pin=null;env.query={};refresh();};
+        if(one(host,"clear"))one(host,"clear").onclick=()=>{env.detail=[];env.pin=null;env.query={};env.chart="matrix";refresh();};
       }
     }
     const observer=new ResizeObserver(()=>{
@@ -635,5 +656,5 @@
       destroy(){env.closeAnalysis?.();observer.disconnect();controller?.abort();seq++;}};
   }
   window.ResearchComparison={mount,itemActions,connectItem,
-    ui:{newDialog,option,options,checks,checked,pickItems,quote,linkClicks,recordLink,writable,counts,units,describeQuery}};
+    ui:{queryDialog,matrixView,detail,newDialog,option,options,checks,checked,pickItems,quote,linkClicks,recordLink,writable,counts,units,describeQuery}};
 })();

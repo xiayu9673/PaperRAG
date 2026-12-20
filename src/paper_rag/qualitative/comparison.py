@@ -6,7 +6,7 @@ import json
 from collections import defaultdict
 
 from paper_rag.evidence_resolver import Resolver
-from paper_rag.evidence_store import ROLES, check, encode, fingerprint, string
+from paper_rag.evidence_store import NATURES, ROLES, check, encode, fingerprint, string
 from paper_rag.indexer import source_stamp
 from paper_rag.platform_utils import check_unlinked
 from paper_rag.qualitative.codes import OPEN, Book, key, proof_key
@@ -52,6 +52,45 @@ def conditions(data):
     if more or (span != "item" and out["intersect"]):
         check(out["intersect"], "请先选择交集编码。")
         out.update(range=span, also=more)
+    extra = data.get("search")
+    if extra:
+        check(
+            isinstance(extra, dict)
+            and set(extra)
+            <= {
+                "without",
+                "absence",
+                "interview",
+                "nature",
+                "phrase",
+                "complete",
+                "denial",
+            },
+            "请重新选择查询条件。",
+        )
+        without = ids(extra.get("without", []))
+        negative = extra.get("absence", "")
+        check(
+            not without
+            and not negative
+            or without
+            and negative in ("item", "segment", "source", "case"),
+            "请明确排除的范围。缺少编码不能解释为明确否认。",
+        )
+        nature = extra.get("nature", "")
+        check(not nature or nature in NATURES)
+        for flag in ("interview", "complete", "denial"):
+            check(type(extra.get(flag, False)) is bool)
+        check(not extra.get("denial") or not without, "明确否认须直接选取否认编码。")
+        out["search"] = {
+            "without": without,
+            "absence": negative,
+            "interview": extra.get("interview", False),
+            "complete": bool(extra.get("complete") or negative == "source"),
+            "nature": nature,
+            "phrase": string(extra.get("phrase", ""), 160),
+            "denial": extra.get("denial", False),
+        }
     attrs = data.get("attributes", [])
     check(isinstance(attrs, list))
     out["attributes"] = []
@@ -112,6 +151,15 @@ class Matrix:
     def __init__(self, rec, data):
         self.serial = rec.serial
         f = self.filters = conditions(data.get("filters", {}))
+        self.search = f.get("search", {})
+        self.readings = (
+            {
+                (r["source_id"], r["edition"], r["source_rev"]): r["stamp"]
+                for r in rec.rows("SELECT * FROM qa_readings WHERE space_id=?")
+            }
+            if self.search
+            else {}
+        )
         self.codes = {c["id"]: c for c, _ in Book(rec).ordered() if c["state"] in OPEN}
         columns = ids(data.get("columns", []))
         self.columns = columns or [
@@ -119,7 +167,7 @@ class Matrix:
         ]
         check(
             set(self.columns) <= self.codes.keys()
-            and set(required(f)) <= self.codes.keys(),
+            and set(required(f) + self.search.get("without", [])) <= self.codes.keys(),
             STALE_MATRIX,
         )
         cases = [c for c in Research(rec).records("case") if not c["archived"]]
@@ -134,7 +182,7 @@ class Matrix:
             key=lambda c: key(c["name"]),
         )
         self.groups = {cid: set() for cid in self.columns}
-        for other in required(f):
+        for other in required(f) + self.search.get("without", []):
             self.groups.setdefault(other, set())
         for cid in self.codes:
             k = cid
@@ -150,6 +198,20 @@ class Matrix:
             AND NOT EXISTS(SELECT 1 FROM qa_case_links l JOIN qa_cases c
               ON c.space_id=l.space_id AND c.id=l.case_id WHERE c.archived=0
               AND l.space_id=i.space_id AND l.item_id=i.id)""")["n"]
+        self.linked = linked
+        if self.search.get("absence") in ("source", "segment"):
+            # A document exclusion must see the other excerpts of the same
+            # edition, even those not linked to the current case.
+            linked = {
+                x["id"]
+                for x in rec.rows(
+                    """SELECT id FROM evidence_items WHERE space_id=?
+                AND source_id IN (SELECT source_id FROM evidence_items WHERE space_id=? AND id IN
+                    (SELECT value FROM json_each(?)))""",
+                    rec.sid,
+                    encode(sorted(linked)),
+                )
+            }
         as_json = encode(sorted(linked))
         self.items = {}
         for x in rec.rows(
@@ -222,8 +284,9 @@ class Matrix:
                 if not proof["valid"]:
                     self.excluded[x["id"]] = proof["reason"]
                 else:
-                    confirmed |= x["edition"] == "confirmed"
-                    originals |= x["edition"] == "original"
+                    if x["id"] in self.linked:
+                        confirmed |= x["edition"] == "confirmed"
+                        originals |= x["edition"] == "original"
             for source in resolver.sources.values():
                 for path, stamp in source.files.items():
                     previous = self.files.setdefault((source.root, path), stamp)
@@ -240,10 +303,61 @@ class Matrix:
                 elif x["edition"] == "text" and (confirmed or originals):
                     self.excluded.setdefault(x["id"], "同一资料已有转录版本")
 
+    def apply_exclusions(self):
+        s = self.search
+        self.read_pending = {}
+        self.exclusion_blocks = set()
+        self.unsettled = set()
+        if not s:
+            return
+        negative = set().union(*(self.groups[k] for k in s["without"]))
+        self.negative = negative
+        for k, x in self.items.items():
+            if k in self.excluded:
+                continue
+            identity = (x["source_id"], x["edition"], x["source_rev"])
+            if s["interview"] and x["edition"] not in ("original", "confirmed"):
+                if k in self.linked:
+                    self.excluded[k] = "不属于访谈转录"
+                continue
+            if negative and s["absence"] != "case":
+                scope = self.exclusion_key(k)
+                if negative.intersection(self.marks[k]):
+                    self.exclusion_blocks.add(scope)
+                if negative.intersection(self.pending[k]):
+                    self.unsettled.add(scope)
+            if k not in self.linked:
+                continue
+            if s["complete"] and identity not in self.readings:
+                self.read_pending.setdefault(identity, k)
+                self.excluded[k] = "该版尚无人工通读记录"
+            elif s["nature"] and x["nature"] != s["nature"]:
+                self.excluded[k] = "材料性质不符"
+
+    def exclusion_key(self, k):
+        x = self.items[k]
+        scope = self.search["absence"]
+        if scope == "item":
+            return k
+        if scope == "case":
+            return None
+        return (
+            x["source_id"],
+            x["edition"],
+            x["source_rev"],
+            x["selector"]["unit"] if scope == "segment" else None,
+        )
+
     def skip_reason(self, k, relation):
         f = self.filters
         if k in self.excluded:
             return self.excluded[k]
+        if self.search.get("without"):
+            scope = self.exclusion_key(k)
+            if scope in self.unsettled:
+                return "排除条件的赋码待复核"
+            if scope in self.exclusion_blocks:
+                return "所选范围含排除编码"
         if f["relation"] and relation != f["relation"]:
             return "与所选案例关系不符"
         if (f["topic"] or f["role"]) and not self.roles[k]:
@@ -338,6 +452,21 @@ class Matrix:
             line = Counts()
             cells = []
             entries = []
+            if self.search.get("absence") == "case":
+                self.exclusion_blocks.clear()
+                self.unsettled.clear()
+                for link in case["items"]:
+                    i = link["id"]
+                    if i in self.excluded:
+                        if self.excluded[i] not in (
+                            "本次选择了另一转录版本",
+                            "同一资料已有转录版本",
+                        ):
+                            self.unsettled.add(None)
+                    elif self.negative.intersection(self.pending[i]):
+                        self.unsettled.add(None)
+                    elif self.negative.intersection(self.marks[i]):
+                        self.exclusion_blocks.add(None)
             for link in case["items"]:
                 k = link["id"]
                 entries.append(
@@ -367,6 +496,12 @@ class Matrix:
                 signature = []
                 for k, relation, reason in entries:
                     item = self.items[k]
+                    if (
+                        not reason
+                        and self.search.get("phrase")
+                        and key(self.search["phrase"]) not in key(item["exact"])
+                    ):
+                        reason = "主列原句未包含指定文字"
                     codes = sorted(self.groups[col].intersection(self.marks[k]))
                     pending = sorted(self.groups[col].intersection(self.pending[k]))
                     if reason or not codes:
@@ -468,12 +603,14 @@ class Matrix:
             "counts": whole.numbers(),
             "matched": matched,
             "unassigned": self.unassigned,
-            "examined": len(self.items),
-            "excluded": len(self.excluded),
+            "examined": len(self.linked),
+            "excluded": len(self.linked & self.excluded.keys()),
+            "read_pending": list(self.read_pending.values()),
         }
 
     def run(self, api, project):
         self.verify(api, project)
+        self.apply_exclusions()
         result = self.build()
         try:
             for (root, path), stamp in self.files.items():

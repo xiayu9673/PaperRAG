@@ -199,5 +199,5 @@
     ctrl(host,"query").oninput=ctrl(host,"archived").onchange=show;
     show();
   }
-  window.ArgumentUI={edit,mount};
+  window.ArgumentUI={edit,mount,selectRefs};
 })();

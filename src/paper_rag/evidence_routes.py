@@ -75,10 +75,13 @@ class Evidence:
                             JOIN evidence_spaces s ON s.id=e.space_id WHERE s.project=?""",
                             (body.get("project"),),
                         ).fetchone()[0]
-                    for k in ("codes", "marks", "cases", "notes", "snapshots", "tasks", "arrangements", "aliases", "reconciliations"):
+                    for k in ("codes", "marks", "cases", "notes", "snapshots", "tasks", "arrangements", "aliases", "reconciliations", "queries", "readings"):
                         counts[k] = db.execute(
                             f"SELECT count(*) FROM qa_{k} q JOIN evidence_spaces s ON q.space_id=s.id WHERE s.project=?",
                             (body.get("project"),)).fetchone()[0]
+                    counts["diagrams"] = db.execute(
+                        """SELECT count(DISTINCT q.id) FROM qa_diagrams q JOIN evidence_spaces s
+                           ON q.space_id=s.id WHERE s.project=?""", (body.get("project"),)).fetchone()[0]
                     counts["arguments"] = db.execute(
                         """SELECT count(DISTINCT q.id) FROM qa_arguments q JOIN evidence_spaces s
                            ON q.space_id=s.id WHERE s.project=?""", (body.get("project"),)).fetchone()[0]

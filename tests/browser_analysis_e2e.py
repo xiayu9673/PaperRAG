@@ -102,6 +102,8 @@ def exercise(page, engine, base, requests):
         q("new-record").click()
         field("recipient").fill("模拟助手甲")
         field("question").fill("谁在替居民办事？")
+        loc(".qc-dialog details summary").filter(has_text="授权码本").click()
+        loc('.qc-dialog [name="codes"]').first.check()
         q("select-items").click()
         q("preview-task").click()
         expect(loc(".qai-preview")).to_contain_text("干部代办")
@@ -132,6 +134,19 @@ def exercise(page, engine, base, requests):
         expect(q("stop")).to_be_visible()
         assert second("claim_analysis_task")["task"] == a
         batch = second("get_analysis_batch", task=a)
+        assert "error" in second(
+            "propose_analysis_plan",
+            task=a,
+            proposal="拒绝越界编码",
+            query={"columns": ["K99"]},
+        )
+        proposed = second(
+            "propose_analysis_plan",
+            task=a,
+            proposal="比较指定的编码",
+            query={"columns": ["K1"], "view": "bar"},
+        )
+        assert proposed == {"recorded": True, "scope_changed": False}
         text = batch["units"][0]["text"]
         pos = text.index("干部代办")
         payload = reply(
@@ -156,6 +171,12 @@ def exercise(page, engine, base, requests):
             page.set_viewport_size({"width": w, "height": h})
             check()
             shot(str(w))
+        q("query-ideas").click()
+        q("check-0").click()
+        expect(field("view")).to_have_value("bar")
+        page.keyboard.press("Escape")
+        page.keyboard.press("Escape")
+        expect(loc(".qai-reply")).to_have_count(2)
         q("audit").click()
         expect(loc(".qc-dialog")).to_contain_text("模拟助手甲")
         expect(loc(".qc-dialog")).to_contain_text("模拟助手乙")

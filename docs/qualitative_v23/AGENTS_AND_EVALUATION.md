@@ -2,6 +2,13 @@
 
 [开发方案](README.md) · [方法与产品依据](RESEARCH.md) · [数据设计与实验](ENGINEERING.md) · [13 问检查](WORKLOG.md)
 
+## 第八阶段 · 组合查询与可视化
+
+- [本机识别和执行](../../src/paper_rag/qualitative/explore.py)可以独立运行。研究者可在矩阵中输入常见中文问题，确认主体、范围、否定口径和查看方式。按资料排除需要对应版次的人工通读记录。未赋码和明确否认分开。
+- 沿用原来的十个工具。`propose_analysis_plan` 允许附一份可选的 `query`。例如 `{"columns":["K1","K2"],"cases":["C1"],"unit":"sources","view":"bar"}`。需要同时具备其他编码时用 `all` 和 `range`，排除时用 `without` 和明确的 `absence`。只接受本轮获准代号。助手仅收到是否记录的回应，没有新增项目查询权。`preview_analysis_query` 保持原有范围检查，不向客户端返回正式研究计数。
+- 已配置的客户端重新加载连接后可提交草案。到具体任务的「查询建议」核对。草案不能直接调用查询或绘图。工作台显示本项目实际选择的案例、条件和统计口径，经用户确认后在本机执行，结果不发回助手。研究关系、解释和证据归属由研究者核实。
+- [受控复算](exploration/REPORT.md)使用合成项目、预设手工查询和专用进程模拟请求。没有测试真实助手的中文理解增益，没有向外部模型发送个人材料。大规模独立双标待软件功能基本稳定后开展。
+
 ## 第七阶段 · 研究论证与独立核验
 
 - 复用专用连接的十个工具。添加可选的 `verify` 目标，授权前显示 `claim`。先核对本轮主句与补证，逐片交回后再在 `finish_analysis_task` 的 `insights` 中以 `kind=verify` 逐项列明判断、限制和精确引文。核验允许标注支持、反例、可能反例、限定、可并存、待核。证据不足时写明所缺条件。更新后请重新加载连接。
@@ -23,7 +30,7 @@
 ### 已实施的 10 个工具
 
 1. 首次调用 `claim_analysis_task` 得到五分钟内有效的连接码。等待研究者手动批准后，在同一进程再次调用，取得 task、stage、codebook_revision 和未完成批次。一个进程同时只允许一项活动授权。码用于绑定连接，不写入任务或备份。
-2. `get_analysis_plan` 返回研究问题与剩余批次。`propose_analysis_plan` 只记录简短工作安排。`get_codebook` 只给本次勾选的编码与规则。`preview_analysis_query` 仅核对本次范围或指定案例代号的组数、片数和字数，不开放任意查询。
+2. `get_analysis_plan` 返回研究问题与剩余批次。`propose_analysis_plan` 初版只记录简短工作安排，第八阶段起可附受限的查询草案。`get_codebook` 只给本次勾选的编码与规则。`preview_analysis_query` 仅核对本次范围或指定案例代号的组数、片数和字数，不开放任意查询。
 3. `get_analysis_batch` 可按编号领取，也可选择下一批。明确指定已领取但尚未交回的批次可在同一轮重读，记录交付次数。`get_analysis_context` 仅限额外授权且已领取、尚未交回的片段。每侧最多 100 个字符，不可作为候选的引文位置。
 4. `submit_analysis_batch` 使用本轮的 task、batch、attempt、codebook_revision、自定的 request_id 和 units，可选回报实际 model。每片携带 unit、source_revision、outcome、proposals。存疑和缺上下文须附简短 reason。无候选交空数组。建议要有 start、stop、quote、reason 和已获准 code，或在开放阶段提供 new（name 与 definition），可附 countercheck。偏移按该片 Unicode 码点从零计算，结束位置不包含在内。完整核收之前不落下半批结果。
 5. `get_analysis_progress` 核对实际覆盖与剩余批次，交齐后 `finish_analysis_task` 才能结束授权。回交不代表人审。改动范围或换助手需要重新确认，接续仅处理剩余批次，不提供前一轮的建议或人工参照。

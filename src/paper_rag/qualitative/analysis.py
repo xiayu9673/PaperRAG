@@ -361,9 +361,14 @@ class Analysis:
                 "codes": public_codes(plan),
             }
         if name == "propose_analysis_plan":
-            fields(args, ("proposal",))
+            fields(args, ("proposal",), ("query",))
             proposal = string(args["proposal"], 2000, required=True)
-            t.audit("助手建议", {"proposal": proposal})
+            data = {"proposal": proposal}
+            if "query" in args:
+                from paper_rag.qualitative.explore import assistant_draft
+
+                data["query"] = assistant_draft(plan, lease["batches"], args["query"])
+            t.audit("助手建议", data)
             t.bump()
             return {"recorded": True, "scope_changed": False}
         if name == "get_analysis_progress":

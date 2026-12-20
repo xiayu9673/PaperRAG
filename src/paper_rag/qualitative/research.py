@@ -139,7 +139,7 @@ class Research:
         return rows
 
     def catalog(self):
-        items = self.rec.rows("""SELECT id,source_id,edition,title_snapshot title,CASE WHEN length(exact)>160
+        items = self.rec.rows("""SELECT id,source_id,source_rev,edition,title_snapshot title,CASE WHEN length(exact)>160
             THEN substr(exact,1,160)||'…' ELSE exact END quote,
             json_extract(selector_json,'$.location') location FROM evidence_items
             WHERE space_id=? ORDER BY title_snapshot,source_id,json_extract(selector_json,'$.unit'),

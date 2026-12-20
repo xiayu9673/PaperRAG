@@ -59,9 +59,12 @@ def create_server(port=8765):
         return send("get_analysis_plan", task=task)
 
     @server.tool(annotations=write)
-    def propose_analysis_plan(task: str, proposal: str) -> str:
-        """在工作台记录一条简短的分析安排或补查建议，不改变授权和正式记录。"""
-        return send("propose_analysis_plan", task=task, proposal=proposal)
+    def propose_analysis_plan(task: str, proposal: str, query: dict[str, Any] | None = None) -> str:
+        """仅建议，不执行或返回项目数据。可选 query 必须给 columns 编码代号数组。
+        可给 cases 案例代号数组、all 必要编码数组和 range=item/overlap/segment/source/case，
+        without 排除编码数组及明确的 absence=item/segment/source/case，unit=items/sources/marks/presence，
+        view=matrix/bar/heat/list/timeline/pairs。仅用授权代号。工作台须另行确认。"""
+        return send("propose_analysis_plan", task=task, proposal=proposal, **({"query":query} if query is not None else {}))
 
     @server.tool(annotations=read)
     def get_codebook(task: str) -> str:

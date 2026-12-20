@@ -52,6 +52,14 @@ def matrix_action(api, action, body):
 def handle(api, action, body):
     from paper_rag.qualitative.research import Research, references
 
+    if action.startswith("explore/"):
+        from paper_rag.qualitative import explore
+
+        return explore.handle(api, action[8:], body)
+    if action.startswith("diagram/"):
+        from paper_rag.qualitative import diagrams
+
+        return diagrams.handle(api, action[8:], body)
     if action.startswith("argument/"):
         from paper_rag.qualitative import arguments
 

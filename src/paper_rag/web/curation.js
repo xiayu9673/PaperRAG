@@ -218,7 +218,7 @@
         const actions=ids.length?`<div class="qa-row">
           ${assistant?btn("map","对应到项目码","primary"):
             (ids.length>1?btn("merge","预览合并",pair&&pair.relation!=="可能同义"?"secondary":"primary"):"")}
-          ${ids.length===2?btn("apart","保留区别"):""}
+          ${ids.length===2?btn("apart","保留区别"):""}${ids.length===2&&!assistant?btn("diagram","记录关系"):""}
           ${!pair?btn("reset","重选"):""}</div>`:"";
         main.innerHTML=`<div class="qa-row qt-title"><h2>${pair?"对照名称和原句":"已选 "+ids.length+" 个名称"}</h2>${actions}</div>
           ${pair?note(pair.relation+"　"+pair.reasons.join(" · ")+"。仅供查找，合并前请核对主体、时间与用法。"):""}
@@ -235,6 +235,8 @@
             if(ctx.live())newDialog("核对原句",note(v.title+" · "+locationLabel(v.location))+quote(v.text));
           });
         });
+        action(main,"diagram",()=>window.DiagramUI.start(ctx.env,{title:rows.map(r=>r.name).join("与"),kind:"concept",
+          edges:[{left:"code:"+ids[0],right:"code:"+ids[1],relation:"相关"}]}));
         action(main,"apart",()=>organize(ctx,"distinct",ids,{tasks:picked}));
         action(main,"merge",()=>organize(ctx,"merge",ids,{pair:true}));
         action(main,"map",()=>{

@@ -203,7 +203,7 @@ def item_proofs(rec, selected):
 
 
 def catalog(rec):
-    from paper_rag.qualitative import arguments
+    from paper_rag.qualitative import arguments, diagrams
 
     records = current(rec)
     cases = {
@@ -228,6 +228,7 @@ def catalog(rec):
         "serial": rec.serial,
         "records": list(records.values()),
         "arguments": arguments.catalog(rec),
+        "diagrams": diagrams.catalog(rec),
         "snapshots": rec.rows(
             "SELECT id,title,stamp FROM qa_snapshots WHERE space_id=? ORDER BY stamp DESC,id"
         ),

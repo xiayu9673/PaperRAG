@@ -12,7 +12,7 @@ from paper_rag.evidence_resolver import Resolver
 from paper_rag.evidence_store import Records, check, encode, fingerprint, string
 from paper_rag.indexer import source_stamp
 from paper_rag.platform_utils import check_unlinked
-from paper_rag.qualitative import arguments
+from paper_rag.qualitative import arguments, diagrams
 from paper_rag.qualitative.codes import STALE, now, proof_key, uid
 from paper_rag.qualitative.comparison import RANGES, Matrix, conditions, required
 from paper_rag.qualitative.process import MISSING, chronology, current, events, excerpts
@@ -37,10 +37,16 @@ def settings(body):
         check(type(out[field]) is bool)
     out["process"] = sorted(ids(body.get("process", [])))
     out["notes"] = sorted(ids(body.get("notes", [])))
+    if body.get("diagrams"):
+        out["diagrams"] = sorted(ids(body["diagrams"]))
     if body.get("arguments"):
         out["arguments"] = sorted(ids(body["arguments"]))
     check(
-        out.get("arguments") or out["matrix"] or out["process"] or out["notes"],
+        out.get("diagrams")
+        or out.get("arguments")
+        or out["matrix"]
+        or out["process"]
+        or out["notes"],
         "请至少选择一种分析内容。",
     )
     query = body.get("query", {}) if out["matrix"] else {}
@@ -96,6 +102,28 @@ def describe(m, paths, show_names):
             + "还含 "
             + "、".join(paths[k] for k in required(f))
         )
+    if f.get("search"):
+        s = f["search"]
+        if s["interview"]:
+            vals.append("只查访谈转录")
+        if s["nature"]:
+            vals.append(s["nature"])
+        if s["complete"]:
+            vals.append("仅人工登记通读的版本")
+        if s["phrase"]:
+            vals.append(
+                "主列原句含「" + s["phrase"] + "」"
+                if show_names
+                else "已按原句文字筛选，内容隐去"
+            )
+        if s["denial"]:
+            vals.append("按研究者指定的明确否认编码查找")
+        if s["without"]:
+            vals.append(
+                RANGES[s["absence"]]
+                + "未赋以下编码（不能推断否认）　"
+                + "、".join(paths[k] for k in s["without"])
+            )
     if show_names:
         vals.extend([f["kind"], f["period"]])
         vals.extend(
@@ -148,6 +176,15 @@ class Plan:
             queue.extend(events(record))
         for k in options["notes"]:
             selected.update(self.notes[k]["items"])
+        self.diagrams = []
+        if options.get("diagrams"):
+            maps = diagrams.current(rec)
+            available = diagrams.nodes(rec)
+            for k in options["diagrams"]:
+                check(k in maps, MISSING)
+                book = diagrams.Binding(rec, maps[k], available)
+                selected.update(book.proofs)
+                self.diagrams.append(book)
         self.arguments = []
         if options.get("arguments"):
             records = arguments.current(rec)
@@ -541,12 +578,64 @@ class Plan:
                         topic=record["title"],
                     )
 
+    def diagram_rows(self, api):
+        for binding in self.diagrams:
+            r = binding.r
+            reason = binding.changed(api, self.project)
+            for origin in binding.origins:
+                if origin.matrix:
+                    self.files.update(getattr(origin.matrix, "files", {}))
+            if (
+                r["archived"]
+                or reason
+                or any(
+                    self.checked.get(k, {}).get("binding") != v
+                    for k, v in binding.proofs.items()
+                )
+            ):
+                self.skip(r["title"], "关系或原句依据待核，已略去整张图")
+                continue
+            self.versions["diagram/" + r["id"]] = r["rev"]
+            self.row(
+                "机制图" if r["kind"] == "mechanism" else "概念关系",
+                r["title"],
+                "第 "
+                + str(r["rev"])
+                + " 版。箭头表示研究者提出的方向，不能单凭共现或先后推断因果。",
+            )
+            for e in r["edges"]:
+                joint = " — " if e["relation"] in diagrams.UNDIRECTED else " → "
+                title = (
+                    r["nodes"][e["left"]]["name"]
+                    + " · "
+                    + e["relation"]
+                    + joint
+                    + r["nodes"][e["right"]]["name"]
+                )
+                self.row(
+                    "关系判断",
+                    title,
+                    "\n".join(filter(None, [e["decision"], e["scope"], e["why"]])),
+                    [x["id"] for x in e["refs"]],
+                    topic=r["title"],
+                )
+                for x in e["refs"]:
+                    self.row(
+                        "关系依据",
+                        title,
+                        x["reason"],
+                        [x["id"]],
+                        topic=r["title"],
+                        role=x["role"],
+                    )
+
     def run(self, api):
         if self.matrix:
             self.matrix_rows(api)
         self.check_extra(api)
         self.process_rows()
         self.argument_rows(api)
+        self.diagram_rows(api)
         cited = sorted({i for row in self.rows for i in row["refs"]})
         self.report.update(
             sources={k: self.checked[k] for k in cited}, versions=self.versions
@@ -760,7 +849,8 @@ def validate_findings(db):
             check(settings(opts) == opts and checksum(opts, report) == row["checksum"])
             check(row["title"] == report["title"] and row["stamp"] == report["stamp"])
             check(
-                set(opts.get("arguments", [])) <= known("qa_arguments")
+                set(opts.get("diagrams", [])) <= known("qa_diagrams")
+                and set(opts.get("arguments", [])) <= known("qa_arguments")
                 and set(opts["process"]) <= records.keys()
                 and set(opts["notes"]) <= known("qa_notes")
                 and set(opts["query"]["cases"]) <= cases
