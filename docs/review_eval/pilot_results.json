@@ -1,0 +1,273 @@
+[
+  {
+    "condition": "empty",
+    "segments": 18,
+    "pending": 3,
+    "detection": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 10,
+      "precision": null,
+      "recall": 0.0,
+      "f05": 0.0
+    },
+    "correction": {
+      "tp": 0,
+      "fp": 0,
+      "fn": 10,
+      "precision": null,
+      "recall": 0.0,
+      "f05": 0.0
+    },
+    "name_hits_and_total": [
+      0,
+      9
+    ],
+    "ambiguous_candidate_sites": 0,
+    "non_edit_turns_flagged_and_total": [
+      0,
+      9
+    ],
+    "referral_hits_and_total": [
+      0,
+      2
+    ],
+    "clean_segments_flagged_and_total": [
+      0,
+      7
+    ],
+    "guarded_sites_touched_and_total": [
+      0,
+      9
+    ],
+    "unwarranted_rewrite_lines": [],
+    "fp_spans": [],
+    "fn_spans": [
+      [
+        1,
+        2,
+        5
+      ],
+      [
+        4,
+        12,
+        15
+      ],
+      [
+        6,
+        3,
+        6
+      ],
+      [
+        7,
+        2,
+        7
+      ],
+      [
+        8,
+        0,
+        3
+      ],
+      [
+        9,
+        8,
+        11
+      ],
+      [
+        15,
+        3,
+        6
+      ],
+      [
+        16,
+        5,
+        10
+      ],
+      [
+        18,
+        2,
+        5
+      ],
+      [
+        18,
+        6,
+        9
+      ]
+    ],
+    "other_actions": {
+      "fold": 1,
+      "format": 2
+    }
+  },
+  {
+    "condition": "names",
+    "segments": 18,
+    "pending": 12,
+    "detection": {
+      "tp": 6,
+      "fp": 3,
+      "fn": 4,
+      "precision": 0.6666666666666666,
+      "recall": 0.6,
+      "f05": 0.6521739130434783
+    },
+    "correction": {
+      "tp": 6,
+      "fp": 3,
+      "fn": 4,
+      "precision": 0.6666666666666666,
+      "recall": 0.6,
+      "f05": 0.6521739130434783
+    },
+    "name_hits_and_total": [
+      6,
+      9
+    ],
+    "ambiguous_candidate_sites": 0,
+    "non_edit_turns_flagged_and_total": [
+      2,
+      9
+    ],
+    "referral_hits_and_total": [
+      0,
+      2
+    ],
+    "clean_segments_flagged_and_total": [
+      1,
+      7
+    ],
+    "guarded_sites_touched_and_total": [
+      2,
+      9
+    ],
+    "unwarranted_rewrite_lines": [
+      5
+    ],
+    "fp_spans": [
+      [
+        2,
+        8,
+        11
+      ],
+      [
+        4,
+        3,
+        6
+      ],
+      [
+        5,
+        11,
+        14
+      ]
+    ],
+    "fn_spans": [
+      [
+        8,
+        0,
+        3
+      ],
+      [
+        9,
+        8,
+        11
+      ],
+      [
+        15,
+        3,
+        6
+      ],
+      [
+        16,
+        5,
+        10
+      ]
+    ],
+    "other_actions": {
+      "fold": 1,
+      "format": 2
+    }
+  },
+  {
+    "condition": "aliases",
+    "segments": 18,
+    "pending": 13,
+    "detection": {
+      "tp": 7,
+      "fp": 3,
+      "fn": 3,
+      "precision": 0.7,
+      "recall": 0.7,
+      "f05": 0.7
+    },
+    "correction": {
+      "tp": 7,
+      "fp": 3,
+      "fn": 3,
+      "precision": 0.7,
+      "recall": 0.7,
+      "f05": 0.7
+    },
+    "name_hits_and_total": [
+      7,
+      9
+    ],
+    "ambiguous_candidate_sites": 0,
+    "non_edit_turns_flagged_and_total": [
+      2,
+      9
+    ],
+    "referral_hits_and_total": [
+      0,
+      2
+    ],
+    "clean_segments_flagged_and_total": [
+      1,
+      7
+    ],
+    "guarded_sites_touched_and_total": [
+      2,
+      9
+    ],
+    "unwarranted_rewrite_lines": [
+      5
+    ],
+    "fp_spans": [
+      [
+        2,
+        8,
+        11
+      ],
+      [
+        4,
+        3,
+        6
+      ],
+      [
+        5,
+        11,
+        14
+      ]
+    ],
+    "fn_spans": [
+      [
+        8,
+        0,
+        3
+      ],
+      [
+        9,
+        8,
+        11
+      ],
+      [
+        15,
+        3,
+        6
+      ]
+    ],
+    "other_actions": {
+      "fold": 1,
+      "format": 2
+    }
+  }
+]
