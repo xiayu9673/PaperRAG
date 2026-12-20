@@ -276,6 +276,20 @@ class Board:
             rev = vault.save(key, rev, state)
         return self.result(state, rev, session)
 
+    def comparison_views(self, body, session):
+        """Explicit local unlock only. Never include session, mappings or proof values in a client request."""
+        with self.lock, self.core.store._lock:
+            result = self.handle("get", dict(body, session=session))
+            _, keyid = scope.context(self.core, body)
+            docs = [v for v in result["docs"].values() if v["complete"]]
+            Vault(self.root, keyid, self.cfg).register(result["revision"], [v["stamp"] for v in docs])
+            return docs
+
+    def valid_stamps(self, body):
+        # Caller already owns Studio lock. Never wait on Board.lock in the reverse order.
+        _, keyid = scope.context(self.core, body)
+        return Vault(self.root, keyid, self.cfg).valid_stamps()
+
     def result(self, state, rev, session):
         docs = render.views(state)
 

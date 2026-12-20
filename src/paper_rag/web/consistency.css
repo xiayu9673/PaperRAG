@@ -111,3 +111,18 @@ dialog.cx {
 .cx .cx-record small { margin-top:3px; }
 .cx .cx-config .cx-field { min-width:0; }
 .cx #cx-text2 { margin-top:6px; font-size:15px; line-height:1.8; }
+
+.cx .cx-options { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px 10px; margin:8px 0; }
+.cx .cx-options .btn { min-height:36px; white-space:normal; line-height:1.65; text-align:left; justify-content:flex-start; overflow-wrap:anywhere; }
+.cx .cx-option { margin:10px 0; padding:8px 0; border-bottom:1px solid var(--border-hairline); line-height:1.7; font-size:14px; }
+.cx .cx-option span { white-space:pre-wrap; min-width:0; }
+.cx #cx-focus,.cx #cx-unlock { margin-block:12px; }
+.cx #cx-permission pre { white-space:pre-wrap; overflow-wrap:anywhere; font:13px/1.65 var(--font-sans); }
+.cx .cx-record > .cx-bar { margin-block:4px; }
+.cx .cx-record .cx-tools { flex-wrap:wrap; }
+.cx .cx-record small { overflow-wrap:anywhere; }
+.cx .cx-basis .cx-bar strong { overflow-wrap:anywhere; }
+@media(max-width:650px){
+ .cx .cx-options { grid-template-columns:minmax(0,1fr); }
+ .cx .cx-summary .cx-tools { flex-wrap:wrap; }
+}

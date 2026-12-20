@@ -9,7 +9,7 @@ from pathlib import Path
 
 from paper_rag.evidence_store import check, fingerprint
 
-from . import support
+from . import gaps, support
 from .scope import CHOICES, LABELS_PAIR, pair_key
 
 LEGACY = "PaperRAG/consistency/1"
@@ -35,6 +35,15 @@ def restore(data):
         for e in p["ends"]:
             u = snap["units"][e["id"]]
             check(e["id"] in snap["sources"][u["source"]]["units"])
+        for req in p.get("gaps", []):
+            check(set(req) == {"side", "target", "purpose", "cause", "status", "required"})
+            check(req["side"] in ("L", "R") and req["target"] == p["ends"][req["side"] == "R"]["id"])
+            check(
+                req["purpose"] in support.PURPOSES
+                and req["cause"] in gaps.CAUSES
+                and type(req["required"]) is bool
+            )
+            check(req["status"] in ("stale", "open", "resolved"))
         # v1 contained only primary anchors. Never infer any new support for it.
         if data["format"] == LEGACY:
             check(
@@ -140,6 +149,11 @@ def html(data):
             for step in p["assessment"]["criteria"]:
                 if step["status"] != "na":
                     parts.append(f"<p>{escape(step['name'])}　{escape(step['reason'])}</p>")
+        for req in p.get("gaps", []):
+            status = {"open": "待补", "stale": "依据已失效", "resolved": "已核对"}[req["status"]]
+            parts.append(
+                f"<p>{gaps.SIDES[req['side']]} · {support.PURPOSES[req['purpose']]} · {gaps.CAUSES[req['cause']]} · {status}</p>"
+            )
         names = {}
         for n, ref in enumerate(p.get("supports", []), 1):
             side = "左" if ref["target"] == p["ends"][0]["id"] else "右"

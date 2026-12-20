@@ -131,4 +131,36 @@ class Vault:
                 == 1,
                 CHANGED,
             )
+            # Opaque revision proofs permit invalidation while the board is locked.
+            # They contain no document id, name, text, speaker, mapping or lookup key.
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='approved'").fetchone():
+                from .render import views
+
+                approved = {v["stamp"] for v in views(data).values() if v["complete"]}
+                db.executemany(
+                    "DELETE FROM approved WHERE stamp=?",
+                    [(k,) for (k,) in db.execute("SELECT stamp FROM approved") if k not in approved],
+                )
+                db.execute("UPDATE approved SET revision=?", (rev + 1,))
         return rev + 1
+
+    def register(self, rev, stamps):
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            check(db.execute("SELECT revision FROM sealed WHERE id=1").fetchone() == (rev,), CHANGED)
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS approved(stamp TEXT PRIMARY KEY, revision INTEGER NOT NULL)"
+            )
+            db.executemany("INSERT OR REPLACE INTO approved VALUES(?,?)", [(v, rev) for v in stamps])
+
+    def valid_stamps(self):
+        if not self.path.is_file():
+            return set()
+        with closing(self.connect()) as db:
+            if not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='approved'"
+            ).fetchone():
+                return set()
+            return {
+                x for (x,) in db.execute("SELECT stamp FROM approved JOIN sealed USING(revision) WHERE id=1")
+            }

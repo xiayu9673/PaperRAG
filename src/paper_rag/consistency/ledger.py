@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import secrets
+import sqlite3
 from collections import defaultdict
 from datetime import UTC, datetime
 
 from paper_rag.evidence_store import ROLES, Records, check, encode, fingerprint, string
 from paper_rag.feedback import InputProblem
 
-from . import comparison, scope, support
+from . import comparison, focused, gaps, retrieval, scope, support
 
 MISSING = "这份核对记录不属于当前项目或已被清理，请重新打开。"
 SCHEMA = (
@@ -56,6 +57,8 @@ class Ledger:
         self.engine = core.engine
         self.db = core.db
         self.store = core.store
+        self.privacy = None
+        self.index = retrieval.LocalIndex(self.engine)
 
     def records(self, body, *, create=False):
         self.core._project(body.get("project"))
@@ -158,7 +161,7 @@ class Ledger:
         ).fetchone()
         check(row, MISSING)
         config = json.loads(row["config"])
-        snap = dict(sources={}, units={}, terms=config["terms"])
+        snap = scope.Snapshot(sources={}, units={}, terms=config["terms"])
         for r in self.db.execute(
             "SELECT id,payload FROM consistency_sources WHERE run_id=? ORDER BY rowid", (rid,)
         ):
@@ -172,6 +175,7 @@ class Ledger:
                 "SELECT payload FROM consistency_events WHERE run_id=? ORDER BY seq", (rid,)
             )
         ]
+        snap.retired = frozenset(s for e in events if e["type"] == "expired" for s in e["sources"])
         return rec, row, snap, config["local"], events
 
     def require_current(self, body):
@@ -186,6 +190,10 @@ class Ledger:
             live, stale = scope.refresh(self.core, rec.project, snap)
             if rec.scope["generation"] != row["generation"]:
                 stale = dict.fromkeys(snap["sources"], scope.STALE)
+            lost = sorted(set(stale) - snap.retired)
+            if lost and not self.db.in_transaction:
+                with self.db:
+                    self.event(row["id"], "expired", sources=lost)
             items = {}
             excluded = 0
             for q in self.db.execute(
@@ -203,6 +211,14 @@ class Ledger:
                     continue
                 items[q["id"]] = dict(id=q["id"], ends=ends, opinions=[], decisions=[], saved=[], stale=bad)
             links = support.index(events)
+            requirements = gaps.index(events)
+            readings = focused.history(events)
+            approvals = set()
+            if self.privacy and any(r.get("stamps") for records in readings.values() for r in records):
+                try:
+                    approvals = self.privacy.valid_stamps(body)
+                except (ValueError, RuntimeError, OSError, sqlite3.Error):
+                    approvals = set()
             log = []
             by_units = defaultdict(list)
             coverage = {}
@@ -211,7 +227,10 @@ class Ledger:
                 return {key.split("@")[0] for key in fragments}
 
             for e in events:
-                if e["type"] in ("link", "unlink"):
+                if (
+                    e["type"] in ("link", "unlink", "expired", "reading", "shortlist")
+                    or e["type"] in gaps.ACTIONS
+                ):
                     continue
                 if e["type"] in ("opinion", "decision", "saved"):
                     it = items.get(e["pair_id"])
@@ -246,6 +265,8 @@ class Ledger:
                         "attempt",
                         "batch_id",
                         "request",
+                        "coverage",
+                        "focus_pair",
                         "sources",
                     }
                     if e["type"] == "local":
@@ -260,6 +281,10 @@ class Ledger:
                 related[tuple(e["id"] for e in ordered(it))].append(it)
             for it in items.values():
                 refs = support.materialize(it, links[it["id"]], snap, row["id"], live)
+                gaps.materialize(it, requirements[it["id"]], refs, snap, export)
+                focused.validate_history(
+                    it, readings[it["id"]], snap, row["id"], live, {r["id"] for r in refs}, approvals, export
+                )
                 choice = current_choice(it["decisions"])
                 it["must_review"] = bool(choice and choice.get("invalid"))
                 it["decision"] = None if it["must_review"] else choice
@@ -268,6 +293,7 @@ class Ledger:
                     it["decision"] = current_choice(it["decisions"])
                     refs = it["supports"]
                 it["assessment"] = comparison.assess(snap, it["ends"], refs) if not it["stale"] else None
+                it["hints"] = [] if it["stale"] else gaps.hints(snap, it["ends"], it["assessment"])
 
             # Filter history for every pair before consulting neighbouring opinions.
             for it in items.values():
@@ -293,7 +319,10 @@ class Ledger:
                 signals = (
                     it["opinions"] + it["checks"] + [o for p in it["related"] for o in items[p]["opinions"]]
                 )
-                it["disagreement"] = len({x["kind"] for x in signals if not x.get("invalid")}) > 1
+                it["disagreement"] = (
+                    any(o.get("semantic_disagreement") and not o.get("invalid") for o in it["opinions"])
+                    or len({x["kind"] for x in signals if not x.get("invalid")}) > 1
+                )
             for src in live.values():
                 src.assert_current()
             if export:
@@ -307,6 +336,11 @@ class Ledger:
                 "stale": sum(i["stale"] for i in items.values()),
                 "unresolved": sum(not i["decision"] and not i["stale"] for i in items.values()),
                 "disagreement": sum(i["disagreement"] for i in items.values()),
+                "missing": sum(
+                    any(g["status"] in ("open", "stale") for g in i["gaps"])
+                    for i in items.values()
+                    if not i["stale"]
+                ),
             }
             data = dict(
                 project=rec.project,
@@ -341,6 +375,7 @@ class Ledger:
                         )
                     )
                 data.update(
+                    retrieval_protocol=focused.PROTOCOL,
                     stale=stale,
                     topics=rec.topics(),
                     runs=self.runs(rec),
@@ -396,7 +431,134 @@ class Ledger:
                 links.append(dict(run=r["id"], id=row["pair_id"], label=r["label"], at=row["at"]))
             return {"links": links}
 
+    def suggest(self, body):
+        pid = string(body.get("pair_id"), 64, required=True)
+        with self.store._lock:
+            rec, snap, events, ends, _ = self.selected(body, pid)
+            context = action_scope(body)
+            links = support.index(events)[pid]
+            requirements = gaps.index(events)[pid]
+            excluded = [e["ref"]["anchor"] for e in links if e["type"] == "link"]
+            more = body.get("more") is True
+            if more:
+                previous = next(
+                    (
+                        e
+                        for e in reversed(events)
+                        if e["type"] in ("reading", "shortlist")
+                        and e["pair_id"] == pid
+                        and e["id"] == body.get("previous")
+                    ),
+                    None,
+                )
+                check(
+                    previous
+                    and not previous.get("more")
+                    and previous["basis_revision"] == len(links)
+                    and previous["gap_revision"] == len(requirements),
+                    support.CHANGED,
+                )
+                excluded.extend(previous["ranges"])
+            side = body.get("side")
+            purpose = body.get("purpose")
+            semantic = body.get("semantic") is True
+        result = self.index.search(
+            snap,
+            ends,
+            identity=context,
+            excluded=excluded,
+            semantic=semantic,
+            side=side,
+            purpose=purpose,
+            more=more,
+        )
+        with self.core._transaction():
+            _, current, events, other, proofs = self.selected(body, pid)
+            check(
+                other == ends
+                and len(support.index(events)[pid]) == len(links)
+                and len(gaps.index(events)[pid]) == len(requirements),
+                support.CHANGED,
+            )
+            live = {
+                current["units"][e["id"]]["source"]: proof[0] for e, proof in zip(ends, proofs, strict=True)
+            }
+            options = []
+            for option in result["options"]:
+                anchor = {k: option[k] for k in ("id", "start", "stop", "exact")}
+                try:
+                    scope.verify_anchor(current, anchor, live)
+                except InputProblem:
+                    continue
+                options.append(option)
+            for src in live.values():
+                src.assert_current()
+            ranges = [
+                {
+                    k: v[k]
+                    for k in (
+                        "id",
+                        "start",
+                        "stop",
+                        "target",
+                        "purpose",
+                        "partial",
+                        "side",
+                        "rank",
+                        "why",
+                        "distance",
+                    )
+                }
+                for v in options
+            ]
+            for item in result["summary"]:
+                item["selected"] = sum(o["side"] == item["side"] for o in options)
+            token = fingerprint(
+                [
+                    context,
+                    pid,
+                    len(links),
+                    len(requirements),
+                    ranges,
+                    side,
+                    purpose,
+                    body.get("previous"),
+                    semantic,
+                ]
+            )
+            meta = dict(
+                pair_id=pid,
+                id=token,
+                basis_revision=len(links),
+                gap_revision=len(requirements),
+                more=more,
+                previous=body.get("previous") if more else None,
+                side=side,
+                purpose=purpose,
+                ranges=ranges,
+            )
+            if not any(e["type"] == "shortlist" and e["id"] == token for e in events):
+                self.event(body["run_id"], "shortlist", **meta, summary=result["summary"])
+            return dict(result, options=options, **meta)
+
+    def remember_expired(self, body):
+        # Call after the failed user transaction has rolled back.
+        with self.store._lock, self.db:
+            rec, row, snap, _, _ = self.read(body)
+            _, stale = scope.refresh(self.core, rec.project, snap)
+            lost = sorted(set(stale) - snap.retired)
+            if lost:
+                self.event(row["id"], "expired", sources=lost)
+
     def handle(self, action, body):
+        try:
+            return self._handle(action, body)
+        except InputProblem as exc:
+            if str(exc) == scope.STALE and body.get("run_id"):
+                self.remember_expired(body)
+            raise
+
+    def _handle(self, action, body):
         if action == "origins":
             return self.origins(body)
         if action == "open":
@@ -405,6 +567,8 @@ class Ledger:
             with self.store._lock:
                 rec = self.records(body)
                 return scope.options(self.core, rec.project, body)
+        if action == "suggest":
+            return self.suggest(body)
         if action == "create":
             return self.create(body)
         if action == "get":
@@ -415,7 +579,8 @@ class Ledger:
             check(body.get("confirmed") is True, "回放包含所选原话和研究者意见，请确认导出。")
             return pack(self.get(body, export=True))
         check(
-            action in ("pair", "locate", "decision", "promote", "attach", "withdraw", "suggest"),
+            action in ("pair", "locate", "decision", "promote", "attach", "withdraw", "suggest")
+            or action in gaps.ACTIONS,
             "请检查核对操作。",
         )
         rid = string(body.get("run_id"), 64, required=True)
@@ -423,28 +588,21 @@ class Ledger:
         with self.core._transaction():
             rec, snap, events, ends, proofs = self.selected(body, pair_id)
             history = support.index(events)[pair_id]
-            if action == "suggest":
-                proposed = support.suggestions(
-                    snap, ends, [i["anchor"]["id"] for i in support.active(history).values()]
-                )
-                ids = {snap["units"][z["id"]]["source"] for z in proposed}
-                live, _ = scope.refresh(self.core, rec.project, snap, ids)
-                results = []
-                for opt in proposed:
-                    uid = opt["id"]
-                    try:
-                        hint = scope.end(snap, uid, snap["units"][uid]["text"], 0)
-                        scope.verify_anchor(snap, hint, live)
-                    except InputProblem:
-                        continue
-                    results.append(opt)
-                return dict(options=results, basis_revision=len(history))
-            if action in ("attach", "withdraw") or (history and action in ("decision", "promote")):
+            requirements = gaps.index(events)[pair_id]
+            if action in gaps.ACTIONS or action in ("attach", "withdraw", "decision", "promote"):
+                gaps.verify_version(body, requirements)
+            if (
+                action in ("attach", "withdraw")
+                or action in gaps.ACTIONS
+                or (history and action in ("decision", "promote"))
+            ):
                 check(
                     type(body.get("basis_revision")) is int and body["basis_revision"] == len(history),
                     support.CHANGED,
                 )
-            if action == "attach":
+            if action in gaps.ACTIONS:
+                gaps.update(self, action, body, pair_id, ends, snap, events, history, rec.project)
+            elif action == "attach":
                 anchor = body.get("anchor")
                 scope.validate_anchor(snap, anchor)
                 live, _ = scope.refresh(self.core, rec.project, snap, {snap["units"][anchor["id"]]["source"]})
@@ -551,6 +709,12 @@ class Ledger:
                 else:
                     deps = active.get("depends", []) if active else []
                 refs = support.select(history, deps)
+                choice = body.get("choice") if action == "decision" else (active or {}).get("choice")
+                if choice in gaps.FINAL:
+                    missing, must = gaps.state_for(requirements, set(deps))
+                    check(not missing and must <= set(deps), gaps.REQUIRED)
+                    if action == "promote":
+                        check(active.get("requirements", 0) == gaps.binding(requirements), gaps.CHANGED)
                 if refs:
                     live, _ = scope.refresh(
                         self.core,
@@ -569,6 +733,7 @@ class Ledger:
                         "decision",
                         pair_id=pair_id,
                         choice=choice,
+                        requirements=gaps.binding(requirements),
                         note=note,
                         depends=deps,
                         assessment=comparison.assess(snap, ends, refs),
@@ -635,6 +800,7 @@ class Ledger:
             topic=topic,
             title=row["title"],
             choice=active["choice"],
+            requirements=active.get("requirements", 0),
             reason=reason,
             receipt=receipt,
             depends=active.get("depends", []),

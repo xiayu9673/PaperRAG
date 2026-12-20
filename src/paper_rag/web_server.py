@@ -590,8 +590,8 @@ def create_app(
     review_index = ReviewIndex(active_engine, review)
     review_jobs = ReviewJobs(active_engine, review, task_tracker, llm_transport_override)
     evaluations = Evaluations(review, review_jobs, task_tracker)
-    consistency = Consistency(review, review_jobs, task_tracker)
     privacy = privacy_service(review, review_jobs)
+    consistency = Consistency(review, review_jobs, task_tracker, privacy.board)
     batches = SummaryBatch(task_tracker)
     diagnoses = GapJobs(active_engine, task_tracker, llm_transport_override)
     clipper_sync_executor = ThreadPoolExecutor(
@@ -1246,9 +1246,9 @@ def create_app(
             raise
         active_engine, review, review_index, review_jobs = new_engine, core, index, jobs
         evaluations = Evaluations(review, review_jobs, task_tracker)
-        consistency = Consistency(review, review_jobs, task_tracker)
         privacy.board.close()
         privacy = privacy_service(review, review_jobs)
+        consistency = Consistency(review, review_jobs, task_tracker, privacy.board)
         batches, diagnoses, owns_engine = new_batches, new_gaps, True
         evidence = Evidence(active_engine, review)
         library["id"] = backup.workspace(target)
