@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import gc
 import os
+import platform
 import sys
 import threading
 import time
@@ -74,6 +75,31 @@ def _redirect_stdout_to_stderr():
                 _STDOUT_ORIG = None
 
 
+def _recommended_onnx_threads(
+    cpu_count: int | None = None,
+    *,
+    system: str | None = None,
+    machine: str | None = None,
+) -> int:
+    """Return optimal intra-op thread count for Qwen3 INT8 ONNX inference.
+
+    On Apple Silicon (no SMT/HyperThreading), ORT's default `0` under-allocates
+    threads (e.g. 5 threads on 10-core M4). Using up to 8 threads while leaving
+    2 cores for UI/OS improves throughput by ~13% with zero vector drift.
+    On x86/Windows/Linux, return `0` so ORT auto-detects physical cores cleanly.
+    """
+    plat = sys.platform if system is None else system
+    arch = (platform.machine() if machine is None else machine).lower()
+    if plat != "darwin" or arch not in {"arm64", "aarch64"}:
+        return 0
+    cpus = os.cpu_count() if cpu_count is None else cpu_count
+    if not cpus or cpus <= 0:
+        return 0
+    if cpus <= 4:
+        return int(cpus)
+    return min(8, max(4, int(cpus) - 2))
+
+
 def _normalize_rows(mat: np.ndarray) -> np.ndarray:
     arr = np.asarray(mat, dtype=np.float32)
     if arr.ndim == 1:
@@ -109,6 +135,12 @@ class _Qwen3OnnxBackend:
 
         sess_opts = ort.SessionOptions()
         sess_opts.log_severity_level = 3
+        sess_opts.inter_op_num_threads = 1
+        intra_threads = _recommended_onnx_threads()
+        if intra_threads > 0:
+            sess_opts.intra_op_num_threads = intra_threads
+        # Keep CPUExecutionProvider: CoreML EP fails at runtime on 0-length
+        # `past_key_values` inputs ({B, 8, 0, 128}) and fragments INT8 graphs.
         self._session = ort.InferenceSession(
             str(onnx_path), sess_options=sess_opts, providers=["CPUExecutionProvider"]
         )

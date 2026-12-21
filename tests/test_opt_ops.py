@@ -98,6 +98,7 @@ def test_opt07_launch_agent_plist_includes_homebrew_and_usr_local_path(tmp_path:
     for required in ("/usr/bin", "/bin", "/usr/sbin", "/sbin"):
         assert required in path_parts
     assert env_vars["HF_HUB_OFFLINE"] == "1"
+    assert plist_data["ProcessType"] == "Interactive"
 
 
 def test_opt07_pack_macos_lite_clean_fallback_permissions_and_privacy(tmp_path: Path) -> None:

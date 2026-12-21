@@ -62,3 +62,18 @@ def test_truncated_bge_snapshot_uses_metadata_and_forces_download(tmp_path, monk
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
     LocalReranker(cache_dir=cache)._repair_truncated_cache(fastembed)
     assert model_cache.default_cache_status(cache)["bge"]
+
+
+def test_recommended_onnx_threads_apple_silicon_and_other_platforms():
+    fn = embedder._recommended_onnx_threads
+    # Apple Silicon (darwin + arm64): leave 2 cores for OS/UI, cap at 8
+    assert fn(10, system="darwin", machine="arm64") == 8
+    assert fn(8, system="darwin", machine="arm64") == 6
+    assert fn(14, system="darwin", machine="arm64") == 8
+    assert fn(4, system="darwin", machine="arm64") == 4
+    assert fn(2, system="darwin", machine="arm64") == 2
+    assert fn(0, system="darwin", machine="arm64") == 0
+    # Non-Apple-Silicon platforms keep ORT auto physical-core detection (0)
+    assert fn(16, system="win32", machine="AMD64") == 0
+    assert fn(16, system="linux", machine="x86_64") == 0
+    assert fn(12, system="darwin", machine="x86_64") == 0

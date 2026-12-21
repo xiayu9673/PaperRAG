@@ -338,7 +338,9 @@ def install_launch_agent() -> Path:
         "RunAtLoad": True,
         "KeepAlive": True,
         "ThrottleInterval": 10,
-        "ProcessType": "Background",
+        # Interactive avoids Apple Silicon Background QoS clamping (PRI=4T) onto E-cores,
+        # keeping local ONNX embedding/reranking and OCR on full-speed performance cores.
+        "ProcessType": "Interactive",
         "StandardOutPath": log_file,
         "StandardErrorPath": log_file,
     }
