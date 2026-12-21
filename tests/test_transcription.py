@@ -705,13 +705,13 @@ def test_filetrans_stop_upload_and_legacy_flash_pending_compat(review, monkeypat
     release_upload = threading.Event()
     submits = []
 
-    def upload_handler(req: httpx.Request) -> httpx.Response:
+    async def upload_handler(req: httpx.Request) -> httpx.Response:
         if req.url.path == "/api/v1/uploads":
             return httpx.Response(200, json=_policy_payload())
         if req.method == "POST" and "maas" not in req.url.host:
             entered_upload.set()
-            release_upload.wait(5)
-            for _ in req.stream:
+            await asyncio.to_thread(release_upload.wait, 5)
+            async for _ in req.stream:
                 pass
             return httpx.Response(200, text="")
         submits.append(1)
