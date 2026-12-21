@@ -1,6 +1,6 @@
 # 个人rag知识库 2.1.1 · 工作台使用指南
 
-当前正式版为 [v2.3.1](https://github.com/xiayu9673/PaperRAG/releases/tag/v2.3.1)，整合检索优化、研究证据、质性分析工作台、田野资料质量核验与按需云端录音转写。[v1.1.0 正式版使用指南](https://github.com/xiayu9673/PaperRAG/blob/v1.1.0/USAGE.md)保留原有操作。
+当前正式版为 [v2.3.2](https://github.com/xiayu9673/PaperRAG/releases/tag/v2.3.2)，整合 Apple Silicon 向量化提速、批量与自动本地离线 OCR、研究证据、质性分析工作台、田野资料质量核验与按需云端录音转写。[v1.1.0 正式版使用指南](https://github.com/xiayu9673/PaperRAG/blob/v1.1.0/USAGE.md)保留原有操作。
 
 在本机管理和检索论文、访谈与田野材料。基础检索不需要 AI 服务密钥。首次安装或覆盖升级请先看[安装与体验指南](安装与体验指南.md)，升级后请在使用过的浏览器里重新加载采集插件。
 
