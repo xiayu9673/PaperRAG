@@ -73,7 +73,7 @@ python3 .agents/skills/paper-rag-ui-design/scripts/audit_ui_css.py
 2. **七态完整性检查**：凡涉及交互改动，必须明确并验收以下全部状态——**空态、加载/实时进度态、部分完成态、可行动报错态（原则 10）、只读外部挂载态（原则 8）、窄窗态（850px / 940px 宽 & 820px 矮屏）、纯键盘焦点态**。
 3. **无障碍与防错**：
    - 状态绝不只靠颜色区分，必须配明确中文文案或图标语义。
-   - 弹窗/抽屉/检索面板须支持 `Esc` 关闭、明确 `:focus-visible` 焦点环、关闭后归还焦点、内部可滚且禁止横向溢出。
+   - 弹窗/抽屉/检索面板须支持 `Esc` 关闭、明确 `:focus-visible` 焦点环、关闭后归还焦点、内部可滚且禁止横向溢出；**多页签弹窗须锁定统一宽高并预留稳定滚动条槽（`scrollbar-gutter: stable`），确保切换任意页签时弹窗外框、页签栏与底栏坐标零跳动**。
    - 外连 AI、删除内部项目与移除外部只读挂载的安全边界必须在视觉上清晰区隔，不可弱化确认步骤。
 
 ### Phase 3：零构建前端落地与双重验证（Vanilla Engineering & Verification Lens）
@@ -98,7 +98,7 @@ python3 .agents/skills/paper-rag-ui-design/scripts/audit_ui_css.py
 - ❌ 禁止为了「好看」暴露底层工程词（如 `studio.db`、`RRF 0.0156`、`Chunk #12`、`.oxr.md`、`SQLite`）。
 - ❌ 禁止卡片套卡片、双分割线堆叠、在主导航栏放未实现功能的空壳占位。
 - ❌ 禁止引入外部 Google Fonts / CDN 图标库 / 前端打包工具。
-- ❌ 禁止把 `transition: all` 或 hover 改 `font-weight` 写进样式表。
+- ❌ 禁止把 `transition: all` 或 hover 改 `font-weight` 写进样式表，或让多页签弹窗仅锁宽度不锁高度导致切页骤缩跳动。
 - ❌ 禁止只改桌面宽屏 `1440px` 而不验 `850px / 940px` 窄窗与 `820px` 矮屏。
 
 ---
