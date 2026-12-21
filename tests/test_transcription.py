@@ -1054,7 +1054,7 @@ def test_hunyuan_tc3_signing_and_clip_verification(monkeypatch):
         assert "/asr/tc3_request, SignedHeaders=content-type;host;x-tc-action, Signature=" in req.headers["authorization"]
         body = json.loads(req.content)
         if act == "CreateRecTask":
-            assert body["EngineModelType"] == "Hy-ASR-3.0"
+            assert body["EngineModelType"] == "Hy-ASR"
             assert body["SourceType"] == 1 and body["FilterPunc"] == 0 and body["SpeakerDiarization"] == 1
             return httpx.Response(200, json={"Response": {"Data": {"TaskId": 987654}}})
         if act == "DescribeTaskStatus":
@@ -1111,7 +1111,7 @@ def test_crosscheck_diff_classification_alignment_and_anti_majority_vote():
     hy_res = {
         "provider": "hunyuan",
         "label": "混元 Hy ASR 3.0",
-        "model": "Hy-ASR-3.0",
+        "model": "Hy-ASR",
         "text": "我们村里有这回事，总共三十户。",
         "turns": [{"text": "我们村里有这回事，总共三十户。", "speaker": "混元说话人 0", "start_ms": 1100, "end_ms": 2800, "timing": "sentence"}],
         "usage": {"duration": 2},
