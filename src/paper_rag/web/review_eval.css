@@ -14,7 +14,7 @@ dialog.qe {
 .qe header > div:first-child,.qe-bar > div:first-child { flex:1; min-width:128px; }
 .qe header .qe-caption { text-overflow:ellipsis; white-space:nowrap; overflow:hidden; }
 .qe header .qe-actions { justify-content:flex-end; }
-.qe #qe-history { width:215px; text-overflow:ellipsis; }
+.qe #qe-history { width:min(250px,100%); text-overflow:ellipsis; }
 .qe h2,.qe h3,.qe h4 { margin:0; line-height:1.55; color:var(--ink); }
 .qe h2 { font-size:20px; }
 .qe h3 { font-size:16px; margin:5px 0 12px; }
@@ -28,7 +28,7 @@ dialog.qe {
   padding:7px 9px; background:var(--bg-surface); border:1px solid var(--border-strong); border-radius:var(--radius-sm);
 }
 .qe input { display:block; }
-.qe select { white-space:nowrap; overflow:hidden; overflow-wrap:normal; }
+.qe select { white-space:nowrap; overflow:hidden; overflow-wrap:normal; padding-right:26px; }
 .qe :focus-visible { outline:2px solid var(--cleaning); outline-offset:2px; }
 .qe :is(aside,article,#qe-main,#qe-list) { min-height:0; min-width:0; overflow:auto; scrollbar-width:thin; }
 .qe #qe-main[aria-busy="true"] { cursor:progress; }

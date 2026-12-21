@@ -183,8 +183,8 @@
    "facts_pass": 157,
    "facts_unparsed_retained": 3,
    "facts_wrong_hold": 5,
-   "legacy_pass": 102,
-   "legacy_wrong_hold": 60,
+   "legacy_pass": 104,
+   "legacy_wrong_hold": 58,
    "n": 162
   },
   "adversarial_gap_overreach": {
@@ -192,8 +192,8 @@
    "facts_held_as_counterevidence": 1,
    "facts_held_as_missing": 82,
    "facts_unsafe_pass": 0,
-   "legacy_held": 34,
-   "legacy_unsafe_pass": 49,
+   "legacy_held": 56,
+   "legacy_unsafe_pass": 27,
    "n": 83
   },
   "adversarial_wrong_label": {
@@ -201,7 +201,7 @@
    "facts_caught_counterevidence": 154,
    "facts_caught_missing": 5,
    "facts_leaked_unparsed": 3,
-   "legacy_caught": 85,
+   "legacy_caught": 107,
    "n": 162
   }
  },
