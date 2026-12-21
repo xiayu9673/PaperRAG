@@ -761,7 +761,7 @@
                 <span>${esc(pr.endpoint)}</span>
                 <div class="asr-grid">
                   <label>腾讯云 SecretId<input name="hunyuan_id" autocomplete="off" spellcheck="false" ${pr.configured?"":"required"} placeholder="${pr.configured?"留空使用后台已配置密钥":"AKID 开头的腾讯云 SecretId"}" /></label>
-                  <label>腾讯云 SecretKey<input type="password" name="hunyuan_key" autocomplete="off" spellcheck="false" ${pr.configured?"":"required"} placeholder="${pr.configured?"留空使用后台已配置密钥":"仅本次核验使用"}" /></label>
+                  <label>腾讯云 SecretKey<input type="password" name="hunyuan_key" autocomplete="off" spellcheck="false" ${pr.configured?"":"required"} placeholder="${pr.configured?"留空使用后台已配置密钥":"配对的 SecretKey（无固定前缀，仅本次用）"}" /></label>
                   <label>引擎型号${renderHyEngineSelect("hunyuan_engine", pr.engine_model || pr.model || "16k_zh_large")}</label>
                 </div>
               </div>`;
@@ -770,7 +770,7 @@
               <strong>${esc(pr.label)}（${esc(pr.model)}）</strong>
               <span>${esc(pr.endpoint)}</span>
               <div class="asr-grid">
-                <label>豆包语音 API Key<input type="password" name="doubao_key" autocomplete="off" spellcheck="false" ${pr.configured?"":"required"} placeholder="${pr.configured?"留空使用后台已配置密钥":"仅本次核验使用"}" /></label>
+                <label>豆包语音 API Key<input type="password" name="doubao_key" autocomplete="off" spellcheck="false" ${pr.configured?"":"required"} placeholder="${pr.configured?"留空使用后台已配置密钥":"X-Api-Key（无固定前缀，仅本次用）"}" /></label>
                 <label>资源 ID<input name="doubao_resource" autocomplete="off" spellcheck="false" value="${esc(pr.resource_id || "volc.seedasr.auc")}" /></label>
               </div>
             </div>`;
@@ -1054,7 +1054,7 @@
       <strong>千问语音转录 · 华北 2（北京）</strong>
       <span class="review-caption">用于千问分片转写、整段转写与局部重转。与文字清洗的模型设置分开。</span>
       <label>业务空间 ID / 接入地址（选填）<input name="workspace" maxlength="128" autocomplete="off" spellcheck="false" placeholder="留空直连北京标准域名；或填 llm-/ws- 空间 ID / 官方地址"></label>
-      <label>千问 API Key<input type="password" name="key" autocomplete="off" maxlength="512" required spellcheck="false" placeholder="输入千问北京地域 API Key"></label>
+      <label>千问 API Key<input type="password" name="key" autocomplete="off" maxlength="512" required spellcheck="false" placeholder="sk- 开头的千问北京地域 API Key"></label>
       <small>只保留在当前资料库的后台内存中，重启后台或切换资料库后清除。保存时不联网。开始转写前会单独确认录音范围、热词和费用。</small>
       <div role="status">正在读取本机设置…</div>
       <div data-settings-usage></div>
@@ -1065,7 +1065,7 @@
             <strong>腾讯混元 Hy ASR 3.0</strong>
             <div class="asr-grid">
               <label>SecretId<input name="hy_id" autocomplete="off" spellcheck="false" placeholder="AKID 开头的腾讯云 SecretId" /></label>
-              <label>SecretKey<input type="password" name="hy_key" autocomplete="off" spellcheck="false" placeholder="腾讯云 SecretKey" /></label>
+              <label>SecretKey<input type="password" name="hy_key" autocomplete="off" spellcheck="false" placeholder="配对的腾讯云 SecretKey（无固定前缀）" /></label>
               <label>引擎型号${renderHyEngineSelect("hy_engine", "16k_zh_large")}</label>
             </div>
             <div class="asr-verifier-actions">
@@ -1077,7 +1077,7 @@
           <div class="asr-verifier-block">
             <strong>豆包录音文件识别 2.0</strong>
             <div class="asr-grid">
-              <label>API Key<input type="password" name="db_key" autocomplete="off" spellcheck="false" placeholder="火山引擎 X-Api-Key" /></label>
+              <label>API Key<input type="password" name="db_key" autocomplete="off" spellcheck="false" placeholder="火山引擎语音 X-Api-Key（无固定前缀）" /></label>
               <label>资源 ID<input name="db_res" autocomplete="off" spellcheck="false" placeholder="volc.seedasr.auc" /></label>
             </div>
             <div class="asr-verifier-actions">
@@ -1111,12 +1111,12 @@
       }
       form.elements.hy_engine.value=hyEng;
       form.elements.hy_id.placeholder=hy.session?`已保存（${hy.secret_id_hint || "内存"}），留空可只改引擎`:"AKID 开头的腾讯云 SecretId";
-      form.elements.hy_key.placeholder=hy.session?"已保存，留空保留原密钥":"腾讯云 SecretKey";
+      form.elements.hy_key.placeholder=hy.session?"已保存，留空保留原密钥":"配对的腾讯云 SecretKey（无固定前缀）";
       hyStatus.textContent=hy.session?`已保存至本次后台（${hy.secret_id_hint || "内存"} · ${hy.engine_model || "16k_zh_large"}）`:hy.configured?"已读取后台环境变量。":"未配置（核验时也可临时填写）。";
       const db=data.doubao || {};
       dbClear.hidden=!db.session;
       form.elements.db_res.value=db.resource_id || "volc.seedasr.auc";
-      form.elements.db_key.placeholder=db.session?"已保存，留空可只改资源 ID":"火山引擎 X-Api-Key";
+      form.elements.db_key.placeholder=db.session?"已保存，留空可只改资源 ID":"火山引擎语音 X-Api-Key（无固定前缀）";
       dbStatus.textContent=db.session?`已保存至本次后台（${db.resource_id || "volc.seedasr.auc"}）`:db.configured?"已读取后台环境变量。":"未配置（核验时也可临时填写）。";
     }
     const settingsFieldMap={hunyuan_id:"hy_id",hunyuan_key:"hy_key",hunyuan_engine:"hy_engine",doubao_key:"db_key",doubao_resource:"db_res"};
@@ -1129,7 +1129,7 @@
         form.elements.workspace.value=data.workspace;
         form.elements.key.value="";
         form.elements.key.required=!data.session;
-        form.elements.key.placeholder=data.session?"已保存，留空可只改接入地址；填新密钥可替换":data.key_configured?"已配置后台环境密钥，填写新密钥可覆盖":"输入千问北京地域 API Key";
+        form.elements.key.placeholder=data.session?"已保存，留空可只改接入地址；填新密钥可替换":data.key_configured?"已配置后台环境密钥，填写新密钥可覆盖":"sk- 开头的千问北京地域 API Key";
         clear.hidden=!data.session;
         status.textContent=data.session?"已保存至本次后台，尚未联网验证。":data.key_configured?"已设置后台环境密钥。":"尚未配置。也可以在转写确认页只为这次任务填写。";
         renderProviderStatus(data);
