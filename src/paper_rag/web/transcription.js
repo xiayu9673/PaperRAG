@@ -1114,6 +1114,40 @@
           </div>
         </div>
       </details>
+      <details class="settings-card asr-guide" data-asr-guide>
+        <summary class="settings-card-title">配置教程与密钥获取指南（千问 / 腾讯云 / 豆包）</summary>
+        <p class="asr-guide-lead">只需配置<strong>千问 API Key</strong> 即可完成录音转写；腾讯云与豆包仅用于「多模型交叉核验」，按需配置即可。</p>
+        <section>
+          <h4>一、阿里云千问（主转写 · 必填）</h4>
+          <ol class="settings-steps">
+            <li>打开 <a href="https://bailian.console.aliyun.com/" target="_blank" rel="noopener noreferrer">阿里云百炼控制台</a>，确认右上角地域为<strong>华北 2（北京）</strong>。</li>
+            <li>在「API-KEY」页面新建并复制 <code>sk-</code> 开头的密钥，填入上方「千问 API Key」。</li>
+            <li>「业务空间 ID / 接入地址」<strong>默认留空即可</strong>（直连北京标准域名）；仅使用专属业务空间时填 <code>llm-</code> / <code>ws-</code> 开头 ID，不要填纯数字账号 ID。</li>
+            <li>点击底栏<strong>「保存配置」</strong>。</li>
+          </ol>
+        </section>
+        <section>
+          <h4>二、腾讯云语音识别 / 混元 Hy ASR（交叉核验 · 选填）</h4>
+          <ol class="settings-steps">
+            <li>打开 <a href="https://console.cloud.tencent.com/asr" target="_blank" rel="noopener noreferrer">腾讯云语音识别控制台</a> 开通「录音文件识别」；新用户可免费领取 10 小时免费资源包（可保持后付费关闭）。</li>
+            <li>打开 <a href="https://console.cloud.tencent.com/cam/capi" target="_blank" rel="noopener noreferrer">腾讯云 API 密钥管理</a>，新建并复制 <code>AKID</code> 开头的 <code>SecretId</code> 与同行配对的 <code>SecretKey</code>（不要填纯数字 AppId）。</li>
+            <li>引擎型号选择：仅用免费资源包且关闭后付费请选 <code>16k_zh</code>；已开通后付费或大模型资源包可选 <code>16k_zh_large</code> 或 <code>16k_zh_en_2.0</code>。</li>
+            <li>点击<strong>「保存混元密钥」</strong>；日后单独切换引擎型号时，留空密钥直接重选再保存即可。</li>
+          </ol>
+        </section>
+        <section>
+          <h4>三、火山引擎豆包录音文件识别 2.0（交叉核验 · 选填）</h4>
+          <ol class="settings-steps">
+            <li>打开 <a href="https://console.volcengine.com/speech/app" target="_blank" rel="noopener noreferrer">火山引擎豆包语音控制台</a>，创建应用并开通「豆包录音文件识别大模型 2.0」。</li>
+            <li>在应用凭证页复制 <code>X-Api-Key</code> 填入「API Key」；「资源 ID」保持默认 <code>volc.seedasr.auc</code> 即可。</li>
+            <li>点击<strong>「保存豆包密钥」</strong>。</li>
+          </ol>
+        </section>
+        <section>
+          <h4>存储安全与计费提醒</h4>
+          <p>密钥保存在本机系统钥匙串 / Windows 安全凭据中，重启软件不丢失，绝不写入配置文件或备份压缩包，可随时一键清除。保存时不联网、不扣费；每次实际外发转写前都会先展示范围与费用估算，经你确认后才执行。</p>
+        </section>
+      </details>
       <div class="modal-footer">
         <button class="btn btn-ghost" type="button" data-clear hidden>清除已存密钥</button>
         <button class="btn btn-ghost" type="button" data-check-usage>核对费用与用量</button>
