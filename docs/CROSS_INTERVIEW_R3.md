@@ -1,6 +1,6 @@
 # 跨访谈核对 R3 独立验收
 
-2026-12-20　｜　[使用说明](../USAGE.md#跨访谈补证与缺项本地开发版) · [实施记录](CROSS_INTERVIEW_RETRIEVAL_WORKBENCH.md) · [验收条件](CROSS_INTERVIEW_RETRIEVAL.md) · [汇总结果](interview_retrieval/r3/acceptance.json) · [工作日志](CHANGELOG_2026-12-20_v2.2.0.md)
+2026-12-20　｜　[使用说明](../USAGE.md#跨访谈补证与缺项) · [实施记录](CROSS_INTERVIEW_RETRIEVAL_WORKBENCH.md) · [验收条件](CROSS_INTERVIEW_RETRIEVAL.md) · [汇总结果](interview_retrieval/r3/acceptance.json) · [工作日志](CHANGELOG_2026-12-20_v2.2.0.md)
 
 ## 结论与边界
 

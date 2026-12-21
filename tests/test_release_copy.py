@@ -39,6 +39,10 @@ def test_release_version_and_public_links():
         assert f"releases/tag/{public}" in read(release_log())
     else:
         assert public == TAG
+        for doc_path in ("README.md", "安装与体验指南.md", "USAGE.md"):
+            doc_text = read(doc_path)
+            for stale_dev in ("尚未发布", "本地开发中", "本地开发版", "独立开发分支", "测试分支"):
+                assert stale_dev not in doc_text, (doc_path, stale_dev)
     assert f"releases/tag/{public}" in read("安装与体验指南.md")
     packages = {f"PaperRAG_{public}_{os}_{tier}.zip" for os in ("macOS", "Windows") for tier in ("Full", "Lite")}
     assert set(re.findall(rf"/releases/download/{re.escape(public)}/([^)\s]+)", readme)) == packages

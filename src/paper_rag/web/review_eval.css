@@ -24,9 +24,11 @@ dialog.qe {
 .qe .btn-primary { background:var(--cleaning); border-color:var(--cleaning); }
 .qe .btn-primary:hover { background:var(--cleaning-strong); border-color:var(--cleaning-strong); }
 .qe :is(input,select) {
-  display:block; min-width:0; width:100%; margin:0; font:13px/1.5 var(--font-sans); color:var(--ink);
+  min-width:0; width:100%; margin:0; font:13px/1.5 var(--font-sans); color:var(--ink);
   padding:7px 9px; background:var(--bg-surface); border:1px solid var(--border-strong); border-radius:var(--radius-sm);
 }
+.qe input { display:block; }
+.qe select { white-space:nowrap; overflow:hidden; overflow-wrap:normal; }
 .qe :focus-visible { outline:2px solid var(--cleaning); outline-offset:2px; }
 .qe :is(aside,article,#qe-main,#qe-list) { min-height:0; min-width:0; overflow:auto; scrollbar-width:thin; }
 .qe #qe-main[aria-busy="true"] { cursor:progress; }

@@ -28,11 +28,14 @@ dialog.cx {
 .cx .btn-primary { background:var(--cleaning); border-color:var(--cleaning); }
 .cx .btn-primary:hover { background:var(--cleaning-strong); border-color:var(--cleaning-strong); }
 .cx :is(input:not([type=checkbox]),textarea,select) {
-  display:block; width:100%; max-width:100%; min-width:0; border:1px solid var(--border-hover);
+  width:100%; max-width:100%; min-width:0; border:1px solid var(--border-hover);
   border-radius:var(--radius-sm); padding:7px 9px; background:var(--bg-surface); color:var(--ink);
   font:13px/1.5 var(--font-sans); text-overflow:ellipsis;
 }
-.cx #cx-history { width:230px; }
+.cx :is(input:not([type=checkbox]),textarea) { display:block; }
+.cx select { white-space:nowrap; overflow:hidden; overflow-wrap:normal; }
+.cx #cx-nav { max-width:100%; }
+.cx #cx-history { width:min(260px,100%); flex:0 1 260px; }
 .cx :focus-visible { outline:2px solid var(--cleaning); outline-offset:2px; }
 .cx article:focus-visible { outline-offset:-3px; }
 .cx textarea { resize:vertical; }

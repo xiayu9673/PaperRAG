@@ -21,8 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
 CSS_FILES = [
-    ROOT / "src/paper_rag/web/styles.css",
-    ROOT / "src/paper_rag/web/review.css",
+    *sorted((ROOT / "src/paper_rag/web").glob("*.css")),
     ROOT / "browser_extension/popup/popup.css",
 ]
 HTML_FILES = [

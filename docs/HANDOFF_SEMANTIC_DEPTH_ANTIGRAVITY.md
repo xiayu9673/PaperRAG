@@ -1,6 +1,6 @@
 # 反重力开发交接 · 跨访谈七类语义判别
 
-2026-12-20　｜　[操作说明](../USAGE.md#逐项事实与语义复核独立开发分支) · [本侧栏方案](CROSS_INTERVIEW_SEMANTIC_DEPTH.md) · [前期实验](interview_semantic_depth/README.md) · [开发题逐项结果](interview_semantic_depth/implementation.json)
+2026-12-20　｜　[操作说明](../USAGE.md#逐项事实与语义复核) · [本侧栏方案](CROSS_INTERVIEW_SEMANTIC_DEPTH.md) · [前期实验](interview_semantic_depth/README.md) · [开发题逐项结果](interview_semantic_depth/implementation.json)
 
 **请在 Antigravity 打开 `<PaperRAG-semantic-depth>`，分支 `codex/semantic-depth-7`。** 这里已有可运行代码。主目录、语音转录工作树、公开仓库均不是这份交接的工作目录。重新克隆拿不到本地提交。
 

@@ -1,6 +1,6 @@
 # 跨访谈核对 · 补证与缺项开发记录
 
-2026-12-20　｜　[操作说明](../USAGE.md#跨访谈补证与缺项本地开发版) · [原方案](CROSS_INTERVIEW_RETRIEVAL.md) · [选型实验](interview_retrieval/README.md) · [工作日志](CHANGELOG_2026-12-20_v2.2.0.md)
+2026-12-20　｜　[操作说明](../USAGE.md#跨访谈补证与缺项) · [原方案](CROSS_INTERVIEW_RETRIEVAL.md) · [选型实验](interview_retrieval/README.md) · [工作日志](CHANGELOG_2026-12-20_v2.2.0.md)
 
 R0 至 R2 已接入开发分支的「一手资料清洗」和「研究证据」。两个入口共用同一项目、同一对原话和同一份记录。新版以指定原话对为单位。批量发现继续使用原流程，历史核对不必重建。此处记录开发阶段的行为。[R3 独立验收](CROSS_INTERVIEW_R3.md)已完成双平台技术检查并更新本机，正式下载版未变。
 

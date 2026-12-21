@@ -26,10 +26,12 @@ dialog.prv {
 .prv .btn-secondary { border-color:var(--ink-muted); }
 .prv :focus-visible { outline:2px solid var(--cleaning); outline-offset:1px; }
 .prv :is(select,textarea,input:not([type=checkbox])) {
-  display:block; width:100%; max-width:100%; min-width:0; background:var(--bg-surface); color:var(--ink);
+  width:100%; max-width:100%; min-width:0; background:var(--bg-surface); color:var(--ink);
   border:1px solid var(--ink-muted); border-radius:var(--radius-sm); font:inherit;
   padding:6px 8px; text-overflow:ellipsis; font-variant-numeric:tabular-nums;
 }
+.prv :is(textarea,input:not([type=checkbox])) { display:block; }
+.prv select { white-space:nowrap; overflow:hidden; overflow-wrap:normal; }
 .prv :is(select,summary,label:has(input[type=checkbox])) { cursor:pointer; }
 .prv textarea { resize:vertical; line-height:1.85; }
 .prv input[type=checkbox] { accent-color:var(--cleaning); width:16px; height:16px; flex-shrink:0; }
