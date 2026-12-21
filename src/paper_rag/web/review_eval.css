@@ -25,7 +25,7 @@ dialog.qe {
 .qe .btn-primary:hover { background:var(--cleaning-strong); border-color:var(--cleaning-strong); }
 .qe :is(input,select) {
   min-width:0; width:100%; margin:0; font:13px/1.5 var(--font-sans); color:var(--ink);
-  padding:7px 9px; background:var(--bg-surface); border:1px solid var(--border-strong); border-radius:var(--radius-sm);
+  padding:7px 9px; background-color:var(--bg-surface); border:1px solid var(--border-strong); border-radius:var(--radius-sm);
 }
 .qe input { display:block; }
 .qe select { white-space:nowrap; overflow:hidden; overflow-wrap:normal; padding-right:26px; }

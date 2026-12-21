@@ -293,14 +293,14 @@
         <!-- File Inventory Table Card -->
         <div class="card">
           <div class="table-toolbar">
-            <input type="search" id="filter-search" class="search-input" placeholder="筛选文件名、标题、作者/受访者、标签…" />
+            <input type="search" id="filter-search" class="search-input" placeholder="筛选标题、作者、标签…" title="支持按文件名、标题、作者/受访者、年份、标签或备注筛选" />
             <select id="filter-status" class="select-sm" aria-label="按资料状态筛选">
               <option value="all">全部状态</option>
               <option value="pending">仅看未同步</option>
               <option value="warning">仅看需检查的资料</option>
               <option value="summary">仅看已有 AI 学术摘要</option>
             </select>
-            <select id="filter-clean-status" class="select-sm hidden">
+            <select id="filter-clean-status" class="select-sm hidden" aria-label="按清洗状态筛选">
               <option value="all">全部清洗状态</option>
               <option value="raw">原始未洗</option>
               <option value="needs_review">待校对</option>
@@ -350,7 +350,7 @@
             </div>
           </div>
           <form id="form-quick-gap" class="quick-gap-form">
-            <input type="text" id="input-quick-gap-title" placeholder="记一条当前还缺的文献或一手访谈（如：缺 2023 年后英文制度缝隙综述 / 缺镇分管领导反面访谈）…" required />
+            <input type="text" id="input-quick-gap-title" placeholder="记一条待补文献或访谈缺口…" title="例如：缺 2023 年后英文制度缝隙综述 / 缺镇分管领导反面访谈" required />
             <button type="submit" class="btn btn-secondary">添加缺口</button>
           </form>
           <div id="browser-gap-list" class="gap-list compact"></div>
@@ -374,7 +374,7 @@
                 <button type="button" class="toggle-btn active" data-kb="theory">理论文献库</button>
                 <button type="button" class="toggle-btn" data-kb="primary">一手资料库</button>
               </div>
-              <input type="text" id="search-query-input" placeholder="输入理论概念、英文关键词、访谈主题或受访者编号（如 A-03）…" />
+              <input type="text" id="search-query-input" placeholder="输入概念、关键词、访谈主题或编号…" title="支持理论概念、英文关键词、访谈主题或受访者编号（如 A-03）" />
               <button type="submit" class="btn btn-primary" id="btn-run-search">检索</button>
             </div>
             <div class="search-row-filters">
@@ -537,7 +537,7 @@
           <circle cx="11" cy="11" r="8" />
           <line x1="21" y1="21" x2="16.65" y2="16.65" />
         </svg>
-        <input type="text" id="global-search-input" placeholder="查题名、作者、标签或子库，按右侧按钮检索正文…" autocomplete="off" />
+        <input type="text" id="global-search-input" placeholder="查题名、作者、标签或子库…" title="输入关键词即时筛选题名、作者、标签或子库，点右侧按钮检索正文" autocomplete="off" />
         <button type="button" class="btn btn-xs btn-secondary" id="btn-gsearch-fulltext">跨双库全文检索</button>
         <span class="kbd">ESC</span>
       </div>

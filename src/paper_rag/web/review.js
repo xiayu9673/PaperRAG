@@ -106,7 +106,7 @@
       $("review-files").innerHTML="";
       setJob(null);
     }
-    $("review-breadcrumb").textContent = project ? "一手资料库 / " + formatProjectName(project) : "一手资料库";
+    $("review-breadcrumb").textContent = project ? formatProjectName(project) : "";
     $("review-glossary").disabled=!project;
     hide("review-import",!writable());
     hide("review-transcribe",!writable());

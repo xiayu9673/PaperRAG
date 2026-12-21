@@ -37,6 +37,6 @@
 }
 .qt-info:empty,.qt-tools:empty {display:none}
 .qt-panel select,.qt-panel input:not([type="checkbox"]) {
-  padding:7px 9px;font:inherit;color:var(--ink);background:var(--bg-surface);
+  padding:7px 9px;font:inherit;color:var(--ink);background-color:var(--bg-surface);
   min-width:0;border:1px solid var(--ink-muted);border-radius:var(--radius-sm);
 }

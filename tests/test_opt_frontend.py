@@ -706,3 +706,216 @@ def test_opt06_inline_svg_favicon_and_defense_in_depth_esc(tmp_path: Path) -> No
     for html_snippet in (res["iframeHtml"], res["oxrHtml"], res["deleteModalHtml"]):
         assert "<img" not in html_snippet, f"Unescaped HTML injection detected: {html_snippet}"
         assert "&quot;&gt;&lt;img" in html_snippet
+
+
+def test_policy_archives_display_and_filter_as_no_clean(tmp_path: Path) -> None:
+    """Policy archives and non-interview files display '无需清洗' and do not leak into 'verified' filter."""
+    res = _run_js(
+        """
+        state.overview = {
+          platform: { os: 'macos', file_manager: 'Finder', trash_name: '废纸篓', mod_key: '⌘' },
+          primary: {
+            projects: [{ project: '江村', read_only: false, sub_kbs: [] }],
+          },
+          theory: { sub_kbs: [] },
+        };
+        state.browserScope = { kb: 'primary', project: '江村', sub_kb: '' };
+        state.browserFiles = [
+          {
+            relative_path: '03_政策与档案/农文旅与园区运营/江村研学推介.pdf',
+            sub_kb: '03_政策与档案/农文旅与园区运营',
+            filename: '江村研学推介.pdf',
+            title: '江村研学推介',
+            extension: '.pdf',
+            material_kind: '',
+            clean_status: 'verified',
+            sync_status: 'synced',
+            has_warning: true,
+            warning_kind: '扫描件',
+            warnings: ['扫描件无文字层'],
+            tags: [],
+          },
+          {
+            relative_path: '03_政策与档案/村志.pdf',
+            sub_kb: '03_政策与档案',
+            filename: '村志.pdf',
+            title: '村志',
+            extension: '.pdf',
+            material_kind: 'policy',
+            clean_status: 'verified',
+            sync_status: 'synced',
+            has_warning: false,
+            warnings: [],
+            tags: [],
+          },
+          {
+            relative_path: '02_田野笔记/观察.md',
+            sub_kb: '02_田野笔记',
+            filename: '观察.md',
+            title: '观察',
+            extension: '.md',
+            material_kind: 'fieldnote',
+            clean_status: 'raw',
+            sync_status: 'synced',
+            has_warning: false,
+            warnings: [],
+            tags: [],
+          },
+          {
+            relative_path: '01_访谈转录/受访者A.docx',
+            sub_kb: '01_访谈转录',
+            filename: '受访者A.docx',
+            title: '受访者A',
+            extension: '.docx',
+            material_kind: 'interview',
+            clean_status: 'verified',
+            sync_status: 'synced',
+            has_warning: false,
+            warnings: [],
+            tags: [],
+          },
+        ];
+
+        $('filter-clean-status').value = 'all';
+        renderFileTable();
+        const allHtml = $('file-table-body').innerHTML;
+
+        $('filter-clean-status').value = 'verified';
+        renderFileTable();
+        const verifiedCount = $('table-count-label').textContent;
+        const verifiedHtml = $('file-table-body').innerHTML;
+
+        $('filter-clean-status').value = 'not_needed';
+        renderFileTable();
+        const noCleanCount = $('table-count-label').textContent;
+        const noCleanHtml = $('file-table-body').innerHTML;
+
+        __out({ allHtml, verifiedCount, verifiedHtml, noCleanCount, noCleanHtml });
+        """,
+        tmp_path,
+        setup_js=_make_dom_setup_js(),
+    )
+
+    assert res["allHtml"].count("无需清洗") == 3
+    assert res["allHtml"].count("已核验") == 1
+    assert res["verifiedCount"] == "1 / 4 份资料"
+    assert "受访者A" in res["verifiedHtml"]
+    assert "江村研学推介" not in res["verifiedHtml"]
+    assert "村志" not in res["verifiedHtml"]
+    assert res["noCleanCount"] == "3 / 4 份资料"
+    assert "江村研学推介" in res["noCleanHtml"]
+    assert "村志" in res["noCleanHtml"]
+    assert "观察" in res["noCleanHtml"]
+    assert "受访者A" not in res["noCleanHtml"]
+
+
+def test_browser_header_breadcrumb_never_duplicates_title(tmp_path: Path) -> None:
+    """Browser header breadcrumb carries only parent context and never repeats the H1 heading."""
+    res = _run_js(
+        """
+        state.overview = {
+          platform: { os: 'macos', file_manager: 'Finder', trash_name: '废纸篓', mod_key: '⌘' },
+          primary: {
+            projects: [{ project: '江村', read_only: false, sub_kbs: [] }],
+          },
+          theory: { sub_kbs: [] },
+        };
+        const cases = [
+          ['theory', '', ''],
+          ['theory', '', '__root__'],
+          ['theory', '', '01_核心理论'],
+          ['theory', '', '01_核心理论/片区化发展'],
+          ['primary', '江村', ''],
+          ['primary', '江村', '__root__'],
+          ['primary', '江村', '03_政策与档案'],
+          ['primary', '江村', '03_政策与档案/农文旅与园区运营'],
+        ];
+        globalThis.fetch = async () => ({
+          ok: true,
+          status: 200,
+          json: async () => ({ files: [] }),
+        });
+        const out = [];
+        for (const [kb, project, sub_kb] of cases) {
+          state.browserScope = { kb, project, sub_kb };
+          await refreshBrowserView({ propagate: false });
+          out.push({
+            key: `${kb}:${sub_kb}`,
+            crumb: $('browser-breadcrumb').textContent,
+            title: $('browser-title').textContent,
+          });
+        }
+        __out(out);
+        """,
+        tmp_path,
+        setup_js=_make_dom_setup_js(),
+    )
+
+    assert res == [
+        {"key": "theory:", "crumb": "", "title": "全部理论文献"},
+        {"key": "theory:__root__", "crumb": "理论文献库", "title": "未归类资料"},
+        {"key": "theory:01_核心理论", "crumb": "理论文献库", "title": "核心理论"},
+        {"key": "theory:01_核心理论/片区化发展", "crumb": "理论文献库 / 核心理论", "title": "片区化发展"},
+        {"key": "primary:", "crumb": "江村", "title": "全部一手资料"},
+        {"key": "primary:__root__", "crumb": "江村", "title": "未归类资料"},
+        {"key": "primary:03_政策与档案", "crumb": "江村", "title": "政策与档案"},
+        {"key": "primary:03_政策与档案/农文旅与园区运营", "crumb": "江村 / 政策与档案", "title": "农文旅与园区运营"},
+    ]
+
+
+def test_sync_banner_waits_until_all_notification_tasks_finish(tmp_path: Path) -> None:
+    """Sync suggestion banner stays hidden while any notification-center task is still running."""
+    res = _run_js(
+        """
+        state.overview = {
+          summary: { pending_sync_count: 1, warning_count: 0 },
+          embedding: { model_name: 'qwen3' },
+          reranker: { enabled: false },
+          platform: { os: 'macos', file_manager: 'Finder', trash_name: '废纸篓', mod_key: '⌘' },
+          primary: { projects: [] },
+          theory: { sub_kbs: [] },
+        };
+        // No active tasks -> banner shows
+        applyTaskSnapshot({ active: [], recent: [] });
+        const hiddenWhenIdle = $('pending-banner').classList.contains('hidden');
+
+        // OCR batch running -> banner stays hidden even when pending_sync_count > 0
+        applyTaskSnapshot({
+          active: [{ task_id: 'ocr-1', kind: 'local_ocr_batch', status: 'running', title: '批量离线 OCR' }],
+          recent: [],
+        });
+        renderSyncBanner();
+        const hiddenDuringOcr = $('pending-banner').classList.contains('hidden');
+
+        // OCR finished, another task still running -> banner still hidden
+        applyTaskSnapshot({
+          active: [{ task_id: 'sync-1', kind: 'sync', status: 'running', title: '增量同步双库' }],
+          recent: [{ task_id: 'ocr-1', kind: 'local_ocr_batch', status: 'done', title: '批量离线 OCR' }],
+        });
+        const hiddenWhileAnotherRuns = $('pending-banner').classList.contains('hidden');
+
+        // All notification-center tasks finished -> banner appears
+        applyTaskSnapshot({
+          active: [],
+          recent: [
+            { task_id: 'sync-1', kind: 'sync', status: 'done', title: '增量同步双库' },
+            { task_id: 'ocr-1', kind: 'local_ocr_batch', status: 'done', title: '批量离线 OCR' },
+          ],
+        });
+        const hiddenAfterAllDone = $('pending-banner').classList.contains('hidden');
+
+        __out({ hiddenWhenIdle, hiddenDuringOcr, hiddenWhileAnotherRuns, hiddenAfterAllDone });
+        """,
+        tmp_path,
+        setup_js=_make_dom_setup_js(),
+    )
+
+    assert res == {
+        "hiddenWhenIdle": False,
+        "hiddenDuringOcr": True,
+        "hiddenWhileAnotherRuns": True,
+        "hiddenAfterAllDone": False,
+    }
+
+
+

@@ -437,7 +437,7 @@ html, body {
   padding: 6px 8px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
-  background: var(--bg-sidebar);
+  background-color: var(--bg-sidebar);
   color: var(--ink);
   font-size: 13px;
   font-weight: 600;
@@ -447,7 +447,7 @@ html, body {
 
 .project-select:hover,
 .project-select:focus {
-  background: rgba(28, 25, 23, 0.04);
+  background-color: var(--bg-hover);
   border-color: var(--ink-muted);
 }
 
@@ -751,6 +751,10 @@ html, body {
   margin-bottom: 3px;
 }
 
+.breadcrumb:empty {
+  display: none;
+}
+
 .subtitle {
   margin: 4px 0 0;
   color: var(--ink-secondary);
@@ -922,7 +926,7 @@ html, body {
   padding: 4px 10px;
   font-size: 13px;
   border-radius: 999px;
-  background: var(--bg-subtle);
+  background-color: var(--bg-subtle);
   border: 1px solid var(--border-strong);
   color: var(--ink);
   cursor: pointer;
@@ -1122,7 +1126,7 @@ html, body {
   padding: 7px 10px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
-  background: var(--bg-surface);
+  background-color: var(--bg-surface);
   color: var(--ink);
   font-size: 13px;
 }
@@ -1539,12 +1543,28 @@ html, body {
   min-width: 200px;
 }
 
-@media (forced-colors: none) {
-  #filter-status {
-    appearance: none;
-    padding-right: 32px;
-    background: var(--bg-surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='m2 4 4 4 4-4' fill='none' stroke='%2357534e' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 10px center / 12px 12px;
-  }
+#primary-upload-target {
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+#primary-upload-folder {
+  min-width: 148px;
+}
+
+.table-toolbar .search-input,
+.table-toolbar .select-sm,
+.table-toolbar .btn-sm,
+#primary-upload-folder {
+  height: 34px;
+  box-sizing: border-box;
+}
+
+.table-toolbar .select-sm,
+#primary-upload-folder {
+  padding-top: 0;
+  padding-bottom: 0;
+  line-height: 32px;
 }
 
 .table-count {
@@ -1555,7 +1575,7 @@ html, body {
 }
 
 .batch-context { display: grid; gap: 5px; font-size: 13px; overflow-wrap: anywhere; }
-.batch-context span, .batch-item small, #batch-count { color: var(--ink-secondary); font-size: 12px; }
+.batch-context span, .batch-item small, #batch-count, #ocr-batch-count { color: var(--ink-secondary); font-size: 12px; }
 .batch-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .batch-row .inline-check, .modal-form .primary-consent {
   flex-direction: row; gap: 6px; font-weight: 400; align-items: center;
@@ -1563,7 +1583,24 @@ html, body {
 .batch-row .inline-check { white-space: nowrap; }
 .batch-row .inline-check select { width: auto; }
 .modal-form .primary-consent { color: var(--primary); line-height: 1.5; }
-#batch-count, .batch-row label + label { margin-left: auto; }
+#batch-count, #ocr-batch-count, .batch-row label + label { margin-left: auto; }
+
+.ocr-choice-tip {
+  display: grid;
+  gap: 4px;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.ocr-choice-tip strong {
+  color: var(--ink);
+  font-weight: 600;
+}
 .batch-list { overflow: auto; max-height: min(38vh, 328px); border: 1px solid var(--border); border-radius: 8px; }
 .batch-list label.batch-item {
   padding: 9px 11px; display: grid; grid-template-columns: auto 1fr auto; gap: 9px;
@@ -1750,7 +1787,7 @@ html, body {
   font-size: 13px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: var(--bg-surface-warm);
+  background-color: var(--bg-surface-warm);
   color: var(--ink);
   transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out);
 }
@@ -1775,7 +1812,7 @@ html, body {
 
 .search-row-filters .select-sm:focus,
 .search-row-filters .input-sm:focus {
-  background: var(--bg-surface);
+  background-color: var(--bg-surface);
   border-color: var(--theory);
   outline: none;
 }
@@ -1995,6 +2032,7 @@ html, body {
   background: var(--bg-subtle);
   border-bottom: 1px solid var(--border);
   font-size: 12px;
+  line-height: 1.45;
   color: var(--ink-secondary);
   flex-wrap: wrap;
 }
@@ -2068,7 +2106,7 @@ html, body {
   padding: 0 9px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: var(--bg-surface);
+  background-color: var(--bg-surface);
   color: var(--ink);
   font-size: 13px;
   transition: border-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
@@ -2298,13 +2336,25 @@ html, body {
   padding: 7px 10px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
-  background: var(--bg-surface);
+  background-color: var(--bg-surface);
   color: var(--ink);
   font-size: 13px;
   font-family: var(--font-sans);
   min-width: 0;
   max-width: 100%;
   transition: border-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
+}
+
+.modal-form input:not([type="checkbox"]):not([type="radio"]),
+.modal-form select {
+  height: 34px;
+  box-sizing: border-box;
+}
+
+.modal-form select {
+  padding-top: 0;
+  padding-bottom: 0;
+  line-height: 32px;
 }
 
 .modal-form input:focus,
@@ -3581,7 +3631,7 @@ details.settings-card[open] > summary.settings-card-title {
   min-width: 0;
   max-width: 100%;
   color: var(--ink);
-  background: var(--bg-surface);
+  background-color: var(--bg-surface);
   border: 1px solid var(--ink-muted);
   border-radius: var(--radius-sm);
   padding: 5px 7px;
@@ -3595,3 +3645,16 @@ details.settings-card[open] > summary.settings-card-title {
 #backup-extra summary { cursor: pointer; color: var(--theory-strong); }
 #backup-preview p { margin: 5px 0; }
 .scan-pages { max-width: 145px; }
+
+/* Unified single-line <select> appearance across macOS WKWebView & Windows Edge/Chromium */
+@media (forced-colors: none) {
+  select:not([multiple]):not([size]) {
+    -webkit-appearance: none;
+    appearance: none;
+    padding-right: 30px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='m2 4 4 4 4-4' fill='none' stroke='%2357534e' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 9px center;
+    background-size: 12px 12px;
+  }
+}

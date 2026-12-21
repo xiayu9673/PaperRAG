@@ -669,6 +669,7 @@ function renderTaskDock() {
     items.filter(t => !problem(t)).forEach(dismissTask);
     renderTaskDock();
   });
+  if (state.overview?.summary) renderSyncBanner();
 }
 
 function applyTaskSnapshot(snap) {
@@ -705,6 +706,8 @@ function applyTaskSnapshot(snap) {
     }
   }
   state.tasks.receivedSnapshot = true;
+  state.tasks.active = active;
+  state.tasks.recent = recent;
   const latestBatch = recent.find(t => t.kind === "summary_batch");
   if (latestBatch && latestBatch.task_id !== state.lastSummaryBatch) {
     state.lastSummaryBatch = latestBatch.task_id;
@@ -717,8 +720,6 @@ function applyTaskSnapshot(snap) {
     invalidateFrontendSearchCache();
     refreshOverview().catch(() => {});
   }
-  state.tasks.active = active;
-  state.tasks.recent = recent;
 
   const byId = new Map();
   for (const t of recent) byId.set(t.task_id, t);
@@ -1234,10 +1235,32 @@ async function openWarningFilesView() {
   await openBrowserScope(targetKb, targetProject, targetSubKb, { statusFilter: "warning" });
 }
 
+function hasRunningTasks() {
+  const tasks = state.tasks;
+  if (!tasks) return false;
+  if ((tasks.active || []).some((t) => t.status === "running" && t.show_in_dock !== false)) {
+    return true;
+  }
+  for (const t of tasks.clientUploads?.values?.() || []) {
+    if (t.status === "running" && t.show_in_dock !== false && !tasks.dismissed?.has(t.task_id)) {
+      return true;
+    }
+  }
+  const settled = new Set((tasks.recent || []).map((t) => t.task_id));
+  for (const [id, job] of tasks.reviewJobs || []) {
+    if (job?.status === "running" && !settled.has(id) && !tasks.dismissed?.has(id)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function renderSyncBanner() {
+  if (!state.overview?.summary) return;
   const s = state.overview.summary;
   const banner = $("pending-banner");
   const bannerBtn = $("btn-banner-sync");
+  const busy = hasRunningTasks();
   let syncStatusText = "双库索引已是最新";
   if (s.pending_sync_count > 0) {
     syncStatusText = `${s.pending_sync_count} 份资料待同步`;
@@ -1246,7 +1269,7 @@ function renderSyncBanner() {
       bannerBtn.dataset.mode = "sync";
       if (!bannerBtn.disabled) bannerBtn.textContent = "立即同步索引";
     }
-    banner.classList.remove("hidden");
+    banner.classList.toggle("hidden", busy);
   } else if (s.warning_count > 0) {
     const warnScopes = getWarningScopes(state.overview);
     const breakdown = warnScopes.length
@@ -1839,19 +1862,26 @@ async function refreshBrowserView({ propagate = true } = {}) {
       : null;
   const isReadOnly = Boolean(curProj && curProj.read_only);
 
-  // Header & breadcrumb
-  const kbTitle = kb === "theory" ? "理论文献库" : `一手资料库 / ${formatProjectName(project)}`;
-  $("browser-breadcrumb").textContent = sub_kb
-    ? `${kbTitle} / ${sub_kb === "__root__" ? "未归类" : formatSubKbName(sub_kb)}`
-    : kbTitle;
-  $("browser-title").textContent =
-    sub_kb === ""
-      ? kb === "theory"
-        ? "全部理论文献"
-        : `${formatProjectName(project)} · 全部一手资料`
-      : sub_kb === "__root__"
-      ? "未归类资料"
-      : formatSubKbName(sub_kb);
+  // Header & breadcrumb: keep only parent context in breadcrumb so it never duplicates H1.
+  const subParts =
+    sub_kb && sub_kb !== "__root__"
+      ? formatSubKbName(sub_kb).split("/").map((s) => s.trim()).filter(Boolean)
+      : [];
+  const rootCrumb = kb === "theory" ? "理论文献库" : formatProjectName(project);
+  let crumb = "";
+  let heading = "";
+  if (!sub_kb) {
+    crumb = kb === "theory" ? "" : formatProjectName(project);
+    heading = kb === "theory" ? "全部理论文献" : "全部一手资料";
+  } else if (sub_kb === "__root__") {
+    crumb = rootCrumb;
+    heading = "未归类资料";
+  } else {
+    crumb = [rootCrumb, ...subParts.slice(0, -1)].filter(Boolean).join(" / ");
+    heading = subParts[subParts.length - 1] || formatSubKbName(sub_kb);
+  }
+  $("browser-breadcrumb").textContent = crumb;
+  $("browser-title").textContent = heading;
 
   const subList = kb === "theory" ? ov.theory.sub_kbs : curProj ? curProj.sub_kbs : [];
   const subMeta = subList.find((s) => s.sub_kb === sub_kb);
@@ -2517,15 +2547,22 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
       `;
       oxrBar.classList.remove("hidden");
       oxrBar.classList.toggle("highlight", hasWarn && !derivedRel);
+      const derivedIsLocalOcr = Boolean(
+        derivedRel &&
+        !doc.oxr_derived_rel_path &&
+        (doc.derived_text_kind === "ocr" || /\.ocr\.md$/i.test(derivedRel))
+      );
       if (hasWarn || derivedRel) {
         oxrBar.innerHTML = `
           <span${derivedRel && derivedName ? ` title="派生文本：${esc(derivedName)}"` : ""}>${
             derivedRel
-              ? `✦ 已完成文字识别（原扫描 PDF 保持只读）`
+              ? derivedIsLocalOcr
+                ? "✦ 已由本地离线 OCR 识别（原扫描 PDF 保持只读）· 竖排/双栏/复杂表可改用云端 OXR 覆盖"
+                : "✦ 已完成文字识别（原扫描 PDF 保持只读）"
               : doc.read_only
                 ? "疑似扫描件。当前项目只读，如需文字识别，请将获准处理的副本导入可写子库。"
                 : doc.vision_ocr_available
-                  ? `疑似扫描件。可使用${esc(localOcrLabel)}或云端 SoMark OXR 提取文字。`
+                  ? `疑似扫描件。单栏印刷/一手资料可用${esc(localOcrLabel)}，竖排/双栏/复杂表建议云端 OXR。`
                   : "疑似扫描件。本地识别暂不可用，选择云端识别会上传这份 PDF。"
           }</span>
           ${actionsHtml}
@@ -3007,6 +3044,10 @@ function openOxrConfirmModal(doc) {
         ${doc.kb === "primary" ? `<div>未经授权的访谈、田野记录和内部档案请留在本机处理。</div>
         ${doc.vision_ocr_available ? '<button type="button" class="btn btn-sm btn-secondary" id="oxr-use-local">改用本地识别，不上传</button>' : ""}` : ""}
       </div>
+      <div class="ocr-choice-tip">
+        <div><strong>适用云端 OXR：</strong>竖排古籍、双栏地方志、复杂统计表等公开出版物；识别稿会自动覆盖旧的本地识别结果。</div>
+        <div><strong>优先本地 OCR：</strong>普通现代单栏印刷件，以及未经授权外发的一手田野资料与内部档案。</div>
+      </div>
       <label>
         <span>每批提交页数</span>
         <input name="batch_pages" type="number" min="1" max="50" value="${esc(defaultBatch)}" />
@@ -3109,9 +3150,12 @@ function openLocalOcrModal(doc) {
     `
     <form class="modal-form" id="modal-local-ocr-form">
       <div class="readonly-banner" style="margin:0">
-        使用本机 ${esc(ocrEngine)} 识别文字，<strong>不会上传这份 PDF</strong>。
+        使用本机 ${esc(ocrEngine)} 识别文字，<strong>不会上传这份 PDF</strong>。保留原始 PDF，完成后可在「识别全文」查看逐页文字。
       </div>
-      <div class="settings-note">保留原始 PDF，识别完成后可在这份资料中查看逐页文字。</div>
+      <div class="ocr-choice-tip">
+        <div><strong>适用本地 OCR：</strong>现代单栏印刷件，及未经授权外发的一手田野资料与内部档案（免费、不联网）。</div>
+        <div><strong>复核提示：</strong>若含竖排、双栏地方志或复杂统计表，识别后请抽查「识别全文」；不满意可随时改用云端 OXR 覆盖。</div>
+      </div>
       <label>
         <span>每批处理页数（默认 10 页，内存不足时可调低）</span>
         <input name="batch_pages" type="number" min="1" max="30" value="10" />
@@ -4350,7 +4394,7 @@ function openRenameProjectModal(targetProject = state.selectedProject) {
       </label>
       <label>
         <span>新项目名称</span>
-        <input name="new_project" id="input-rename-project" value="${esc(prefill)}" placeholder="仅支持中英文、数字、下划线或连字符，如：邓州调研_2026" required />
+        <input name="new_project" id="input-rename-project" value="${esc(prefill)}" placeholder="如：邓州调研_2026（中英文/数字/_/-）" title="仅支持中英文、数字、下划线或连字符，如：邓州调研_2026" required />
       </label>
       <div class="modal-footer">
         <button type="button" class="btn btn-ghost" onclick="closeModal()">取消</button>
@@ -4812,7 +4856,10 @@ function openBatchLocalOcr() {
   openModal("批量本地离线 OCR", `
     <form class="modal-form" id="batch-ocr-form">
       <div class="batch-context"><strong>${esc(scopeName)}</strong>
-        <span>使用 ${esc(engineLabel)} 逐份本机离线识别（免费、不联网、不修改原 PDF），识别后自动入库；若本地未能识别出有效正文，将保留「需检查」提醒以便改用云端 OXR。</span>
+        <span>使用 ${esc(engineLabel)} 逐份本机离线识别（免费、不联网、不修改原 PDF），识别后自动入库。</span>
+      </div>
+      <div class="ocr-choice-tip">
+        <div><strong>选型提示：</strong>单栏印刷件与一手资料优先用本地离线 OCR；竖排、双栏或复杂表格建议跑完抽查，效果不佳或未识别出正文的可对单篇改用云端 OXR 覆盖。</div>
       </div>
       <div class="batch-row">
         <button type="button" class="btn btn-xs btn-secondary" id="ocr-batch-all">全选待识别（${candidates.length}）</button>
@@ -5037,7 +5084,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
         </label>
         <label>
           <span>模型名称（Model）</span>
-          <input name="model" id="llm-model-input" value="${esc(modelVal)}" placeholder="如 deepseek-chat / gpt-4o-mini / claude-sonnet-4" required />
+          <input name="model" id="llm-model-input" value="${esc(modelVal)}" placeholder="如 deepseek-chat / gpt-4o-mini" title="如 deepseek-chat / gpt-4o-mini / claude-sonnet-4" required />
           <div class="provider-chips" id="llm-model-chips"></div>
         </label>
         <label>
