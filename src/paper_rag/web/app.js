@@ -405,7 +405,7 @@ function renderTaskProgressHtml(task, { compact = false, showSteps = true, isQue
 
   const displayDetail = isErr
     ? task.error || task.detail
-    : isDone && (task.kind === "summary_batch" || task.kind === "transcription")
+    : isDone && (task.kind === "summary_batch" || task.kind === "local_ocr_batch" || task.kind === "transcription")
     ? task.detail
     : isDone && task.summary
     ? task.summary
@@ -594,6 +594,7 @@ function renderTaskDock() {
             ${renderTaskProgressHtml(t, { compact: true, showSteps: t.status === "running", isQueued: queued })}
             ${t.kind === "transcription" ? window.TranscriptionUI?.buttons(t) || "" : ""}
             ${t.kind === "summary_batch" ? batchTaskActions(t) : ""}
+            ${t.kind === "local_ocr_batch" ? ocrBatchTaskActions(t) : ""}
             ${t.kind === "gap_analysis" ? `
               <button type="button" class="btn btn-xs btn-ghost gap-open">查看诊断</button>
               ${t.status === "running" && !t.meta?.stopping ? '<button type="button" class="btn btn-xs btn-secondary gap-stop">停止后续请求</button>' : ""}` : ""}
@@ -620,6 +621,17 @@ function renderTaskDock() {
     try {
       await api("/api/ai/summarize-batch/" + encodeURIComponent(btn.dataset.job) + "/cancel", {method: "POST"});
       toast("已停止安排新请求。正在生成的摘要会继续保存。");
+      await refreshTasksOnce();
+    } catch (err) {
+      toast(issueMessage(err), "error");
+      btn.disabled = false;
+    }
+  }));
+  dock.querySelectorAll?.(".ocr-batch-stop").forEach((btn) => btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    try {
+      await api("/api/ocr/batch/" + encodeURIComponent(btn.dataset.job) + "/cancel", {method: "POST"});
+      toast("已停止安排后续识别。当前文档识别完成后将自动结束。");
       await refreshTasksOnce();
     } catch (err) {
       toast(issueMessage(err), "error");
@@ -698,6 +710,12 @@ function applyTaskSnapshot(snap) {
     state.lastSummaryBatch = latestBatch.task_id;
     state.allFilesCache = null;
     if (state.activeView === "browser") refreshBrowserView({ propagate: false });
+  }
+  const latestOcrBatch = recent.find(t => t.kind === "local_ocr_batch");
+  if (latestOcrBatch && latestOcrBatch.task_id !== state.lastOcrBatch) {
+    state.lastOcrBatch = latestOcrBatch.task_id;
+    invalidateFrontendSearchCache();
+    refreshOverview().catch(() => {});
   }
   state.tasks.active = active;
   state.tasks.recent = recent;
@@ -1140,13 +1158,53 @@ async function refreshOverview() {
   $("refresh-issue").classList.add("hidden");
 }
 
+function getWarningScopes(ov) {
+  if (!ov) return [];
+  const scopes = [];
+  if ((ov.theory?.warning_count || 0) > 0) {
+    scopes.push({
+      kb: "theory",
+      project: "",
+      label: "理论库",
+      count: Number(ov.theory.warning_count || 0),
+    });
+  }
+  for (const p of ov.primary?.projects || []) {
+    if (!p.read_only && (p.warning_count || 0) > 0) {
+      scopes.push({
+        kb: "primary",
+        project: p.project,
+        label: formatProjectName(p.project),
+        count: Number(p.warning_count || 0),
+      });
+    }
+  }
+  return scopes;
+}
+
 async function openWarningFilesView() {
   const ov = state.overview;
   if (!ov) return;
   const projects = ov.primary?.projects || [];
+  const scopes = getWarningScopes(ov);
   let targetKb = "theory";
   let targetProject = "";
   let targetSubKb = "";
+
+  const inWarningBrowser =
+    state.activeView === "browser" && $("filter-status")?.value === "warning";
+  if (inWarningBrowser && scopes.length > 1) {
+    const curIdx = scopes.findIndex(
+      (sc) =>
+        sc.kb === state.browserScope.kb &&
+        (sc.kb === "theory" || sc.project === state.browserScope.project)
+    );
+    if (curIdx >= 0) {
+      const nextScope = scopes[(curIdx + 1) % scopes.length];
+      await openBrowserScope(nextScope.kb, nextScope.project, "", { statusFilter: "warning" });
+      return;
+    }
+  }
 
   const curPrimary =
     state.activeView === "browser" && state.browserScope.kb === "primary"
@@ -1186,21 +1244,25 @@ function renderSyncBanner() {
     $("pending-banner-text").textContent = `检测到 ${s.pending_sync_count} 份资料有变动。请点「立即同步索引」更新检索内容。`;
     if (bannerBtn) {
       bannerBtn.dataset.mode = "sync";
-      bannerBtn.textContent = "立即同步索引";
+      if (!bannerBtn.disabled) bannerBtn.textContent = "立即同步索引";
     }
     banner.classList.remove("hidden");
   } else if (s.warning_count > 0) {
-    syncStatusText = `${s.warning_count} 份资料需要检查`;
-    $("pending-banner-text").textContent = `有 ${s.warning_count} 份资料需要检查。点开资料可以查看原因和处理办法。`;
+    const warnScopes = getWarningScopes(state.overview);
+    const breakdown = warnScopes.length
+      ? `（${warnScopes.map((sc) => `${sc.label} ${sc.count}`).join(" · ")}）`
+      : "";
+    syncStatusText = `${s.warning_count} 份资料需要检查${breakdown}`;
+    $("pending-banner-text").textContent = `有 ${s.warning_count} 份资料需要检查${breakdown}。点开资料可以查看原因和处理办法。`;
     if (bannerBtn) {
       bannerBtn.dataset.mode = "warning";
-      bannerBtn.textContent = "查看需检查的资料";
+      if (!bannerBtn.disabled) bannerBtn.textContent = "查看需检查的资料";
     }
     banner.classList.remove("hidden");
   } else {
     if (bannerBtn) {
       bannerBtn.dataset.mode = "sync";
-      bannerBtn.textContent = "立即同步索引";
+      if (!bannerBtn.disabled) bannerBtn.textContent = "立即同步索引";
     }
     banner.classList.add("hidden");
   }
@@ -1835,6 +1897,7 @@ async function refreshBrowserView({ propagate = true } = {}) {
   const tableWrap = $("browser-table-wrap");
   tableWrap?.classList.add("is-loading");
   if ($("btn-batch-summary")) $("btn-batch-summary").disabled = true;
+  if ($("btn-batch-ocr")) $("btn-batch-ocr").classList.add("hidden");
   const countLabel = $("table-count-label");
   if (countLabel) countLabel.textContent = "加载中…";
 
@@ -1985,14 +2048,35 @@ function renderFileTable() {
     if (statusF === "pending" && f.sync_status === "synced") return false;
     if (statusF === "warning" && !f.has_warning) return false;
     if (statusF === "summary" && !f.has_ai_summary) return false;
-    if (kb === "primary" && cleanF !== "all" && (f.clean_status !== cleanF ||
-        f.material_kind && f.material_kind!=="interview" && !policyFolder(f.sub_kb))) return false;
+    if (kb === "primary" && cleanF !== "all") {
+      const noClean = policyFolder(f.sub_kb) || Boolean(f.material_kind && f.material_kind !== "interview");
+      if (cleanF === "not_needed") {
+        if (!noClean) return false;
+      } else if (noClean || f.clean_status !== cleanF) {
+        return false;
+      }
+    }
     return true;
   });
 
   $("table-count-label").textContent = `${filtered.length} / ${state.browserFiles.length} 份资料`;
   state.summaryCandidates = filtered;
   if ($("btn-batch-summary")) $("btn-batch-summary").disabled = !state.browserFiles.length;
+  const ocrCandidates = state.browserFiles.filter(
+    (f) => f.extension === ".pdf" && f.has_warning && !f.derived_text_rel_path
+  );
+  state.ocrCandidates = ocrCandidates;
+  const batchOcrBtn = $("btn-batch-ocr");
+  if (batchOcrBtn) {
+    const showOcrBatch = !isReadOnly && ocrCandidates.length > 0;
+    batchOcrBtn.classList.toggle("hidden", !showOcrBatch);
+    batchOcrBtn.textContent = `批量离线 OCR（${ocrCandidates.length}）`;
+    batchOcrBtn.disabled = state.overview?.local_ocr?.available === false;
+    batchOcrBtn.title =
+      state.overview?.local_ocr?.available === false
+        ? "当前电脑未检测到可用的本地离线 OCR 引擎，请点开单篇使用云端 OXR"
+        : "对当前范围的待检查扫描 PDF 排队执行本机免费离线 OCR 并自动入库";
+  }
   const tbody = $("file-table-body");
   const emptyState = $("file-empty-state");
   emptyState.classList.toggle("hidden", filtered.length > 0);
@@ -2011,8 +2095,9 @@ function renderFileTable() {
 
   tbody.innerHTML = filtered
     .map((f) => {
-      const [cLabel, cCls] = f.material_kind && f.material_kind!=="interview" && !policyFolder(f.sub_kb)
-        ? ["无需清洗","badge-neutral"] : CLEAN_STATUS_LABELS[f.clean_status] || CLEAN_STATUS_LABELS.raw;
+      const noClean = kb === "primary" && (policyFolder(f.sub_kb) || Boolean(f.material_kind && f.material_kind !== "interview"));
+      const [cLabel, cCls] = noClean
+        ? ["无需清洗", "badge-neutral"] : CLEAN_STATUS_LABELS[f.clean_status] || CLEAN_STATUS_LABELS.raw;
       const pendingBadge =
         f.sync_status === "pending_new"
           ? `<span class="badge badge-warn">待同步</span>`
@@ -4695,6 +4780,104 @@ function openBatchSummary() {
   }, {wide: true});
 }
 
+function ocrBatchTaskActions(task) {
+  if (task.status === "running") {
+    return `<button type="button" class="btn btn-xs btn-ghost ocr-batch-stop" data-job="${esc(task.task_id)}" ${task.meta?.stopping ? "disabled" : ""}>${task.meta?.stopping ? "正在停止…" : "停止后续识别"}</button>`;
+  }
+  return "";
+}
+
+function openBatchLocalOcr() {
+  const ocrInfo = state.overview?.local_ocr || {};
+  if (ocrInfo.available === false) {
+    toast("当前电脑未检测到可用的本地离线 OCR 引擎，请点开单篇使用云端 OXR", "info");
+    return;
+  }
+  if (state.tasks.active.some(t => t.kind === "local_ocr_batch")) {
+    showNotificationCenter(true);
+    return;
+  }
+  const { kb, project, sub_kb } = state.browserScope;
+  const candidates = (state.ocrCandidates || []).slice();
+  if (!candidates.length) {
+    toast("当前范围没有待识别的扫描 PDF", "info");
+    return;
+  }
+  const filteredSet = new Set(state.summaryCandidates || candidates);
+  const preChecked = candidates.some(f => filteredSet.has(f)) ? filteredSet : new Set(candidates);
+  const scopeName = (kb === "primary" ? "一手资料 · " + formatProjectName(project) : "理论文献")
+    + (sub_kb ? " / " + (sub_kb === "__root__" ? "未归类" : formatSubKbName(sub_kb)) : "");
+  const engineLabel = ocrInfo.engine || "本机离线 OCR";
+  const totalPages = candidates.reduce((acc, f) => acc + Number(f.page_count || 0), 0);
+  openModal("批量本地离线 OCR", `
+    <form class="modal-form" id="batch-ocr-form">
+      <div class="batch-context"><strong>${esc(scopeName)}</strong>
+        <span>使用 ${esc(engineLabel)} 逐份本机离线识别（免费、不联网、不修改原 PDF），识别后自动入库；若本地未能识别出有效正文，将保留「需检查」提醒以便改用云端 OXR。</span>
+      </div>
+      <div class="batch-row">
+        <button type="button" class="btn btn-xs btn-secondary" id="ocr-batch-all">全选待识别（${candidates.length}）</button>
+        ${preChecked.size !== candidates.length ? `<button type="button" class="btn btn-xs btn-secondary" id="ocr-batch-filtered">只选当前筛选（${preChecked.size}）</button>` : ""}
+        <button type="button" class="btn btn-xs btn-ghost" id="ocr-batch-clear">清空</button>
+        <span id="ocr-batch-count" role="status">${totalPages ? `共约 ${totalPages} 页` : ""}</span>
+      </div>
+      <div class="batch-list">
+        ${candidates.map((f, i) => `<label class="batch-item"><input type="checkbox" value="${i}" ${preChecked.has(f) ? "checked" : ""} />
+          <span>${esc(f.title || f.filename)}<small title="${esc(f.relative_path)}">${esc(formatSubKbName(f.sub_kb) || "根目录")} · ${esc(f.filename)}${f.page_count ? ` · ${f.page_count} 页` : ""}</small></span>
+          <span class="badge badge-warn">${esc(f.warning_kind || "扫描件")}</span>
+        </label>`).join("")}
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" onclick="closeModal()">取消</button>
+        <button class="btn btn-primary" id="ocr-batch-start" type="submit">开始识别</button>
+      </div>
+    </form>`, root => {
+    const form = root.querySelector("#batch-ocr-form");
+    const rows = Array.from(form.querySelectorAll(".batch-item input"));
+    const start = form.querySelector("#ocr-batch-start");
+    const chosen = () => rows.filter(r => r.checked).map(r => candidates[Number(r.value)]);
+    const update = () => {
+      const docs = chosen();
+      const pages = docs.reduce((acc, f) => acc + Number(f.page_count || 0), 0);
+      form.querySelector("#ocr-batch-count").textContent = `已选 ${docs.length} 份${pages ? ` · 约 ${pages} 页` : ""}`;
+      start.disabled = !docs.length;
+      start.textContent = docs.length ? `开始离线识别（${docs.length} 份）` : "开始识别";
+    };
+    const select = matches => {
+      rows.forEach((row, i) => { row.checked = matches(candidates[i]); });
+      update();
+    };
+    form.querySelector("#ocr-batch-all").onclick = () => select(() => true);
+    form.querySelector("#ocr-batch-filtered")?.addEventListener("click", () => select(f => preChecked.has(f)));
+    form.querySelector("#ocr-batch-clear").onclick = () => select(() => false);
+    form.addEventListener("change", update);
+    update();
+    form.addEventListener("submit", async e => {
+      e.preventDefault();
+      if (start.disabled || form.dataset.busy) return;
+      const docs = chosen();
+      if (!docs.length) return;
+      form.dataset.busy = "1";
+      start.disabled = true;
+      start.textContent = "正在启动…";
+      try {
+        const res = await api("/api/ocr/batch", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ kb, project, paths: docs.map(f => f.relative_path) }),
+        });
+        if (form.isConnected) closeModal();
+        toast(`已排队 ${res.total} 份离线 OCR，进度见通知中心，可随时停止。`, "success");
+        showNotificationCenter(true);
+        await refreshTasksOnce();
+      } catch (err) {
+        delete form.dataset.busy;
+        update();
+        fieldIssue(form, err);
+      }
+    });
+  }, { wide: true });
+}
+
 function openLlmSettingsModal() {
   return openSettingsModal("llm");
 }
@@ -5780,11 +5963,37 @@ function openAddGlobalGapModal() {
    Sync & Upload Actions
    ========================================================================= */
 const _syncBtnBusyDepth = new WeakMap();
+const _inflightSyncScopes = new Set();
+
+function findActiveSameSync(kb = "all", project = null) {
+  const normProj = project || "";
+  return (state.tasks.active || []).find(
+    (t) =>
+      t &&
+      t.status === "running" &&
+      t.kind === "sync" &&
+      (t.meta?.kb || "all") === kb &&
+      (t.meta?.project || "") === normProj
+  ) || null;
+}
 
 async function runSync(kb = "all", project = null, { triggerBtn = null } = {}) {
   const btn = triggerBtn || null;
   if (btn && btn.disabled) return;
 
+  const scopeKey = `${kb}::${project || ""}`;
+  const activeSame = findActiveSameSync(kb, project);
+  if (_inflightSyncScopes.has(scopeKey) || activeSame) {
+    toast(
+      activeSame?.stage === "queued"
+        ? "已有相同的同步任务正在排队等待，无需重复点击"
+        : "已有相同的同步任务正在进行中，无需重复点击",
+      "info"
+    );
+    return { ok: true, already_running: true, task_id: activeSame?.task_id || "" };
+  }
+
+  _inflightSyncScopes.add(scopeKey);
   const taskId = genTaskId("sync");
   const origText = btn ? btn.textContent : "";
   if (btn) {
@@ -5810,6 +6019,16 @@ async function runSync(kb = "all", project = null, { triggerBtn = null } = {}) {
       headers: { "Content-Type": "application/json", "X-Task-Id": taskId },
       body: JSON.stringify({ kb, project }),
     });
+    if (resp?.already_running) {
+      toast(
+        resp.message ||
+          (resp.stage === "queued"
+            ? "已有相同的同步任务正在排队等待，无需重复触发"
+            : "已有相同的同步任务正在进行中，无需重复触发"),
+        "info"
+      );
+      return resp;
+    }
     invalidateFrontendSearchCache();
     const rep = resp.report || {};
     const added = (rep.theory?.added_count || 0) + (rep.primary?.added_count || 0);
@@ -5824,6 +6043,7 @@ async function runSync(kb = "all", project = null, { triggerBtn = null } = {}) {
   } catch (err) {
     if (!getTaskById(taskId)) toast(issueMessage(err), "error");
   } finally {
+    _inflightSyncScopes.delete(scopeKey);
     unsub();
     if (btn) {
       const rem = Math.max(0, (_syncBtnBusyDepth.get(btn) || 1) - 1);
@@ -6597,6 +6817,7 @@ function wireEvents() {
       sub_kb,
     });
   });
+  $("btn-batch-ocr")?.addEventListener("click", openBatchLocalOcr);
   $("btn-batch-summary")?.addEventListener("click", openBatchSummary);
   $("btn-dash-add-gap").addEventListener("click", openAddGlobalGapModal);
 

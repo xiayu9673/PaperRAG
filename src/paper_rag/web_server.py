@@ -74,6 +74,8 @@ from paper_rag.llm_client import (
     test_llm_connection,
 )
 from paper_rag.local_ocr import (
+    LocalOcrBatch,
+    count_effective_ocr_chars,
     get_local_ocr_engine_name,
     is_local_ocr_available,
     locate_batch_page,
@@ -589,6 +591,7 @@ def create_app(
     backup_dirs = set()
     backup_ticket = None
     task_tracker = TaskTracker()
+    inflight_syncs: dict[tuple[str, str, bool], str] = {}
     review = ReviewCore(active_engine)
     evidence = Evidence(active_engine, review)
 
@@ -603,6 +606,7 @@ def create_app(
     privacy = privacy_service(review, review_jobs)
     consistency = Consistency(review, review_jobs, task_tracker, privacy.board)
     batches = SummaryBatch(task_tracker)
+    ocr_batches = LocalOcrBatch(task_tracker)
     diagnoses = GapJobs(active_engine, task_tracker, llm_transport_override)
     transcriptions = Transcriptions(
         active_engine, task_tracker, _sanitize_sub_kb,
@@ -707,6 +711,25 @@ def create_app(
                     detail=f"首次加载向量模型… ({short_name})",
                     stage_label="首次加载本地向量模型…",
                     indeterminate=True,
+                    meta_update=meta_up,
+                )
+                return
+
+            if substage == "local_ocr":
+                file_frac = (f_idx - 1) / f_tot
+                if b_tot > 0:
+                    file_frac += (min(b_idx, b_tot) / b_tot) * (0.45 / f_tot)
+                pct = weight_start + span * file_frac
+                page_note = f"（{c_done}/{p_count} 页）" if p_count > 0 else ""
+                label = f"本地离线 OCR ({f_idx}/{f_tot}){page_note}"
+                task_tracker.set_step(
+                    task_id,
+                    step_id,
+                    detail=f"{short_name} · 本地离线 OCR{page_note}" if short_name else label,
+                    stage_label=label,
+                    percent=pct,
+                    current=c_done,
+                    total=p_count,
                     meta_update=meta_up,
                 )
                 return
@@ -963,6 +986,13 @@ def create_app(
         data["llm"] = _llm_public_dict()
         data["clipper"] = _clipper_public_dict(request)
         data["platform"] = platform_labels()
+        parsing_cfg = active_engine.config.parsing
+        data["local_ocr"] = {
+            "available": is_local_ocr_available() or local_ocr_override is not None,
+            "engine": get_local_ocr_engine_name() or ("Local Offline OCR" if local_ocr_override is not None else ""),
+            "auto_enabled": parsing_cfg.auto_local_ocr_enabled,
+            "max_pages": parsing_cfg.auto_local_ocr_max_pages,
+        }
         return JSONResponse(data)
 
     async def api_files(request: Request) -> JSONResponse:
@@ -1284,6 +1314,7 @@ def create_app(
         evidence = Evidence(active_engine, review)
         transcriptions.switch(active_engine)
         library["id"] = backup.workspace(target)
+        inflight_syncs.clear()
         task_tracker.clear_recent()
         with contextlib.suppress(Exception):
             previous_index.close()
@@ -1303,7 +1334,7 @@ def create_app(
         if not isinstance(action, str) or action not in titles or (
                 action in ("restore", "previous") and body.get("confirmed") is not True):
             return _err("请检查备份并确认要切换的资料库。")
-        if task_tracker.snapshot()["active"] or review_jobs.running or batches.running:
+        if task_tracker.snapshot()["active"] or review_jobs.running or batches.running or ocr_batches.running:
             return _err(backup.BUSY, 409)
         tid = task_tracker.start_task("backup", titles[action], steps=[]).task_id
 
@@ -2728,14 +2759,36 @@ def create_app(
             if kb == "all"
             else ("同步理论文献库" if kb == "theory" else f"同步一手项目 {project or ''}".strip())
         )
+        norm_project = (
+            unicodedata.normalize("NFC", project)
+            if isinstance(project, str) and project
+            else ""
+        )
+        sync_key = (kb, norm_project, force)
+        existing_tid = inflight_syncs.get(sync_key)
+        if existing_tid:
+            existing_task = task_tracker.get_task(existing_tid)
+            if existing_task and existing_task.get("status") == "running":
+                return JSONResponse(
+                    {
+                        "ok": True,
+                        "already_running": True,
+                        "task_id": existing_tid,
+                        "stage": existing_task.get("stage", ""),
+                        "message": f"已有「{scope_title}」正在排队或运行中，无需重复触发。",
+                    }
+                )
+            inflight_syncs.pop(sync_key, None)
+
         task = task_tracker.start_task(
             "sync",
             scope_title,
             steps=[("scan", "扫描文件变动"), ("sync", "解析与向量化入库")],
             task_id=req_tid,
-            meta={"kb": kb, "project": project or ""},
+            meta={"kb": kb, "project": norm_project},
         )
         tid = task.task_id
+        inflight_syncs[sync_key] = tid
         task_settled = False
 
         def _do_sync() -> dict[str, Any]:
@@ -2788,6 +2841,8 @@ def create_app(
             task_settled = True
             return _err(exc, 400, action="sync")
         finally:
+            if inflight_syncs.get(sync_key) == tid:
+                inflight_syncs.pop(sync_key, None)
             if not task_settled:
                 task_tracker.fail_task(tid, "任务已取消或异常中断")
 
@@ -3829,6 +3884,107 @@ def create_app(
             if task_started and not task_settled:
                 task_tracker.fail_task(tid, "任务已取消或异常中断")
 
+    async def api_batch_local_ocr(request: Request) -> JSONResponse:
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        try:
+            kb = _validate_kb(body.get("kb"))
+            project = str(body.get("project", "")).strip() if kb == "primary" else ""
+            root, is_ro = _resolve_scope_root(active_engine, kb, project)
+            if is_ro:
+                return _err("外部只读挂载目录不支持本地离线 OCR 落盘。请改用可写目录。", 403)
+            if local_ocr_override is None and not is_local_ocr_available():
+                return _err("当前电脑未检测到可用的本地离线 OCR 引擎，请改用云端 OXR 深度解析。", 400)
+            if ocr_batches.running:
+                return _err("已有批量离线 OCR 任务在执行，请等待完成或先停止当前任务。", 409)
+
+            raw_paths = body.get("paths")
+            if not isinstance(raw_paths, list) or not raw_paths:
+                return _err("请至少选择一份扫描 PDF。")
+            if len(raw_paths) > 100:
+                return _err("单批最多选择 100 份扫描 PDF，请分批处理。")
+
+            overwrite = bool(body.get("overwrite", False))
+            parsed_dpi = _parse_int_param(body.get("dpi"), "dpi", default=180, min_value=120, max_value=300)
+            parsed_batch_pages = _parse_int_param(
+                body.get("batch_pages"), "batch_pages", default=10, min_value=1, max_value=25
+            )
+
+            clean_paths: list[str] = []
+            seen: set[str] = set()
+            for item in raw_paths:
+                if not isinstance(item, str) or not item.strip():
+                    continue
+                rel_in = _prepare_rel_path_for_fs(item)
+                target = _assert_within_root(root / rel_in, root)
+                if not target.is_file() or target.suffix.lower() != ".pdf":
+                    continue
+                norm_rel = _canonical_rel_path(target, root)
+                if norm_rel not in seen:
+                    seen.add(norm_rel)
+                    clean_paths.append(norm_rel)
+            if not clean_paths:
+                return _err("所选项目中没有可识别的 PDF 文件。")
+
+            engine_label = get_local_ocr_engine_name() or (
+                "Local Offline OCR" if local_ocr_override is not None else ""
+            )
+            min_cpp = active_engine.config.parsing.auto_local_ocr_min_chars_per_page
+
+            async def _run_one(rel: str, progress_cb: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+                target = _assert_within_root(root / _prepare_rel_path_for_fs(rel), root)
+                if not target.is_file():
+                    raise FileNotFoundError(rel)
+                if not overwrite and find_valid_derived_text(target, root) is not None:
+                    return {"status": "skipped"}
+                out_path = target.with_name(f"{target.stem}.ocr.md")
+                existed_before = out_path.exists()
+                res = await anyio.to_thread.run_sync(
+                    lambda: parse_pdf_with_local_ocr(
+                        target,
+                        cache_dir=active_engine.config.model_cache_dir,
+                        dpi=parsed_dpi,
+                        batch_pages=parsed_batch_pages,
+                        progress_cb=progress_cb,
+                        ocr_images_fn=local_ocr_override,
+                    )
+                )
+                effective_chars = count_effective_ocr_chars(res.output_md)
+                min_chars = max(1, res.total_pages) * min_cpp
+                if res.recognized_pages <= 0 or effective_chars < min_chars:
+                    if not existed_before:
+                        with contextlib.suppress(OSError):
+                            res.output_md.unlink(missing_ok=True)
+                    return {
+                        "status": "failed",
+                        "reason": "本地离线 OCR 未识别出足够正文，建议改用云端 OXR 深度解析",
+                    }
+                progress_cb({"substage": "syncing", "page_count": res.total_pages, "recognized_pages": res.recognized_pages})
+                output_rel = res.output_md.relative_to(root).as_posix()
+                await _sync_saved(kb, project, [output_rel], None)
+                return {"status": "succeeded", "output_rel_path": output_rel}
+
+            job_id = ocr_batches.start(
+                clean_paths,
+                engine_label=engine_label,
+                kb=kb,
+                project=project,
+                run_one=_run_one,
+            )
+            return JSONResponse({"ok": True, "task_id": job_id, "total": len(clean_paths), "engine": engine_label})
+        except PermissionError as exc:
+            return _err(exc, 403, action="ocr")
+        except Exception as exc:
+            return _err(exc, 400, action="ocr")
+
+    async def api_cancel_batch_local_ocr(request: Request) -> JSONResponse:
+        task_id = str(request.path_params.get("task_id", "")).strip()
+        if not task_id:
+            return _err("缺少任务编号。")
+        stopped = ocr_batches.cancel(task_id)
+        return JSONResponse({"ok": True, "stopping": stopped})
+
     async def _resolve_pdf_input(
         request: Request,
         *,
@@ -4623,6 +4779,8 @@ def create_app(
         Route("/api/file/trash", api_file_trash, methods=["POST"]),
         Route("/api/file/oxr-parse", api_file_oxr_parse, methods=["POST"]),
         Route("/api/file/local-ocr", api_file_local_ocr, methods=["POST"]),
+        Route("/api/ocr/batch", api_batch_local_ocr, methods=["POST"]),
+        Route("/api/ocr/batch/{task_id:str}/cancel", api_cancel_batch_local_ocr, methods=["POST"]),
         Route("/api/pdf/inspect-toc", api_pdf_inspect_toc, methods=["POST"]),
         Route("/api/pdf/slice-import", api_pdf_slice_import, methods=["POST"]),
         Route("/api/ris/preview", api_ris_preview, methods=["POST"]),
@@ -4725,6 +4883,7 @@ def create_app(
             review_index.close()
             await diagnoses.close()
             await batches.close()
+            await ocr_batches.close()
             # A running import can still be using SQLite and the embedding model.
             # Drain it off the event loop before releasing those native resources.
             await anyio.to_thread.run_sync(

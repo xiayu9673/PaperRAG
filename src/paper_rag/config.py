@@ -79,6 +79,10 @@ class OxrConfig:
 class ParsingConfig:
     long_pdf_threshold_pages: int = 50
     pdf_batch_pages: int = 30
+    auto_local_ocr_enabled: bool = True
+    auto_local_ocr_max_pages: int = 30
+    auto_local_ocr_min_scanned_ratio: float = 0.8
+    auto_local_ocr_min_chars_per_page: int = 20
 
 
 LLM_PRESETS = {
@@ -266,11 +270,20 @@ def load_config(config_path: str | Path | None = None) -> RagConfig:
     )
 
     parsing_raw = raw.get("parsing", {})
+    raw_ratio = float(parsing_raw.get("auto_local_ocr_min_scanned_ratio", 0.8))
     parsing_cfg = ParsingConfig(
         long_pdf_threshold_pages=max(
             1, int(parsing_raw.get("long_pdf_threshold_pages", 50))
         ),
         pdf_batch_pages=max(5, int(parsing_raw.get("pdf_batch_pages", 30))),
+        auto_local_ocr_enabled=bool(parsing_raw.get("auto_local_ocr_enabled", True)),
+        auto_local_ocr_max_pages=max(
+            0, min(int(parsing_raw.get("auto_local_ocr_max_pages", 30)), 200)
+        ),
+        auto_local_ocr_min_scanned_ratio=max(0.5, min(raw_ratio, 1.0)),
+        auto_local_ocr_min_chars_per_page=max(
+            5, min(int(parsing_raw.get("auto_local_ocr_min_chars_per_page", 20)), 200)
+        ),
     )
 
     llm_raw = raw.get("llm", {})

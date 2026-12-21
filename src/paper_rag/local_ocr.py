@@ -9,6 +9,8 @@ the original PDF permanently read-only.
 from __future__ import annotations
 
 from collections import OrderedDict
+import asyncio
+from collections.abc import Awaitable
 import gc
 from functools import lru_cache
 import hashlib
@@ -804,3 +806,212 @@ def locate_batch_page(
         "unreadable": sorted(unreadable),
         "partial": unavailable or bool(unreadable),
     }
+
+
+_OCR_PAGE_HEADING_RE = re.compile(r"^##\s*\[(?:原书页码|PDF)\b[^\]]*\]\s*$")
+_OCR_COMMENT_RE = re.compile(r"^<!--.*-->$")
+
+
+def count_effective_ocr_chars(md_path: Path) -> int:
+    """Count non-whitespace body characters in a `.ocr.md` file excluding headers/placeholders."""
+    try:
+        raw = md_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return 0
+    if raw.startswith("# "):
+        sep = re.search(r"\n---\s*\n", raw[:2000])
+        if sep is not None and (
+            "本地离线 OCR 派生稿" in raw[: sep.start()]
+            or "OXR 深度解析派生稿" in raw[: sep.start()]
+        ):
+            raw = raw[sep.end() :]
+    total = 0
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s or _OCR_PAGE_HEADING_RE.match(s) or _OCR_COMMENT_RE.match(s):
+            continue
+        if "未能识别出有效文字" in s:
+            continue
+        total += len(re.sub(r"\s+", "", s))
+    return total
+
+
+class LocalOcrBatch:
+    """Run a single sequential user-confirmed local OCR batch per Studio."""
+
+    def __init__(self, tracker: Any) -> None:
+        self.tracker = tracker
+        self.task_id = ""
+        self.stopping = False
+        self._task: asyncio.Task | None = None
+
+    @property
+    def running(self) -> bool:
+        return self._task is not None and not self._task.done()
+
+    def cancel(self, task_id: str) -> bool:
+        if not self.running or self.task_id != task_id:
+            return False
+        self.stopping = True
+        self.tracker.update_task(
+            task_id,
+            stage_label="正在停止，等待当前文档识别完成",
+            meta_update={"stopping": True},
+        )
+        return True
+
+    async def close(self) -> None:
+        if self.cancel(self.task_id) and self._task is not None:
+            await self._task
+
+    def start(
+        self,
+        paths: list[str],
+        *,
+        engine_label: str,
+        kb: str,
+        project: str,
+        run_one: Callable[[str, Callable[[dict[str, Any]], None]], Awaitable[dict[str, Any]]],
+    ) -> str:
+        if self.running:
+            raise RuntimeError("已有批量离线 OCR 任务在执行，请稍后再试。")
+        self.stopping = False
+        total = len(paths)
+        job = self.tracker.start_task(
+            "local_ocr_batch",
+            f"批量离线 OCR · {total} 份",
+            steps=[("ocr", "本地离线 OCR 与入库")],
+            meta={
+                "engine": engine_label,
+                "kb": kb,
+                "project": project,
+                "succeeded": 0,
+                "skipped": 0,
+                "failed": 0,
+                "stopping": False,
+            },
+        )
+        self.task_id = job.task_id
+        self.tracker.update_task(job.task_id, total=total, current=0)
+        self._task = asyncio.create_task(self._run(paths, run_one))
+        return self.task_id
+
+    async def _run(
+        self,
+        paths: list[str],
+        run_one: Callable[[str, Callable[[dict[str, Any]], None]], Awaitable[dict[str, Any]]],
+    ) -> None:
+        total = len(paths)
+        counts = {"succeeded": 0, "skipped": 0, "failed": 0}
+        failures: list[dict[str, str]] = []
+        job_id = self.task_id
+
+        def stats() -> str:
+            return f"成功 {counts['succeeded']} · 跳过 {counts['skipped']} · 需复核/失败 {counts['failed']}"
+
+        try:
+            for idx, rel_path in enumerate(paths, 1):
+                if self.stopping:
+                    break
+                short_name = Path(rel_path).name
+
+                def _file_progress(evt: dict[str, Any], _idx: int = idx, _name: str = short_name) -> None:
+                    sub = evt.get("substage", "")
+                    b_idx = int(evt.get("batch_index", 0) or 0)
+                    b_tot = max(1, int(evt.get("total_batches", 1) or 1))
+                    rec = int(evt.get("recognized_pages", 0) or 0)
+                    p_cnt = int(evt.get("page_count", 0) or 0)
+                    if sub == "syncing":
+                        file_frac = 0.9
+                        label = f"入库 {_idx}/{total} · {_name}"
+                    elif sub == "compiling_vision":
+                        file_frac = 0.05
+                        label = "首次编译本机 Vision OCR 引擎…"
+                    else:
+                        file_frac = min(0.85, (b_idx / b_tot) * 0.85)
+                        page_note = f"（{rec}/{p_cnt} 页）" if p_cnt > 0 else ""
+                        label = f"离线识别 {_idx}/{total} · {_name}{page_note}"
+                    pct = 100.0 * ((_idx - 1) + file_frac) / max(total, 1)
+                    self.tracker.update_task(
+                        job_id,
+                        current=_idx - 1,
+                        total=total,
+                        percent=pct,
+                        stage_label="正在停止，等待当前文档完成" if self.stopping else label,
+                        detail=stats(),
+                        meta_update={**counts, "file": rel_path, "stopping": self.stopping},
+                    )
+
+                self.tracker.update_task(
+                    job_id,
+                    current=idx - 1,
+                    total=total,
+                    percent=100.0 * (idx - 1) / max(total, 1),
+                    stage_label=f"离线识别 {idx}/{total} · {short_name}",
+                    detail=stats(),
+                    meta_update={**counts, "file": rel_path, "stopping": self.stopping},
+                )
+                try:
+                    outcome = await run_one(rel_path, _file_progress)
+                    status = str(outcome.get("status", "succeeded"))
+                    if status == "skipped":
+                        counts["skipped"] += 1
+                    elif status == "failed":
+                        counts["failed"] += 1
+                        failures.append({
+                            "path": rel_path,
+                            "reason": str(outcome.get("reason") or "本地识别正文不足，建议改用云端 OXR"),
+                        })
+                    else:
+                        counts["succeeded"] += 1
+                except FileNotFoundError:
+                    counts["failed"] += 1
+                    failures.append({"path": rel_path, "reason": "文件已移动或不存在"})
+                except PermissionError:
+                    counts["failed"] += 1
+                    failures.append({"path": rel_path, "reason": "目录为只读挂载，无法生成识别文本"})
+                except Exception as exc:
+                    counts["failed"] += 1
+                    reason = str(exc).strip() if isinstance(exc, (OperationProblem, ValueError)) else ""
+                    failures.append({
+                        "path": rel_path,
+                        "reason": reason or "本地识别失败，建议改用云端 OXR 深度解析",
+                    })
+
+                done = sum(counts.values())
+                self.tracker.update_task(
+                    job_id,
+                    current=done,
+                    total=total,
+                    percent=100.0 * done / max(total, 1),
+                    detail=stats(),
+                    stage_label="正在停止" if self.stopping else f"已处理 {done}/{total} 份",
+                    meta_update={**counts, "stopping": self.stopping},
+                )
+
+            left = total - sum(counts.values())
+            detail = stats() + (f" · 未启动 {left}" if left else "")
+            self.tracker.update_task(
+                job_id,
+                meta_update={**counts, "cancelled": left, "failures": failures, "stopping": False},
+            )
+            if failures:
+                self.tracker.finish_task(
+                    job_id,
+                    summary="已停止批量离线 OCR" if left else "批量离线 OCR 完成（部分需复核）",
+                    detail=detail,
+                    stopped=bool(left),
+                    meta_update={
+                        "issues": [{"file": f["path"], "reason": f["reason"], "kind": "warnings"} for f in failures],
+                    },
+                )
+            else:
+                self.tracker.finish_task(
+                    job_id,
+                    summary="已停止批量离线 OCR" if left else "已完成批量离线 OCR",
+                    detail=detail,
+                    stopped=bool(left),
+                )
+        except BaseException:
+            self.tracker.fail_task(job_id, "批量离线 OCR 中断，已完成识别的文档已保留。")
+            raise

@@ -499,3 +499,237 @@ def test_p2_14_kb_validation_reveal_403_no_dup_except_and_windows_platform_utils
     fake_fd.askdirectory = lambda **_kw: (_ for _ in ()).throw(RuntimeError("no display"))  # type: ignore[attr-defined]
     with pytest.raises(RuntimeError, match="无法打开系统文件夹选择器"):
         platform_utils._pick_directory_windows("选择目录", str(tmp_path))
+
+
+def test_api_sync_deduplicates_concurrent_same_scope_requests(tmp_path: Path) -> None:
+    """Clicking sync twice for the same scope must coalesce instead of queueing duplicate tasks."""
+    import asyncio
+    import threading
+    import httpx
+
+    cfg_path = _write_test_config(tmp_path)
+    cfg = load_config(cfg_path)
+    cfg.ensure_directories()
+    engine = DualKnowledgeEngine(
+        cfg,
+        embedder=DeterministicTestEmbedder(),
+        reranker=DeterministicTestReranker(),
+    )
+    entered = threading.Event()
+    release = threading.Event()
+    sync_calls = {"theory": 0}
+    orig_sync_theory = engine.sync_theory
+
+    def _slow_sync_theory(*args, **kwargs):
+        sync_calls["theory"] += 1
+        entered.set()
+        assert release.wait(5), "timed out waiting to release slow sync"
+        return orig_sync_theory(*args, **kwargs)
+
+    engine.sync_theory = _slow_sync_theory  # type: ignore[method-assign]
+    app = create_app(engine=engine)
+
+    async def _run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            first_req = asyncio.create_task(
+                client.post("/api/sync", headers={"X-Task-Id": "sync-first"}, json={"kb": "all"})
+            )
+            await asyncio.to_thread(entered.wait, 5)
+            assert entered.is_set()
+
+            # Second identical request returns immediately as coalesced, without creating a 2nd active task
+            second_resp = await client.post(
+                "/api/sync", headers={"X-Task-Id": "sync-second"}, json={"kb": "all"}
+            )
+            assert second_resp.status_code == 200
+            second_data = second_resp.json()
+            assert second_data["ok"] is True
+            assert second_data["already_running"] is True
+            assert second_data["task_id"] == "sync-first"
+
+            tasks_mid = (await client.get("/api/tasks")).json()
+            active_syncs = [t for t in tasks_mid["active"] if t["kind"] == "sync"]
+            assert len(active_syncs) == 1
+            assert active_syncs[0]["task_id"] == "sync-first"
+
+            release.set()
+            first_resp = await first_req
+            assert first_resp.status_code == 200
+            first_data = first_resp.json()
+            assert first_data["ok"] is True
+            assert first_data.get("already_running") is not True
+            assert sync_calls["theory"] == 1
+
+            # After completion, a subsequent sync runs normally again (slot was released)
+            third_resp = await client.post(
+                "/api/sync", headers={"X-Task-Id": "sync-third"}, json={"kb": "all"}
+            )
+            assert third_resp.status_code == 200
+            assert third_resp.json().get("already_running") is not True
+            assert sync_calls["theory"] == 2
+
+    try:
+        asyncio.run(_run())
+    finally:
+        release.set()
+        engine.close()
+
+
+def _make_scanned_pdf_bytes(num_pages: int = 2) -> bytes:
+    """Create a pure image-based PDF (zero text layer) to trigger scanned detection."""
+    from PIL import Image
+    import io
+
+    img = Image.new("RGB", (400, 300), color=(240, 240, 240))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    png = buf.getvalue()
+
+    doc = pymupdf.open()
+    for _ in range(num_pages):
+        page = doc.new_page(width=400, height=300)
+        page.insert_image(page.rect, stream=png)
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def test_auto_local_ocr_short_scan_success_fallback_and_page_limit(tmp_path: Path) -> None:
+    """Short pure-scanned PDFs auto-run local OCR; insufficient output falls back to warning + OXR hint."""
+    from paper_rag.feedback import document_issue
+
+    cfg_path = _write_test_config(tmp_path)
+    cfg_path.write_text(
+        cfg_path.read_text(encoding="utf-8")
+        + "\n[parsing]\nauto_local_ocr_enabled = true\nauto_local_ocr_max_pages = 3\nauto_local_ocr_min_chars_per_page = 15\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(cfg_path)
+    cfg.ensure_directories()
+
+    # 1. Short pure-scanned PDF (2 pages <= 3) -> succeeds via auto local OCR
+    short_ok = cfg.theory_dir / "short_ok.pdf"
+    short_ok.write_bytes(_make_scanned_pdf_bytes(2))
+
+    # 2. Long pure-scanned PDF (4 pages > 3) -> skipped by auto OCR, stays warning
+    long_scan = cfg.theory_dir / "long_scan.pdf"
+    long_scan.write_bytes(_make_scanned_pdf_bytes(4))
+
+    ocr_calls: list[int] = []
+
+    def _good_ocr(imgs: list[Path]) -> list[str]:
+        ocr_calls.append(len(imgs))
+        return ["这是本机离线识别提取出的清晰社科访谈正文内容，用于验证自动入库检索。"] * len(imgs)
+
+    engine = DualKnowledgeEngine(
+        cfg,
+        embedder=DeterministicTestEmbedder(),
+        reranker=DeterministicTestReranker(),
+    )
+    engine._auto_ocr_fn = _good_ocr
+    try:
+        rep = engine.sync_theory()
+        assert len(ocr_calls) == 1 and ocr_calls[0] == 2
+        assert (cfg.theory_dir / "short_ok.ocr.md").is_file()
+        assert not (cfg.theory_dir / "long_scan.ocr.md").exists()
+        assert "short_ok.pdf" in rep.searchable
+        assert not any(w["file"] == "short_ok.pdf" for w in rep.warnings)
+        assert any(w["file"] == "long_scan.pdf" for w in rep.warnings)
+
+        ov = engine.get_studio_overview()
+        assert ov["theory"]["warning_count"] == 1  # only long_scan.pdf
+
+        # 3. Low-quality/empty OCR fallback -> removes junk .ocr.md and suggests cloud OXR
+        short_blur = cfg.theory_dir / "short_blur.pdf"
+        short_blur.write_bytes(_make_scanned_pdf_bytes(2))
+        engine._auto_ocr_fn = lambda imgs: ["  "] * len(imgs)
+
+        rep2 = engine.sync_theory()
+        assert not (cfg.theory_dir / "short_blur.ocr.md").exists()
+        blur_warn = next(w for w in rep2.warnings if w["file"] == "short_blur.pdf")
+        kind, msgs = document_issue(blur_warn["warnings"])
+        assert kind == "扫描件"
+        assert "已尝试本地离线 OCR" in msgs[0]
+        assert "云端 OXR" in msgs[0]
+    finally:
+        engine.close()
+
+
+def test_batch_local_ocr_api_runs_queue_and_rejects_readonly(tmp_path: Path) -> None:
+    """POST /api/ocr/batch queues scanned PDFs, indexes good results, flags low-quality for OXR, rejects read-only."""
+    import time
+
+    cfg_path = _write_test_config(tmp_path)
+    cfg = load_config(cfg_path)
+    cfg.ensure_directories()
+
+    ro_dir = tmp_path / "external_ro"
+    ro_dir.mkdir()
+    (ro_dir / "ro_scan.pdf").write_bytes(_make_scanned_pdf_bytes(1))
+    cfg_path.write_text(
+        cfg_path.read_text(encoding="utf-8") + f'readonly_proj = "{ro_dir.as_posix()}"\n',
+        encoding="utf-8",
+    )
+    cfg = load_config(cfg_path)
+
+    (cfg.theory_dir / "good_book.pdf").write_bytes(_make_scanned_pdf_bytes(2))
+    (cfg.theory_dir / "blank_book.pdf").write_bytes(_make_scanned_pdf_bytes(2))
+
+    call_idx = {"n": 0}
+
+    def _mixed_ocr(imgs: list[Path]) -> list[str]:
+        call_idx["n"] += 1
+        if call_idx["n"] == 1:
+            return ["开弦弓村集体经济与乡村治理田野资料完整正文，用于测试批量本地离线识别。"] * len(imgs)
+        return [""] * len(imgs)
+
+    engine = DualKnowledgeEngine(
+        cfg,
+        embedder=DeterministicTestEmbedder(),
+        reranker=DeterministicTestReranker(),
+    )
+    app = create_app(engine=engine, local_ocr_override=_mixed_ocr)
+    try:
+        with TestClient(app) as client:
+            # Initial sync -> both PDFs carry scanned warning
+            assert client.post("/api/sync", json={"kb": "theory"}).status_code == 200
+            ov0 = client.get("/api/overview").json()
+            assert ov0["theory"]["warning_count"] == 2
+            assert ov0["local_ocr"]["available"] is True
+
+            # Read-only external mount must be rejected with 403
+            ro_resp = client.post(
+                "/api/ocr/batch",
+                json={"kb": "primary", "project": "readonly_proj", "paths": ["ro_scan.pdf"]},
+            )
+            assert ro_resp.status_code == 403
+
+            # Start batch local OCR for both theory scanned PDFs
+            resp = client.post(
+                "/api/ocr/batch",
+                json={"kb": "theory", "paths": ["good_book.pdf", "blank_book.pdf"]},
+            )
+            assert resp.status_code == 200, resp.text
+            job_id = resp.json()["task_id"]
+
+            # Wait briefly for async batch task to settle
+            finished = None
+            for _ in range(100):
+                tasks = client.get("/api/tasks").json()
+                finished = next((t for t in tasks["recent"] if t["task_id"] == job_id), None)
+                if finished:
+                    break
+                time.sleep(0.05)
+
+            assert finished is not None, "batch OCR task did not finish in time"
+            assert finished["meta"]["succeeded"] == 1
+            assert finished["meta"]["failed"] == 1
+            assert (cfg.theory_dir / "good_book.ocr.md").is_file()
+            assert not (cfg.theory_dir / "blank_book.ocr.md").exists()
+            assert any("云端 OXR" in item["reason"] for item in finished["meta"].get("issues", []))
+
+            ov1 = client.get("/api/overview").json()
+            assert ov1["theory"]["warning_count"] == 1
+    finally:
+        engine.close()

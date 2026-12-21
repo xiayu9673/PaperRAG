@@ -1252,3 +1252,190 @@ def test_p2_20_dynamic_local_ocr_engine_and_cross_platform_trash_label(tmp_path:
     assert ext_trash_res["macLabel"] == "废纸篓"
     assert "移入废纸篓" in ext_trash_res["macDupBanner"]
     assert ext_trash_res["linuxLabel"] == "回收站 / 废纸篓"
+
+
+def test_run_sync_deduplicates_across_buttons_and_active_tasks(tmp_path: Path) -> None:
+    """Clicking sidebar sync and banner sync (or clicking while a server sync is active) only fires one /api/sync."""
+    res = _run_js_harness(
+        """
+        let syncFetchCount = 0;
+        let resolveFirstSync = null;
+        const toasts = [];
+        const origToast = toast;
+        toast = (msg, kind) => {
+          toasts.push({ msg: String(msg), kind: kind || 'info' });
+          return origToast(msg, kind);
+        };
+        globalThis.fetch = async (url, opts = {}) => {
+          if (url === '/api/sync') {
+            syncFetchCount += 1;
+            return await new Promise((resolve) => {
+              resolveFirstSync = () => resolve({
+                ok: true,
+                status: 200,
+                json: async () => ({ report: { theory: { added_count: 1 }, primary: { added_count: 0 } } }),
+              });
+            });
+          }
+          if (url === '/api/overview') {
+            return { ok: true, status: 200, json: async () => state.overview };
+          }
+          if (url.startsWith('/api/gaps')) {
+            return { ok: true, status: 200, json: async () => ({ gaps: [] }) };
+          }
+          return { ok: true, status: 200, json: async () => ({}) };
+        };
+        state.overview = {
+          summary: { pending_sync_count: 2, warning_count: 0, theory_file_count: 1, primary_file_count: 0, open_gap_count: 0, ai_gap_count: 0 },
+          embedding: { model_name: 'qwen3' },
+          reranker: { enabled: false },
+          llm: { configured: false },
+          platform: { os: 'macos', file_manager: 'Finder', trash_name: '废纸篓', mod_key: '⌘' },
+          theory: { file_count: 1, root_file_count: 0, sub_kbs: [] },
+          primary: { project_count: 0, projects: [] },
+        };
+
+        const sidebarBtn = $('btn-sync-all');
+        const bannerBtn = $('btn-banner-sync');
+        sidebarBtn.disabled = false;
+        bannerBtn.disabled = false;
+
+        // 1. Click sidebar sync, then click banner sync while first is in flight
+        const p1 = runSync('all', null, { triggerBtn: sidebarBtn });
+        const secondRes = await runSync('all', null, { triggerBtn: bannerBtn });
+        const countDuringInflight = syncFetchCount;
+
+        resolveFirstSync();
+        await p1;
+
+        // 2. Even after local request finishes, if server SSE still reports an active sync task (e.g. after reload), skip duplicate
+        state.tasks.active = [{
+          task_id: 'sync-remote-1',
+          kind: 'sync',
+          status: 'running',
+          stage: 'queued',
+          meta: { kb: 'all', project: '' },
+        }];
+        const thirdRes = await runSync('all', null, { triggerBtn: sidebarBtn });
+        const countAfterRemoteActive = syncFetchCount;
+
+        __out({
+          countDuringInflight,
+          secondAlreadyRunning: secondRes?.already_running === true,
+          thirdAlreadyRunning: thirdRes?.already_running === true,
+          thirdTaskId: thirdRes?.task_id || '',
+          countAfterRemoteActive,
+          hasDedupToast: toasts.some((t) => t.msg.includes('无需重复')),
+        });
+        """,
+        tmp_path,
+        setup_js=_make_app_dom_setup_js(),
+        preload_files=[APP_JS],
+    )
+    assert res["countDuringInflight"] == 1
+    assert res["secondAlreadyRunning"] is True
+    assert res["thirdAlreadyRunning"] is True
+    assert res["thirdTaskId"] == "sync-remote-1"
+    assert res["countAfterRemoteActive"] == 1
+    assert res["hasDedupToast"] is True
+
+
+def test_warning_banner_shows_distribution_cycles_scopes_and_toggles_batch_ocr(tmp_path: Path) -> None:
+    """Warning banner displays per-scope breakdown, cycles scopes on repeat click, and shows #btn-batch-ocr contextually."""
+    res = _run_js_harness(
+        """
+        globalThis.fetch = async (url) => {
+          if (url.startsWith('/api/files')) {
+            const isPrimary = url.includes('kb=primary');
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                files: isPrimary
+                  ? [
+                      {
+                        relative_path: 'book1.pdf', title: '江村书1', filename: 'book1.pdf',
+                        extension: '.pdf', sync_status: 'synced', has_warning: true, warning_kind: '扫描件',
+                        warnings: ['疑似扫描件'], page_count: 120, tags: [], year_or_date: '', author: '', note: '',
+                      },
+                      {
+                        relative_path: 'book2.pdf', title: '江村书2', filename: 'book2.pdf',
+                        extension: '.pdf', sync_status: 'synced', has_warning: true, warning_kind: '扫描件',
+                        warnings: ['疑似扫描件'], page_count: 80, tags: [], year_or_date: '', author: '', note: '',
+                      },
+                    ]
+                  : [
+                      {
+                        relative_path: 'paper1.pdf', title: '理论扫描1', filename: 'paper1.pdf',
+                        extension: '.pdf', sync_status: 'synced', has_warning: true, warning_kind: '扫描件',
+                        warnings: ['疑似扫描件'], page_count: 15, tags: [], year_or_date: '', author: '', note: '',
+                      },
+                    ],
+              }),
+            };
+          }
+          if (url.startsWith('/api/gaps')) return { ok: true, status: 200, json: async () => ({ gaps: [] }) };
+          if (url === '/api/overview') return { ok: true, status: 200, json: async () => state.overview };
+          return { ok: true, status: 200, json: async () => ({}) };
+        };
+
+        state.overview = {
+          summary: { pending_sync_count: 0, warning_count: 24, theory_file_count: 114, primary_file_count: 145, open_gap_count: 0, ai_gap_count: 0 },
+          embedding: { model_name: 'qwen3' },
+          reranker: { enabled: false },
+          llm: { configured: false },
+          local_ocr: { available: true, engine: 'Apple Vision', auto_enabled: true, max_pages: 30 },
+          platform: { os: 'macos', file_manager: 'Finder', trash_name: '废纸篓', mod_key: '⌘' },
+          theory: { file_count: 114, root_file_count: 0, warning_count: 3, sub_kbs: [] },
+          primary: {
+            project_count: 1,
+            projects: [
+              { project: '江村', file_count: 145, root_file_count: 0, warning_count: 21, read_only: false, sub_kbs: [] },
+            ],
+          },
+        };
+        renderSyncBanner();
+        const bannerText = $('pending-banner-text').textContent;
+
+        // 1st click -> opens theory warnings (3)
+        await openWarningFilesView();
+        const firstScope = { ...state.browserScope };
+        const firstOcrBtnHidden = $('btn-batch-ocr').classList.contains('hidden');
+        const firstOcrBtnText = $('btn-batch-ocr').textContent;
+
+        // 2nd click while already in theory warning view -> cycles to 江村 warnings (21)
+        await openWarningFilesView();
+        const secondScope = { ...state.browserScope };
+        const secondOcrBtnText = $('btn-batch-ocr').textContent;
+
+        // When no warnings remain in browserFiles, #btn-batch-ocr hides cleanly
+        state.browserFiles = [{
+          relative_path: 'clean.pdf', title: '清晰文献', filename: 'clean.pdf',
+          extension: '.pdf', sync_status: 'synced', has_warning: false, tags: [], year_or_date: '', author: '', note: '',
+        }];
+        renderFileTable();
+        const ocrHiddenWhenClean = $('btn-batch-ocr').classList.contains('hidden');
+
+        __out({
+          bannerText,
+          firstScope,
+          firstOcrBtnHidden,
+          firstOcrBtnText,
+          secondScope,
+          secondOcrBtnText,
+          ocrHiddenWhenClean,
+        });
+        """,
+        tmp_path,
+        setup_js=_make_app_dom_setup_js(),
+        preload_files=[APP_JS],
+    )
+    assert "理论库 3" in res["bannerText"]
+    assert "江村 21" in res["bannerText"]
+    assert res["firstScope"]["kb"] == "theory"
+    assert res["firstOcrBtnHidden"] is False
+    assert res["firstOcrBtnText"] == "批量离线 OCR（1）"
+    assert res["secondScope"]["kb"] == "primary"
+    assert res["secondScope"]["project"] == "江村"
+    assert res["secondOcrBtnText"] == "批量离线 OCR（2）"
+    assert res["ocrHiddenWhenClean"] is True

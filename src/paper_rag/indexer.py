@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import inspect
 import json
@@ -359,6 +360,7 @@ class DualKnowledgeEngine:
         self._scores = Memo(2048)
         self._theory_sync_lock = threading.RLock()
         self._primary_sync_lock = threading.RLock()
+        self._auto_ocr_fn: Callable[[list[Path]], list[str]] | None = None
 
     def close(self) -> None:
         self.theory_store.close()
@@ -996,6 +998,108 @@ class DualKnowledgeEngine:
             parsed.year,
         )
 
+    def _maybe_auto_local_ocr(
+        self,
+        *,
+        file_path: Path,
+        root_dir: Path,
+        read_only: bool,
+        page_count: int,
+        warnings: list[str],
+        display_name: str,
+        file_index: int,
+        file_total: int,
+        event_cb: Callable[[dict[str, Any]], None] | None,
+    ) -> tuple[Path | None, list[str]]:
+        """Auto-run local offline OCR for short pure-scanned PDFs in writable dirs; fallback on low quality."""
+        cfg = self.config.parsing
+        if (
+            read_only
+            or not cfg.auto_local_ocr_enabled
+            or cfg.auto_local_ocr_max_pages <= 0
+            or file_path.suffix.lower() != ".pdf"
+            or page_count <= 0
+            or page_count > cfg.auto_local_ocr_max_pages
+            or not warnings
+        ):
+            return None, warnings
+
+        m = re.search(r"检测到 (\d+)/(\d+) 页疑似扫描图片", " ".join(warnings))
+        if not m:
+            return None, warnings
+        scanned_pages = int(m.group(1))
+        total_pages = max(1, int(m.group(2)))
+        if (scanned_pages / total_pages) < cfg.auto_local_ocr_min_scanned_ratio:
+            return None, warnings
+        if find_valid_derived_text(file_path, root_dir) is not None:
+            return None, warnings
+
+        from paper_rag.local_ocr import (
+            count_effective_ocr_chars,
+            is_local_ocr_available,
+            parse_pdf_with_local_ocr,
+        )
+
+        if self._auto_ocr_fn is None:
+            if os.environ.get("PYTEST_CURRENT_TEST") or not is_local_ocr_available():
+                return None, warnings
+
+        out_path = file_path.with_name(f"{file_path.stem}.ocr.md")
+        existed_before = out_path.exists()
+
+        def _on_auto_ocr(evt: dict[str, Any]) -> None:
+            if event_cb is None:
+                return
+            event_cb(
+                {
+                    "stage": "sync",
+                    "substage": "local_ocr",
+                    "file": display_name,
+                    "file_index": file_index,
+                    "file_total": file_total,
+                    "batch_index": int(evt.get("batch_index", 0) or 0),
+                    "total_batches": int(evt.get("total_batches", 1) or 1),
+                    "page_start": int(evt.get("page_start", 0) or 0),
+                    "page_end": int(evt.get("page_end", 0) or 0),
+                    "page_count": int(evt.get("page_count", page_count) or page_count),
+                    "chunks_done": int(evt.get("recognized_pages", 0) or 0),
+                    "chunks_total": page_count,
+                }
+            )
+
+        if event_cb is not None:
+            _on_auto_ocr({"batch_index": 0, "total_batches": 1, "page_count": page_count})
+
+        try:
+            res = parse_pdf_with_local_ocr(
+                file_path,
+                cache_dir=self.config.model_cache_dir,
+                batch_pages=min(10, page_count),
+                progress_cb=_on_auto_ocr,
+                ocr_images_fn=self._auto_ocr_fn,
+            )
+            effective_chars = count_effective_ocr_chars(res.output_md)
+            min_chars = max(1, page_count) * cfg.auto_local_ocr_min_chars_per_page
+            if (
+                res.recognized_pages <= 0
+                or effective_chars < min_chars
+                or not _has_real_ocr_body(res.output_md)
+            ):
+                if not existed_before:
+                    with contextlib.suppress(OSError):
+                        res.output_md.unlink(missing_ok=True)
+                updated = list(warnings)
+                updated.append("自动本地 OCR 未识别出足够正文，建议改用云端 OXR 深度解析。")
+                return None, updated
+            return res.output_md, warnings
+        except Exception:
+            if not existed_before:
+                with contextlib.suppress(OSError):
+                    out_path.unlink(missing_ok=True)
+            updated = list(warnings)
+            updated.append("自动本地 OCR 识别失败，建议改用云端 OXR 深度解析。")
+            return None, updated
+
     def sync_theory(
         self,
         force_reindex: bool = False,
@@ -1206,6 +1310,17 @@ class DualKnowledgeEngine:
                         }
                     )
 
+                derived_ocr_md, warnings = self._maybe_auto_local_ocr(
+                    file_path=file_path,
+                    root_dir=self.config.theory_dir,
+                    read_only=False,
+                    page_count=page_count,
+                    warnings=warnings,
+                    display_name=rel_path,
+                    file_index=file_idx,
+                    file_total=file_total,
+                    event_cb=event_cb,
+                )
                 upsert_kwargs: dict[str, Any] = {
                     "source_path": source_str,
                     "relative_path": rel_path,
@@ -1229,7 +1344,63 @@ class DualKnowledgeEngine:
                     zero_chunk_upserts.append(upsert_kwargs)
                 if batch_meta is not None:
                     report.batched_files.append(batch_meta)
-                if warnings:
+
+                if derived_ocr_md is not None and derived_ocr_md.is_file():
+                    d_source = str(derived_ocr_md.resolve())
+                    seen_sources.add(d_source)
+                    d_rel = normalize_nfc(derived_ocr_md.relative_to(self.config.theory_dir).as_posix())
+                    d_hash = compute_file_sha256(derived_ocr_md)
+                    d_stat = derived_ocr_md.stat()
+                    (
+                        d_title, d_author, d_pages, d_warn, d_chunks, d_emb, _, _,
+                    ) = self._parse_chunk_embed_file(
+                        file_path=derived_ocr_md,
+                        kb_type="theory",
+                        display_name=d_rel,
+                        file_index=file_idx,
+                        file_total=file_total,
+                        progress_cb=progress_cb,
+                        event_cb=event_cb,
+                    )
+                    if d_chunks and not model_checked:
+                        actual_dim = int(d_emb.shape[1])
+                        if pre_reset and not self.theory_store.get_meta("embedding_dim", ""):
+                            self.theory_store.set_meta("embedding_dim", str(actual_dim))
+                            model_checked = True
+                        else:
+                            did_reset = self.theory_store.ensure_embedding_model(
+                                self.embedder.model_name, actual_dim, force_reset=force_reindex,
+                            )
+                            model_checked = True
+                            if did_reset:
+                                report.model_reset = True
+                                existing = {}
+                                for saved_zero in zero_chunk_upserts:
+                                    self.theory_store.upsert_document(**saved_zero)
+                                zero_chunk_upserts.clear()
+                    self.theory_store.upsert_document(
+                        source_path=d_source,
+                        relative_path=d_rel,
+                        file_hash=d_hash,
+                        file_mtime=d_stat.st_mtime,
+                        source_stamp=source_stamp(d_stat),
+                        title=d_title,
+                        author=d_author,
+                        topic=topic,
+                        project="",
+                        sub_kb=topic,
+                        page_count=d_pages,
+                        warnings=d_warn,
+                        chunks=d_chunks,
+                        embeddings=d_emb,
+                    )
+                    if d_chunks:
+                        report.searchable.add(rel_path)
+                        report.searchable.add(d_rel)
+                    eff_warnings, _ = filter_scanned_warnings(warnings, True)
+                    if eff_warnings:
+                        report.warnings.append({"file": rel_path, "warnings": eff_warnings})
+                elif warnings:
                     report.warnings.append({"file": rel_path, "warnings": warnings})
 
                 if prev is None:
@@ -1510,6 +1681,17 @@ class DualKnowledgeEngine:
                         }
                     )
 
+                derived_ocr_md, warnings = self._maybe_auto_local_ocr(
+                    file_path=file_path,
+                    root_dir=item_proj_dir,
+                    read_only=self.config.has_mounted_name(proj_name),
+                    page_count=page_count,
+                    warnings=warnings,
+                    display_name=display_name,
+                    file_index=file_idx,
+                    file_total=file_total,
+                    event_cb=event_cb,
+                )
                 upsert_kwargs = {
                     "source_path": source_str,
                     "relative_path": rel_path,
@@ -1533,7 +1715,64 @@ class DualKnowledgeEngine:
                     zero_chunk_upserts.append(upsert_kwargs)
                 if batch_meta is not None:
                     report.batched_files.append(batch_meta)
-                if warnings:
+
+                if derived_ocr_md is not None and derived_ocr_md.is_file():
+                    d_source = str(derived_ocr_md.resolve())
+                    seen_sources.add(d_source)
+                    d_rel = normalize_nfc(derived_ocr_md.relative_to(item_proj_dir).as_posix())
+                    d_display = f"{proj_name}/{d_rel}"
+                    d_hash = compute_file_sha256(derived_ocr_md)
+                    d_stat = derived_ocr_md.stat()
+                    (
+                        d_title, d_author, d_pages, d_warn, d_chunks, d_emb, _, _,
+                    ) = self._parse_chunk_embed_file(
+                        file_path=derived_ocr_md,
+                        kb_type="primary",
+                        display_name=d_display,
+                        file_index=file_idx,
+                        file_total=file_total,
+                        progress_cb=progress_cb,
+                        event_cb=event_cb,
+                    )
+                    if d_chunks and not model_checked:
+                        actual_dim = int(d_emb.shape[1])
+                        if pre_reset and not self.primary_store.get_meta("embedding_dim", ""):
+                            self.primary_store.set_meta("embedding_dim", str(actual_dim))
+                            model_checked = True
+                        else:
+                            did_reset = self.primary_store.ensure_embedding_model(
+                                self.embedder.model_name, actual_dim, force_reset=force_reindex,
+                            )
+                            model_checked = True
+                            if did_reset:
+                                report.model_reset = True
+                                existing = {}
+                                for saved_zero in zero_chunk_upserts:
+                                    self.primary_store.upsert_document(**saved_zero)
+                                zero_chunk_upserts.clear()
+                    self.primary_store.upsert_document(
+                        source_path=d_source,
+                        relative_path=d_rel,
+                        file_hash=d_hash,
+                        file_mtime=d_stat.st_mtime,
+                        source_stamp=source_stamp(d_stat),
+                        title=d_title,
+                        author=d_author,
+                        topic="",
+                        project=proj_name,
+                        sub_kb=sub_kb,
+                        page_count=d_pages,
+                        warnings=d_warn,
+                        chunks=d_chunks,
+                        embeddings=d_emb,
+                    )
+                    if d_chunks:
+                        report.searchable.add(display_name)
+                        report.searchable.add(d_display)
+                    eff_warnings, _ = filter_scanned_warnings(warnings, True)
+                    if eff_warnings:
+                        report.warnings.append({"file": display_name, "warnings": eff_warnings})
+                elif warnings:
                     report.warnings.append(
                         {"file": display_name, "warnings": warnings}
                     )

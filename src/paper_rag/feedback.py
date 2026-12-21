@@ -106,6 +106,10 @@ def document_issue(warnings: list[str]) -> tuple[str, list[str]]:
     if "扫描图片" in text:
         pages = re.search(r"(\d{1,7})/(\d{1,7}) 页疑似扫描图片", text)
         label = f"共 {pages[2]} 页，其中 {pages[1]} 页" if pages else "部分页面"
+        if "自动本地 OCR" in text:
+            return "扫描件", [
+                f"{label}可能是图片，已尝试本地离线 OCR 但未提取到足够文字。请核对原件，建议改用云端 OXR 深度解析。"
+            ]
         return "扫描件", [f"{label}可能是图片。请先核对原件，按需识别文字。"]
     if "未能提取到可检索文本" in text:
         return "未读到正文", ["没有读到可检索的文字。请先打开文件检查内容，若是图片可使用文字识别。"]

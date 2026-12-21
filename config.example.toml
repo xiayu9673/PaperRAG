@@ -38,6 +38,10 @@ idle_unload_seconds = 900
 # PDF 页数达到阈值时分批解析，同一文档合并检索，保留原件。
 long_pdf_threshold_pages = 50
 pdf_batch_pages = 30
+# 可写目录内短纯扫描件（页数 ≤ 上限且扫描页占比 ≥ 0.8）同步时自动尝试本地离线 OCR；
+# 识别失败或正文不足时自动回退为「需检查」并建议改用云端 OXR。大部头扫描件请用界面「批量离线 OCR」。
+auto_local_ocr_enabled = true
+auto_local_ocr_max_pages = 30
 
 [oxr]
 # 云端版面识别。确认后会上传整份 PDF，逐页识别和重试可能增加请求次数与费用。
