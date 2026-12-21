@@ -4884,7 +4884,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
       <details class="settings-card" open>
         <summary class="settings-card-title">用自然语言接入</summary>
         <p class="settings-note">在 WorkBuddy 等支持本机 MCP 的助手中新建对话，粘贴并发送下面的指令。默认请求全部 12 个工具，包括同步和添加缺口。仅需查询可使用下方手动配置。</p>
-        <textarea id="mcp-prompt" readonly aria-label="自然语言接入指令" spellcheck="false" rows="11">${esc(mcpAgentPrompt())}</textarea>
+        <textarea id="mcp-prompt" readonly aria-label="自然语言接入指令" spellcheck="false" rows="6">${esc(mcpAgentPrompt())}</textarea>
         <div class="settings-status-row">
           <label class="inline-check"><input type="checkbox" id="mcp-include-paths" disabled />附上本机路径</label>
           <button type="button" id="btn-copy-mcp-prompt" class="btn btn-primary">复制接入指令</button>
@@ -4910,7 +4910,6 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
           <button type="button" id="btn-copy-mcp" class="btn btn-primary" disabled>复制本机配置</button>
         </div>
       </details>
-      <p class="settings-note">以上两种方式都可检索一手资料，返回的内容会进入助手对话。清洗单份访谈请使用下方专用接入。请核对授权范围，勿公开分享本机路径。</p>
       <div id="review-agent-settings"></div>
       <div class="modal-footer">
         <button type="button" class="btn btn-ghost" onclick="closeModal()">关闭</button>

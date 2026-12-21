@@ -2243,8 +2243,8 @@ html, body {
 
 .modal-dialog:has(.settings-tabs) {
   width: min(680px, 94vw);
-  height: min(680px, calc(100vh - 40px));
-  height: min(680px, calc(100dvh - 40px));
+  height: min(760px, calc(100vh - 40px));
+  height: min(760px, calc(100dvh - 40px));
 }
 
 .modal-body:has(.settings-tabs) {
@@ -3257,7 +3257,7 @@ html, body {
   font: 13px/1.65 var(--font-sans);
   overflow-wrap: anywhere;
   field-sizing: content;
-  max-height: 210px;
+  max-height: 148px;
 }
 
 .settings-tab-btn {
