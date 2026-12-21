@@ -1052,7 +1052,7 @@
           <div class="asr-verifier-block">
             <strong>腾讯混元 Hy ASR 3.0</strong>
             <div class="asr-grid">
-              <label>SecretId<input name="hy_id" autocomplete="off" spellcheck="false" placeholder="腾讯云 SecretId" /></label>
+              <label>SecretId<input name="hy_id" autocomplete="off" spellcheck="false" placeholder="AKID 开头的腾讯云 SecretId" /></label>
               <label>SecretKey<input type="password" name="hy_key" autocomplete="off" spellcheck="false" placeholder="腾讯云 SecretKey" /></label>
             </div>
             <div class="asr-verifier-actions">

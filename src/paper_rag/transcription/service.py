@@ -1661,20 +1661,21 @@ class Transcriptions:
                 )
             except Exception as exc:
                 msg = str(exc) if isinstance(exc, InputProblem) else explain(exc, "save")
+                rejected = isinstance(exc, (hunyuan.Rejected, doubao.Rejected))
                 errors.append({
                     "provider": prov,
                     "label": "腾讯混元 Hy ASR 3.0" if prov == "hunyuan" else "豆包录音文件识别 2.0",
                     "error": msg,
                 })
                 await anyio.to_thread.run_sync(
-                    lambda p=prov, m=msg: ledger.append_entry(
+                    lambda p=prov, rej=rejected: ledger.append_entry(
                         root, kind="segment", recording_name=cc.recording_name, audio_sha256=cc.audio_sha256,
                         duration_ms=cc.duration_ms, range_ms=[cc.start_ms, cc.end_ms],
                         engine=p, model=hunyuan.MODEL if p == "hunyuan" else db_res,
                         mode="speakers" if cc.speakers else "dialect",
-                        hotword_count=0, requests_planned=1, requests_sent=1,
+                        hotword_count=0, requests_planned=1, requests_sent=0 if rej else 1,
                         estimate_cny=[0.0, 0.0], usage={}, status="error",
-                        risk="跨模型核验请求未返回完整答复，请核对对应云平台账单。",
+                        risk="" if rej else "跨模型核验请求未返回完整答复，请核对对应云平台账单。",
                     )
                 )
 

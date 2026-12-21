@@ -1431,3 +1431,25 @@ def test_phase5_temp_dir_cleanup_after_success_and_error():
         audio.extract_clip(io.BytesIO(wav), ".wav", 5000, 6000)
     after = {p.name for p in tmp_root.glob("pr-audio-*")}
     assert after - before == set()
+
+
+def test_hunyuan_and_doubao_definite_refusals_raise_rejected():
+    def hy_param(_req):
+        return httpx.Response(200, json={"Response": {"Error": {"Code": "InvalidParameterValue.ErrorInvalidEngmodeltype", "Message": "bad"}}})
+
+    with pytest.raises(hunyuan.Rejected) as exc1:
+        asyncio.run(hunyuan.verify_clip(recording(1.0), "AKIDtest12345", "SecretKey12345", transport=httpx.MockTransport(hy_param)))
+    assert "引擎" in str(exc1.value)
+
+    def hy_unopened(_req):
+        return httpx.Response(200, json={"Response": {"Error": {"Code": "FailedOperation.ServiceIsolate", "Message": "unopened"}}})
+
+    with pytest.raises(hunyuan.Rejected) as exc2:
+        asyncio.run(hunyuan.verify_clip(recording(1.0), "AKIDtest12345", "SecretKey12345", transport=httpx.MockTransport(hy_unopened)))
+    assert "未开通" in str(exc2.value)
+
+    def db_auth(_req):
+        return httpx.Response(403, json={"message": "forbidden"})
+
+    with pytest.raises(doubao.Rejected):
+        asyncio.run(doubao.verify_clip(recording(1.0), "doubao_key_12345", transport=httpx.MockTransport(db_auth)))

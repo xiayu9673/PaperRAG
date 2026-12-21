@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 import re
 import uuid
 
@@ -9,11 +10,17 @@ import httpx
 
 from paper_rag.feedback import InputProblem
 
+logger = logging.getLogger("paper_rag.transcription")
+
 ENDPOINT = "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash"
 DEFAULT_RESOURCE_ID = "volc.seedasr.auc"
 MODEL = "doubao-asr-2.0"
 MAX_WAV_BYTES = 10 * 1024 * 1024
 BAD_RESULT = "豆包录音文件识别 2.0 未返回完整的核验结果。请稍后重试或仅参考原音回听。"
+
+
+class Rejected(InputProblem):
+    """Definite refusal before Volcengine accepted a billable recognition request."""
 
 
 def _validate_credentials(api_key: str, resource_id: str = "") -> tuple[str, str]:
@@ -125,17 +132,22 @@ async def verify_clip(
         ) as client:
             res = await client.post(ENDPOINT, json=body, headers=headers)
             if res.status_code in (401, 403):
-                raise InputProblem("火山引擎没有接受豆包语音鉴权，请核对 API Key 与资源 ID 权限。")
+                logger.warning("Doubao ASR HTTP %s", res.status_code)
+                raise Rejected("火山引擎没有接受豆包语音鉴权，请核对 API Key 与资源 ID 权限。")
             if res.status_code in (402, 429):
-                raise InputProblem("豆包语音服务额度或并发受限，请核对火山引擎账户后再试。")
+                logger.warning("Doubao ASR HTTP %s", res.status_code)
+                raise Rejected("豆包语音服务额度或并发受限，请核对火山引擎账户后再试。")
             if res.status_code != 200:
+                logger.warning("Doubao ASR HTTP %s", res.status_code)
                 raise InputProblem("豆包语音服务暂时无法完成核验，请稍后重试。")
             status_code = str(res.headers.get("X-Api-Status-Code") or "").strip()
             if status_code and status_code != "20000000":
+                safe_sc = status_code if re.fullmatch(r"[A-Za-z0-9._-]{1,32}", status_code) else "unknown"
+                logger.warning("Doubao ASR API status (code=%s)", safe_sc)
                 if status_code.startswith("45"):
-                    raise InputProblem("豆包语音服务额度或并发受限，请核对账户后再试。")
+                    raise Rejected("豆包语音服务额度或并发受限，请核对账户后再试。")
                 if status_code.startswith("40"):
-                    raise InputProblem("火山引擎没有接受豆包语音请求，请核对资源 ID 与音频格式。")
+                    raise Rejected("火山引擎没有接受豆包语音请求，请核对资源 ID 与音频格式。")
                 raise InputProblem(BAD_RESULT)
             payload = res.json()
             if not isinstance(payload, dict):

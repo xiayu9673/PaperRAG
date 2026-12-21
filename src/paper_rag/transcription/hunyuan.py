@@ -7,12 +7,15 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import logging
 import re
 import time
 
 import httpx
 
 from paper_rag.feedback import InputProblem
+
+logger = logging.getLogger("paper_rag.transcription")
 
 HOST = "asr.tencentcloudapi.com"
 ENDPOINT = f"https://{HOST}/"
@@ -24,6 +27,15 @@ MAX_CLIP_SECONDS = 150
 POLL_INTERVAL = 2.0
 MAX_POLL_SECONDS = 180
 BAD_RESULT = "混元 Hy ASR 3.0 未返回完整的核验结果。请稍后重试或仅参考原音回听。"
+
+
+class Rejected(InputProblem):
+    """Definite refusal before Tencent Cloud accepted a billable recognition task."""
+
+
+def _safe_code(raw: object) -> str:
+    code = str(raw or "").strip()
+    return code if re.fullmatch(r"[A-Za-z0-9._-]{1,80}", code) else "unknown"
 
 
 def _hmac_sha256(key: bytes, msg: str) -> bytes:
@@ -168,16 +180,23 @@ async def verify_clip(
                 headers=_tc3_headers(sid, skey, "CreateRecTask", submit_bytes),
             )
             if res.status_code in (401, 403):
-                raise InputProblem("腾讯云没有接受混元鉴权，请核对 SecretId、SecretKey 与服务权限。")
+                logger.warning("Hunyuan ASR CreateRecTask HTTP %s", res.status_code)
+                raise Rejected("腾讯云没有接受混元鉴权，请核对 SecretId（AKID 开头）、SecretKey 与服务权限。")
             if res.status_code != 200:
+                logger.warning("Hunyuan ASR CreateRecTask HTTP %s", res.status_code)
                 raise InputProblem("混元服务暂时无法受理核验请求，请稍后重试。")
             payload = res.json().get("Response") or {}
             if payload.get("Error"):
-                code = str(payload["Error"].get("Code") or "")
-                if "AuthFailure" in code:
-                    raise InputProblem("腾讯云没有接受混元鉴权，请核对 SecretId、SecretKey 与服务权限。")
+                code = _safe_code(payload["Error"].get("Code"))
+                logger.warning("Hunyuan ASR CreateRecTask error (code=%s)", code)
+                if "AuthFailure" in code or "UnauthorizedOperation" in code:
+                    raise Rejected("腾讯云没有接受混元鉴权，请核对 SecretId（AKID 开头）、SecretKey 与服务权限。")
+                if any(k in code for k in ("ServiceIsolate", "UserHasNoFreeAmount", "ServiceNotOpened", "ResourceUnavailable")):
+                    raise Rejected("腾讯云尚未开通录音文件识别服务或无可用额度，请在腾讯云语音识别控制台核对开通状态与资源包。")
                 if "LimitExceeded" in code or "ResourceInsufficient" in code:
-                    raise InputProblem("混元服务额度或并发受限，请核对腾讯云账户后再试。")
+                    raise Rejected("混元服务额度或并发受限，请核对腾讯云账户后再试。")
+                if "InvalidParameter" in code or "MissingParameter" in code:
+                    raise Rejected("腾讯云未接受本次混元引擎或音频参数，请核对已开通的引擎型号与录音格式。")
                 raise InputProblem(BAD_RESULT)
             task_id = (payload.get("Data") or {}).get("TaskId")
             if type(task_id) is not int or task_id <= 0:
@@ -195,6 +214,8 @@ async def verify_clip(
                     raise InputProblem("查询混元核验结果失败，请稍后重试。")
                 qresp = poll.json().get("Response") or {}
                 if qresp.get("Error"):
+                    qcode = _safe_code(qresp["Error"].get("Code"))
+                    logger.warning("Hunyuan ASR DescribeTaskStatus error (code=%s)", qcode)
                     raise InputProblem(BAD_RESULT)
                 data = qresp.get("Data") or {}
                 status = data.get("Status")
