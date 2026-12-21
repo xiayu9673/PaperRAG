@@ -1081,7 +1081,7 @@
       <span class="review-caption">用于千问分片转写、整段转写与局部重转。与文字清洗的模型设置分开。</span>
       <label>业务空间 ID / 接入地址（选填）<input name="workspace" maxlength="128" autocomplete="off" spellcheck="false" placeholder="留空直连北京标准域名；或填 llm-/ws- 空间 ID / 官方地址"></label>
       <label>千问 API Key<input type="password" name="key" autocomplete="off" maxlength="512" required spellcheck="false" placeholder="sk- 开头的千问北京地域 API Key"></label>
-      <small>只保留在当前资料库的后台内存中，重启后台或切换资料库后清除。保存时不联网。开始转写前会单独确认录音范围、热词和费用。</small>
+      <small>默认保存在本机系统钥匙串/安全凭据库中（重启软件不丢失），不写入资料库配置与备份包，可随时清除。保存时不联网，开始转写前会单独确认录音范围、热词和费用。</small>
       <div role="status">正在读取本机设置…</div>
       <div data-settings-usage></div>
       <details data-verifier-settings>
@@ -1115,10 +1115,10 @@
         </div>
       </details>
       <div class="modal-footer">
-        <button class="btn btn-ghost" type="button" data-clear hidden>清除本次密钥</button>
+        <button class="btn btn-ghost" type="button" data-clear hidden>清除已存密钥</button>
         <button class="btn btn-ghost" type="button" data-check-usage>核对费用与用量</button>
         <button class="btn btn-secondary" type="button" data-open>去录音转写</button>
-        <button class="btn btn-primary" type="submit" disabled>保存到本次后台</button>
+        <button class="btn btn-primary" type="submit" disabled>保存配置</button>
       </div></form>`;
     const form=pane.querySelector("form"),save=form.querySelector('[type="submit"]');
     const clear=form.querySelector("[data-clear]"),status=form.querySelector('[role="status"]');
@@ -1128,6 +1128,7 @@
     const dbSave=form.querySelector("[data-db-save]"),dbClear=form.querySelector("[data-db-clear]"),dbStatus=form.querySelector("[data-db-status]");
     wireHyEngineSelect(form);
     function renderProviderStatus(data){
+      const storeLabel=data.storage_label || "本机钥匙串";
       const hy=data.hunyuan || {};
       hyClear.hidden=!hy.session;
       const hyEng=hy.engine_model || "16k_zh_large";
@@ -1143,14 +1144,14 @@
       for(const o of form.elements.hy_engine.options)o.textContent=o.dataset.short || o.value;
       const activeHyOpt=form.elements.hy_engine.selectedOptions?.[0];
       form.elements.hy_engine.title=activeHyOpt?.dataset?.full || hyEng;
-      form.elements.hy_id.placeholder=hy.session?`已保存（${hy.secret_id_hint || "内存"}），留空可只改引擎`:"AKID 开头的腾讯云 SecretId";
+      form.elements.hy_id.placeholder=hy.session?`已保存（${hy.secret_id_hint || "本机"}），留空可只改引擎`:"AKID 开头的腾讯云 SecretId";
       form.elements.hy_key.placeholder=hy.session?"已保存，留空保留原密钥":"配对的腾讯云 SecretKey";
-      hyStatus.textContent=hy.session?`已保存至本次后台（${hy.secret_id_hint || "内存"} · ${hy.engine_model || "16k_zh_large"}）`:hy.configured?"已读取后台环境变量。":"未配置（核验时也可临时填写）。";
+      hyStatus.textContent=hy.persisted?`已保存至${storeLabel}（${hy.secret_id_hint || "本机"} · ${hyEng}）`:hy.session?`已保存至本次后台（${hy.secret_id_hint || "内存"} · ${hyEng}）`:hy.configured?"已读取后台环境变量。":"未配置（核验时也可临时填写）。";
       const db=data.doubao || {};
       dbClear.hidden=!db.session;
       form.elements.db_res.value=db.resource_id || "volc.seedasr.auc";
       form.elements.db_key.placeholder=db.session?"已保存，留空可只改资源 ID":"火山引擎 X-Api-Key";
-      dbStatus.textContent=db.session?`已保存至本次后台（${db.resource_id || "volc.seedasr.auc"}）`:db.configured?"已读取后台环境变量。":"未配置（核验时也可临时填写）。";
+      dbStatus.textContent=db.persisted?`已保存至${storeLabel}（${db.resource_id || "volc.seedasr.auc"}）`:db.session?`已保存至本次后台（${db.resource_id || "volc.seedasr.auc"}）`:db.configured?"已读取后台环境变量。":"未配置（核验时也可临时填写）。";
     }
     const settingsFieldMap={hunyuan_id:"hy_id",hunyuan_key:"hy_key",hunyuan_engine:"hy_engine",doubao_key:"db_key",doubao_resource:"db_res"};
     async function apply(body){
@@ -1159,12 +1160,13 @@
       try{
         const data=await post(body?"configure":"settings",body || {});
         if(!form.isConnected)return false;
+        const storeLabel=data.storage_label || "本机钥匙串";
         form.elements.workspace.value=data.workspace;
         form.elements.key.value="";
         form.elements.key.required=!data.session;
         form.elements.key.placeholder=data.session?"已保存，留空可只改接入地址；填新密钥可替换":data.key_configured?"已配置后台环境密钥，填写新密钥可覆盖":"sk- 开头的千问北京地域 API Key";
         clear.hidden=!data.session;
-        status.textContent=data.session?"已保存至本次后台，尚未联网验证。":data.key_configured?"已设置后台环境密钥。":"尚未配置。也可以在转写确认页只为这次任务填写。";
+        status.textContent=data.persisted?`已保存至${storeLabel}（重启不丢失），尚未联网验证。`:data.session?"已保存至本次后台，尚未联网验证。":data.key_configured?"已设置后台环境密钥。":"尚未配置。也可以在转写确认页只为这次任务填写。";
         renderProviderStatus(data);
         return true;
       }catch(err){

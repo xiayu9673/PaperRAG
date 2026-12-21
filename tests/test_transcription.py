@@ -1500,3 +1500,58 @@ def test_hunyuan_configurable_engine_model(review):
             "provider": "qwen", "workspace": "cn-beijing", "key": "",
         }).json()
         assert q2["session"] is True and q2["workspace"] == "cn-beijing"
+
+
+def test_persistent_credential_store_survives_restart_and_isolates_libraries(review, tmp_path):
+    from types import SimpleNamespace
+    from paper_rag.transcription import secrets_store
+
+    store = secrets_store.DictCredentialStore()
+    svc = service.Transcriptions(review.engine, None, lambda x: x, lambda x: x, None, credential_store=store)
+    s1 = svc._configure({"provider": "qwen", "workspace": "", "key": "sk-persist-qwen-1"})
+    s2 = svc._configure({"provider": "hunyuan", "secret_id": "AKID_PERSIST_01", "secret_key": "HY_PERSIST_KEY_1", "engine_model": "16k_zh"})
+    s3 = svc._configure({"provider": "doubao", "api_key": "DB_PERSIST_KEY_1", "resource_id": "volc.seedasr.auc"})
+    assert s1["persisted"] is True and s2["hunyuan"]["persisted"] is True and s3["doubao"]["persisted"] is True
+
+    # Simulate backend restart: brand-new Transcriptions instance automatically restores all 3 providers
+    restarted = service.Transcriptions(review.engine, None, lambda x: x, lambda x: x, None, credential_store=store)
+    loaded = restarted._settings()
+    assert loaded["session"] is True and loaded["persisted"] is True and loaded["key_configured"] is True
+    assert loaded["hunyuan"]["configured"] is True and loaded["hunyuan"]["persisted"] is True
+    assert loaded["hunyuan"]["engine_model"] == "16k_zh"
+    assert loaded["doubao"]["configured"] is True and loaded["doubao"]["persisted"] is True
+    assert restarted.session_key == "sk-persist-qwen-1"
+    assert restarted.session_hy_id == "AKID_PERSIST_01"
+    assert restarted.session_db_key == "DB_PERSIST_KEY_1"
+
+    # Switching to another library loads an isolated scope (no leakage from library A)
+    other_engine = SimpleNamespace(config=SimpleNamespace(config_path=tmp_path / "other_lib" / "config.toml"))
+    restarted.switch(other_engine)
+    other_state = restarted._settings()
+    assert not other_state["session"] and not other_state["hunyuan"]["session"] and not other_state["doubao"]["session"]
+
+    # Switching back restores library A's saved credentials
+    restarted.switch(review.engine)
+    assert restarted.session_hy_engine == "16k_zh" and restarted.session_key == "sk-persist-qwen-1"
+
+    # Manual clear removes credentials both in memory and from persistent store
+    restarted._configure({"provider": "qwen", "clear": True})
+    restarted._configure({"provider": "hunyuan", "clear": True})
+    restarted._configure({"provider": "doubao", "clear": True})
+    assert store.load(restarted._cred_scope()) == {}
+
+    after_clear = service.Transcriptions(review.engine, None, lambda x: x, lambda x: x, None, credential_store=store)
+    assert not after_clear.session_key and not after_clear.session_hy_id and not after_clear.session_db_key
+
+    # On macOS, verify the real Security.framework MacKeychainStore round-trip with an isolated test service
+    if sys.platform == "darwin":
+        kc = secrets_store.MacKeychainStore(service_name="PaperRAG.TranscriptionCredentials.pytest")
+        test_scope = f"pytest-{tmp_path.name}"
+        try:
+            assert kc.save(test_scope, {"qwen": {"workspace": "", "key": "sk-kc-roundtrip"}}) is True
+            assert kc.load(test_scope) == {"qwen": {"workspace": "", "key": "sk-kc-roundtrip"}}
+            assert kc.save(test_scope, {"hunyuan": {"secret_id": "AKID_KC_1234", "secret_key": "SEC_KC_1234", "engine_model": "16k_zh"}}) is True
+            assert kc.load(test_scope)["hunyuan"]["engine_model"] == "16k_zh"
+        finally:
+            assert kc.delete(test_scope) is True
+            assert kc.load(test_scope) == {}

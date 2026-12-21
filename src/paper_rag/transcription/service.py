@@ -20,7 +20,7 @@ from paper_rag.materials import validate_kind
 from paper_rag.platform_utils import check_unlinked, write_recognition
 from paper_rag.review_text import parse_transcript_json
 
-from . import audio, crosscheck, doubao, filetrans, hunyuan, ledger, qwen
+from . import audio, crosscheck, doubao, filetrans, hunyuan, ledger, qwen, secrets_store
 
 EXPIRED = "录音预览已过期或项目已变动。请重新选择录音，核对范围。"
 CACHE = ".paper-rag-transcription"
@@ -598,11 +598,22 @@ class BatchDraft:
 
 
 class Transcriptions:
-    def __init__(self, engine, tracker, sanitize_folder, safe_name, create_unique, directory_picker=None, llm_transport=None):
+    def __init__(
+        self,
+        engine,
+        tracker,
+        sanitize_folder,
+        safe_name,
+        create_unique,
+        directory_picker=None,
+        llm_transport=None,
+        credential_store=None,
+    ):
         self.engine, self.tracker = engine, tracker
         self.sanitize_folder, self.safe_name, self.create_unique = sanitize_folder, safe_name, create_unique
         self.directory_picker = directory_picker
         self.llm_transport = llm_transport
+        self.credential_store = credential_store or secrets_store.default_store()
         self.previews: dict[str, Draft] = {}
         self.segment_previews: dict[str, SegmentDraft] = {}
         self.crosscheck_previews: dict[str, CrossCheckDraft] = {}
@@ -616,6 +627,76 @@ class Transcriptions:
         self.session_workspace = self.session_key = ""
         self.session_hy_id = self.session_hy_key = self.session_hy_engine = ""
         self.session_db_key = self.session_db_resource = ""
+        self._persisted_providers: set[str] = set()
+        self._load_stored_credentials()
+
+    def _cred_scope(self) -> str:
+        cfg = getattr(self.engine, "config", None)
+        cfg_path = getattr(cfg, "config_path", None) or getattr(cfg, "primary_dir", None)
+        return secrets_store.scope_for_config(cfg_path)
+
+    def _load_stored_credentials(self) -> None:
+        self.session_workspace = self.session_key = ""
+        self.session_hy_id = self.session_hy_key = self.session_hy_engine = ""
+        self.session_db_key = self.session_db_resource = ""
+        self._persisted_providers.clear()
+        data = self.credential_store.load(self._cred_scope())
+        if not isinstance(data, dict):
+            return
+        qw = data.get("qwen")
+        if isinstance(qw, dict):
+            raw_key = str(qw.get("key") or "").strip()
+            raw_space = str(qw.get("workspace") or "").strip()
+            if re.fullmatch(r"[!-~]{1,512}", raw_key):
+                try:
+                    space = qwen.normalize_workspace(raw_space)
+                    qwen.endpoint(space)
+                    self.session_workspace, self.session_key = space, raw_key
+                    self._persisted_providers.add("qwen")
+                except InputProblem:
+                    pass
+        hy = data.get("hunyuan")
+        if isinstance(hy, dict):
+            try:
+                sid, skey = hunyuan._validate_credentials(hy.get("secret_id", ""), hy.get("secret_key", ""))
+                eng = hunyuan._validate_engine(hy.get("engine_model", ""))
+                self.session_hy_id, self.session_hy_key, self.session_hy_engine = sid, skey, eng
+                self._persisted_providers.add("hunyuan")
+            except InputProblem:
+                pass
+        db = data.get("doubao")
+        if isinstance(db, dict):
+            try:
+                dkey, dres = doubao._validate_credentials(db.get("api_key", ""), db.get("resource_id", ""))
+                self.session_db_key, self.session_db_resource = dkey, dres
+                self._persisted_providers.add("doubao")
+            except InputProblem:
+                pass
+
+    def _save_stored_credentials(self) -> None:
+        payload: dict[str, dict[str, str]] = {}
+        if self.session_key:
+            payload["qwen"] = {"workspace": self.session_workspace, "key": self.session_key}
+        if self.session_hy_id and self.session_hy_key:
+            payload["hunyuan"] = {
+                "secret_id": self.session_hy_id,
+                "secret_key": self.session_hy_key,
+                "engine_model": self.session_hy_engine or hunyuan.DEFAULT_ENGINE,
+            }
+        if self.session_db_key:
+            payload["doubao"] = {
+                "api_key": self.session_db_key,
+                "resource_id": self.session_db_resource or doubao.DEFAULT_RESOURCE_ID,
+            }
+        scope = self._cred_scope()
+        if not payload:
+            self.credential_store.delete(scope)
+            self._persisted_providers.clear()
+            return
+        if self.credential_store.save(scope, payload):
+            self._persisted_providers = set(payload.keys())
+        else:
+            self._persisted_providers.clear()
 
     def _root(self, project: str) -> Path:
         self.engine.reload_config_if_changed()
@@ -690,16 +771,20 @@ class Transcriptions:
             workspace=space,
             endpoint_host=qwen.host_for(space),
             session=bool(self.session_key),
+            persisted="qwen" in self._persisted_providers,
+            storage_label=self.credential_store.label if self.credential_store.persistent else "本次后台内存",
             key_configured=bool(self._key(space)),
             hunyuan={
                 "configured": bool(hy_id and hy_key),
                 "session": bool(self.session_hy_id),
+                "persisted": "hunyuan" in self._persisted_providers,
                 "secret_id_hint": (hy_id[:4] + "…" + hy_id[-3:]) if len(hy_id) >= 8 else "",
                 "engine_model": hy_eng,
             },
             doubao={
                 "configured": bool(db_key),
                 "session": bool(self.session_db_key),
+                "persisted": "doubao" in self._persisted_providers,
                 "resource_id": db_res,
             },
         )
@@ -745,6 +830,7 @@ class Transcriptions:
                     self.session_db_key, self.session_db_resource = dkey, dres
         else:
             raise InputProblem("请选择支持的语音服务提供商。")
+        self._save_stored_credentials()
         # A saved preview must not silently start against another account.
         self.clear()
         return self._settings()
@@ -2352,10 +2438,8 @@ class Transcriptions:
 
     def switch(self, engine) -> None:
         self.clear()
-        self.session_workspace = self.session_key = ""
-        self.session_hy_id = self.session_hy_key = self.session_hy_engine = ""
-        self.session_db_key = self.session_db_resource = ""
         self.engine = engine
+        self._load_stored_credentials()
 
     async def close(self) -> None:
         self.clear()

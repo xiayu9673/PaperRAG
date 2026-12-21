@@ -43,7 +43,7 @@ def exercise(page, engine, base, _requests):
         settings.locator("[name=workspace]").fill("ws-synthetic")
         settings.locator("[name=key]").fill("session_fixture")
         settings.locator("[type=submit]").click()
-        expect(settings).to_contain_text("已保存至本次后台")
+        expect(settings).to_contain_text("已保存至")
         expect(settings.locator("[name=key]")).to_have_value("")
         if folder := os.environ.get("PAPER_REVIEW_SHOTS"):
             page.screenshot(path=str(Path(folder)/"asr-settings.png"))
