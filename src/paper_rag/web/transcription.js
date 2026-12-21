@@ -750,8 +750,9 @@
                 <strong>${esc(pr.label)}（${esc(pr.model)}）</strong>
                 <span>${esc(pr.endpoint)}</span>
                 <div class="asr-grid">
-                  <label>腾讯云 SecretId<input name="hunyuan_id" autocomplete="off" spellcheck="false" ${pr.configured?"":"required"} placeholder="${pr.configured?"留空使用后台已配置密钥":"仅本次核验使用"}" /></label>
+                  <label>腾讯云 SecretId<input name="hunyuan_id" autocomplete="off" spellcheck="false" ${pr.configured?"":"required"} placeholder="${pr.configured?"留空使用后台已配置密钥":"AKID 开头的腾讯云 SecretId"}" /></label>
                   <label>腾讯云 SecretKey<input type="password" name="hunyuan_key" autocomplete="off" spellcheck="false" ${pr.configured?"":"required"} placeholder="${pr.configured?"留空使用后台已配置密钥":"仅本次核验使用"}" /></label>
+                  <label>引擎型号<input name="hunyuan_engine" autocomplete="off" spellcheck="false" value="${esc(pr.engine_model || pr.model || "16k_zh_large")}" placeholder="16k_zh_large" /></label>
                 </div>
               </div>`;
             }
@@ -789,6 +790,7 @@
                 authorized_providers:p.providers.map(x=>x.id),
                 hunyuan_id:form.elements.hunyuan_id?.value || "",
                 hunyuan_key:form.elements.hunyuan_key?.value || "",
+                hunyuan_engine:form.elements.hunyuan_engine?.value || "",
                 doubao_key:form.elements.doubao_key?.value || "",
                 doubao_resource:form.elements.doubao_resource?.value || "",
               });
@@ -1054,6 +1056,7 @@
             <div class="asr-grid">
               <label>SecretId<input name="hy_id" autocomplete="off" spellcheck="false" placeholder="AKID 开头的腾讯云 SecretId" /></label>
               <label>SecretKey<input type="password" name="hy_key" autocomplete="off" spellcheck="false" placeholder="腾讯云 SecretKey" /></label>
+              <label>引擎型号<input name="hy_engine" autocomplete="off" spellcheck="false" placeholder="16k_zh_large（可选 16k_zh_en_2.0 / 16k_zh）" /></label>
             </div>
             <div class="asr-verifier-actions">
               <button class="btn btn-xs btn-secondary" type="button" data-hy-save>保存混元密钥</button>
@@ -1090,7 +1093,8 @@
     function renderProviderStatus(data){
       const hy=data.hunyuan || {};
       hyClear.hidden=!hy.session;
-      hyStatus.textContent=hy.session?`已保存至本次后台（${hy.secret_id_hint || "内存"}）`:hy.configured?"已读取后台环境变量。":"未配置（核验时也可临时填写）。";
+      form.elements.hy_engine.value=hy.engine_model || "16k_zh_large";
+      hyStatus.textContent=hy.session?`已保存至本次后台（${hy.secret_id_hint || "内存"} · ${hy.engine_model || "16k_zh_large"}）`:hy.configured?"已读取后台环境变量。":"未配置（核验时也可临时填写）。";
       const db=data.doubao || {};
       dbClear.hidden=!db.session;
       form.elements.db_res.value=db.resource_id || "volc.seedasr.auc";
@@ -1112,7 +1116,7 @@
       finally{save.disabled=clear.disabled=go.disabled=hySave.disabled=hyClear.disabled=dbSave.disabled=dbClear.disabled=false;}
     }
     hySave.onclick=async()=>{
-      await apply({provider:"hunyuan",secret_id:form.elements.hy_id.value,secret_key:form.elements.hy_key.value});
+      await apply({provider:"hunyuan",secret_id:form.elements.hy_id.value,secret_key:form.elements.hy_key.value,engine_model:form.elements.hy_engine.value});
       form.elements.hy_id.value="";form.elements.hy_key.value="";
     };
     hyClear.onclick=()=>apply({provider:"hunyuan",clear:true});

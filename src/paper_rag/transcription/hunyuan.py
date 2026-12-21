@@ -21,7 +21,8 @@ HOST = "asr.tencentcloudapi.com"
 ENDPOINT = f"https://{HOST}/"
 SERVICE = "asr"
 VERSION = "2019-06-14"
-MODEL = "Hy-ASR"
+DEFAULT_ENGINE = "16k_zh_large"
+MODEL = DEFAULT_ENGINE
 MAX_WAV_BYTES = 5 * 1024 * 1024
 MAX_CLIP_SECONDS = 150
 POLL_INTERVAL = 2.0
@@ -83,7 +84,14 @@ def _validate_credentials(secret_id: str, secret_key: str) -> tuple[str, str]:
     return sid, skey
 
 
-def _parse_detail(data: dict, offset_ms: int, duration_ms: int, speakers: bool) -> dict:
+def _validate_engine(engine_model: str = "") -> str:
+    eng = str(engine_model or DEFAULT_ENGINE).strip() or DEFAULT_ENGINE
+    if not re.fullmatch(r"[A-Za-z0-9._-]{3,64}", eng):
+        raise InputProblem("请填写有效的腾讯云语音识别引擎型号（如 16k_zh_large、16k_zh_en_2.0 或 16k_zh）。", "hunyuan_engine")
+    return eng
+
+
+def _parse_detail(data: dict, offset_ms: int, duration_ms: int, speakers: bool, engine_model: str = DEFAULT_ENGINE) -> dict:
     detail = data.get("ResultDetail")
     raw_result = data.get("Result")
     turns: list[dict] = []
@@ -134,7 +142,7 @@ def _parse_detail(data: dict, offset_ms: int, duration_ms: int, speakers: bool) 
     return {
         "provider": "hunyuan",
         "label": "混元 Hy ASR 3.0",
-        "model": MODEL,
+        "model": engine_model,
         "offset_ms": offset_ms,
         "duration_ms": duration_ms,
         "text": raw_text,
@@ -148,16 +156,18 @@ async def verify_clip(
     secret_id: str,
     secret_key: str,
     *,
+    engine_model: str = DEFAULT_ENGINE,
     speakers: bool = False,
     offset_ms: int = 0,
     duration_ms: int = 0,
     transport=None,
 ) -> dict:
     sid, skey = _validate_credentials(secret_id, secret_key)
+    eng = _validate_engine(engine_model)
     if not wav or len(wav) > MAX_WAV_BYTES:
         raise InputProblem("混元单次片段核验限制音频不超过 5 MB（约 150 秒），请缩小时间范围。")
     submit_body = {
-        "EngineModelType": MODEL,
+        "EngineModelType": eng,
         "ChannelNum": 1,
         "ResTextFormat": 2,
         "SourceType": 1,
@@ -220,7 +230,7 @@ async def verify_clip(
                 data = qresp.get("Data") or {}
                 status = data.get("Status")
                 if status == 2:
-                    return _parse_detail(data, offset_ms, duration_ms, speakers)
+                    return _parse_detail(data, offset_ms, duration_ms, speakers, eng)
                 if status == 3:
                     raise InputProblem("混元 Hy ASR 3.0 核验该时段失败，请缩小范围或稍后重试。")
                 if status not in (0, 1):

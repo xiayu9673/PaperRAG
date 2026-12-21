@@ -614,7 +614,7 @@ class Transcriptions:
         self.workers = set()
         self.preparing = False
         self.session_workspace = self.session_key = ""
-        self.session_hy_id = self.session_hy_key = ""
+        self.session_hy_id = self.session_hy_key = self.session_hy_engine = ""
         self.session_db_key = self.session_db_resource = ""
 
     def _root(self, project: str) -> Path:
@@ -658,12 +658,13 @@ class Transcriptions:
             env_space = env_raw
         return os.environ.get("DASHSCOPE_API_KEY", "").strip() if env_space in ("", norm) else ""
 
-    def _hunyuan_creds(self) -> tuple[str, str]:
+    def _hunyuan_creds(self) -> tuple[str, str, str]:
         if self.session_hy_id and self.session_hy_key:
-            return self.session_hy_id, self.session_hy_key
+            return self.session_hy_id, self.session_hy_key, self.session_hy_engine or hunyuan.DEFAULT_ENGINE
         return (
             os.environ.get("TENCENTCLOUD_SECRET_ID", "").strip(),
             os.environ.get("TENCENTCLOUD_SECRET_KEY", "").strip(),
+            os.environ.get("TENCENTCLOUD_ASR_ENGINE", "").strip() or hunyuan.DEFAULT_ENGINE,
         )
 
     def _doubao_creds(self) -> tuple[str, str]:
@@ -683,7 +684,7 @@ class Transcriptions:
                 space = qwen.normalize_workspace(env_space) if env_space else ""
             except InputProblem:
                 space = ""
-        hy_id, hy_key = self._hunyuan_creds()
+        hy_id, hy_key, hy_eng = self._hunyuan_creds()
         db_key, db_res = self._doubao_creds()
         return dict(
             workspace=space,
@@ -694,6 +695,7 @@ class Transcriptions:
                 "configured": bool(hy_id and hy_key),
                 "session": bool(self.session_hy_id),
                 "secret_id_hint": (hy_id[:4] + "…" + hy_id[-3:]) if len(hy_id) >= 8 else "",
+                "engine_model": hy_eng,
             },
             doubao={
                 "configured": bool(db_key),
@@ -716,10 +718,11 @@ class Transcriptions:
                 self.session_workspace, self.session_key = space, key.strip()
         elif provider == "hunyuan":
             if data.get("clear") is True:
-                self.session_hy_id = self.session_hy_key = ""
+                self.session_hy_id = self.session_hy_key = self.session_hy_engine = ""
             else:
                 sid, skey = hunyuan._validate_credentials(data.get("secret_id", ""), data.get("secret_key", ""))
-                self.session_hy_id, self.session_hy_key = sid, skey
+                eng = hunyuan._validate_engine(data.get("engine_model", ""))
+                self.session_hy_id, self.session_hy_key, self.session_hy_engine = sid, skey, eng
         elif provider == "doubao":
             if data.get("clear") is True:
                 self.session_db_key = self.session_db_resource = ""
@@ -1581,9 +1584,10 @@ class Transcriptions:
                     prov_info.append({
                         "id": "hunyuan",
                         "label": "腾讯混元 Hy ASR 3.0",
-                        "model": hunyuan.MODEL,
+                        "model": settings["hunyuan"]["engine_model"],
                         "endpoint": hunyuan.ENDPOINT,
                         "configured": settings["hunyuan"]["configured"],
+                        "engine_model": settings["hunyuan"]["engine_model"],
                     })
                 else:
                     prov_info.append({
@@ -1620,13 +1624,15 @@ class Transcriptions:
             raise InputProblem("请逐一确认授权所有已勾选的核验模型，未获单独授权的模型不会发送音频。")
         root = self._check_root(project, cc.root_id)
 
-        hy_id = hy_key = ""
+        hy_id = hy_key = hy_eng = ""
         db_key = db_res = ""
         if "hunyuan" in cc.providers:
-            env_id, env_key = self._hunyuan_creds()
+            env_id, env_key, env_eng = self._hunyuan_creds()
             hy_id = str(data.get("hunyuan_id") or "").strip() or env_id
             hy_key = str(data.get("hunyuan_key") or "").strip() or env_key
+            hy_eng = str(data.get("hunyuan_engine") or "").strip() or env_eng
             hunyuan._validate_credentials(hy_id, hy_key)
+            hy_eng = hunyuan._validate_engine(hy_eng)
         if "doubao" in cc.providers:
             env_db_key, env_db_res = self._doubao_creds()
             db_key = str(data.get("doubao_key") or "").strip() or env_db_key
@@ -1640,10 +1646,10 @@ class Transcriptions:
         for prov in cc.providers:
             try:
                 if prov == "hunyuan":
-                    res = await hunyuan.verify_clip(
-                        cc.wav, hy_id, hy_key,
-                        speakers=cc.speakers, offset_ms=cc.start_ms, duration_ms=cc.duration_ms,
-                    )
+                    hy_kwargs = dict(speakers=cc.speakers, offset_ms=cc.start_ms, duration_ms=cc.duration_ms)
+                    if hy_eng != hunyuan.DEFAULT_ENGINE:
+                        hy_kwargs["engine_model"] = hy_eng
+                    res = await hunyuan.verify_clip(cc.wav, hy_id, hy_key, **hy_kwargs)
                 else:
                     res = await doubao.verify_clip(
                         cc.wav, db_key, resource_id=db_res,
@@ -1671,7 +1677,7 @@ class Transcriptions:
                     lambda p=prov, rej=rejected: ledger.append_entry(
                         root, kind="segment", recording_name=cc.recording_name, audio_sha256=cc.audio_sha256,
                         duration_ms=cc.duration_ms, range_ms=[cc.start_ms, cc.end_ms],
-                        engine=p, model=hunyuan.MODEL if p == "hunyuan" else db_res,
+                        engine=p, model=hy_eng if p == "hunyuan" else db_res,
                         mode="speakers" if cc.speakers else "dialect",
                         hotword_count=0, requests_planned=1, requests_sent=0 if rej else 1,
                         estimate_cny=[0.0, 0.0], usage={}, status="error",
@@ -2333,7 +2339,7 @@ class Transcriptions:
     def switch(self, engine) -> None:
         self.clear()
         self.session_workspace = self.session_key = ""
-        self.session_hy_id = self.session_hy_key = ""
+        self.session_hy_id = self.session_hy_key = self.session_hy_engine = ""
         self.session_db_key = self.session_db_resource = ""
         self.engine = engine
 

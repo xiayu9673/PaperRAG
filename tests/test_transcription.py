@@ -1054,7 +1054,7 @@ def test_hunyuan_tc3_signing_and_clip_verification(monkeypatch):
         assert "/asr/tc3_request, SignedHeaders=content-type;host;x-tc-action, Signature=" in req.headers["authorization"]
         body = json.loads(req.content)
         if act == "CreateRecTask":
-            assert body["EngineModelType"] == "Hy-ASR"
+            assert body["EngineModelType"] == "16k_zh_large"
             assert body["SourceType"] == 1 and body["FilterPunc"] == 0 and body["SpeakerDiarization"] == 1
             return httpx.Response(200, json={"Response": {"Data": {"TaskId": 987654}}})
         if act == "DescribeTaskStatus":
@@ -1111,7 +1111,7 @@ def test_crosscheck_diff_classification_alignment_and_anti_majority_vote():
     hy_res = {
         "provider": "hunyuan",
         "label": "混元 Hy ASR 3.0",
-        "model": "Hy-ASR",
+        "model": "16k_zh_large",
         "text": "我们村里有这回事，总共三十户。",
         "turns": [{"text": "我们村里有这回事，总共三十户。", "speaker": "混元说话人 0", "start_ms": 1100, "end_ms": 2800, "timing": "sentence"}],
         "usage": {"duration": 2},
@@ -1453,3 +1453,17 @@ def test_hunyuan_and_doubao_definite_refusals_raise_rejected():
 
     with pytest.raises(doubao.Rejected):
         asyncio.run(doubao.verify_clip(recording(1.0), "doubao_key_12345", transport=httpx.MockTransport(db_auth)))
+
+
+def test_hunyuan_configurable_engine_model(review):
+    assert hunyuan._validate_engine("") == "16k_zh_large"
+    assert hunyuan._validate_engine("16k_zh_en_2.0") == "16k_zh_en_2.0"
+    with pytest.raises(InputProblem):
+        hunyuan._validate_engine("bad engine/path")
+    with session(review) as client:
+        s = client.post(BASE + "configure", json={
+            "provider": "hunyuan", "secret_id": "AKID_CUSTOM_1234", "secret_key": "SEC_CUSTOM_9999",
+            "engine_model": "16k_zh_en_2.0",
+        }).json()
+        assert s["hunyuan"]["engine_model"] == "16k_zh_en_2.0"
+        assert s["hunyuan"]["configured"] is True
