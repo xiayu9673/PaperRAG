@@ -2243,6 +2243,14 @@ html, body {
 
 .modal-dialog:has(.settings-tabs) {
   width: min(680px, 94vw);
+  height: min(680px, calc(100vh - 40px));
+  height: min(680px, calc(100dvh - 40px));
+}
+
+.modal-body:has(.settings-tabs) {
+  display: flex;
+  flex-direction: column;
+  scrollbar-gutter: stable;
 }
 
 .modal-header {
@@ -3206,6 +3214,7 @@ html, body {
   position: sticky;
   top: 0;
   z-index: var(--z-sticky);
+  flex-shrink: 0;
   display: grid;
   grid-template-columns: 1.3fr 1fr 1fr 1fr 1fr;
   gap: 4px;
@@ -3281,8 +3290,8 @@ html, body {
 .settings-pane {
   display: flex;
   flex-direction: column;
+  flex: 1 0 auto;
   gap: 12px;
-  min-height: 340px;
 }
 
 .settings-pane > .modal-footer,
