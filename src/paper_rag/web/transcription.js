@@ -770,7 +770,7 @@
               <strong>${esc(pr.label)}（${esc(pr.model)}）</strong>
               <span>${esc(pr.endpoint)}</span>
               <div class="asr-grid">
-                <label>豆包语音 API Key<input type="password" name="doubao_key" autocomplete="off" spellcheck="false" ${pr.configured?"":"required"} placeholder="${pr.configured?"留空使用后台已配置密钥":"X-Api-Key（无固定前缀，仅本次用）"}" /></label>
+                <label>豆包语音 API Key<input type="password" name="doubao_key" autocomplete="off" spellcheck="false" ${pr.configured?"":"required"} placeholder="${pr.configured?"留空使用后台已配置密钥":"仅本次核验使用"}" /></label>
                 <label>资源 ID<input name="doubao_resource" autocomplete="off" spellcheck="false" value="${esc(pr.resource_id || "volc.seedasr.auc")}" /></label>
               </div>
             </div>`;
@@ -1077,7 +1077,7 @@
           <div class="asr-verifier-block">
             <strong>豆包录音文件识别 2.0</strong>
             <div class="asr-grid">
-              <label>API Key<input type="password" name="db_key" autocomplete="off" spellcheck="false" placeholder="火山引擎语音 X-Api-Key（无固定前缀）" /></label>
+              <label>API Key<input type="password" name="db_key" autocomplete="off" spellcheck="false" placeholder="火山引擎 X-Api-Key" /></label>
               <label>资源 ID<input name="db_res" autocomplete="off" spellcheck="false" placeholder="volc.seedasr.auc" /></label>
             </div>
             <div class="asr-verifier-actions">
@@ -1116,7 +1116,7 @@
       const db=data.doubao || {};
       dbClear.hidden=!db.session;
       form.elements.db_res.value=db.resource_id || "volc.seedasr.auc";
-      form.elements.db_key.placeholder=db.session?"已保存，留空可只改资源 ID":"火山引擎语音 X-Api-Key（无固定前缀）";
+      form.elements.db_key.placeholder=db.session?"已保存，留空可只改资源 ID":"火山引擎 X-Api-Key";
       dbStatus.textContent=db.session?`已保存至本次后台（${db.resource_id || "volc.seedasr.auc"}）`:db.configured?"已读取后台环境变量。":"未配置（核验时也可临时填写）。";
     }
     const settingsFieldMap={hunyuan_id:"hy_id",hunyuan_key:"hy_key",hunyuan_engine:"hy_engine",doubao_key:"db_key",doubao_resource:"db_res"};
