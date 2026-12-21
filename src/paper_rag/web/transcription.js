@@ -10,6 +10,16 @@
   const jobFiles=new Map();
   const engineLabel=engine=>engine==="filetrans" ? "整段转写（Filetrans）" : "分片转写（Flash）";
   const modeLabel=mode=>mode==="both" ? "保留方言并区分说话人" : mode==="dialect" ? "保留方言原话" : "区分说话人";
+  const HY_ENGINES=[
+    {value:"16k_zh_large", label:"16k_zh_large（大模型版 · 推荐）"},
+    {value:"16k_zh_en_2.0", label:"16k_zh_en_2.0（中英与多方言大模型）"},
+    {value:"16k_zh", label:"16k_zh（通用中文 · 免费包可用）"},
+  ];
+  function renderHyEngineSelect(name, current){
+    const cur=String(current || "16k_zh_large").trim() || "16k_zh_large";
+    const list=HY_ENGINES.some(e=>e.value===cur) ? HY_ENGINES : [...HY_ENGINES, {value:cur, label:`${cur}（当前配置）`}];
+    return `<select name="${name}">${list.map(e=>`<option value="${esc(e.value)}"${e.value===cur?" selected":""}>${esc(e.label)}</option>`).join("")}</select>`;
+  }
   const cny=n=>n===0 ? "<0.00001" : Number(n).toFixed(5);
   const clock=ms=>{
     const sec=Math.floor(ms/1000);
@@ -752,7 +762,7 @@
                 <div class="asr-grid">
                   <label>腾讯云 SecretId<input name="hunyuan_id" autocomplete="off" spellcheck="false" ${pr.configured?"":"required"} placeholder="${pr.configured?"留空使用后台已配置密钥":"AKID 开头的腾讯云 SecretId"}" /></label>
                   <label>腾讯云 SecretKey<input type="password" name="hunyuan_key" autocomplete="off" spellcheck="false" ${pr.configured?"":"required"} placeholder="${pr.configured?"留空使用后台已配置密钥":"仅本次核验使用"}" /></label>
-                  <label>引擎型号<input name="hunyuan_engine" autocomplete="off" spellcheck="false" value="${esc(pr.engine_model || pr.model || "16k_zh_large")}" placeholder="16k_zh_large" /></label>
+                  <label>引擎型号${renderHyEngineSelect("hunyuan_engine", pr.engine_model || pr.model || "16k_zh_large")}</label>
                 </div>
               </div>`;
             }
@@ -1056,7 +1066,7 @@
             <div class="asr-grid">
               <label>SecretId<input name="hy_id" autocomplete="off" spellcheck="false" placeholder="AKID 开头的腾讯云 SecretId" /></label>
               <label>SecretKey<input type="password" name="hy_key" autocomplete="off" spellcheck="false" placeholder="腾讯云 SecretKey" /></label>
-              <label>引擎型号<input name="hy_engine" autocomplete="off" spellcheck="false" placeholder="16k_zh_large（可选 16k_zh_en_2.0 / 16k_zh）" /></label>
+              <label>引擎型号${renderHyEngineSelect("hy_engine", "16k_zh_large")}</label>
             </div>
             <div class="asr-verifier-actions">
               <button class="btn btn-xs btn-secondary" type="button" data-hy-save>保存混元密钥</button>
@@ -1093,7 +1103,13 @@
     function renderProviderStatus(data){
       const hy=data.hunyuan || {};
       hyClear.hidden=!hy.session;
-      form.elements.hy_engine.value=hy.engine_model || "16k_zh_large";
+      const hyEng=hy.engine_model || "16k_zh_large";
+      if(![...form.elements.hy_engine.options].some(o=>o.value===hyEng)){
+        const opt=document.createElement("option");
+        opt.value=hyEng; opt.textContent=`${hyEng}（当前配置）`;
+        form.elements.hy_engine.appendChild(opt);
+      }
+      form.elements.hy_engine.value=hyEng;
       form.elements.hy_id.placeholder=hy.session?`已保存（${hy.secret_id_hint || "内存"}），留空可只改引擎`:"AKID 开头的腾讯云 SecretId";
       form.elements.hy_key.placeholder=hy.session?"已保存，留空保留原密钥":"腾讯云 SecretKey";
       hyStatus.textContent=hy.session?`已保存至本次后台（${hy.secret_id_hint || "内存"} · ${hy.engine_model || "16k_zh_large"}）`:hy.configured?"已读取后台环境变量。":"未配置（核验时也可临时填写）。";
