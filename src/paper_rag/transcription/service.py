@@ -645,10 +645,18 @@ class Transcriptions:
         return root
 
     def _key(self, workspace: str) -> str:
-        if self.session_workspace:
-            return self.session_key if workspace == self.session_workspace else ""
-        env_space = os.environ.get("DASHSCOPE_WORKSPACE_ID", "").strip()
-        return os.environ.get("DASHSCOPE_API_KEY", "").strip() if env_space in ("", workspace) else ""
+        try:
+            norm = qwen.normalize_workspace(workspace)
+        except InputProblem:
+            norm = str(workspace or "").strip()
+        if self.session_key:
+            return self.session_key if norm == self.session_workspace else ""
+        env_raw = os.environ.get("DASHSCOPE_WORKSPACE_ID", "").strip()
+        try:
+            env_space = qwen.normalize_workspace(env_raw) if env_raw else ""
+        except InputProblem:
+            env_space = env_raw
+        return os.environ.get("DASHSCOPE_API_KEY", "").strip() if env_space in ("", norm) else ""
 
     def _hunyuan_creds(self) -> tuple[str, str]:
         if self.session_hy_id and self.session_hy_key:
@@ -667,14 +675,20 @@ class Transcriptions:
         )
 
     def _settings(self) -> dict:
-        space = self.session_workspace or os.environ.get("DASHSCOPE_WORKSPACE_ID", "").strip()
-        if space.lower().startswith("sk-"):
-            space = ""
+        if self.session_key:
+            space = self.session_workspace
+        else:
+            env_space = os.environ.get("DASHSCOPE_WORKSPACE_ID", "").strip()
+            try:
+                space = qwen.normalize_workspace(env_space) if env_space else ""
+            except InputProblem:
+                space = ""
         hy_id, hy_key = self._hunyuan_creds()
         db_key, db_res = self._doubao_creds()
         return dict(
             workspace=space,
-            session=bool(self.session_workspace),
+            endpoint_host=qwen.host_for(space),
+            session=bool(self.session_key),
             key_configured=bool(self._key(space)),
             hunyuan={
                 "configured": bool(hy_id and hy_key),
@@ -694,7 +708,7 @@ class Transcriptions:
             if data.get("clear") is True:
                 self.session_workspace = self.session_key = ""
             else:
-                space = str(data.get("workspace", "")).strip()
+                space = qwen.normalize_workspace(str(data.get("workspace", "")).strip())
                 qwen.endpoint(space)
                 key = data.get("key")
                 if not isinstance(key, str) or not re.fullmatch(r"[!-~]{1,512}", key.strip()):
@@ -935,7 +949,7 @@ class Transcriptions:
         if not folder:
             raise InputProblem("请为访谈稿选择子库。")
         validate_kind("interview", folder + "/稿.json")
-        workspace = str(form.get("workspace", "")).strip()
+        workspace = qwen.normalize_workspace(str(form.get("workspace", "")).strip())
         _endpoint_for(engine, workspace)
         return self._build_draft(
             project=project,
@@ -971,7 +985,7 @@ class Transcriptions:
         if not folder:
             raise InputProblem("上次进度中的保存位置不可用。")
         validate_kind("interview", folder + "/稿.json")
-        workspace = str(saved.get("workspace", "")).strip()
+        workspace = qwen.normalize_workspace(str(saved.get("workspace", "")).strip())
         _endpoint_for(engine, workspace)
         audio_sha256 = str(saved.get("audio_sha256") or "")
         duration_ms = saved.get("duration_ms")
@@ -1081,7 +1095,7 @@ class Transcriptions:
                 if not rel_path or not segment_id:
                     raise InputProblem("缺少目标发言位置，请重新打开局部重转。")
                 mode = _parse_mode(ENGINE_FLASH, form.get("mode", "dialect"))
-                workspace = str(form.get("workspace", "")).strip()
+                workspace = qwen.normalize_workspace(str(form.get("workspace", "")).strip())
                 qwen.endpoint(workspace)
                 hotwords = self._parse_hotwords(project, form.get("hotwords", ""))
                 try:
@@ -1143,14 +1157,15 @@ class Transcriptions:
                 )
         except Exception as exc:
             msg = str(exc) if isinstance(exc, InputProblem) else explain(exc, "save")
-            risk = "" if _is_account_stop_error(msg) else "局部重转请求未收到完整答复，可能已计费。"
+            rejected = isinstance(exc, qwen.Rejected)
+            risk = "" if (_is_account_stop_error(msg) or rejected) else "局部重转请求未收到完整答复，可能已计费。"
             await anyio.to_thread.run_sync(
                 lambda: ledger.append_entry(
                     root, kind="segment", recording_name=seg.recording_name, audio_sha256=seg.audio_sha256,
                     duration_ms=seg.duration_ms, range_ms=[seg.start_ms, seg.end_ms],
                     engine=ENGINE_FLASH, model=qwen.MODEL, mode=seg.mode,
-                    hotword_count=len(seg.hotwords), requests_planned=1, requests_sent=1,
-                    estimate_cny=est, usage={}, status="error", risk=risk,
+                    hotword_count=len(seg.hotwords), requests_planned=1, requests_sent=0 if rejected else 1,
+                    estimate_cny=[0.0, 0.0] if rejected else est, usage={}, status="error", risk=risk,
                 )
             )
             raise
@@ -1263,7 +1278,7 @@ class Transcriptions:
         if not folder:
             raise InputProblem("请为访谈稿选择子库。")
         validate_kind("interview", folder + "/稿.json")
-        workspace = str(data.get("workspace", "")).strip()
+        workspace = qwen.normalize_workspace(str(data.get("workspace", "")).strip())
         _endpoint_for(engine, workspace)
         source_dir_raw = str(data.get("source_dir", "")).strip()
         if not source_dir_raw:
@@ -1323,7 +1338,7 @@ class Transcriptions:
                 if not folder:
                     raise InputProblem("请为访谈稿选择子库。")
                 validate_kind("interview", folder + "/稿.json")
-                workspace = str(form.get("workspace", "")).strip()
+                workspace = qwen.normalize_workspace(str(form.get("workspace", "")).strip())
                 _endpoint_for(engine, workspace)
                 for idx, up in enumerate(uploads, 1):
                     item = await anyio.to_thread.run_sync(
@@ -1370,7 +1385,7 @@ class Transcriptions:
         hotwords = [str(t) for t in (data.get("hotwords") or []) if isinstance(t, str) and t.strip()]
         folder = self.sanitize_folder(str(data.get("folder", "")))
         validate_kind("interview", folder + "/稿.json")
-        workspace = str(data.get("workspace", "")).strip()
+        workspace = qwen.normalize_workspace(str(data.get("workspace", "")).strip())
         _endpoint_for(engine, workspace)
         source_dir = str(data.get("source_dir") or "")
         items: list[BatchItem] = []
@@ -2075,8 +2090,8 @@ class Transcriptions:
                     else ""
                 )
             else:
-                sent_actual = sent
-                risk = "" if (_is_account_stop_error(msg) or sent == 0) else "部分分片请求未返回完整答复，已发出的片段可能已计费。"
+                sent_actual = max(0, sent - 1) if isinstance(exc, qwen.Rejected) else sent
+                risk = "" if (_is_account_stop_error(msg) or isinstance(exc, qwen.Rejected) or sent_actual == 0) else "部分分片请求未返回完整答复，已发出的片段可能已计费。"
             await self._record_ledger(
                 draft, kind=kind, requests_planned=planned_reqs, requests_sent=sent_actual,
                 range_ms=[range_start, range_end], estimate_cny=planned_est if sent_actual else [0.0, 0.0],

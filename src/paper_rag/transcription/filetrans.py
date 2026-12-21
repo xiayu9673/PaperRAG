@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import secrets
@@ -13,6 +14,8 @@ import httpx
 
 from paper_rag.feedback import InputProblem
 from . import qwen
+
+logger = logging.getLogger("paper_rag.transcription")
 
 MODEL = "qwen-audio-3.1-asr-flash-filetrans"
 POLICY = "https://dashscope.aliyuncs.com/api/v1/uploads"
@@ -76,15 +79,29 @@ async def _exchange(transport, request, *, maximum: int = 256 * 1024, json_body:
     response = await transport.handle_async_request(request)
     response.request = request
     try:
-        if response.status_code in (401, 403):
-            raise _Rejected("访问授权无效或已过期。请核对北京地域密钥、模型权限或结果有效期。")
-        if response.status_code in (402, 429):
-            raise _Rejected("千问暂时无法处理。请核对额度或稍后再试。")
-        if response.status_code == 400:
-            raise _Rejected("千问未接受本次参数或音频格式。请核对模型开通状态与录音设置。")
-        if response.status_code >= 500:
-            raise _TransientError("千问未完成此次操作。请检查服务状态与网络，稍后继续。")
         if response.status_code != 200:
+            err_raw = b""
+            try:
+                err_raw = await response.aread()
+            except Exception:
+                pass
+            err_code = qwen._error_code(err_raw)
+            logger.warning(
+                "Qwen Filetrans HTTP %s (host=%s, code=%s)",
+                response.status_code,
+                request.url.host,
+                err_code or "unknown",
+            )
+            if response.status_code in (401, 403):
+                raise _Rejected("访问授权无效或已过期。请核对北京地域密钥、模型权限或结果有效期。")
+            if response.status_code in (402, 429):
+                raise _Rejected("千问暂时无法处理。请核对额度或稍后再试。")
+            if response.status_code in (400, 404):
+                if err_code == "BadRequest.IllegalEndpoint":
+                    raise _Rejected("千问业务空间接入地址无效。按量付费请留空使用北京标准域名，或填写 llm-/ws- 开头空间 ID。", "workspace")
+                raise _Rejected("千问未接受本次参数或音频格式。请核对模型开通状态与录音设置。")
+            if response.status_code >= 500:
+                raise _TransientError("千问未完成此次操作。请检查服务状态与网络，稍后继续。")
             raise InputProblem("千问未完成此次操作。请检查服务状态与网络，稍后继续。")
         if not json_body:
             return {}

@@ -249,9 +249,9 @@
             </div>
             <small data-mode></small>
             ${prior ? (selectedHotwords.length ? `<small>本次续转沿用原任务热词：${esc(selectedHotwords.join("、"))}</small>` : "") : renderHotwordPicker(data.glossary, selectedHotwords)}
-            <label>千问业务空间 ID（华北 2 · 北京）
-              <input name="workspace" required maxlength="63" autocomplete="off" spellcheck="false"
-                placeholder="在千问 AI 平台查看业务空间 ID" value="${esc(workspace)}" />
+            <label>千问业务空间 ID / 北京接入地址（选填）
+              <input name="workspace" maxlength="128" autocomplete="off" spellcheck="false"
+                placeholder="留空直连北京标准域名；或填 llm-/ws- 空间 ID / 官方地址" value="${esc(workspace)}" />
             </label>
             <small data-prep-note></small>
             ${showUsage ? `<details data-usage><summary>费用与用量核对（${data.usage_runs} 次记录${data.usage_risks?` · ${data.usage_risks} 项风险`:""}）</summary><div data-usage-body><small>正在读取本机用量记录…</small></div></details>` : ""}
@@ -660,8 +660,8 @@
                 <option value="dialect">保留方言原话</option>
                 <option value="speakers">区分说话人</option>
               </select></label>
-              <label>千问业务空间 ID<input name="workspace" required maxlength="63" autocomplete="off" spellcheck="false"
-                placeholder="北京地域业务空间 ID" value="${esc(data.workspace || "")}" /></label>
+              <label>千问业务空间 ID（选填）<input name="workspace" maxlength="128" autocomplete="off" spellcheck="false"
+                placeholder="留空直连北京标准域名，或填 llm-/ws- 空间 ID" value="${esc(data.workspace || "")}" /></label>
             </div>
             ${renderHotwordPicker(data.glossary, [])}
             <small>只截取所选时间段（最多 220 秒）发送给千问重新识别。结果仅用于对照，不会自动改写原稿。</small>
@@ -1041,8 +1041,8 @@
     pane.innerHTML=`<form id="asr-settings" class="modal-form rv-form" autocomplete="off">
       <strong>千问语音转录 · 华北 2（北京）</strong>
       <span class="review-caption">用于千问分片转写、整段转写与局部重转。与文字清洗的模型设置分开。</span>
-      <label>业务空间 ID<input name="workspace" maxlength="63" autocomplete="off" required spellcheck="false" placeholder="千问 AI 平台的北京地域业务空间 ID"></label>
-      <label>千问 API Key<input type="password" name="key" autocomplete="off" maxlength="512" required spellcheck="false" placeholder="输入同一业务空间的密钥"></label>
+      <label>业务空间 ID / 接入地址（选填）<input name="workspace" maxlength="128" autocomplete="off" spellcheck="false" placeholder="留空直连北京标准域名；或填 llm-/ws- 空间 ID / 官方地址"></label>
+      <label>千问 API Key<input type="password" name="key" autocomplete="off" maxlength="512" required spellcheck="false" placeholder="输入千问北京地域 API Key"></label>
       <small>只保留在当前资料库的后台内存中，重启后台或切换资料库后清除。保存时不联网。开始转写前会单独确认录音范围、热词和费用。</small>
       <div role="status">正在读取本机设置…</div>
       <div data-settings-usage></div>
@@ -1104,7 +1104,7 @@
         if(!form.isConnected)return;
         form.elements.workspace.value=data.workspace;
         form.elements.key.value="";
-        form.elements.key.placeholder=data.key_configured?"已配置，填写新密钥可替换":"输入同一业务空间的密钥";
+        form.elements.key.placeholder=data.key_configured?"已配置，填写新密钥可替换":"输入千问北京地域 API Key";
         clear.hidden=!data.session;
         status.textContent=data.session?"已保存至本次后台，尚未联网验证。":data.key_configured?"已设置后台环境密钥。":"尚未配置。也可以在转写确认页只为这次任务填写。";
         renderProviderStatus(data);

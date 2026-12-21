@@ -91,17 +91,40 @@ def test_diarization_no_dialect_or_identity_guess_and_coarse_fallback():
         assert opts["speaker_diarization_enabled"] and "keep_dialect" not in opts
         return httpx.Response(200, json=payload)
     def run():
-        return asyncio.run(qwen.recognize(b"","ws","test","speakers",3,300000,2000,
+        return asyncio.run(qwen.recognize(b"","ws-1","test","speakers",3,300000,2000,
                                           transport=httpx.MockTransport(send)))["turns"]
     assert [r["speaker"] for r in run()] == ["片段 3 · 说话人 1","片段 3 · 说话人 0"]
     del out["sentences"]
     assert run() == [dict(text="问？答。", clip=3, start_ms=300000, end_ms=302000, timing="clip", speaker="")]
 
 
-@pytest.mark.parametrize("workspace", ["", "a/path", "sk-example", "x@cn", "foo.com", "x:80", "-abc", "a\nh"])
-def test_workspace_is_one_label(workspace):
+@pytest.mark.parametrize("workspace", ["9779446", "a/path", "sk-example", "x@cn", "foo.com", "https://evil.example.com/v1", "x:80", "-abc", "a\nh", "bareword"])
+def test_workspace_rejects_invalid_values(workspace):
     with pytest.raises(InputProblem):
         qwen.endpoint(workspace)
+
+
+def test_workspace_standard_and_official_beijing_endpoints():
+    assert qwen.endpoint("") == "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"
+    assert qwen.endpoint("https://dashscope.aliyuncs.com/compatible-mode/v1") == qwen.endpoint("")
+    assert qwen.endpoint("https://cn-beijing.maas.qianwenaiapi.com/compatible-mode/v1") == (
+        "https://cn-beijing.maas.qianwenaiapi.com/api/v1/services/aigc/multimodal-generation/generation"
+    )
+    assert filetrans.endpoint("") == "https://dashscope.aliyuncs.com/api/v1/services/audio/asr/transcription"
+    assert filetrans.endpoint("cn-beijing") == (
+        "https://cn-beijing.maas.qianwenaiapi.com/api/v1/services/audio/asr/transcription"
+    )
+    assert qwen.endpoint("llm-abc12345") == "https://llm-abc12345.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"
+    assert qwen.endpoint("ws-1") == "https://ws-1.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"
+
+
+def test_qwen_flash_400_raises_rejected_and_does_not_mark_billed():
+    def send(_req):
+        return httpx.Response(400, json={"code": "BadRequest.IllegalEndpoint", "message": "Workspace endpoint is invalid."})
+
+    with pytest.raises(qwen.Rejected) as exc_info:
+        asyncio.run(qwen.recognize(recording(1.0), "ws-1", "k", "dialect", 1, 0, 1000, transport=httpx.MockTransport(send)))
+    assert "留空" in str(exc_info.value)
 
 
 BASE = "/api/transcription/"
@@ -130,6 +153,18 @@ def wait(client, tid):
 
 def session(review):
     return TestClient(create_app(engine=review.engine), headers={"X-PaperRAG-Library":backup.workspace(review.engine.config)})
+
+
+def test_session_key_works_with_empty_standard_workspace(review):
+    with session(review) as client:
+        s = client.post(BASE + "configure", json={"provider": "qwen", "workspace": "", "key": "qwen_std_key"}).json()
+        assert s["workspace"] == ""
+        assert s["endpoint_host"] == "dashscope.aliyuncs.com"
+        assert s["session"] is True
+        assert s["key_configured"] is True
+        pv = preview(client, workspace="").json()
+        assert pv["key_configured"] is True
+        assert pv["endpoint"] == qwen.endpoint("")
 
 
 def test_grant_resume_after_restart_correct_audio_no_leaks(review, monkeypatch):
