@@ -201,8 +201,8 @@ async def verify_clip(
                 logger.warning("Hunyuan ASR CreateRecTask error (code=%s)", code)
                 if "AuthFailure" in code or "UnauthorizedOperation" in code:
                     raise Rejected("腾讯云没有接受混元鉴权，请核对 SecretId（AKID 开头）、SecretKey 与服务权限。")
-                if any(k in code for k in ("ServiceIsolate", "UserHasNoFreeAmount", "ServiceNotOpened", "ResourceUnavailable")):
-                    raise Rejected("腾讯云尚未开通录音文件识别服务或无可用额度，请在腾讯云语音识别控制台核对开通状态与资源包。")
+                if any(k in code for k in ("ServiceIsolate", "UserHasNoFreeAmount", "UserHasNoAmount", "ServiceNotOpened", "ResourceUnavailable")):
+                    raise Rejected("腾讯云所选引擎尚未开通或无可用资源包/额度（后付费关闭时，免费包仅覆盖 16k_zh 等通用引擎）。")
                 if "LimitExceeded" in code or "ResourceInsufficient" in code:
                     raise Rejected("混元服务额度或并发受限，请核对腾讯云账户后再试。")
                 if "InvalidParameter" in code or "MissingParameter" in code:
