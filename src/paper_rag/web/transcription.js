@@ -1080,7 +1080,7 @@
       <strong>千问语音转录 · 华北 2（北京）</strong>
       <span class="review-caption">用于千问分片转写、整段转写与局部重转。与文字清洗的模型设置分开。</span>
       <label>业务空间 ID / 接入地址（选填）<input name="workspace" maxlength="128" autocomplete="off" spellcheck="false" placeholder="留空直连北京标准域名；或填 llm-/ws- 空间 ID / 官方地址"></label>
-      <label>千问 API Key<input type="password" name="key" autocomplete="off" maxlength="512" required spellcheck="false" placeholder="sk- 开头的千问北京地域 API Key"></label>
+      <label>千问 API Key<input type="password" name="key" autocomplete="off" maxlength="512" spellcheck="false" placeholder="sk- 开头的千问北京地域 API Key"></label>
       <small>默认保存在本机系统钥匙串/安全凭据库中（重启软件不丢失），不写入资料库配置与备份包，可随时清除。保存时不联网，开始转写前会单独确认录音范围、热词和费用。</small>
       <div role="status">正在读取本机设置…</div>
       <div data-settings-usage></div>
@@ -1132,7 +1132,7 @@
             <li>打开 <a href="https://console.cloud.tencent.com/asr" target="_blank" rel="noopener noreferrer">腾讯云语音识别控制台</a> 开通「录音文件识别」；新用户可免费领取 10 小时免费资源包（可保持后付费关闭）。</li>
             <li>打开 <a href="https://console.cloud.tencent.com/cam/capi" target="_blank" rel="noopener noreferrer">腾讯云 API 密钥管理</a>，新建并复制 <code>AKID</code> 开头的 <code>SecretId</code> 与同行配对的 <code>SecretKey</code>（不要填纯数字 AppId）。</li>
             <li>引擎型号选择：仅用免费资源包且关闭后付费请选 <code>16k_zh</code>；已开通后付费或大模型资源包可选 <code>16k_zh_large</code> 或 <code>16k_zh_en_2.0</code>。</li>
-            <li>点击<strong>「保存混元密钥」</strong>；日后单独切换引擎型号时，留空密钥直接重选再保存即可。</li>
+            <li>点击<strong>「保存混元密钥」</strong>或底栏<strong>「保存配置」</strong>；日后单独切换引擎型号时，留空密钥直接重选再保存即可。</li>
           </ol>
         </section>
         <section>
@@ -1140,7 +1140,7 @@
           <ol class="settings-steps">
             <li>打开 <a href="https://console.volcengine.com/speech/app" target="_blank" rel="noopener noreferrer">火山引擎豆包语音控制台</a>，创建应用并开通「豆包录音文件识别大模型 2.0」。</li>
             <li>在应用凭证页复制 <code>X-Api-Key</code> 填入「API Key」；「资源 ID」保持默认 <code>volc.seedasr.auc</code> 即可。</li>
-            <li>点击<strong>「保存豆包密钥」</strong>。</li>
+            <li>点击<strong>「保存豆包密钥」</strong>或底栏<strong>「保存配置」</strong>。</li>
           </ol>
         </section>
         <section>
@@ -1160,9 +1160,23 @@
     const usageBox=form.querySelector("[data-settings-usage]");
     const hySave=form.querySelector("[data-hy-save]"),hyClear=form.querySelector("[data-hy-clear]"),hyStatus=form.querySelector("[data-hy-status]");
     const dbSave=form.querySelector("[data-db-save]"),dbClear=form.querySelector("[data-db-clear]"),dbStatus=form.querySelector("[data-db-status]");
+    const verifierDetails=form.querySelector("[data-verifier-settings]");
     wireHyEngineSelect(form);
-    function renderProviderStatus(data){
+    let current=null;
+    const settingsFieldMap={hunyuan_id:"hy_id",hunyuan_key:"hy_key",hunyuan_engine:"hy_engine",doubao_key:"db_key",doubao_resource:"db_res"};
+    function setBusy(busy){
+      save.disabled=clear.disabled=go.disabled=hySave.disabled=hyClear.disabled=dbSave.disabled=dbClear.disabled=busy;
+    }
+    function syncView(data, scope="all"){
+      current=data;
       const storeLabel=data.storage_label || "本机钥匙串";
+      if(scope==="all" || scope==="qwen"){
+        form.elements.workspace.value=data.workspace;
+        form.elements.key.value="";
+      }
+      form.elements.key.placeholder=data.session?"已保存，留空可只改接入地址；填新密钥可替换":data.key_configured?"已配置后台环境密钥，填写新密钥可覆盖":"sk- 开头的千问北京地域 API Key";
+      clear.hidden=!data.session;
+      status.textContent=data.persisted?`已保存至${storeLabel}（重启不丢失），尚未联网验证。`:data.session?"已保存至本次后台，尚未联网验证。":data.key_configured?"已设置后台环境密钥。":"尚未配置。也可以在转写确认页只为这次任务填写。";
       const hy=data.hunyuan || {};
       hyClear.hidden=!hy.session;
       const hyEng=hy.engine_model || "16k_zh_large";
@@ -1174,53 +1188,48 @@
         opt.textContent=hyEng;
         form.elements.hy_engine.appendChild(opt);
       }
-      form.elements.hy_engine.value=hyEng;
-      for(const o of form.elements.hy_engine.options)o.textContent=o.dataset.short || o.value;
-      const activeHyOpt=form.elements.hy_engine.selectedOptions?.[0];
-      form.elements.hy_engine.title=activeHyOpt?.dataset?.full || hyEng;
+      if(scope==="all" || scope==="hunyuan"){
+        form.elements.hy_engine.value=hyEng;
+        for(const o of form.elements.hy_engine.options)o.textContent=o.dataset.short || o.value;
+        const activeHyOpt=form.elements.hy_engine.selectedOptions?.[0];
+        form.elements.hy_engine.title=activeHyOpt?.dataset?.full || hyEng;
+        if(scope==="hunyuan"){form.elements.hy_id.value="";form.elements.hy_key.value="";}
+      }
       form.elements.hy_id.placeholder=hy.session?`已保存（${hy.secret_id_hint || "本机"}），留空可只改引擎`:"AKID 开头的腾讯云 SecretId";
       form.elements.hy_key.placeholder=hy.session?"已保存，留空保留原密钥":"配对的腾讯云 SecretKey";
       hyStatus.textContent=hy.persisted?`已保存至${storeLabel}（${hy.secret_id_hint || "本机"} · ${hyEng}）`:hy.session?`已保存至本次后台（${hy.secret_id_hint || "内存"} · ${hyEng}）`:hy.configured?"已读取后台环境变量。":"未配置（核验时也可临时填写）。";
       const db=data.doubao || {};
       dbClear.hidden=!db.session;
-      form.elements.db_res.value=db.resource_id || "volc.seedasr.auc";
+      if(scope==="all" || scope==="doubao"){
+        form.elements.db_res.value=db.resource_id || "volc.seedasr.auc";
+        if(scope==="doubao")form.elements.db_key.value="";
+      }
       form.elements.db_key.placeholder=db.session?"已保存，留空可只改资源 ID":"火山引擎 X-Api-Key";
       dbStatus.textContent=db.persisted?`已保存至${storeLabel}（${db.resource_id || "volc.seedasr.auc"}）`:db.session?`已保存至本次后台（${db.resource_id || "volc.seedasr.auc"}）`:db.configured?"已读取后台环境变量。":"未配置（核验时也可临时填写）。";
     }
-    const settingsFieldMap={hunyuan_id:"hy_id",hunyuan_key:"hy_key",hunyuan_engine:"hy_engine",doubao_key:"db_key",doubao_resource:"db_res"};
+    function showSaveError(err, provider){
+      if(err && err.field && settingsFieldMap[err.field])err.field=settingsFieldMap[err.field];
+      if((provider==="hunyuan" || provider==="doubao") && verifierDetails)verifierDetails.open=true;
+      if(!provider || provider==="qwen")status.textContent="";
+      fieldIssue(form,err);
+    }
     async function apply(body){
-      save.disabled=clear.disabled=go.disabled=hySave.disabled=hyClear.disabled=dbSave.disabled=dbClear.disabled=true;
+      setBusy(true);
       form.querySelector(".field-issue")?.remove();
+      const scope=body?(body.provider || "qwen"):"all";
       try{
         const data=await post(body?"configure":"settings",body || {});
         if(!form.isConnected)return false;
-        const storeLabel=data.storage_label || "本机钥匙串";
-        form.elements.workspace.value=data.workspace;
-        form.elements.key.value="";
-        form.elements.key.required=!data.session;
-        form.elements.key.placeholder=data.session?"已保存，留空可只改接入地址；填新密钥可替换":data.key_configured?"已配置后台环境密钥，填写新密钥可覆盖":"sk- 开头的千问北京地域 API Key";
-        clear.hidden=!data.session;
-        status.textContent=data.persisted?`已保存至${storeLabel}（重启不丢失），尚未联网验证。`:data.session?"已保存至本次后台，尚未联网验证。":data.key_configured?"已设置后台环境密钥。":"尚未配置。也可以在转写确认页只为这次任务填写。";
-        renderProviderStatus(data);
+        syncView(data, scope);
         return true;
       }catch(err){
-        if(err && err.field && settingsFieldMap[err.field])err.field=settingsFieldMap[err.field];
-        if(!body || !body.provider || body.provider==="qwen")status.textContent="";
-        fieldIssue(form,err);
+        showSaveError(err, body?(body.provider || "qwen"):"qwen");
         return false;
-      }finally{save.disabled=clear.disabled=go.disabled=hySave.disabled=hyClear.disabled=dbSave.disabled=dbClear.disabled=false;}
+      }finally{setBusy(false);}
     }
-    hySave.onclick=async()=>{
-      if(await apply({provider:"hunyuan",secret_id:form.elements.hy_id.value,secret_key:form.elements.hy_key.value,engine_model:form.elements.hy_engine.value})){
-        form.elements.hy_id.value="";form.elements.hy_key.value="";
-      }
-    };
+    hySave.onclick=()=>apply({provider:"hunyuan",secret_id:form.elements.hy_id.value,secret_key:form.elements.hy_key.value,engine_model:form.elements.hy_engine.value});
     hyClear.onclick=()=>apply({provider:"hunyuan",clear:true});
-    dbSave.onclick=async()=>{
-      if(await apply({provider:"doubao",api_key:form.elements.db_key.value,resource_id:form.elements.db_res.value})){
-        form.elements.db_key.value="";
-      }
-    };
+    dbSave.onclick=()=>apply({provider:"doubao",api_key:form.elements.db_key.value,resource_id:form.elements.db_res.value});
     dbClear.onclick=()=>apply({provider:"doubao",clear:true});
     usageBtn.onclick=async()=>{
       const proj=state.selectedProject;
@@ -1233,13 +1242,46 @@
       }catch(err){fieldIssue(form,err);}
       finally{usageBtn.disabled=false;}
     };
-    form.onsubmit=e=>{
+    form.onsubmit=async e=>{
       e.preventDefault();
-      apply({workspace:form.elements.workspace.value.trim(),key:form.elements.key.value});
+      const qwSpace=form.elements.workspace.value.trim(), qwKey=form.elements.key.value.trim();
+      const hyId=form.elements.hy_id.value.trim(), hyKey=form.elements.hy_key.value.trim(), hyEng=form.elements.hy_engine.value;
+      const dbKey=form.elements.db_key.value.trim(), dbRes=form.elements.db_res.value.trim();
+      const tasks=[];
+      const qwChanged=Boolean(qwKey) || (current?.session && qwSpace!==(current.workspace || "")) || (!current?.session && Boolean(qwSpace));
+      const hyChanged=Boolean(hyId || hyKey) || (current?.hunyuan?.session && hyEng!==(current.hunyuan.engine_model || "16k_zh_large"));
+      const dbChanged=Boolean(dbKey) || (current?.doubao?.session && dbRes!==(current.doubao.resource_id || "volc.seedasr.auc"));
+      if(qwChanged)tasks.push({provider:"qwen",body:{provider:"qwen",workspace:qwSpace,key:form.elements.key.value}});
+      if(hyChanged)tasks.push({provider:"hunyuan",body:{provider:"hunyuan",secret_id:form.elements.hy_id.value,secret_key:form.elements.hy_key.value,engine_model:hyEng}});
+      if(dbChanged)tasks.push({provider:"doubao",body:{provider:"doubao",api_key:form.elements.db_key.value,resource_id:dbRes}});
+      if(!tasks.length){
+        if(!current?.session && !current?.hunyuan?.session && !current?.doubao?.session){
+          await apply({provider:"qwen",workspace:qwSpace,key:""});
+        }else{
+          toast("当前配置已是最新，无需重复保存。","info");
+        }
+        return;
+      }
+      setBusy(true);
+      form.querySelector(".field-issue")?.remove();
+      let savedCount=0;
+      try{
+        for(const item of tasks){
+          const data=await post("configure", item.body);
+          if(!form.isConnected)return;
+          syncView(data, item.provider);
+          savedCount+=1;
+        }
+        if(savedCount>1 || tasks[0].provider!=="qwen")toast("已保存语音转录配置。","success");
+      }catch(err){
+        const failed=tasks[savedCount]?.provider || "qwen";
+        showSaveError(err, failed);
+      }finally{setBusy(false);}
     };
     clear.onclick=()=>apply({clear:true});
     go.onclick=()=>{
-      if(form.elements.key.value)return fieldIssue(form,new StudioProblem("请先保存已填写的密钥，或清空输入框再继续。"));
+      if(form.elements.key.value || form.elements.hy_id.value || form.elements.hy_key.value || form.elements.db_key.value)
+        return fieldIssue(form,new StudioProblem("请先保存已填写的密钥，或清空输入框再继续。"));
       if(!state.overview?.primary?.projects?.some(p=>!p.read_only && p.project===state.selectedProject))
         return fieldIssue(form,new StudioProblem("请先在左侧一手资料库选择可写项目。"));
       closeModal();switchView("cleaning");open(state.selectedProject);
