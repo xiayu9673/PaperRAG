@@ -1467,3 +1467,36 @@ def test_hunyuan_configurable_engine_model(review):
         }).json()
         assert s["hunyuan"]["engine_model"] == "16k_zh_en_2.0"
         assert s["hunyuan"]["configured"] is True
+
+        # Updating only engine_model with empty credentials reuses saved session credentials
+        s2 = client.post(BASE + "configure", json={
+            "provider": "hunyuan", "secret_id": "", "secret_key": "", "engine_model": "16k_zh",
+        }).json()
+        assert s2["hunyuan"]["engine_model"] == "16k_zh"
+        assert s2["hunyuan"]["session"] is True
+        assert s2["hunyuan"]["secret_id_hint"] == "AKID…234"
+
+        # Providing only SecretId without SecretKey must still be rejected
+        bad = client.post(BASE + "configure", json={
+            "provider": "hunyuan", "secret_id": "AKID_OTHER_5678", "secret_key": "", "engine_model": "16k_zh",
+        })
+        assert bad.status_code == 400 and bad.json().get("field") == "hunyuan_key"
+
+        # Same partial-update behavior for Doubao resource_id and Qwen workspace
+        d1 = client.post(BASE + "configure", json={
+            "provider": "doubao", "api_key": "DB_PARTIAL_KEY_01", "resource_id": "volc.seedasr.auc",
+        }).json()
+        assert d1["doubao"]["resource_id"] == "volc.seedasr.auc"
+        d2 = client.post(BASE + "configure", json={
+            "provider": "doubao", "api_key": "", "resource_id": "volc.bigasr.auc",
+        }).json()
+        assert d2["doubao"]["session"] is True and d2["doubao"]["resource_id"] == "volc.bigasr.auc"
+
+        q1 = client.post(BASE + "configure", json={
+            "provider": "qwen", "workspace": "", "key": "qwen_partial_key_01",
+        }).json()
+        assert q1["session"] is True and q1["workspace"] == ""
+        q2 = client.post(BASE + "configure", json={
+            "provider": "qwen", "workspace": "cn-beijing", "key": "",
+        }).json()
+        assert q2["session"] is True and q2["workspace"] == "cn-beijing"

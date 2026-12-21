@@ -1094,35 +1094,47 @@
       const hy=data.hunyuan || {};
       hyClear.hidden=!hy.session;
       form.elements.hy_engine.value=hy.engine_model || "16k_zh_large";
+      form.elements.hy_id.placeholder=hy.session?`已保存（${hy.secret_id_hint || "内存"}），留空可只改引擎`:"AKID 开头的腾讯云 SecretId";
+      form.elements.hy_key.placeholder=hy.session?"已保存，留空保留原密钥":"腾讯云 SecretKey";
       hyStatus.textContent=hy.session?`已保存至本次后台（${hy.secret_id_hint || "内存"} · ${hy.engine_model || "16k_zh_large"}）`:hy.configured?"已读取后台环境变量。":"未配置（核验时也可临时填写）。";
       const db=data.doubao || {};
       dbClear.hidden=!db.session;
       form.elements.db_res.value=db.resource_id || "volc.seedasr.auc";
-      dbStatus.textContent=db.session?"已保存至本次后台。":db.configured?"已读取后台环境变量。":"未配置（核验时也可临时填写）。";
+      form.elements.db_key.placeholder=db.session?"已保存，留空可只改资源 ID":"火山引擎 X-Api-Key";
+      dbStatus.textContent=db.session?`已保存至本次后台（${db.resource_id || "volc.seedasr.auc"}）`:db.configured?"已读取后台环境变量。":"未配置（核验时也可临时填写）。";
     }
+    const settingsFieldMap={hunyuan_id:"hy_id",hunyuan_key:"hy_key",hunyuan_engine:"hy_engine",doubao_key:"db_key",doubao_resource:"db_res"};
     async function apply(body){
       save.disabled=clear.disabled=go.disabled=hySave.disabled=hyClear.disabled=dbSave.disabled=dbClear.disabled=true;
       form.querySelector(".field-issue")?.remove();
       try{
         const data=await post(body?"configure":"settings",body || {});
-        if(!form.isConnected)return;
+        if(!form.isConnected)return false;
         form.elements.workspace.value=data.workspace;
         form.elements.key.value="";
-        form.elements.key.placeholder=data.key_configured?"已配置，填写新密钥可替换":"输入千问北京地域 API Key";
+        form.elements.key.required=!data.session;
+        form.elements.key.placeholder=data.session?"已保存，留空可只改接入地址；填新密钥可替换":data.key_configured?"已配置后台环境密钥，填写新密钥可覆盖":"输入千问北京地域 API Key";
         clear.hidden=!data.session;
         status.textContent=data.session?"已保存至本次后台，尚未联网验证。":data.key_configured?"已设置后台环境密钥。":"尚未配置。也可以在转写确认页只为这次任务填写。";
         renderProviderStatus(data);
-      }catch(err){status.textContent="";fieldIssue(form,err);}
-      finally{save.disabled=clear.disabled=go.disabled=hySave.disabled=hyClear.disabled=dbSave.disabled=dbClear.disabled=false;}
+        return true;
+      }catch(err){
+        if(err && err.field && settingsFieldMap[err.field])err.field=settingsFieldMap[err.field];
+        if(!body || !body.provider || body.provider==="qwen")status.textContent="";
+        fieldIssue(form,err);
+        return false;
+      }finally{save.disabled=clear.disabled=go.disabled=hySave.disabled=hyClear.disabled=dbSave.disabled=dbClear.disabled=false;}
     }
     hySave.onclick=async()=>{
-      await apply({provider:"hunyuan",secret_id:form.elements.hy_id.value,secret_key:form.elements.hy_key.value,engine_model:form.elements.hy_engine.value});
-      form.elements.hy_id.value="";form.elements.hy_key.value="";
+      if(await apply({provider:"hunyuan",secret_id:form.elements.hy_id.value,secret_key:form.elements.hy_key.value,engine_model:form.elements.hy_engine.value})){
+        form.elements.hy_id.value="";form.elements.hy_key.value="";
+      }
     };
     hyClear.onclick=()=>apply({provider:"hunyuan",clear:true});
     dbSave.onclick=async()=>{
-      await apply({provider:"doubao",api_key:form.elements.db_key.value,resource_id:form.elements.db_res.value});
-      form.elements.db_key.value="";
+      if(await apply({provider:"doubao",api_key:form.elements.db_key.value,resource_id:form.elements.db_res.value})){
+        form.elements.db_key.value="";
+      }
     };
     dbClear.onclick=()=>apply({provider:"doubao",clear:true});
     usageBtn.onclick=async()=>{

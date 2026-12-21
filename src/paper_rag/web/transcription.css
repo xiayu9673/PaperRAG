@@ -7,6 +7,7 @@
 #recording-form :is(input,select), #segment-asr-form :is(input,select) { border-color:var(--ink-muted); }
 #recording-form .modal-footer, #segment-asr-form .modal-footer { margin-top:0; flex-wrap:wrap; }
 .asr-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); gap:12px; }
+.asr-grid > .field-issue { grid-column:1 / -1; }
 .asr-pick-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .asr-pick-row input[type=file] { flex:1; min-width:160px; }
 .asr-resume { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }

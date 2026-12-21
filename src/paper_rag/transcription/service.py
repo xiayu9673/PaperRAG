@@ -712,23 +712,37 @@ class Transcriptions:
             else:
                 space = qwen.normalize_workspace(str(data.get("workspace", "")).strip())
                 qwen.endpoint(space)
-                key = data.get("key")
-                if not isinstance(key, str) or not re.fullmatch(r"[!-~]{1,512}", key.strip()):
-                    raise InputProblem("请填写北京地域的千问 API Key。", "key")
-                self.session_workspace, self.session_key = space, key.strip()
+                raw_key = "" if data.get("key") is None else data.get("key")
+                if isinstance(raw_key, str) and not raw_key.strip() and self.session_key:
+                    self.session_workspace = space
+                else:
+                    if not isinstance(raw_key, str) or not re.fullmatch(r"[!-~]{1,512}", raw_key.strip()):
+                        raise InputProblem("请填写北京地域的千问 API Key。", "key")
+                    self.session_workspace, self.session_key = space, raw_key.strip()
         elif provider == "hunyuan":
             if data.get("clear") is True:
                 self.session_hy_id = self.session_hy_key = self.session_hy_engine = ""
             else:
-                sid, skey = hunyuan._validate_credentials(data.get("secret_id", ""), data.get("secret_key", ""))
+                raw_id = str(data.get("secret_id", "") or "").strip()
+                raw_key = str(data.get("secret_key", "") or "").strip()
                 eng = hunyuan._validate_engine(data.get("engine_model", ""))
-                self.session_hy_id, self.session_hy_key, self.session_hy_engine = sid, skey, eng
+                if not raw_id and not raw_key and self.session_hy_id and self.session_hy_key:
+                    self.session_hy_engine = eng
+                else:
+                    sid, skey = hunyuan._validate_credentials(raw_id, raw_key)
+                    self.session_hy_id, self.session_hy_key, self.session_hy_engine = sid, skey, eng
         elif provider == "doubao":
             if data.get("clear") is True:
                 self.session_db_key = self.session_db_resource = ""
             else:
-                dkey, dres = doubao._validate_credentials(data.get("api_key", ""), data.get("resource_id", ""))
-                self.session_db_key, self.session_db_resource = dkey, dres
+                raw_key = str(data.get("api_key", "") or "").strip()
+                raw_res = data.get("resource_id", "")
+                if not raw_key and self.session_db_key:
+                    _, dres = doubao._validate_credentials(self.session_db_key, raw_res)
+                    self.session_db_resource = dres
+                else:
+                    dkey, dres = doubao._validate_credentials(raw_key, raw_res)
+                    self.session_db_key, self.session_db_resource = dkey, dres
         else:
             raise InputProblem("请选择支持的语音服务提供商。")
         # A saved preview must not silently start against another account.
