@@ -733,3 +733,54 @@ def test_batch_local_ocr_api_runs_queue_and_rejects_readonly(tmp_path: Path) -> 
             assert ov1["theory"]["warning_count"] == 1
     finally:
         engine.close()
+
+
+def test_reading_note_annotation_roundtrip(tmp_path: Path) -> None:
+    """Reading notes persist separately from short memo notes in doc_annotations and appear in file preview."""
+    cfg_path = _write_test_config(tmp_path)
+    cfg = load_config(cfg_path)
+    cfg.ensure_directories()
+    (cfg.theory_dir / "01_核心理论").mkdir(parents=True, exist_ok=True)
+    (cfg.theory_dir / "01_核心理论" / "notes_paper.md").write_text("产权束与公共池塘治理正文。", encoding="utf-8")
+
+    engine = DualKnowledgeEngine(
+        cfg,
+        embedder=DeterministicTestEmbedder(),
+        reranker=DeterministicTestReranker(),
+    )
+    try:
+        with TestClient(create_app(engine=engine)) as client:
+            r_put = client.put(
+                "/api/annotations",
+                json={
+                    "kb": "theory",
+                    "project": "",
+                    "relative_path": "01_核心理论/notes_paper.md",
+                    "note": "短备忘",
+                    "reading_note": "[p.13] 关键机制：地笼网导致公地悲剧。",
+                },
+            )
+            assert r_put.status_code == 200, r_put.text
+            ann = r_put.json()["annotation"]
+            assert ann["note"] == "短备忘"
+            assert ann["reading_note"] == "[p.13] 关键机制：地笼网导致公地悲剧。"
+
+            # Updating reading_note alone must preserve existing short note
+            r_patch = client.put(
+                "/api/annotations",
+                json={
+                    "kb": "theory",
+                    "project": "",
+                    "relative_path": "01_核心理论/notes_paper.md",
+                    "reading_note": "[p.13] 补充第二条体会。",
+                },
+            )
+            assert r_patch.status_code == 200
+            prev = client.get(
+                "/api/file/preview",
+                params={"kb": "theory", "project": "", "rel_path": "01_核心理论/notes_paper.md"},
+            ).json()
+            assert prev["annotation"]["note"] == "短备忘"
+            assert prev["annotation"]["reading_note"] == "[p.13] 补充第二条体会。"
+    finally:
+        engine.close()

@@ -1232,6 +1232,7 @@ namespace PaperRAGDesktop
             MinimumSize = new Size(800, 560);
             Size = ComputeInitialWindowSize();
             StartPosition = FormStartPosition.CenterScreen;
+            WindowState = FormWindowState.Maximized;
             BackColor = Color.FromArgb(250, 248, 244);
 
             LoadApplicationIcon();

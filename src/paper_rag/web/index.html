@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/assets/styles.css" />
   <link rel="stylesheet" href="/assets/review.css" />
   <link rel="stylesheet" href="/assets/transcription.css" />
+  <link rel="stylesheet" href="/assets/reader.css" />
 </head>
 <body>
   <div class="app-shell">
@@ -458,13 +459,20 @@
     <div class="drawer-inspector">
       <div class="drawer-header">
         <div class="drawer-header-top">
-          <div class="drawer-badges" id="drawer-badges"></div>
+          <div class="drawer-badges-row">
+            <div class="drawer-badges" id="drawer-badges"></div>
+            <button type="button" class="pr-icon-btn drawer-inspector-collapse" id="btn-inspector-collapse" title="折叠右侧详情与标注栏" aria-label="折叠右侧详情与标注栏">
+              <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="14" height="12" rx="2" />
+                <line x1="12.5" y1="4" x2="12.5" y2="16" />
+                <polyline points="7.5 8 9.8 10 7.5 12" />
+              </svg>
+            </button>
+          </div>
           <div class="drawer-header-actions">
             <span id="drawer-ai-trigger-slot"></span>
             <button type="button" class="btn btn-xs btn-secondary hidden" id="btn-drawer-clean">校对访谈稿</button>
             <button class="btn btn-xs btn-ghost" id="btn-drawer-reveal">定位原件</button>
-            <button class="btn btn-xs btn-ghost" id="btn-drawer-open">系统打开</button>
-            <button class="btn btn-xs btn-ghost" id="btn-drawer-expand">宽屏</button>
             <button class="icon-btn" id="btn-drawer-close" title="关闭">✕</button>
           </div>
         </div>
@@ -512,6 +520,20 @@
           <button type="submit" class="btn btn-sm btn-primary" id="btn-save-annotation">保存标注</button>
         </div>
       </form>
+      <section id="reading-note-panel" class="reading-note-panel" aria-label="阅读笔记">
+        <div class="reading-note-head">
+          <span class="reading-note-title">阅读笔记</span>
+          <div class="reading-note-tools">
+            <button type="button" class="btn btn-xs btn-ghost hidden" id="btn-insert-note-page" title="在光标处插入当前页码">+ p.1</button>
+            <span class="reading-note-status" id="reading-note-status" role="status"></span>
+          </div>
+        </div>
+        <textarea id="ann-reading-note" class="reading-note-input" placeholder="随手记录阅读体会、关键论点、可对照案例或页码批注（自动保存）…"></textarea>
+      </section>
+      <div class="drawer-inspector-footer">
+        <button type="button" class="btn btn-xs btn-ghost" id="btn-inspector-reveal">定位原件</button>
+        <button type="button" class="btn btn-xs btn-ghost" id="btn-inspector-open">用系统打开</button>
+      </div>
     </div>
 
     <!-- Preview vs OCR vs Chunks Tabs -->
@@ -520,6 +542,15 @@
       <button class="drawer-tab hidden" id="drawer-tab-btn-ocr" data-tab="ocr">OCR 识别全文</button>
       <button class="drawer-tab" data-tab="chunks">文本切片 (<span id="drawer-chunk-count">0</span>)</button>
       <button type="button" class="btn btn-xs btn-secondary hidden" id="btn-drawer-return-hit">← 返回命中原文</button>
+      <button type="button" class="btn btn-sm btn-secondary drawer-tab-fs-btn" id="btn-drawer-fullscreen" aria-pressed="false" title="进入 Zotero 风格全屏阅读">
+        <svg width="13" height="13" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="12 3 17 3 17 8" />
+          <polyline points="8 17 3 17 3 12" />
+          <line x1="17" y1="3" x2="11.5" y2="8.5" />
+          <line x1="3" y1="17" x2="8.5" y2="11.5" />
+        </svg>
+        <span>全屏阅读</span>
+      </button>
     </div>
 
     <div class="drawer-body">
@@ -527,6 +558,7 @@
       <div id="drawer-tab-ocr" class="drawer-pane hidden"></div>
       <div id="drawer-tab-chunks" class="drawer-pane hidden"></div>
     </div>
+    <div id="fs-esc-hint" class="fs-esc-hint hidden" role="status" aria-live="polite">按 <kbd>Esc</kbd> 退出全屏阅读</div>
   </aside>
 
   <!-- Global Search Palette (⌘K / Top-Left Search Icon) -->
@@ -572,11 +604,14 @@
     </div>
   </section>
 
+  <div id="global-overflow-popover" class="global-overflow-popover hidden" role="tooltip"></div>
+
   <script src="/assets/app.js"></script>
   <script src="/assets/backup.js"></script>
   <script src="/assets/citations.js"></script>
   <script src="/assets/review.js"></script>
   <script src="/assets/transcription.js"></script>
+  <script src="/assets/reader.js"></script>
   <!-- evidence-assets -->
   <!-- review-eval-assets -->
   <!-- privacy-assets -->

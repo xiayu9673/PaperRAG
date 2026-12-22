@@ -36,6 +36,14 @@ const state = {
   searchResultsStale: false,
   drawerDoc: null,
   drawerReqSeq: 0,
+  drawerFullscreen: false,
+  drawerInspectorOpen: false,
+  drawerActiveTab: "preview",
+  drawerHideEvidence: false,
+  fsHintTimer: null,
+  readingNoteDirty: false,
+  readingNoteTimer: null,
+  readingNoteLastSaved: "",
   navHistory: [],
   navIndex: -1,
   isNavigatingHistory: false,
@@ -1310,6 +1318,10 @@ function renderSyncBanner() {
   if (drawerRevealBtn) {
     drawerRevealBtn.textContent = `${pUi.file_manager} 定位`;
   }
+  const inspectorRevealBtn = $("btn-inspector-reveal");
+  if (inspectorRevealBtn) {
+    inspectorRevealBtn.textContent = `${pUi.file_manager} 定位`;
+  }
 
   const llm = state.overview.llm || {};
   const settingsBtn = $("btn-open-settings");
@@ -2275,7 +2287,12 @@ function renderFocus(pane, doc, hit) {
   const page = f.page_spans?.find(s => phrase && s.text.toLowerCase().includes(
     phrase.replace(/\s/g, "").toLowerCase()))?.page || f.page;
   const frame = pane.querySelector(".pdf-frame");
-  if (frame && page) frame.src = doc.raw_url + "#page=" + page;
+  const readerHost = pane.querySelector(".pr-reader") || frame;
+  if (page && window.PaperReader?.isActivePdf?.()) {
+    window.PaperReader.goToPage(page, { behavior: "auto" });
+  } else if (frame && page) {
+    frame.src = doc.raw_url + "#page=" + page;
+  }
   const section = document.createElement("section");
   section.className = "reading-window";
   section.innerHTML = `
@@ -2300,7 +2317,7 @@ function renderFocus(pane, doc, hit) {
   if (pdf) {
     const layout = document.createElement("div");
     layout.className = "reading-pdf";
-    layout.append(section, frame);
+    layout.append(section, readerHost);
     pane.appendChild(layout);
   } else {
     pane.querySelector(".text-preview")?.remove();
@@ -2431,8 +2448,24 @@ function renderFocus(pane, doc, hit) {
 }
 
 async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfPage = 0, hit = null, options = null) {
+  if (state.readingNoteDirty && state.drawerDoc) {
+    saveReadingNoteNow({ silent: true });
+  } else if (state.readingNoteTimer) {
+    clearTimeout(state.readingNoteTimer);
+    state.readingNoteTimer = null;
+  }
   const reqSeq = ++state.drawerReqSeq;
   window.EvidenceUI?.detach();
+  window.PaperReader?.destroy?.();
+  state.drawerHideEvidence = Boolean(options?.record);
+  const insertPageBtn = $("btn-insert-note-page");
+  if (insertPageBtn) insertPageBtn.classList.add("hidden");
+  const noteStatus = $("reading-note-status");
+  if (noteStatus) noteStatus.textContent = "";
+  const readingNoteEl = $("ann-reading-note");
+  if (readingNoteEl) readingNoteEl.value = "";
+  state.readingNoteDirty = false;
+  state.readingNoteLastSaved = "";
   // Immediately open drawer with filename & lightweight loading state to avoid blank delay or stale content
   $("btn-drawer-clean")?.classList.add("hidden");
   state.drawerReturnHit = options?.returnHit || null;
@@ -2601,13 +2634,45 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
     $("ann-clean-wrap").classList.toggle("hidden", kb !== "primary" || Boolean(nonInterview && !policyDoc));
     $("ann-tags").value = (ann.tags || []).join(", ");
     $("ann-note").value = ann.note || "";
+    const rnEl = $("ann-reading-note");
+    if (rnEl) rnEl.value = ann.reading_note || "";
+    state.readingNoteLastSaved = ann.reading_note || "";
+    state.readingNoteDirty = false;
+    const rnStatus = $("reading-note-status");
+    if (rnStatus) rnStatus.textContent = ann.reading_note ? "已保存" : "";
     renderDrawerAiSummary(doc);
 
     // Preview Pane
     const prevPane = $("drawer-tab-preview");
     if (doc.preview_kind === "pdf") {
       if (Number.isInteger(pdfPage) && pdfPage > 0) doc.raw_url += "#page=" + pdfPage;
-      prevPane.innerHTML = `<iframe class="pdf-frame" src="${esc(doc.raw_url)}" title="PDF 预览"></iframe>`;
+      if (window.PaperReader?.mountPdf) {
+        const initPg = Number.isInteger(pdfPage) && pdfPage > 0 ? pdfPage : 1;
+        const insertBtn = $("btn-insert-note-page");
+        if (insertBtn) {
+          insertBtn.textContent = `+ p.${initPg}`;
+          insertBtn.classList.remove("hidden");
+        }
+        window.PaperReader.mountPdf(prevPane, doc, {
+          initialPage: initPg,
+          isFullscreen: state.drawerFullscreen,
+          isInspectorOpen: state.drawerInspectorOpen,
+          hideEvidenceActions: state.drawerHideEvidence,
+          onOpenSystem: () => openDocInSystemApp(doc),
+          onEnterFullscreen: () => setDocFullscreen(true),
+          onExitFullscreen: () => setDocFullscreen(false),
+          onToggleInspector: () => toggleDocInspector(),
+          onCaptureExcerpt: () => window.EvidenceUI?.captureCurrent?.(false),
+          onCaptureCode: () => window.EvidenceUI?.captureCurrent?.(true),
+          onSwitchTab: (t) => setDrawerTab(t),
+          onPageChange: (page, _total, label) => {
+            const btn = $("btn-insert-note-page");
+            if (btn) btn.textContent = `+ p.${label || page}`;
+          },
+        });
+      } else {
+        prevPane.innerHTML = `<iframe class="pdf-frame" src="${esc(doc.raw_url)}" title="PDF 预览"></iframe>`;
+      }
     } else {
       prevPane.innerHTML = `
         ${doc.snapshot_url ? `<div class="snapshot-tools">
@@ -2615,9 +2680,10 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
           <a class="btn btn-sm btn-secondary" href="${esc(doc.snapshot_url)}" target="_blank" rel="noopener noreferrer">查看采集时的页面</a>
           <a class="btn btn-sm btn-ghost" href="${esc(doc.snapshot_url)}&amp;download=1" download>下载离线网页</a>
         </div>` : doc.filename?.endsWith(".snapshot.md") ? '<div class="readonly-banner">关联网页快照缺失，以下为保存的正文。</div>' : ""}
-        ${doc.preview_truncated ? '<div class="readonly-banner">文档较长，预览区展示前 12 万字；完整内容可点击「系统打开」查看。</div>' : ""}
+        ${doc.preview_truncated ? '<div class="readonly-banner">文档较长，当前预览前 12 万字；浏览全文请 <button type="button" class="btn btn-xs btn-ghost" data-inline-open-system>用系统打开</button></div>' : ""}
         <pre class="text-preview">${esc(doc.preview_text || "(空文本)")}</pre>
       `;
+      prevPane.querySelector("[data-inline-open-system]")?.addEventListener("click", () => openDocInSystemApp(doc));
     }
 
     if (doc.focus && hit) renderFocus(prevPane, doc, hit);
@@ -2700,9 +2766,194 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
   }
 }
 
+function syncDocFullscreenUi() {
+  const drawer = $("doc-drawer");
+  if (!drawer) return;
+  const isFs = Boolean(state.drawerFullscreen);
+  const isIns = isFs && Boolean(state.drawerInspectorOpen);
+  document.body?.classList?.toggle("reader-fullscreen-open", isFs);
+  drawer.classList.toggle("fullscreen", isFs);
+  drawer.classList.toggle("inspector-open", isIns);
+  const doc = state.drawerDoc;
+  const pdfToolbarHandlesFs = Boolean(
+    doc && doc.preview_kind === "pdf" && state.drawerActiveTab === "preview" && window.PaperReader?.isActivePdf?.()
+  );
+  const fsBtn = $("btn-drawer-fullscreen");
+  if (fsBtn) {
+    fsBtn.setAttribute?.("aria-pressed", isFs ? "true" : "false");
+    fsBtn.classList.toggle("hidden", !isFs && pdfToolbarHandlesFs);
+    const labelSpan = fsBtn.querySelector?.("span");
+    if (labelSpan) labelSpan.textContent = isFs ? "退出全屏" : "全屏阅读";
+  }
+  const usesPdfBar = Boolean(isFs && pdfToolbarHandlesFs);
+  const needTextBar = Boolean(isFs && doc && !usesPdfBar);
+  drawer.classList.toggle("has-text-fs-bar", needTextBar);
+  if (needTextBar && window.PaperReader?.mountTextFullscreenBar) {
+    const chrome = window.PaperReader.mountTextFullscreenBar(drawer, doc, {
+      activeTab: state.drawerActiveTab,
+      isInspectorOpen: isIns,
+      hideEvidenceActions: state.drawerHideEvidence,
+      onExitFullscreen: () => setDocFullscreen(false),
+      onToggleInspector: () => toggleDocInspector(),
+      onSwitchTab: (t) => setDrawerTab(t),
+      onCaptureExcerpt: () => window.EvidenceUI?.captureCurrent?.(false),
+      onCaptureCode: () => window.EvidenceUI?.captureCurrent?.(true),
+    });
+    chrome?.classList.remove("hidden");
+  } else {
+    window.PaperReader?.cleanupTextMode?.();
+    drawer.querySelector?.("#pr-text-fs-chrome")?.classList.add("hidden");
+    drawer.querySelector?.("#pr-text-fs-bar")?.classList.add("hidden");
+  }
+  window.PaperReader?.setFullscreenState?.(isFs, isIns);
+}
+
+function showFullscreenEscHint() {
+  const hint = $("fs-esc-hint");
+  if (!hint) return;
+  if (state.fsHintTimer) clearTimeout(state.fsHintTimer);
+  hint.classList.remove("hidden");
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => hint.classList.add("visible"));
+  } else {
+    hint.classList.add("visible");
+  }
+  state.fsHintTimer = setTimeout(() => {
+    hint.classList.remove("visible");
+    state.fsHintTimer = setTimeout(() => {
+      hint.classList.add("hidden");
+      state.fsHintTimer = null;
+    }, 200);
+  }, 3000);
+}
+
+function hideFullscreenEscHint() {
+  if (state.fsHintTimer) {
+    clearTimeout(state.fsHintTimer);
+    state.fsHintTimer = null;
+  }
+  const hint = $("fs-esc-hint");
+  if (hint) {
+    hint.classList.remove("visible");
+    hint.classList.add("hidden");
+  }
+}
+
+function setDocFullscreen(open) {
+  const next = Boolean(open);
+  const entering = next && !state.drawerFullscreen;
+  state.drawerFullscreen = next;
+  if (!state.drawerFullscreen) {
+    state.drawerInspectorOpen = false;
+    hideFullscreenEscHint();
+  }
+  syncDocFullscreenUi();
+  if (entering) {
+    showFullscreenEscHint();
+  }
+}
+
+function toggleDocInspector() {
+  if (!state.drawerFullscreen) return;
+  state.drawerInspectorOpen = !state.drawerInspectorOpen;
+  syncDocFullscreenUi();
+}
+
+async function revealDocInFileManager(doc, btn = null) {
+  if (!doc || btn?.disabled) return;
+  if (btn) btn.disabled = true;
+  try {
+    await api("/api/file/reveal", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        kb: doc.kb,
+        project: doc.project,
+        rel_path: doc.relative_path,
+        mode: "reveal",
+      }),
+    });
+  } catch (err) {
+    toast(issueMessage(err), "error");
+  } finally {
+    if (btn && btn.isConnected !== false) btn.disabled = false;
+  }
+}
+
+async function openDocInSystemApp(doc, btn = null) {
+  if (!doc || btn?.disabled) return;
+  if (btn) btn.disabled = true;
+  try {
+    await api("/api/file/reveal", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        kb: doc.kb,
+        project: doc.project,
+        rel_path: doc.relative_path,
+        mode: "open",
+      }),
+    });
+  } catch (err) {
+    toast(issueMessage(err), "error");
+  } finally {
+    if (btn && btn.isConnected !== false) btn.disabled = false;
+  }
+}
+
+async function saveReadingNoteNow({ silent = true } = {}) {
+  if (state.readingNoteTimer) {
+    clearTimeout(state.readingNoteTimer);
+    state.readingNoteTimer = null;
+  }
+  const doc = state.drawerDoc;
+  const input = $("ann-reading-note");
+  if (!doc || !input) return;
+  const val = String(input.value ?? "");
+  if (val === state.readingNoteLastSaved && !state.readingNoteDirty) return;
+  const statusEl = $("reading-note-status");
+  if (statusEl) statusEl.textContent = "保存中…";
+  try {
+    await api("/api/annotations", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        kb: doc.kb,
+        project: doc.project,
+        relative_path: doc.relative_path,
+        reading_note: val,
+      }),
+    });
+    if (state.drawerDoc === doc) {
+      state.readingNoteLastSaved = val;
+      state.readingNoteDirty = String(input.value ?? "") !== val;
+      if (doc.annotation) doc.annotation.reading_note = val;
+      if (statusEl) statusEl.textContent = state.readingNoteDirty ? "未保存…" : "已自动保存";
+    }
+    if (!silent) toast("阅读笔记已保存", "success");
+  } catch (err) {
+    if (statusEl && state.drawerDoc === doc) statusEl.textContent = "保存失败";
+    if (!silent) toast(issueMessage(err), "error");
+  }
+}
+
 function closeDocDrawer() {
+  if (state.readingNoteDirty && state.drawerDoc) {
+    saveReadingNoteNow({ silent: true });
+  }
+  if (state.readingNoteTimer) {
+    clearTimeout(state.readingNoteTimer);
+    state.readingNoteTimer = null;
+  }
+  state.readingNoteDirty = false;
   state.drawerReqSeq += 1;
   state.drawerReturnHit = null;
+  state.drawerFullscreen = false;
+  state.drawerInspectorOpen = false;
+  state.drawerHideEvidence = false;
+  hideFullscreenEscHint();
+  window.PaperReader?.destroy?.();
+  syncDocFullscreenUi();
   $("btn-drawer-return-hit")?.classList.add("hidden");
   const slot = $("drawer-ai-trigger-slot");
   if (slot) slot.innerHTML = "";
@@ -2713,12 +2964,15 @@ function closeDocDrawer() {
 }
 
 function setDrawerTab(tab) {
+  state.drawerActiveTab = tab;
   document.querySelectorAll(".drawer-tab").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === tab);
   });
   $("drawer-tab-preview").classList.toggle("hidden", tab !== "preview");
   $("drawer-tab-ocr")?.classList.toggle("hidden", tab !== "ocr");
   $("drawer-tab-chunks").classList.toggle("hidden", tab !== "chunks");
+  syncDocFullscreenUi();
+  if (tab === "preview") window.PaperReader?.relayout?.();
 }
 
 /* =========================================================================
@@ -7114,53 +7368,56 @@ function wireEvents() {
   // Drawer events
   $("drawer-backdrop").addEventListener("click", closeDocDrawer);
   $("btn-drawer-close").addEventListener("click", closeDocDrawer);
-  $("btn-drawer-expand").addEventListener("click", () => {
-    const d = $("doc-drawer");
-    d.classList.toggle("expanded");
-    $("btn-drawer-expand").textContent = d.classList.contains("expanded") ? "收窄" : "宽屏";
+  $("btn-drawer-fullscreen")?.addEventListener("click", () => {
+    setDocFullscreen(!state.drawerFullscreen);
   });
-  $("btn-drawer-reveal").addEventListener("click", async (e) => {
-    const btn = e.currentTarget;
-    if (!state.drawerDoc || btn.disabled) return;
-    btn.disabled = true;
-    try {
-      await api("/api/file/reveal", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          kb: state.drawerDoc.kb,
-          project: state.drawerDoc.project,
-          rel_path: state.drawerDoc.relative_path,
-          mode: "reveal",
-        }),
-      });
-    } catch (err) {
-      toast(issueMessage(err), "error");
-    } finally {
-      btn.disabled = false;
-    }
+  $("btn-inspector-collapse")?.addEventListener("click", () => {
+    if (state.drawerInspectorOpen) toggleDocInspector();
   });
-  $("btn-drawer-open").addEventListener("click", async (e) => {
-    const btn = e.currentTarget;
-    if (!state.drawerDoc || btn.disabled) return;
-    btn.disabled = true;
-    try {
-      await api("/api/file/reveal", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          kb: state.drawerDoc.kb,
-          project: state.drawerDoc.project,
-          rel_path: state.drawerDoc.relative_path,
-          mode: "open",
-        }),
-      });
-    } catch (err) {
-      toast(issueMessage(err), "error");
-    } finally {
-      btn.disabled = false;
-    }
+  $("btn-drawer-reveal")?.addEventListener("click", (e) => {
+    revealDocInFileManager(state.drawerDoc, e.currentTarget);
   });
+  $("btn-inspector-reveal")?.addEventListener("click", (e) => {
+    revealDocInFileManager(state.drawerDoc, e.currentTarget);
+  });
+  $("btn-inspector-open")?.addEventListener("click", (e) => {
+    openDocInSystemApp(state.drawerDoc, e.currentTarget);
+  });
+  const readingNoteInput = $("ann-reading-note");
+  if (readingNoteInput) {
+    readingNoteInput.addEventListener("input", () => {
+      state.readingNoteDirty = true;
+      const st = $("reading-note-status");
+      if (st) st.textContent = "未保存…";
+      if (state.readingNoteTimer) clearTimeout(state.readingNoteTimer);
+      state.readingNoteTimer = setTimeout(() => saveReadingNoteNow({ silent: true }), 1000);
+    });
+    readingNoteInput.addEventListener("blur", () => {
+      if (state.readingNoteDirty) saveReadingNoteNow({ silent: true });
+    });
+    readingNoteInput.addEventListener("keydown", (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        saveReadingNoteNow({ silent: false });
+      }
+    });
+  }
+  $("btn-insert-note-page")?.addEventListener("click", () => {
+    const ta = $("ann-reading-note");
+    if (!ta) return;
+    const label = $("btn-insert-note-page").textContent.replace(/^\+\s*/, "").trim() || `p.${window.PaperReader?.getCurrentPage?.() || 1}`;
+    const token = `[${label}] `;
+    const start = ta.selectionStart ?? ta.value.length;
+    const end = ta.selectionEnd ?? ta.value.length;
+    const needsNewline = start > 0 && ta.value[start - 1] !== "\n" && ta.value[start - 1] !== " ";
+    const insert = (needsNewline ? "\n" : "") + token;
+    ta.value = ta.value.slice(0, start) + insert + ta.value.slice(end);
+    const pos = start + insert.length;
+    ta.focus();
+    ta.setSelectionRange?.(pos, pos);
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  initGlobalOverflowPopover();
   document.querySelectorAll(".drawer-tab").forEach((b) => {
     b.addEventListener("click", () => setDrawerTab(b.dataset.tab));
   });
@@ -7190,8 +7447,15 @@ function wireEvents() {
           tags,
           clean_status: $("ann-clean-status").disabled ? undefined : $("ann-clean-status").value,
           note: $("ann-note").value,
+          reading_note: $("ann-reading-note") ? $("ann-reading-note").value : undefined,
         }),
       });
+      if ($("ann-reading-note")) {
+        state.readingNoteLastSaved = $("ann-reading-note").value;
+        state.readingNoteDirty = false;
+        const rnSt = $("reading-note-status");
+        if (rnSt) rnSt.textContent = "已保存";
+      }
       invalidateFrontendSearchCache();
       toast("标注已保存（AI 检索已同步可见）", "success");
       await refreshAfterChange();
@@ -7279,6 +7543,11 @@ function wireEvents() {
     const isEditing =
       tag === "input" || tag === "textarea" || (e.target && e.target.isContentEditable);
 
+    if (isDocDrawerOpen() && !state.gsearch.open && !isModalOpen() && e.key !== "Escape") {
+      if (window.PaperReader?.handleKeydown?.(e, { isFullscreen: state.drawerFullscreen, isEditing })) {
+        return;
+      }
+    }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
       if (state.gsearch.open) {
@@ -7310,7 +7579,14 @@ function wireEvents() {
       } else if (isModalOpen()) {
         closeModal();
       } else if (isDocDrawerOpen()) {
-        closeDocDrawer();
+        e.preventDefault?.();
+        if (window.PaperReader?.isFindOpen?.()) {
+          window.PaperReader.closeFind();
+        } else if (state.drawerFullscreen) {
+          setDocFullscreen(false);
+        } else {
+          closeDocDrawer();
+        }
       }
     }
   });
@@ -7324,6 +7600,107 @@ function wireEvents() {
       navigateHistory(1);
     }
   });
+}
+
+function initGlobalOverflowPopover() {
+  if (typeof window.getComputedStyle !== "function" || !document.body?.appendChild) return;
+  let pop = $("global-overflow-popover");
+  if (pop?.dataset?.bound === "1") return;
+  if (!pop) {
+    pop = document.createElement("div");
+    pop.id = "global-overflow-popover";
+    pop.className = "global-overflow-popover hidden";
+    pop.setAttribute("role", "tooltip");
+    document.body.appendChild(pop);
+  }
+  pop.dataset.bound = "1";
+
+  const SKIP_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT", "OPTION", "CANVAS", "IFRAME", "SVG", "VIDEO", "AUDIO", "BODY", "HTML"]);
+  const SKIP_SELECTOR = ".pr-text-layer, .global-overflow-popover, .pr-stage, .drawer-pane, .main-content, .sidebar-scroll, .drawer-inspector, .modal-body, .table-wrap, .reading-context, .pr-outline-body";
+
+  let activeEl = null;
+  let showTimer = null;
+
+  const restoreTitle = (el) => {
+    if (!el || !el.dataset) return;
+    if ("origTitle" in el.dataset) {
+      if (el.dataset.origTitle) el.setAttribute?.("title", el.dataset.origTitle);
+      delete el.dataset.origTitle;
+    }
+  };
+
+  const hide = () => {
+    if (showTimer) {
+      clearTimeout(showTimer);
+      showTimer = null;
+    }
+    if (activeEl) {
+      restoreTitle(activeEl);
+      activeEl = null;
+    }
+    pop.classList.remove("visible");
+    pop.classList.add("hidden");
+  };
+
+  const findTruncatedTarget = (raw) => {
+    let el = raw && raw.nodeType === 1 ? raw : raw?.parentElement;
+    for (let depth = 0; el && depth < 4; depth++, el = el.parentElement) {
+      if (SKIP_TAGS.has(el.tagName)) return null;
+      if (el.matches?.(SKIP_SELECTOR)) return null;
+      if (!el.clientWidth || !el.clientHeight) continue;
+      const cs = window.getComputedStyle(el);
+      const clipsX = (cs.overflowX === "hidden" || cs.overflowX === "clip" || cs.textOverflow === "ellipsis") && el.scrollWidth > el.clientWidth + 1;
+      const clipsY = (cs.overflowY === "hidden" || cs.overflowY === "clip") && cs.webkitLineClamp && cs.webkitLineClamp !== "none" && el.scrollHeight > el.clientHeight + 1;
+      if (!clipsX && !clipsY) continue;
+      const fullText = String(el.dataset?.fullText || el.dataset?.origTitle || el.getAttribute?.("title") || el.textContent || "").replace(/\s+/g, " ").trim();
+      if (fullText.length >= 2) return { el, fullText };
+    }
+    return null;
+  };
+
+  const showFor = (el, fullText) => {
+    if (!el.isConnected) return;
+    if (activeEl && activeEl !== el) restoreTitle(activeEl);
+    activeEl = el;
+    const nativeTitle = el.getAttribute?.("title");
+    if (nativeTitle) {
+      el.dataset.origTitle = nativeTitle;
+      el.removeAttribute?.("title");
+    }
+    pop.textContent = fullText;
+    pop.classList.remove("hidden");
+    const rect = el.getBoundingClientRect();
+    const popRect = pop.getBoundingClientRect();
+    const pad = 12;
+    let left = Math.min(Math.max(pad, rect.left), Math.max(pad, window.innerWidth - popRect.width - pad));
+    let top = rect.bottom + 6;
+    if (top + popRect.height > window.innerHeight - pad) {
+      top = Math.max(pad, rect.top - popRect.height - 6);
+    }
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+    pop.classList.add("visible");
+  };
+
+  document.addEventListener("mouseover", (e) => {
+    const found = findTruncatedTarget(e.target);
+    if (!found) {
+      if (activeEl && !activeEl.contains(e.target)) hide();
+      return;
+    }
+    if (found.el === activeEl && !pop.classList.contains("hidden")) return;
+    if (showTimer) clearTimeout(showTimer);
+    showTimer = setTimeout(() => showFor(found.el, found.fullText), 110);
+  });
+
+  document.addEventListener("mouseout", (e) => {
+    if (!activeEl && !showTimer) return;
+    if (activeEl && e.relatedTarget && activeEl.contains(e.relatedTarget)) return;
+    hide();
+  });
+  document.addEventListener("pointerdown", hide, true);
+  document.addEventListener("scroll", hide, true);
+  document.addEventListener("keydown", hide, true);
 }
 
 window.closeModal = closeModal;

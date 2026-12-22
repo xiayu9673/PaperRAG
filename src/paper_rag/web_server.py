@@ -15,6 +15,7 @@ import hmac
 import secrets
 import json
 import logging
+import mimetypes
 import os
 import re
 import shutil
@@ -125,6 +126,8 @@ from paper_rag.web_snapshot import MAX_REQUEST, PAGE_POLICY, read_snapshot, save
 from paper_rag import __version__
 
 logger = logging.getLogger("paper_rag.studio")
+# Ensure ES module scripts (.mjs, e.g. vendored PDF.js worker) always serve with a valid JS MIME type on macOS & Windows.
+mimetypes.add_type("application/javascript", ".mjs")
 
 WEB_ASSETS_DIR = Path(__file__).resolve().parent / "web"
 SAFE_SUBKB_SEGMENT_RE = re.compile(r"^[^/\\\0:*?\"<>|]{1,80}$")
@@ -916,7 +919,7 @@ def create_app(
                 html = html.replace(f"/assets/{asset}", f"/assets/{asset}?v={file.stat().st_mtime_ns}")
         css_file = WEB_ASSETS_DIR / "styles.css"
         js_file = WEB_ASSETS_DIR / "app.js"
-        for asset in ("transcription.js", "transcription.css"):
+        for asset in ("transcription.js", "transcription.css", "reader.js", "reader.css"):
             file = WEB_ASSETS_DIR / asset
             if file.is_file():
                 html = html.replace(f"/assets/{asset}", f"/assets/{asset}?v={file.stat().st_mtime_ns}")
@@ -1082,10 +1085,33 @@ def create_app(
             preview_kind = "pdf" if ext == ".pdf" else "text"
             preview_text = ""
             preview_truncated = False
+            preview_outline: list[dict[str, Any]] = []
 
             if preview_kind == "text" and not focused:
                 parsed = await anyio.to_thread.run_sync(parse_document, target)
-                full_text = "\n\n".join(b.text for b in parsed.blocks)
+                parts: list[str] = []
+                offset = 0
+                prev_section = ""
+                for b in parsed.blocks:
+                    if b.section and b.section != prev_section and offset < 120_000 and len(preview_outline) < 400:
+                        sec = b.section.strip()
+                        if sec:
+                            lvl = 0
+                            if b.text.startswith("###"):
+                                lvl = 2
+                            elif b.text.startswith("##"):
+                                lvl = 1
+                            elif sec.startswith(("（", "(")) or re.match(r"^\d+\.\d+\.\d+", sec):
+                                lvl = 2 if re.match(r"^\d+\.\d+\.\d+", sec) else 1
+                            elif re.match(r"^\d+\.\d+\b", sec):
+                                lvl = 1
+                            preview_outline.append(
+                                {"title": sec[:100], "offset": offset, "level": lvl}
+                            )
+                            prev_section = b.section
+                    parts.append(b.text)
+                    offset += len(b.text) + 2
+                full_text = "\n\n".join(parts)
                 if len(full_text) > 120_000:
                     preview_text = full_text[:120_000]
                     preview_truncated = True
@@ -1166,6 +1192,7 @@ def create_app(
                     "focus": focus,
                     "preview_text": preview_text,
                     "preview_truncated": preview_truncated,
+                    "preview_outline": preview_outline,
                     "raw_url": raw_url,
                     "snapshot_url": raw_url.replace("/api/file/raw?", "/api/file/snapshot?", 1)
                     if snapshot_companion(target) else None,
@@ -2061,15 +2088,16 @@ def create_app(
             if not isinstance(tags_raw, list) or not all(isinstance(t, str) for t in tags_raw):
                 return _err("请检查标签，多项标签之间用逗号分隔。")
 
-        for field_name in ("title", "year_or_date", "author_or_role", "note"):
+        for field_name in ("title", "year_or_date", "author_or_role", "note", "reading_note"):
             val = body.get(field_name)
             if val is not None and not isinstance(val, str):
-                return _err("标注内容格式不对。请检查标题、日期、作者和备注。")
+                return _err("标注内容格式不对。请检查标题、日期、作者、备注和阅读笔记。")
 
         title_val = body.get("title")
         year_or_date = body.get("year_or_date")
         author_or_role = body.get("author_or_role")
         note_val = body.get("note")
+        reading_note_val = body.get("reading_note")
 
         read_status = body.get("read_status")
         if read_status is not None:
@@ -2101,6 +2129,7 @@ def create_app(
                 read_status=read_status,
                 clean_status=clean_status,
                 note=note_val,
+                reading_note=reading_note_val,
             )
             return JSONResponse({"ok": True, "annotation": ann})
         except Exception as exc:

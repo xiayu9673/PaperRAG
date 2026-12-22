@@ -31,7 +31,10 @@ def check_review_files(archive: ZipFile, root: str, platform: str) -> None:
     files.update(src / path for path in ("qualitative_mcp.py", "web/analysis.js", "web/analysis.css", "web/insights.js", "web/curation.css", "web/curation.js", "web/arguments.css", "web/arguments.js", "web/focus.js", "web/explore.css", "web/explore.js", "web/diagrams.js"))
     files.update(src / "web" / name for name in ("qualitative.js", "qualitative.css", "comparison.js", "comparison.css", "process.js", "findings.js", "findings.css"))
     files.update(src / "web" / name for name in ("evidence.js", "evidence.css"))
-    files.update(src / path for path in ("web/backup.js", "web/citations.js", "web/review.js", "web/review.css", "web/app.js", "web/index.html",
+    files.update(src / path for path in ("web/backup.js", "web/citations.js", "web/reader.js", "web/reader.css",
+                                                 "web/vendor/pdfjs/pdf.min.mjs", "web/vendor/pdfjs/pdf.worker.min.mjs",
+                                                 "web/vendor/pdfjs/LICENSE",
+                                                 "web/review.js", "web/review.css", "web/app.js", "web/index.html",
                                                  "web/styles.css", "skills/paper-rag-review/SKILL.md"))
     files.update(Path("browser_extension") / path for path in (
         "manifest.json", "background/service_worker.js", "background/batch.js", "content/extractor.js",

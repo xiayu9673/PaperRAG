@@ -146,6 +146,7 @@ class StudioStore:
                     read_status TEXT NOT NULL DEFAULT 'unread',
                     clean_status TEXT NOT NULL DEFAULT 'raw',
                     note TEXT NOT NULL DEFAULT '',
+                    reading_note TEXT NOT NULL DEFAULT '',
                     ai_summary TEXT NOT NULL DEFAULT '',
                     ai_summary_model TEXT NOT NULL DEFAULT '',
                     ai_summary_updated_at TEXT NOT NULL DEFAULT '',
@@ -238,7 +239,7 @@ class StudioStore:
                     str(r["name"])
                     for r in self._conn.execute("PRAGMA table_info(doc_annotations)").fetchall()
                 }
-                for col_name in ("title", "ai_summary", "ai_summary_model", "ai_summary_updated_at"):
+                for col_name in ("title", "reading_note", "ai_summary", "ai_summary_model", "ai_summary_updated_at"):
                     if col_name not in cols:
                         self._conn.execute(
                             f"ALTER TABLE doc_annotations ADD COLUMN {col_name} TEXT NOT NULL DEFAULT ''"
@@ -846,6 +847,7 @@ class StudioStore:
             "clean_status": ("verified" if row["kb"] == "primary" and is_policy_path(row["relative_path"])
                              else str(row["clean_status"])),
             "note": str(row["note"]),
+            "reading_note": str(row["reading_note"]) if "reading_note" in keys else "",
             "ai_summary": str(row["ai_summary"]) if "ai_summary" in keys else "",
             "ai_summary_model": str(row["ai_summary_model"]) if "ai_summary_model" in keys else "",
             "ai_summary_updated_at": str(row["ai_summary_updated_at"]) if "ai_summary_updated_at" in keys else "",
@@ -879,6 +881,7 @@ class StudioStore:
                     "read_status": "unread",
                     "clean_status": "verified" if kb == "primary" and is_policy_path(norm_rel) else "raw",
                     "note": "",
+                    "reading_note": "",
                     "ai_summary": "",
                     "ai_summary_model": "",
                     "ai_summary_updated_at": "",
@@ -919,6 +922,7 @@ class StudioStore:
         read_status: str | None = None,
         clean_status: str | None = None,
         note: str | None = None,
+        reading_note: str | None = None,
         ai_summary: str | None = None,
         ai_summary_model: str | None = None,
         ai_summary_updated_at: str | None = None,
@@ -935,6 +939,7 @@ class StudioStore:
             ("year_or_date", year_or_date),
             ("author_or_role", author_or_role),
             ("note", note),
+            ("reading_note", reading_note),
         ):
             if val is not None and not isinstance(val, str):
                 raise ValueError(f"{field_name} must be a string")
@@ -979,6 +984,7 @@ class StudioStore:
                                             (eff_project, norm_rel)).fetchone()
                 new_clean = stored[0] if stored else "raw"
             new_note = note if note is not None else cur_val["note"]
+            new_reading_note = reading_note if reading_note is not None else cur_val.get("reading_note", "")
             new_ai_summary = ai_summary if ai_summary is not None else cur_val["ai_summary"]
             new_ai_model = (
                 ai_summary_model if ai_summary_model is not None else cur_val["ai_summary_model"]
@@ -998,10 +1004,10 @@ class StudioStore:
                 """
                 INSERT INTO doc_annotations(
                     kb, project, relative_path, title, year_or_date, author_or_role,
-                    tags_json, read_status, clean_status, note,
+                    tags_json, read_status, clean_status, note, reading_note,
                     ai_summary, ai_summary_model, ai_summary_updated_at,
                     metadata_probed, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(kb, project, relative_path) DO UPDATE SET
                     title = excluded.title,
                     year_or_date = excluded.year_or_date,
@@ -1010,6 +1016,7 @@ class StudioStore:
                     read_status = excluded.read_status,
                     clean_status = excluded.clean_status,
                     note = excluded.note,
+                    reading_note = excluded.reading_note,
                     ai_summary = excluded.ai_summary,
                     ai_summary_model = excluded.ai_summary_model,
                     ai_summary_updated_at = excluded.ai_summary_updated_at,
@@ -1027,6 +1034,7 @@ class StudioStore:
                     new_read,
                     new_clean,
                     new_note,
+                    new_reading_note,
                     new_ai_summary,
                     new_ai_model,
                     new_ai_updated,

@@ -9,6 +9,7 @@
   --bg-track: #e7e3da;
   --bg-switch-off: #cfc8b8;
   --bg-pdf-frame: #e5e5e5;
+  --bg-reader-stage: #ece9e1;
   --border-hairline: rgba(28, 25, 23, 0.06);
   --border: rgba(28, 25, 23, 0.10);
   --border-strong: rgba(28, 25, 23, 0.16);
@@ -55,6 +56,8 @@
   --mark-ink: #332916;
   --mark-strong-bg: #f3c46b;
   --mark-strong-ink: #352609;
+  --reader-find-bg: rgba(243, 196, 107, 0.42);
+  --reader-find-current-bg: rgba(217, 119, 6, 0.46);
 
   --radius-sm: 6px;
   --radius-md: 10px;
@@ -73,8 +76,10 @@
   --z-popover: 45;
   --z-notification: 48;
   --z-drawer: 50;
+  --z-reader-fullscreen: 55;
   --z-modal: 60;
   --z-palette: 75;
+  --z-tooltip: 85;
 
   --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-serif: "Songti SC", "STSong", "Noto Serif SC", Georgia, serif;
@@ -103,6 +108,7 @@ html, body {
   margin: 0;
   padding: 0;
   height: 100%;
+  overflow: hidden;
   background: var(--bg-canvas);
   color: var(--ink);
   font-family: var(--font-sans);
@@ -128,7 +134,7 @@ html, body {
 .app-shell {
   display: grid;
   grid-template-columns: 280px minmax(0, 1fr);
-  height: 100vh;
+  height: 100%;
   overflow: hidden;
 }
 
@@ -138,7 +144,7 @@ html, body {
   border-right: 1px solid var(--border-hairline);
   display: flex;
   flex-direction: column;
-  height: 100vh;
+  height: 100%;
   overflow: hidden;
 }
 
@@ -707,7 +713,7 @@ html, body {
 /* Main Canvas */
 .main-canvas {
   min-width: 0;
-  height: 100vh;
+  height: 100%;
   overflow-y: auto;
   padding: 22px 28px 48px;
 }
@@ -1938,11 +1944,8 @@ html, body {
   z-index: var(--z-drawer);
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   transition: width 0.2s ease;
-}
-
-.doc-drawer.expanded {
-  width: min(1080px, 96vw);
 }
 
 .drawer-header {
@@ -3561,7 +3564,6 @@ details.settings-card[open] > summary.settings-card-title {
 .matched-passage mark { background: var(--mark-strong-bg); color: var(--mark-strong-ink); font-weight: bold; }
 .reading-pdf { display: grid; grid-template-rows: 40% 60%; gap: 6px; height: 100%; min-height: 390px; }
 .reading-pdf > * { min-width: 0; min-height: 0; }
-.doc-drawer.expanded .reading-pdf { grid-template-columns: minmax(260px, 35%) 1fr; grid-template-rows: 100%; }
 
 .gap-options { display: flex; gap: 10px 24px; flex-wrap: wrap; }
 .gap-options label { flex-direction: row; align-items: center; }
@@ -3570,9 +3572,6 @@ details.settings-card[open] > summary.settings-card-title {
 .gap-coverage p { white-space: pre-wrap; }
 .ai-gap-pick-row select { margin-top: 4px; }
 .action-dialog .modal-form > div:not(.modal-footer) { white-space: pre-line; line-height: 1.65; }
-@media (max-width: 760px) {
-  .doc-drawer.expanded .reading-pdf { grid-template-columns: 100%; grid-template-rows: 40% 60%; }
-}
 
 .action-dialog:has(.confirm-fields) { width: min(510px, 94vw); }
 .confirm-fields {
@@ -3657,4 +3656,30 @@ details.settings-card[open] > summary.settings-card-title {
     background-position: right 9px center;
     background-size: 12px 12px;
   }
+}
+
+/* Global hover full-text popover for ellipsis-truncated labels */
+.global-overflow-popover {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: var(--z-tooltip);
+  max-width: min(440px, calc(100vw - 24px));
+  padding: 7px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-popover);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.55;
+  word-break: break-word;
+  white-space: pre-wrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 110ms var(--ease-out);
+}
+
+.global-overflow-popover.visible {
+  opacity: 1;
 }

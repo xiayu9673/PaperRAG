@@ -197,7 +197,7 @@
   const active=()=>state.activeView==="evidence";
   const post=(action,body={},signal)=>request(action,{...scope,...body},signal);
   let scope=null, topics=[], filters={}, selected="", entries=[], compare=[], sequence=0, controller, next;
-  let analysis=false, workspace=null;
+  let analysis=false, workspace=null, drawerCapture=null;
   let returnToList=false, jumpTo=null, literatureOnly=false, lastProject="";
   const currentProject=()=>literatureOnly?"":state.selectedProject||"";
   function jump(opts){
@@ -227,7 +227,9 @@
     tools.innerHTML=btn("excerpt","保存摘录","secondary")+
       (window.Qualitative?btn("code","编码","secondary"):"")+btn("back",analysis?(workspace?.returnLabel?.()||"← 返回编码"):"← 返回证据");
     const tabs=document.querySelector(".drawer-tabs");
-    tabs.appendChild(tools);
+    const fsBtn=$("btn-drawer-fullscreen");
+    if (fsBtn && fsBtn.parentElement === tabs) tabs.insertBefore(tools, fsBtn);
+    else tabs.appendChild(tools);
     by("back").hidden=!active();
     by("back").onclick=closeDocDrawer;
     by("excerpt").hidden=!!options?.record;
@@ -242,14 +244,17 @@
       const tab=document.querySelector(".drawer-tab.active")?.dataset.tab;
       const ocr=tab==="ocr";
       const pane=$("drawer-tab-"+tab);
-      const hint=selection(pane.querySelector(".matched-passage") || pane.querySelector(".text-preview") || pane);
+      const pdfSel=(tab==="preview" && window.PaperReader?.getSelectionText?.()) || "";
+      const hint=pdfSel || selection(pane.querySelector(".matched-passage") || pane.querySelector(".text-preview") || pane);
       const f=(tab==="preview" && doc.focus) || {};
+      const readerPage=(tab==="preview" && window.PaperReader?.getCurrentPage?.()) || 0;
       const ref={kb:doc.kb,project:doc.project,relative_path:ocr?doc.derived_text_rel_path:doc.relative_path,
-        page:f.page || Number(doc.raw_url.split("#page=")[1]) || 1, segment_id:f.segment_id,
+        page:readerPage || f.page || Number(doc.raw_url.split("#page=")[1]) || 1, segment_id:f.segment_id,
         edition:f.review_version?"confirmed":"",review_version:f.review_version};
       const match=pane.querySelector(".matched-passage mark")?.textContent;
       capture(ref,hint || match || "","","",coding);
     };
+    drawerCapture=options?.record ? null : startCapture;
     if(options?.evidence){
       const {item,proof}=options.evidence;
       const reading=document.createElement("div");
@@ -793,8 +798,9 @@
   window.EvidenceUI={
     fromComparison(topic,id){literatureOnly=false;jump({filters:{topic_id:topic},id});},
     attach,capture,enter,leave,
+    captureCurrent(coding){ drawerCapture?.(Boolean(coding)); },
     updateNav(){ $("nav-evidence").classList.toggle("active",active()); },
-    detach(){ by("drawer")?.remove(); },
+    detach(){ drawerCapture=null; by("drawer")?.remove(); },
     dialog,editions,canReviewPrivacy,reviewPrivacy,
     impact: project=>request("impact",{project}),
     switchTo(name){
@@ -803,6 +809,7 @@
       back.classList.toggle("hidden",!returnToList);
     },
     onClose(){
+      drawerCapture=null;
       by("drawer")?.remove();
       if(active()&&workspace)workspace.resume();
       else if(active()&&selected&&by("detail"))detail(selected,true);

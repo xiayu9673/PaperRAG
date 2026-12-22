@@ -20,6 +20,7 @@
 @property(nonatomic) BOOL retryOnReopen;
 @property(nonatomic) BOOL recoveryPending;
 @property(nonatomic) BOOL reloading;
+@property(nonatomic) BOOL enteredInitialFullScreen;
 @property(nonatomic, copy) NSString *delayedRecovery;
 @end
 
@@ -57,6 +58,8 @@
     NSMenu *window = [self addMenu:@"窗口"];
     [window addItemWithTitle:@"最小化" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
     [window addItemWithTitle:@"缩放" action:@selector(performZoom:) keyEquivalent:@""];
+    NSMenuItem *fsItem = [window addItemWithTitle:@"进入全屏" action:@selector(toggleFullScreen:) keyEquivalent:@"f"];
+    fsItem.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagCommand;
     NSApp.windowsMenu = window;
 }
 
@@ -72,6 +75,7 @@
     win.delegate = self;
     win.title = title;
     win.minSize = NSMakeSize(800, 560);
+    win.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
     [win center];
     return win;
 }
@@ -83,7 +87,6 @@
     self.home = [NSURL URLWithString:[NSString stringWithFormat:@"http://127.0.0.1:%@/", port]];
     self.previewWindows = [NSMutableSet set];
     self.window = [self newWindow:self.appName];
-    [self.window setFrameAutosaveName:@"PaperRAGMainWindow"];
     WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
     [configuration.userContentController addUserScript:[[WKUserScript alloc]
         initWithSource:@"window.paperRagNativeDownloads=true"
@@ -94,6 +97,15 @@
     self.window.contentView = self.web;
     [self showStudio:nil];
     [self reloadStudio:nil];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self.enteredInitialFullScreen &&
+            self.window.visible &&
+            self.window.canBecomeKeyWindow &&
+            !(self.window.styleMask & NSWindowStyleMaskFullScreen)) {
+            self.enteredInitialFullScreen = YES;
+            [self.window toggleFullScreen:nil];
+        }
+    });
 }
 
 - (void)showStudio:(id)sender {

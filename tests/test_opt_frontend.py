@@ -918,4 +918,127 @@ def test_sync_banner_waits_until_all_notification_tasks_finish(tmp_path: Path) -
     }
 
 
+def test_drawer_fullscreen_button_merge_and_layered_escape(tmp_path: Path) -> None:
+    """Drawer header merges system-open & wide toggle into fullscreen reading; Esc peels find -> fullscreen -> drawer."""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert 'id="btn-drawer-fullscreen"' in html
+    assert 'id="btn-drawer-open"' not in html
+    assert 'id="btn-drawer-expand"' not in html
+    # Fullscreen button for non-PDF / chunks lives in .drawer-tabs (to the right of 编码), not .drawer-header-actions
+    tabs_block = html[html.index('class="drawer-tabs"'):html.index('class="drawer-body"')]
+    header_actions_block = html[html.index('class="drawer-header-actions"'):html.index('class="drawer-title-line"')]
+    assert 'id="btn-drawer-fullscreen"' in tabs_block
+    assert 'id="btn-drawer-fullscreen"' not in header_actions_block
+    ev_js = (ROOT_DIR / "src/paper_rag/web/evidence.js").read_text(encoding="utf-8")
+    assert 'insertBefore(tools, fsBtn)' in ev_js
+    assert 'id="btn-inspector-open"' in html
+    assert 'id="btn-inspector-reveal"' in html
+    assert 'id="btn-inspector-collapse"' in html
+    assert 'id="fs-esc-hint"' in html
+    assert 'id="reading-note-panel"' in html
+    assert 'id="ann-reading-note"' in html
+    assert 'id="btn-insert-note-page"' in html
+    assert 'id="reading-note-status"' in html
+    assert "/assets/reader.css" in html
+    assert "/assets/reader.js" in html
+
+    reader_js = (ROOT_DIR / "src/paper_rag/web/reader.js").read_text(encoding="utf-8")
+    assert 'data-pr-action="enter-fs"' in reader_js
+    assert reader_js.index('data-pr-action="find"') < reader_js.index('data-pr-action="enter-fs"')
+    assert 'data-pr-tfs="outline"' in reader_js
+    assert 'data-pr-tfs="find"' in reader_js
+    assert 'id="pr-text-find-bar"' in reader_js
+    assert 'id = "pr-text-outline-pane"' in reader_js
+    assert "cleanupTextMode" in reader_js
+
+    reader_css = (ROOT_DIR / "src/paper_rag/web/reader.css").read_text(encoding="utf-8")
+    assert ".pr-vscroll" in reader_css
+    assert ".pr-vscroll-thumb" in reader_css
+    assert ".text-preview .pr-find-hit" in reader_css
+    styles_css = STYLES_CSS.read_text(encoding="utf-8")
+    html_body_block = re.search(r"html,\s*body\s*\{([^}]+)\}", styles_css)
+    assert html_body_block and "overflow: hidden" in html_body_block.group(1)
+
+    app_js = (ROOT_DIR / "src/paper_rag/web/app.js").read_text(encoding="utf-8")
+    assert "文档较长，当前预览前 12 万字；浏览全文请" in app_js
+    assert "点击「用系统打开」或" not in app_js
+
+    # Desktop wrappers open full-screen (macOS native green-button Space) / maximized (Windows)
+    macos_src = (ROOT_DIR / "scripts/PaperRAGDesktop.m").read_text(encoding="utf-8")
+    win_src = (ROOT_DIR / "scripts/PaperRAGDesktop.cs").read_text(encoding="utf-8")
+    assert "toggleFullScreen:" in macos_src and "enteredInitialFullScreen" in macos_src
+    assert "FormWindowState.Maximized" in win_src
+
+    res = _run_js(
+        """
+        wireEvents();
+        let findOpen = true;
+        let destroyedCount = 0;
+        let lastFsState = null;
+        window.PaperReader = {
+          isActivePdf: () => true,
+          isFindOpen: () => findOpen,
+          closeFind: () => { const was = findOpen; findOpen = false; return was; },
+          setFullscreenState: (fs, ins) => { lastFsState = { fs, ins }; },
+          destroy: () => { destroyedCount += 1; },
+          relayout: () => {},
+        };
+
+        state.drawerDoc = { kb: 'theory', project: '', relative_path: '01_A/demo.pdf', preview_kind: 'pdf', title: 'demo' };
+        state.drawerActiveTab = 'preview';
+        $('notification-center').classList.add('hidden');
+        $('modal-backdrop').classList.add('hidden');
+        $('doc-drawer').classList.remove('hidden');
+        $('drawer-backdrop').classList.remove('hidden');
+
+        // Normal PDF preview hides header fullscreen button (PDF toolbar holds it next to Find)
+        syncDocFullscreenUi();
+        const headerFsHiddenOnPdf = $('btn-drawer-fullscreen').classList.contains('hidden');
+
+        // Enter fullscreen reading
+        setDocFullscreen(true);
+        const enteredFs = state.drawerFullscreen && $('doc-drawer').classList.contains('fullscreen');
+        const escHintShownOnEnter = !$('fs-esc-hint').classList.contains('hidden');
+        toggleDocInspector();
+        const inspectorOpened = state.drawerInspectorOpen && $('doc-drawer').classList.contains('inspector-open');
+
+        // Top-right collapse button inside inspector folds sidebar immediately
+        $('btn-inspector-collapse').dispatchEvent('click');
+        const collapsedViaBtn = !state.drawerInspectorOpen && !$('doc-drawer').classList.contains('inspector-open');
+        toggleDocInspector();
+
+        // Esc #1: closes find bar first, stays in fullscreen
+        await dispatchDocEvent('keydown', { key: 'Escape', target: { tagName: 'BODY' }, preventDefault() {} });
+        const afterEsc1 = { findOpen, fs: state.drawerFullscreen, drawerOpen: !$('doc-drawer').classList.contains('hidden') };
+
+        // Esc #2: exits fullscreen & closes inspector, hides Esc hint, keeps drawer open
+        await dispatchDocEvent('keydown', { key: 'Escape', target: { tagName: 'BODY' }, preventDefault() {} });
+        const afterEsc2 = {
+          fs: state.drawerFullscreen,
+          ins: state.drawerInspectorOpen,
+          drawerOpen: !$('doc-drawer').classList.contains('hidden'),
+          escHintHiddenOnExit: $('fs-esc-hint').classList.contains('hidden'),
+        };
+
+        // Esc #3: closes drawer and destroys reader
+        await dispatchDocEvent('keydown', { key: 'Escape', target: { tagName: 'BODY' }, preventDefault() {} });
+        const afterEsc3 = { drawerClosed: $('doc-drawer').classList.contains('hidden'), destroyedCount, docCleared: state.drawerDoc === null };
+
+        __out({ headerFsHiddenOnPdf, enteredFs, escHintShownOnEnter, inspectorOpened, collapsedViaBtn, lastFsState, afterEsc1, afterEsc2, afterEsc3 });
+        """,
+        tmp_path,
+        setup_js=_make_dom_setup_js(),
+    )
+
+    assert res["headerFsHiddenOnPdf"] is True
+    assert res["enteredFs"] is True
+    assert res["escHintShownOnEnter"] is True
+    assert res["inspectorOpened"] is True
+    assert res["collapsedViaBtn"] is True
+    assert res["afterEsc1"] == {"findOpen": False, "fs": True, "drawerOpen": True}
+    assert res["afterEsc2"] == {"fs": False, "ins": False, "drawerOpen": True, "escHintHiddenOnExit": True}
+    assert res["afterEsc3"] == {"drawerClosed": True, "destroyedCount": 1, "docCleared": True}
+
+
+
 

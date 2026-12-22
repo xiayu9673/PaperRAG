@@ -175,6 +175,25 @@ def test_p1_11_file_raw_blocks_hidden_unsupported_and_sets_nosniff(tmp_path: Pat
             )
             assert ok.status_code == 200
             assert ok.headers.get("x-content-type-options") == "nosniff"
+
+            # Vendored offline PDF.js ES modules & reader assets serve cleanly with JS/CSS MIME types
+            for asset_path, expected_mime in (
+                ("/assets/vendor/pdfjs/pdf.min.mjs", "javascript"),
+                ("/assets/vendor/pdfjs/pdf.worker.min.mjs", "javascript"),
+                ("/assets/reader.js", "javascript"),
+                ("/assets/reader.css", "text/css"),
+            ):
+                r_asset = client.get(asset_path)
+                assert r_asset.status_code == 200, f"Asset missing: {asset_path}"
+                assert expected_mime in r_asset.headers.get("content-type", "").lower(), (
+                    asset_path,
+                    r_asset.headers.get("content-type"),
+                )
+
+            home = client.get("/")
+            assert home.status_code == 200
+            assert "/assets/reader.css?v=" in home.text
+            assert "/assets/reader.js?v=" in home.text
     finally:
         engine.close()
 

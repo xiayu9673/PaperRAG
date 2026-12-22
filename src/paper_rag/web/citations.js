@@ -144,7 +144,12 @@ function scanControls(pane, doc, page, {returnHit: hit, record, suggestion, edit
     if (currentPage !== number) box.elements.printed.value = "";
     currentPage = number;
     candidates.value = String(number);
-    pane.querySelector(".pdf-frame").src = doc.raw_url.split("#")[0] + "#page=" + number;
+    if (window.PaperReader?.isActivePdf?.()) {
+      window.PaperReader.goToPage(number, { behavior: "auto" });
+    } else {
+      const frame = pane.querySelector(".pdf-frame");
+      if (frame) frame.src = doc.raw_url.split("#")[0] + "#page=" + number;
+    }
   }
   function present(res) {
     if (!res) return;

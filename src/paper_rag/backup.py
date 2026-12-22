@@ -478,6 +478,8 @@ def _import_table(z, name, table, db, cfg, m, skip_index, rehearsal):
             if skip_index:
                 continue
             row = json.loads(line)
+            if isinstance(row, dict) and table == "doc_annotations" and "reading_note" in fields and "reading_note" not in row:
+                row["reading_note"] = ""
             _check(isinstance(row, dict) and set(row) == set(fields))
             if row.get("relative_path"):
                 _safe(row["relative_path"])
