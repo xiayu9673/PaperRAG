@@ -37,6 +37,16 @@ class Recording:
     # Filetrans streams a fully framed, metadata-free file from this same handle.
     container: str = ""
     byte_size: int = 0
+    # Optional unlinked temp copy of the uploaded original audio for local playback binding.
+    original: BinaryIO | None = None
+    original_suffix: str = ""
+
+    def close(self) -> None:
+        try:
+            self.pcm.close()
+        finally:
+            if self.original is not None:
+                self.original.close()
 
     def clip(self, index: int) -> bytes:
         start, stop = self.boundaries[index:index + 2]
@@ -114,90 +124,120 @@ def _compact_file(source: Path, dest: Path) -> None:
         raise InputProblem("转换后仍超过临时上传限制，请将录音分成较短的部分。")
 
 
-def prepare(stream: BinaryIO, suffix: str, long_form: bool = False) -> Recording:
+def prepare(
+    stream: BinaryIO,
+    suffix: str,
+    long_form: bool = False,
+    *,
+    keep_original: bool = False,
+) -> Recording:
     if suffix not in (".wav", ".mp3", ".m4a"):
         raise InputProblem("请选择 MP3、M4A 或 WAV 录音。")
     max_bytes = LONG_BYTES if long_form else MAX_BYTES
     max_seconds = LONG_SECONDS if long_form else MAX_SECONDS
-    with tempfile.TemporaryDirectory(prefix="pr-audio-") as scratch:
-        scratch_dir = Path(scratch)
-        source = scratch_dir / ("input" + suffix)
-        digest = hashlib.sha256()
-        with source.open("wb") as out:
-            while block := stream.read(1024 * 1024):
-                if out.tell() + len(block) > max_bytes:
-                    if long_form:
-                        raise InputProblem("整段转写单份录音最多 2 GB。请分开选择。")
-                    raise InputProblem("录音超过 512 MB。请先在本机分段或压缩后再选择。")
-                digest.update(block)
-                out.write(block)
-        native = False
-        if suffix == ".wav":
+    original_handle: BinaryIO | None = tempfile.TemporaryFile() if keep_original else None
+    try:
+        with tempfile.TemporaryDirectory(prefix="pr-audio-") as scratch:
+            scratch_dir = Path(scratch)
+            source = scratch_dir / ("input" + suffix)
+            digest = hashlib.sha256()
+            with source.open("wb") as out:
+                while block := stream.read(1024 * 1024):
+                    if out.tell() + len(block) > max_bytes:
+                        if long_form:
+                            raise InputProblem("整段转写单份录音最多 2 GB。请分开选择。")
+                        raise InputProblem("录音超过 512 MB。请先在本机分段或压缩后再选择。")
+                    digest.update(block)
+                    out.write(block)
+                    if original_handle is not None:
+                        original_handle.write(block)
+            if original_handle is not None:
+                original_handle.seek(0)
+            native = False
+            if suffix == ".wav":
+                try:
+                    with wave.open(str(source)) as reader:
+                        native = reader.getparams()[:3] == (1, 2, RATE)
+                except (wave.Error, EOFError):
+                    pass
+            if not native:
+                converted = scratch_dir / "mono.wav"
+                _convert(source, converted, max_seconds)
+                source.unlink()
+                source = converted
+            pcm = tempfile.TemporaryFile()
             try:
                 with wave.open(str(source)) as reader:
-                    native = reader.getparams()[:3] == (1, 2, RATE)
-            except (wave.Error, EOFError):
-                pass
-        if not native:
-            converted = scratch_dir / "mono.wav"
-            _convert(source, converted, max_seconds)
-            source.unlink()
-            source = converted
-        pcm = tempfile.TemporaryFile()
-        try:
-            with wave.open(str(source)) as reader:
-                if reader.getparams()[:3] != (1, 2, RATE):
-                    raise InputProblem(UNREADABLE)
-                frames = reader.getnframes()
-                if not frames:
-                    raise InputProblem(UNREADABLE)
-                if frames > max_seconds * RATE:
-                    raise InputProblem("整段转写单次最多 12 小时。" if long_form else
-                                       "分片转写单次最多 4 小时。请改选整段转写。")
-                if long_form:
-                    wav_size = 44 + frames * 2
-                    compact = wav_size > TEMP_LIMIT
-                    if compact:
-                        # Validate the full PCM payload is readable before compacting directly
-                        # from source to avoid doubling multi-GB disk usage.
-                        read_bytes = 0
-                        while samples := reader.readframes(RATE * 10):
-                            read_bytes += len(samples)
-                        if read_bytes != frames * 2:
-                            raise InputProblem(UNREADABLE)
-                    else:
-                        with wave.open(pcm, "wb") as writer:
-                            writer.setparams((1, 2, RATE, frames, "NONE", "not compressed"))
-                            while samples := reader.readframes(RATE * 10):
-                                writer.writeframesraw(samples)
-                        if pcm.tell() != wav_size:
-                            raise InputProblem(UNREADABLE)
-                else:
-                    while samples := reader.readframes(RATE * 10):
-                        pcm.write(samples)
-                    if pcm.tell() != frames * 2:
+                    if reader.getparams()[:3] != (1, 2, RATE):
                         raise InputProblem(UNREADABLE)
-            if long_form:
-                if compact:
-                    dest = scratch_dir / "speech.m4a"
-                    _compact_file(source, dest)
+                    frames = reader.getnframes()
+                    if not frames:
+                        raise InputProblem(UNREADABLE)
+                    if frames > max_seconds * RATE:
+                        raise InputProblem("整段转写单次最多 12 小时。" if long_form else
+                                           "分片转写单次最多 4 小时。请改选整段转写。")
+                    if long_form:
+                        wav_size = 44 + frames * 2
+                        compact = wav_size > TEMP_LIMIT
+                        if compact:
+                            # Validate the full PCM payload is readable before compacting directly
+                            # from source to avoid doubling multi-GB disk usage.
+                            read_bytes = 0
+                            while samples := reader.readframes(RATE * 10):
+                                read_bytes += len(samples)
+                            if read_bytes != frames * 2:
+                                raise InputProblem(UNREADABLE)
+                        else:
+                            with wave.open(pcm, "wb") as writer:
+                                writer.setparams((1, 2, RATE, frames, "NONE", "not compressed"))
+                                while samples := reader.readframes(RATE * 10):
+                                    writer.writeframesraw(samples)
+                            if pcm.tell() != wav_size:
+                                raise InputProblem(UNREADABLE)
+                    else:
+                        while samples := reader.readframes(RATE * 10):
+                            pcm.write(samples)
+                        if pcm.tell() != frames * 2:
+                            raise InputProblem(UNREADABLE)
+                if long_form:
+                    if compact:
+                        dest = scratch_dir / "speech.m4a"
+                        _compact_file(source, dest)
+                        source.unlink()
+                        with dest.open("rb") as encoded:
+                            shutil.copyfileobj(encoded, pcm, 1024 * 1024)
+                        size = pcm.tell()
+                        pcm.seek(0)
+                        rec = Recording(
+                            pcm, digest.hexdigest(), [0, frames], "m4a", size,
+                            original=original_handle, original_suffix=suffix if original_handle else "",
+                        )
+                        original_handle = None
+                        return rec
                     source.unlink()
-                    with dest.open("rb") as encoded:
-                        shutil.copyfileobj(encoded, pcm, 1024 * 1024)
                     size = pcm.tell()
                     pcm.seek(0)
-                    return Recording(pcm, digest.hexdigest(), [0, frames], "m4a", size)
-                source.unlink()
-                size = pcm.tell()
-                pcm.seek(0)
-                return Recording(pcm, digest.hexdigest(), [0, frames], "wav", size)
-            return Recording(pcm, digest.hexdigest(), _cuts(pcm, frames), "", frames * 2)
-        except (wave.Error, EOFError):
-            pcm.close()
-            raise InputProblem(UNREADABLE) from None
-        except BaseException:
-            pcm.close()
-            raise
+                    rec = Recording(
+                        pcm, digest.hexdigest(), [0, frames], "wav", size,
+                        original=original_handle, original_suffix=suffix if original_handle else "",
+                    )
+                    original_handle = None
+                    return rec
+                rec = Recording(
+                    pcm, digest.hexdigest(), _cuts(pcm, frames), "", frames * 2,
+                    original=original_handle, original_suffix=suffix if original_handle else "",
+                )
+                original_handle = None
+                return rec
+            except (wave.Error, EOFError):
+                pcm.close()
+                raise InputProblem(UNREADABLE) from None
+            except BaseException:
+                pcm.close()
+                raise
+    finally:
+        if original_handle is not None:
+            original_handle.close()
 
 
 def extract_clip(stream: BinaryIO, suffix: str, start_ms: int, end_ms: int) -> tuple[bytes, str, int]:

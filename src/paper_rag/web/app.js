@@ -11,11 +11,23 @@ const CLEAN_STATUS_LABELS = {
 const recoveredId = document.documentElement?.dataset?.recovered;
 const librarySuffix = recoveredId ? ":" + recoveredId : "";
 const SAVED_PROJECT_KEY = "paper_rag_selected_project" + librarySuffix;
+const EXPANDED_SUBKBS_KEY = "paper_rag_expanded_subkbs" + librarySuffix;
+
+function loadExpandedSubKbs() {
+  try {
+    const raw = localStorage.getItem(EXPANDED_SUBKBS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(parsed) ? parsed.filter((k) => typeof k === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
 
 const state = {
   overview: null,
   activeView: "dashboard", // 'dashboard' | 'browser' | 'search' | 'cleaning'
   selectedProject: localStorage.getItem(SAVED_PROJECT_KEY) || "default",
+  expandedSubKbs: loadExpandedSubKbs(),
   browserScope: {
     kb: "theory", // 'theory' | 'primary'
     project: "",
@@ -539,16 +551,26 @@ function renderTaskDock() {
   const modalTask = $("modal-body")?.querySelector("#modal-task-progress")?.dataset?.taskId;
   if (modalTask) map.delete(modalTask);
   const problem = t => t.status === "error" || t.status === "attention";
+  const isQueuedActive = t => t.status === "running" && (t.stage === "queued" || Boolean(t.meta?.queued));
   const items = Array.from(map.values()).sort((a, b) => {
     if (problem(a) !== problem(b)) return problem(a) ? -1 : 1;
-    if (a.status === "running" && b.status !== "running") return -1;
-    if (b.status === "running" && a.status !== "running") return 1;
+    const aRun = a.status === "running";
+    const bRun = b.status === "running";
+    if (aRun !== bRun) return aRun ? -1 : 1;
+    if (aRun && bRun) {
+      const aQ = isQueuedActive(a);
+      const bQ = isQueuedActive(b);
+      if (aQ !== bQ) return aQ ? -1 : 1;
+      return String(b.started_at || "").localeCompare(String(a.started_at || ""));
+    }
     return String(b.updated_at || "").localeCompare(String(a.updated_at || ""));
   });
 
   const messages = $("toast-container");
   const count = messages?.childElementCount || 0;
   const running = items.filter(t => t.status === "running").length;
+  const runningNow = items.filter(t => t.status === "running" && !isQueuedActive(t)).length;
+  const queuedNow = items.filter(isQueuedActive).length;
   const errors = items.filter(t => t.status === "error" || t.status === "attention").length;
   const attention = errors || messages?.querySelector(".toast.error");
   const button = $("btn-notifications");
@@ -572,7 +594,8 @@ function renderTaskDock() {
   const failed = items.filter(t => t.status === "error").length;
   const stopped = items.filter(t => t.status === "stopped").length;
   const headerLabel = [
-    running && `${running} 项进行中`,
+    runningNow && `${runningNow} 项进行中`,
+    queuedNow && `${queuedNow} 项排队中`,
     done && `已完成 ${done} 项`,
     failed && (done ? `${failed} 项失败` : `处理失败（${failed} 项）`),
     (errors-failed) && `${errors-failed} 项需检查`,
@@ -580,9 +603,9 @@ function renderTaskDock() {
     !items.length && "最近消息",
   ].filter(Boolean).join(" · ");
   const priorScroll = dock.parentElement?.scrollTop;
-  const working = items.some(t => t.status === "running" && t.stage !== "queued" && (t.percent > 0 || t.current > 0));
-  const isTaskQueued = t => t.status === "running" && (t.stage === "queued" ||
-    (working && !t.percent && (t.stage === "scan" || t.stage === "sync")));
+  const working = items.some(t => t.status === "running" && !isQueuedActive(t) && (t.percent > 0 || t.current > 0));
+  const isTaskQueued = t => isQueuedActive(t) ||
+    (t.status === "running" && working && !t.percent && (t.stage === "scan" || t.stage === "sync"));
 
   const expanded = new Set();
   dock.querySelectorAll?.(".task-card details[open]").forEach(el => expanded.add(el.closest(".task-card").dataset.taskId));
@@ -1336,6 +1359,127 @@ function renderSyncBanner() {
 /* =========================================================================
    Sidebar Tree
    ========================================================================= */
+const TREE_CARET_SVG = `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 2.5L8 6L4.5 9.5"/></svg>`;
+
+function saveExpandedSubKbs() {
+  try {
+    localStorage.setItem(EXPANDED_SUBKBS_KEY, JSON.stringify([...state.expandedSubKbs]));
+  } catch {
+    // Ignore storage quota or restricted environments.
+  }
+}
+
+function subKbCollapseKey(kb, project, subKb) {
+  return kb === "primary" ? `primary:${project || ""}:${subKb}` : `theory:${subKb}`;
+}
+
+function isSubKbCollapsed(kb, project, subKb) {
+  return !state.expandedSubKbs.has(subKbCollapseKey(kb, project, subKb));
+}
+
+function isSubKbHiddenByCollapse(kb, project, subKb) {
+  const parts = String(subKb || "").split("/").filter(Boolean);
+  for (let i = 1; i < parts.length; i += 1) {
+    if (isSubKbCollapsed(kb, project, parts.slice(0, i).join("/"))) return true;
+  }
+  return false;
+}
+
+function toggleSubKbCollapse(kb, project, subKb) {
+  const key = subKbCollapseKey(kb, project, subKb);
+  if (state.expandedSubKbs.has(key)) {
+    state.expandedSubKbs.delete(key);
+  } else {
+    state.expandedSubKbs.add(key);
+  }
+  saveExpandedSubKbs();
+  renderSidebar();
+}
+
+function expandSubKbAncestors(kb, project, subKb) {
+  if (!subKb || subKb === "__root__") return;
+  const parts = String(subKb).split("/").filter(Boolean);
+  let changed = false;
+  for (let i = 1; i < parts.length; i += 1) {
+    const key = subKbCollapseKey(kb, project, parts.slice(0, i).join("/"));
+    if (!state.expandedSubKbs.has(key)) {
+      state.expandedSubKbs.add(key);
+      changed = true;
+    }
+  }
+  if (changed) saveExpandedSubKbs();
+}
+
+function renderSubKbTreeHtml(kb, project, subKbs, activeSub, allCount, allLabel, rootCount, rootLabel) {
+  const kbCls = kb === "primary" ? "kb-primary" : "kb-theory";
+  const projAttr = kb === "primary" ? ` data-project="${esc(project)}"` : "";
+  const isAllActive = activeSub === "";
+  const hasChildrenSet = new Set();
+  for (const s of subKbs || []) {
+    if (s.parent) hasChildrenSet.add(s.parent);
+    const parts = String(s.sub_kb || "").split("/").filter(Boolean);
+    for (let i = 1; i < parts.length; i += 1) {
+      hasChildrenSet.add(parts.slice(0, i).join("/"));
+    }
+  }
+
+  let html = `
+    <button type="button" class="tree-item ${kbCls} ${isAllActive ? "active" : ""}" data-kb="${kb}"${projAttr} data-sub="">
+      <span class="tree-caret-spacer" aria-hidden="true"></span>
+      <span class="tree-name">${esc(allLabel)}</span>
+      <span class="tree-badges">
+        <span class="count-pill">${allCount}</span>
+      </span>
+    </button>
+  `;
+
+  for (const s of subKbs || []) {
+    if (isSubKbHiddenByCollapse(kb, project, s.sub_kb)) continue;
+    const isActive = activeSub === s.sub_kb;
+    const hasChildren = hasChildrenSet.has(s.sub_kb);
+    const collapsed = hasChildren && isSubKbCollapsed(kb, project, s.sub_kb);
+    const depth = Math.max(1, Number(s.depth || String(s.sub_kb || "").split("/").length || 1));
+    const displayName = formatSubKbName(s.name);
+    const titleAttr = esc(s.description || formatSubKbName(s.sub_kb));
+    if (hasChildren) {
+      const actionLabel = collapsed ? `展开 ${displayName}` : `收起 ${displayName}`;
+      html += `
+        <div class="tree-row ${kbCls} depth-${depth} ${isActive ? "active" : ""}">
+          <button type="button" class="tree-caret" data-toggle-kb="${kb}"${projAttr} data-toggle-sub="${esc(s.sub_kb)}" aria-expanded="${!collapsed}" aria-label="${esc(actionLabel)}" title="${esc(collapsed ? "展开子目录" : "收起子目录")}">${TREE_CARET_SVG}</button>
+          <button type="button" class="tree-item ${kbCls} depth-${depth} ${isActive ? "active" : ""}" data-kb="${kb}"${projAttr} data-sub="${esc(s.sub_kb)}" title="${titleAttr}">
+            <span class="tree-name">${esc(displayName)}</span>
+            <span class="tree-badges">
+              <span class="count-pill" title="${s.file_count} 份">${s.file_count}</span>
+            </span>
+          </button>
+        </div>
+      `;
+    } else {
+      html += `
+        <button type="button" class="tree-item ${kbCls} depth-${depth} ${isActive ? "active" : ""}" data-kb="${kb}"${projAttr} data-sub="${esc(s.sub_kb)}" title="${titleAttr}">
+          <span class="tree-caret-spacer" aria-hidden="true"></span>
+          <span class="tree-name">${esc(displayName)}</span>
+          <span class="tree-badges">
+            <span class="count-pill" title="${s.file_count} 份">${s.file_count}</span>
+          </span>
+        </button>
+      `;
+    }
+  }
+
+  if (rootCount > 0) {
+    const isRootActive = activeSub === "__root__";
+    html += `
+      <button type="button" class="tree-item ${kbCls} ${isRootActive ? "active" : ""}" data-kb="${kb}"${projAttr} data-sub="__root__">
+        <span class="tree-caret-spacer" aria-hidden="true"></span>
+        <span class="tree-name">${esc(rootLabel)}</span>
+        <span class="tree-badges"><span class="count-pill">${rootCount}</span></span>
+      </button>
+    `;
+  }
+  return html;
+}
+
 function renderSidebar() {
   const ov = state.overview;
 
@@ -1347,45 +1491,20 @@ function renderSidebar() {
 
   // Theory tree
   const tTree = $("theory-tree");
-  const tAllActive =
-    state.activeView === "browser" &&
-    state.browserScope.kb === "theory" &&
-    state.browserScope.sub_kb === "";
-  let tHtml = `
-    <button class="tree-item kb-theory ${tAllActive ? "active" : ""}" data-kb="theory" data-sub="">
-      <span class="tree-name">全部理论文献</span>
-      <span class="tree-badges">
-        <span class="count-pill">${ov.theory.file_count}</span>
-      </span>
-    </button>
-  `;
-  for (const s of ov.theory.sub_kbs) {
-    const isActive =
-      state.activeView === "browser" &&
-      state.browserScope.kb === "theory" &&
-      state.browserScope.sub_kb === s.sub_kb;
-    tHtml += `
-      <button class="tree-item kb-theory depth-${s.depth} ${isActive ? "active" : ""}" data-kb="theory" data-sub="${esc(s.sub_kb)}" title="${esc(s.description || formatSubKbName(s.sub_kb))}">
-        <span class="tree-name">${esc(formatSubKbName(s.name))}</span>
-        <span class="tree-badges">
-          <span class="count-pill" title="${s.file_count} 份">${s.file_count}</span>
-        </span>
-      </button>
-    `;
-  }
-  if (ov.theory.root_file_count > 0) {
-    const isRootActive =
-      state.activeView === "browser" &&
-      state.browserScope.kb === "theory" &&
-      state.browserScope.sub_kb === "__root__";
-    tHtml += `
-      <button class="tree-item kb-theory ${isRootActive ? "active" : ""}" data-kb="theory" data-sub="__root__">
-        <span class="tree-name">未归类文献</span>
-        <span class="tree-badges"><span class="count-pill">${ov.theory.root_file_count}</span></span>
-      </button>
-    `;
-  }
-  tTree.innerHTML = tHtml;
+  const tActiveSub =
+    state.activeView === "browser" && state.browserScope.kb === "theory"
+      ? state.browserScope.sub_kb
+      : null;
+  tTree.innerHTML = renderSubKbTreeHtml(
+    "theory",
+    "",
+    ov.theory.sub_kbs,
+    tActiveSub,
+    ov.theory.file_count,
+    "全部理论文献",
+    ov.theory.root_file_count,
+    "未归类文献"
+  );
 
   // Primary project selector
   const projSelect = $("primary-project-select");
@@ -1414,47 +1533,41 @@ function renderSidebar() {
   if (!curProj) {
     pTree.innerHTML = `<div class="empty-state" style="padding:12px">暂无一手项目</div>`;
   } else {
-    const pAllActive =
+    const pActiveSub =
       state.activeView === "browser" &&
       state.browserScope.kb === "primary" &&
-      state.browserScope.project === curProj.project &&
-      state.browserScope.sub_kb === "";
-    let pHtml = `
-      <button class="tree-item kb-primary ${pAllActive ? "active" : ""}" data-kb="primary" data-project="${esc(curProj.project)}" data-sub="">
-        <span class="tree-name">本项目全部资料</span>
-        <span class="tree-badges"><span class="count-pill">${curProj.file_count}</span></span>
-      </button>
-    `;
-    for (const s of curProj.sub_kbs) {
-      const isActive =
-        state.activeView === "browser" &&
-        state.browserScope.kb === "primary" &&
-        state.browserScope.project === curProj.project &&
-        state.browserScope.sub_kb === s.sub_kb;
-      pHtml += `
-        <button class="tree-item kb-primary depth-${s.depth} ${isActive ? "active" : ""}" data-kb="primary" data-project="${esc(curProj.project)}" data-sub="${esc(s.sub_kb)}" title="${esc(s.description || formatSubKbName(s.sub_kb))}">
-          <span class="tree-name">${esc(formatSubKbName(s.name))}</span>
-          <span class="tree-badges">
-            <span class="count-pill" title="${s.file_count} 份">${s.file_count}</span>
-          </span>
-        </button>
-      `;
-    }
-    if (curProj.root_file_count > 0) {
-      const isRoot =
-        state.activeView === "browser" &&
-        state.browserScope.kb === "primary" &&
-        state.browserScope.project === curProj.project &&
-        state.browserScope.sub_kb === "__root__";
-      pHtml += `
-        <button class="tree-item kb-primary ${isRoot ? "active" : ""}" data-kb="primary" data-project="${esc(curProj.project)}" data-sub="__root__">
-          <span class="tree-name">未归类资料</span>
-          <span class="tree-badges"><span class="count-pill">${curProj.root_file_count}</span></span>
-        </button>
-      `;
-    }
-    pTree.innerHTML = pHtml;
+      state.browserScope.project === curProj.project
+        ? state.browserScope.sub_kb
+        : null;
+    pTree.innerHTML = renderSubKbTreeHtml(
+      "primary",
+      curProj.project,
+      curProj.sub_kbs,
+      pActiveSub,
+      curProj.file_count,
+      "本项目全部资料",
+      curProj.root_file_count,
+      "未归类资料"
+    );
   }
+
+  // Bind collapse/expand caret events
+  document.querySelectorAll(".tree-caret").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const kb = btn.dataset.toggleKb;
+      const project = btn.dataset.project || "";
+      const sub = btn.dataset.toggleSub || "";
+      toggleSubKbCollapse(kb, project, sub);
+      const next = Array.from(document.querySelectorAll(".tree-caret")).find(
+        (el) =>
+          el.dataset.toggleKb === kb &&
+          (el.dataset.project || "") === project &&
+          (el.dataset.toggleSub || "") === sub
+      );
+      next?.focus?.();
+    });
+  });
 
   // Bind tree click events
   document.querySelectorAll(".tree-item").forEach((btn) => {
@@ -1761,6 +1874,7 @@ function switchView(viewName, opts = {}) {
 
 async function openBrowserScope(kb, project, sub_kb, opts = {}) {
   state.browserScope = { kb, project: kb === "primary" ? project : "", sub_kb };
+  expandSubKbAncestors(kb, kb === "primary" ? project : "", sub_kb);
   if (kb === "primary" && project) {
     state.selectedProject = project;
     localStorage.setItem(SAVED_PROJECT_KEY, state.selectedProject);
@@ -1874,7 +1988,7 @@ async function refreshBrowserView({ propagate = true } = {}) {
       : null;
   const isReadOnly = Boolean(curProj && curProj.read_only);
 
-  // Header & breadcrumb: keep only parent context in breadcrumb so it never duplicates H1.
+  // Header & breadcrumb: single-line `/` hierarchy with muted ancestors and bold leaf.
   const subParts =
     sub_kb && sub_kb !== "__root__"
       ? formatSubKbName(sub_kb).split("/").map((s) => s.trim()).filter(Boolean)
@@ -1883,7 +1997,7 @@ async function refreshBrowserView({ propagate = true } = {}) {
   let crumb = "";
   let heading = "";
   if (!sub_kb) {
-    crumb = kb === "theory" ? "" : formatProjectName(project);
+    crumb = rootCrumb;
     heading = kb === "theory" ? "全部理论文献" : "全部一手资料";
   } else if (sub_kb === "__root__") {
     crumb = rootCrumb;
@@ -1897,11 +2011,18 @@ async function refreshBrowserView({ propagate = true } = {}) {
 
   const subList = kb === "theory" ? ov.theory.sub_kbs : curProj ? curProj.sub_kbs : [];
   const subMeta = subList.find((s) => s.sub_kb === sub_kb);
-  $("browser-desc").textContent =
-    (subMeta && subMeta.description) ||
-    (kb === "theory"
-      ? "跨论文共享理论文献，支持按子库、年份与标签盘点。"
-      : "本项目的一手资料。引用时请查看原文并核对上下文。");
+  const DEFAULT_SUBKB_DESCS = new Set([
+    "核心理论框架、经典原著与奠基性文献",
+    "近五年国内外直接相关研究综述与对话文献",
+    "质性研究方法、案例研究与编码分析文献",
+    "目标 C 刊/核心期刊近两年高相关范文与文风锚点",
+    "深度访谈逐字录音转录稿（原件只读保护）",
+    "参与式观察记录、田野日志与现场备忘",
+    "红头文件、会议纪要、统计台账与公开档案",
+    "异质性个案、多方叙事分歧与竞争性解释材料",
+  ]);
+  const customDesc = String((subMeta && subMeta.description) || "").trim();
+  $("browser-desc").textContent = customDesc && !DEFAULT_SUBKB_DESCS.has(customDesc) ? customDesc : "";
 
   const isSpecificSub = Boolean(sub_kb && sub_kb !== "__root__");
   $("btn-rename-subkb").classList.toggle("hidden", !isSpecificSub || isReadOnly);
@@ -2157,6 +2278,17 @@ function renderFileTable() {
         .slice(0, 3)
         .map((t) => `<span class="tag-chip">${esc(t)}</span>`)
         .join("");
+      const materialLabel = kb === "primary" ? (materialLabels[f.material_kind] || "") : "";
+      const subKbParts = formatSubKbName(f.sub_kb || "")
+        .split("/")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const titleHint = `${f.title || ""} ${f.filename || ""}`;
+      const showMaterialBadge = Boolean(
+        materialLabel &&
+          !subKbParts.includes(materialLabel) &&
+          !(f.material_kind === "interview" && /转录稿|转写稿|访谈转录/.test(titleHint))
+      );
 
       return `
         <tr data-rel="${esc(f.relative_path)}">
@@ -2173,7 +2305,7 @@ function renderFileTable() {
                       }</span>`
                     : ""
                 }
-                ${kb==="primary" && materialLabels[f.material_kind]?`<span class="badge badge-neutral">${esc(materialLabels[f.material_kind])}</span>`:""}
+                ${showMaterialBadge ? `<span class="badge badge-neutral">${esc(materialLabel)}</span>` : ""}
                 ${pendingBadge}
                 ${f.has_warning ? `<span class="badge badge-danger" title="${esc(f.warnings.join("；"))}">⚠ ${esc(f.warning_kind || "需检查")}</span>` : ""}
               </div>
@@ -2662,6 +2794,9 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
           onEnterFullscreen: () => setDocFullscreen(true),
           onExitFullscreen: () => setDocFullscreen(false),
           onToggleInspector: () => toggleDocInspector(),
+          onOutlineOpenChange: (open) => {
+            if (open && state.drawerInspectorOpen) setDocInspector(false);
+          },
           onCaptureExcerpt: () => window.EvidenceUI?.captureCurrent?.(false),
           onCaptureCode: () => window.EvidenceUI?.captureCurrent?.(true),
           onSwitchTab: (t) => setDrawerTab(t),
@@ -2795,6 +2930,9 @@ function syncDocFullscreenUi() {
       hideEvidenceActions: state.drawerHideEvidence,
       onExitFullscreen: () => setDocFullscreen(false),
       onToggleInspector: () => toggleDocInspector(),
+      onOutlineOpenChange: (open) => {
+        if (open && state.drawerInspectorOpen) setDocInspector(false);
+      },
       onSwitchTab: (t) => setDrawerTab(t),
       onCaptureExcerpt: () => window.EvidenceUI?.captureCurrent?.(false),
       onCaptureCode: () => window.EvidenceUI?.captureCurrent?.(true),
@@ -2844,7 +2982,11 @@ function setDocFullscreen(open) {
   const entering = next && !state.drawerFullscreen;
   state.drawerFullscreen = next;
   if (!state.drawerFullscreen) {
+    if (state.readingNoteDirty && state.drawerDoc) {
+      saveReadingNoteNow({ silent: true });
+    }
     state.drawerInspectorOpen = false;
+    window.PaperReader?.setOutlineOpen?.(false);
     hideFullscreenEscHint();
   }
   syncDocFullscreenUi();
@@ -2853,10 +2995,23 @@ function setDocFullscreen(open) {
   }
 }
 
+function setDocInspector(open) {
+  if (!state.drawerFullscreen && open) return;
+  const next = Boolean(open);
+  if (state.drawerInspectorOpen === next) return;
+  if (!next && state.readingNoteDirty && state.drawerDoc) {
+    saveReadingNoteNow({ silent: true });
+  }
+  state.drawerInspectorOpen = next;
+  if (next) {
+    window.PaperReader?.setOutlineOpen?.(false);
+  }
+  syncDocFullscreenUi();
+}
+
 function toggleDocInspector() {
   if (!state.drawerFullscreen) return;
-  state.drawerInspectorOpen = !state.drawerInspectorOpen;
-  syncDocFullscreenUi();
+  setDocInspector(!state.drawerInspectorOpen);
 }
 
 async function revealDocInFileManager(doc, btn = null) {
@@ -2911,6 +3066,10 @@ async function saveReadingNoteNow({ silent = true } = {}) {
   if (!doc || !input) return;
   const val = String(input.value ?? "");
   if (val === state.readingNoteLastSaved && !state.readingNoteDirty) return;
+  if (state.readingNoteSaving && state.readingNoteSavingVal === val && state.readingNoteSavingDoc === doc) return;
+  state.readingNoteSaving = true;
+  state.readingNoteSavingVal = val;
+  state.readingNoteSavingDoc = doc;
   const statusEl = $("reading-note-status");
   if (statusEl) statusEl.textContent = "保存中…";
   try {
@@ -2934,6 +3093,12 @@ async function saveReadingNoteNow({ silent = true } = {}) {
   } catch (err) {
     if (statusEl && state.drawerDoc === doc) statusEl.textContent = "保存失败";
     if (!silent) toast(issueMessage(err), "error");
+  } finally {
+    if (state.readingNoteSavingDoc === doc && state.readingNoteSavingVal === val) {
+      state.readingNoteSaving = false;
+      state.readingNoteSavingVal = null;
+      state.readingNoteSavingDoc = null;
+    }
   }
 }
 
@@ -7372,8 +7537,65 @@ function wireEvents() {
     setDocFullscreen(!state.drawerFullscreen);
   });
   $("btn-inspector-collapse")?.addEventListener("click", () => {
-    if (state.drawerInspectorOpen) toggleDocInspector();
+    setDocInspector(false);
   });
+  const asClosestEl = (node) => {
+    if (!node) return null;
+    if (typeof node.closest === "function") return node;
+    return node.parentElement && typeof node.parentElement.closest === "function" ? node.parentElement : null;
+  };
+  const nodeMatchesAny = (node, selector) => Boolean(asClosestEl(node)?.closest?.(selector));
+  let fsSidebarPointerDown = null;
+  document.addEventListener("pointerdown", (e) => {
+    if (!state.drawerFullscreen || !isDocDrawerOpen()) {
+      fsSidebarPointerDown = null;
+      return;
+    }
+    fsSidebarPointerDown = {
+      target: e.target,
+      x: e.clientX ?? 0,
+      y: e.clientY ?? 0,
+    };
+  }, true);
+  document.addEventListener("click", (e) => {
+    const down = fsSidebarPointerDown;
+    fsSidebarPointerDown = null;
+    if (!state.drawerFullscreen || !isDocDrawerOpen()) return;
+    if (isModalOpen() || state.gsearch.open || document.querySelector?.("dialog[open]")) return;
+    const rightOpen = Boolean(state.drawerInspectorOpen);
+    const leftOpen = Boolean(window.PaperReader?.isOutlineOpen?.());
+    if (!rightOpen && !leftOpen) return;
+    if (down) {
+      const dx = (e.clientX ?? down.x) - down.x;
+      const dy = (e.clientY ?? down.y) - down.y;
+      if (Math.hypot(dx, dy) > 5) return;
+    }
+    if ((e.detail || 0) >= 2) {
+      const sel = window.getSelection?.();
+      if (sel && !sel.isCollapsed && sel.toString().trim()) return;
+    }
+    const target = e.target;
+    const downTarget = down ? down.target : target;
+    const OVERLAY_IGNORE = "#modal-backdrop, dialog, #global-search-backdrop, #notification-center, #toast-container, .global-overflow-popover, .pr-vscroll";
+    if (nodeMatchesAny(target, OVERLAY_IGNORE) || nodeMatchesAny(downTarget, OVERLAY_IGNORE)) return;
+
+    if (rightOpen) {
+      const inRight =
+        nodeMatchesAny(target, ".drawer-inspector") ||
+        nodeMatchesAny(downTarget, ".drawer-inspector") ||
+        nodeMatchesAny(target, '[data-pr-action="inspector"], [data-pr-tfs="inspector"]') ||
+        nodeMatchesAny(downTarget, '[data-pr-action="inspector"], [data-pr-tfs="inspector"]');
+      if (!inRight) setDocInspector(false);
+    }
+    if (leftOpen) {
+      const inLeft =
+        nodeMatchesAny(target, ".pr-outline-pane") ||
+        nodeMatchesAny(downTarget, ".pr-outline-pane") ||
+        nodeMatchesAny(target, '[data-pr-action="outline"], [data-pr-tfs="outline"]') ||
+        nodeMatchesAny(downTarget, '[data-pr-action="outline"], [data-pr-tfs="outline"]');
+      if (!inLeft) window.PaperReader?.setOutlineOpen?.(false);
+    }
+  }, true);
   $("btn-drawer-reveal")?.addEventListener("click", (e) => {
     revealDocInFileManager(state.drawerDoc, e.currentTarget);
   });

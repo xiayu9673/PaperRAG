@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
@@ -10,28 +11,36 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
+import tempfile
 import time
+from typing import BinaryIO
+from urllib.parse import quote
 
 import anyio
-from starlette.responses import JSONResponse
+from starlette.responses import FileResponse, JSONResponse
 
 from paper_rag.feedback import InputProblem, explain
 from paper_rag.materials import validate_kind
 from paper_rag.platform_utils import check_unlinked, write_recognition
 from paper_rag.review_text import parse_transcript_json
+from paper_rag.studio_db import normalize_relative_path
 
 from . import audio, crosscheck, doubao, filetrans, hunyuan, ledger, qwen, secrets_store
 
 EXPIRED = "录音预览已过期或项目已变动。请重新选择录音，核对范围。"
 CACHE = ".paper-rag-transcription"
+AUDIO_CACHE = "audio"
 TTL = 15 * 60
 ENGINE_FLASH = "flash"
 ENGINE_FILETRANS = "filetrans"
 MAX_HOTWORDS = 200
 MAX_BATCH_FILES = 50
+MAX_QUEUED_TASKS = 20
 _HEX64 = re.compile(r"[a-f0-9]{64}")
 _BATCH_ID = re.compile(r"[a-f0-9]{16,32}")
 _AUDIO_SUFFIXES = frozenset({".wav", ".mp3", ".m4a"})
+_AUDIO_MIMES = {".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4"}
 
 
 def _stamp(path: Path) -> tuple:
@@ -127,6 +136,170 @@ def _batch_path(root: Path, batch_id: str) -> Path:
     if not _BATCH_ID.fullmatch(batch_id):
         raise InputProblem("批量任务标识无效。")
     return check_unlinked(root / CACHE / f"batch-{batch_id}.batch", root)
+
+
+def _audio_dir(root: Path) -> Path:
+    return check_unlinked(root / CACHE / AUDIO_CACHE, root)
+
+
+def _audio_meta_path(root: Path, sha256: str) -> Path:
+    if not _HEX64.fullmatch(sha256):
+        raise InputProblem("录音校验标识无效。")
+    return check_unlinked(root / CACHE / AUDIO_CACHE / f"{sha256}.binding", root)
+
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(1024 * 1024):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _transcript_audio_sha256(path: Path) -> str:
+    if path.suffix.lower() != ".json" or path.is_symlink() or not path.is_file():
+        return ""
+    try:
+        if path.stat().st_size > 16 * 1024 * 1024:
+            return ""
+        data = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return ""
+    source = data.get("source") if isinstance(data, dict) else None
+    sha = str(source.get("audio_sha256") or "") if isinstance(source, dict) else ""
+    return sha if _HEX64.fullmatch(sha) else ""
+
+
+def _persist_audio_binding(
+    root: Path,
+    *,
+    sha256: str,
+    name: str,
+    suffix: str,
+    stream: BinaryIO | None = None,
+    source_path: str = "",
+    rel_path: str = "",
+) -> dict | None:
+    """Persist local-only playback binding under hidden 0o700 .paper-rag-transcription/audio."""
+    if not _HEX64.fullmatch(sha256):
+        return None
+    ext = suffix.lower() if suffix else ""
+    if ext not in _AUDIO_SUFFIXES:
+        return None
+    cache_root = check_unlinked(root / CACHE, root)
+    cache_root.mkdir(mode=0o700, exist_ok=True)
+    audio_dir = _audio_dir(root)
+    audio_dir.mkdir(mode=0o700, exist_ok=True)
+    meta_path = _audio_meta_path(root, sha256)
+    existing: dict = {}
+    if meta_path.is_file() and not meta_path.is_symlink():
+        try:
+            loaded = json.loads(meta_path.read_bytes())
+            if isinstance(loaded, dict):
+                existing = loaded
+        except (OSError, ValueError):
+            existing = {}
+
+    clean_name = Path(str(name or "").replace("\\", "/")).name.strip() or f"录音{ext}"
+    stored = str(existing.get("stored") or "")
+    saved_source = str(existing.get("source_path") or "")
+    source_stamp = existing.get("source_stamp") if isinstance(existing.get("source_stamp"), list) else []
+
+    if stream is not None:
+        stored_name = f"{sha256}{ext}"
+        dest = check_unlinked(audio_dir / stored_name, audio_dir)
+        if not dest.is_file():
+            stream.seek(0)
+            fd, tmp_name = tempfile.mkstemp(prefix=".audio-", suffix=ext, dir=str(audio_dir))
+            tmp_path = Path(tmp_name)
+            try:
+                os.chmod(tmp_path, 0o600)
+                with os.fdopen(fd, "wb") as out:
+                    shutil.copyfileobj(stream, out, 1024 * 1024)
+                os.replace(tmp_path, dest)
+            except BaseException:
+                tmp_path.unlink(missing_ok=True)
+                raise
+            finally:
+                try:
+                    stream.seek(0)
+                except OSError:
+                    pass
+        stored = stored_name
+    elif source_path:
+        p = Path(source_path).expanduser().resolve()
+        if p.is_file() and not p.is_symlink() and p.suffix.lower() in _AUDIO_SUFFIXES:
+            st = p.stat()
+            saved_source = str(p)
+            source_stamp = [int(st.st_size), int(st.st_mtime_ns)]
+            ext = p.suffix.lower()
+            clean_name = p.name
+
+    if not stored and not saved_source:
+        return None
+
+    unlinked = [
+        str(x) for x in (existing.get("unlinked_paths") or [])
+        if isinstance(x, str) and x
+    ]
+    norm_rel = normalize_relative_path(rel_path) if rel_path else ""
+    if norm_rel and norm_rel in unlinked:
+        unlinked = [x for x in unlinked if x != norm_rel]
+
+    meta = {
+        "sha256": sha256,
+        "name": clean_name,
+        "ext": ext,
+        "stored": stored,
+        "source_path": saved_source,
+        "source_stamp": source_stamp,
+        "unlinked_paths": unlinked,
+    }
+    write_recognition(meta_path, json.dumps(meta, ensure_ascii=False, separators=(",", ":")))
+    return meta
+
+
+def _maybe_prune_unbound_audio(root: Path, sha256: str) -> None:
+    """Remove local cached audio copy if no transcript or pending job references it."""
+    if not _HEX64.fullmatch(sha256):
+        return
+    try:
+        meta_path = _audio_meta_path(root, sha256)
+    except InputProblem:
+        return
+    if not meta_path.is_file() or meta_path.is_symlink():
+        return
+    try:
+        meta = json.loads(meta_path.read_bytes())
+    except (OSError, ValueError):
+        return
+    if not isinstance(meta, dict):
+        return
+    unlinked = set(str(x) for x in (meta.get("unlinked_paths") or []) if isinstance(x, str))
+    # Check active transcripts in the project
+    for match in _existing_transcripts(root, sha256):
+        if normalize_relative_path(match["path"]) not in unlinked:
+            return
+    # Check pending checkpoints in .paper-rag-transcription
+    cache_dir = check_unlinked(root / CACHE, root)
+    if cache_dir.is_dir():
+        for p in cache_dir.glob("*.pending"):
+            if p.is_symlink() or not p.is_file():
+                continue
+            try:
+                saved = json.loads(p.read_bytes())
+                if isinstance(saved, dict) and saved.get("audio_sha256") == sha256:
+                    return
+            except (OSError, ValueError):
+                continue
+    stored = str(meta.get("stored") or "")
+    if stored:
+        try:
+            audio_dir = _audio_dir(root)
+            check_unlinked(audio_dir / stored, audio_dir).unlink(missing_ok=True)
+        except (OSError, InputProblem):
+            pass
+    meta_path.unlink(missing_ok=True)
 
 
 def _load_pending(root: Path, job: str) -> tuple[dict | None, str]:
@@ -240,6 +413,8 @@ class Draft:
     hotwords: list[str] = field(default_factory=list)
     audio_sha256: str = ""
     duration_ms: int = 0
+    source_audio_path: str = ""
+    source_audio_name: str = ""
     remote: dict = field(default_factory=_default_remote)
     expires: float = field(default_factory=lambda: time.monotonic() + TTL)
     stopping: bool = False
@@ -270,7 +445,7 @@ class Draft:
 
     def close_audio(self) -> None:
         if self.recording is not None:
-            self.recording.pcm.close()
+            self.recording.close()
 
     def preview(self, token: str) -> dict:
         times = self.times()
@@ -597,6 +772,17 @@ class BatchDraft:
         )
 
 
+@dataclass
+class _QueuedJob:
+    task_id: str
+    kind: str  # "single" | "batch"
+    project: str
+    key: str
+    draft: Draft | None = None
+    batch: BatchDraft | None = None
+    has_prior_checkpoint: bool = False
+
+
 class Transcriptions:
     def __init__(
         self,
@@ -622,6 +808,8 @@ class Transcriptions:
         self.batch_previews: dict[str, BatchDraft] = {}
         self.running: dict[str, Draft] = {}
         self.running_batches: dict[str, BatchDraft] = {}
+        self.queue: deque[_QueuedJob] = deque()
+        self._queue_worker: asyncio.Task | None = None
         self.workers = set()
         self.preparing = False
         self.session_workspace = self.session_key = ""
@@ -629,6 +817,106 @@ class Transcriptions:
         self.session_db_key = self.session_db_resource = ""
         self._persisted_providers: set[str] = set()
         self._load_stored_credentials()
+
+    def _queue_busy_count(self) -> int:
+        return len(self.running) + len(self.running_batches) + len(self.queue)
+
+    def _active_job_ids(self, project: str) -> set[str]:
+        jobs: set[str] = set()
+        for d in self.running.values():
+            if d.project == project:
+                jobs.add(d.job)
+        for b in self.running_batches.values():
+            if b.project == project:
+                for it in b.items:
+                    if it.job and it.status in ("pending", "failed", "paused"):
+                        jobs.add(it.job)
+        for q in self.queue:
+            if q.project != project:
+                continue
+            if q.draft is not None:
+                jobs.add(q.draft.job)
+            if q.batch is not None:
+                for it in q.batch.items:
+                    if it.job and it.status in ("pending", "failed", "paused"):
+                        jobs.add(it.job)
+        return jobs
+
+    def _active_batch_ids(self, project: str) -> set[str]:
+        ids = {b.batch_id for b in self.running_batches.values() if b.project == project}
+        for q in self.queue:
+            if q.project == project and q.batch is not None:
+                ids.add(q.batch.batch_id)
+        return ids
+
+    def _pop_queued(self, tid: str, project: str) -> _QueuedJob | None:
+        for item in list(self.queue):
+            if item.task_id == tid and item.project == project:
+                self.queue.remove(item)
+                return item
+        return None
+
+    def _cancel_all_queued(self, reason: str) -> None:
+        while self.queue:
+            entry = self.queue.popleft()
+            if entry.draft is not None:
+                entry.draft.close_audio()
+            if entry.batch is not None:
+                entry.batch.close_audio()
+            if self.tracker is not None:
+                self.tracker.finish_task(
+                    entry.task_id,
+                    summary="已取消排队",
+                    stopped=True,
+                    detail=reason,
+                    meta_update={
+                        "queued": False,
+                        "cancelled_from_queue": True,
+                        "has_pending": entry.has_prior_checkpoint,
+                    },
+                )
+
+    def _enqueue_job(self, entry: _QueuedJob) -> None:
+        self.queue.append(entry)
+        if self._queue_worker is None or self._queue_worker.done():
+            worker = asyncio.create_task(self._drain_queue())
+            self._queue_worker = worker
+            self.workers.add(worker)
+            worker.add_done_callback(self.workers.discard)
+
+    async def _drain_queue(self) -> None:
+        try:
+            while self.queue:
+                entry = self.queue.popleft()
+                if entry.kind == "single" and entry.draft is not None:
+                    draft = entry.draft
+                    tid = entry.task_id
+                    self.running[tid] = draft
+                    self.tracker.update_task(
+                        tid,
+                        stage="transcription",
+                        stage_label="准备开始转写",
+                        percent=0.0,
+                        meta_update={"queued": False},
+                        force=True,
+                    )
+                    await self._run(tid, draft, entry.key)
+                elif entry.kind == "batch" and entry.batch is not None:
+                    batch = entry.batch
+                    tid = entry.task_id
+                    self.running_batches[tid] = batch
+                    self.tracker.update_task(
+                        tid,
+                        stage="transcription",
+                        stage_label="准备开始批量转写",
+                        percent=0.0,
+                        meta_update={"queued": False},
+                        force=True,
+                    )
+                    await self._run_batch(tid, batch, entry.key)
+        finally:
+            if self._queue_worker is asyncio.current_task():
+                self._queue_worker = None
 
     def _cred_scope(self) -> str:
         cfg = getattr(self.engine, "config", None)
@@ -1004,6 +1292,7 @@ class Transcriptions:
         workspace: str,
         hotwords: list[str],
         resume: str = "",
+        source_path: str = "",
     ) -> Draft:
         title = Path(str(raw_filename).replace("\\", "/")).stem
         name = self.safe_name((title.lstrip(". ")[:54].strip() or "访谈") + " · 转录稿.json")
@@ -1035,6 +1324,8 @@ class Transcriptions:
             engine=engine,
             speaker_count=speaker_count,
             hotwords=hotwords,
+            source_audio_path=source_path,
+            source_audio_name=Path(str(raw_filename).replace("\\", "/")).name,
             remote=remote,
         )
         self._check(draft)
@@ -1127,6 +1418,9 @@ class Transcriptions:
             and t["meta"].get("job") == draft.job and t["meta"].get("project") == draft.project
             for t in self.tracker.snapshot()["recent"]
         )
+        busy = self._queue_busy_count()
+        result["will_queue"] = busy > 0
+        result["queue_busy_count"] = busy
         self.previews[token] = draft
         asyncio.get_running_loop().call_later(TTL, self._drop, token)
         return result
@@ -1159,7 +1453,9 @@ class Transcriptions:
                 _endpoint_for(engine, str(form.get("workspace", "")).strip())
                 suffix = Path(item.filename).suffix.lower()
                 recording = await anyio.to_thread.run_sync(
-                    audio.prepare, item.file, suffix, engine == ENGINE_FILETRANS
+                    lambda: audio.prepare(
+                        item.file, suffix, engine == ENGINE_FILETRANS, keep_original=True,
+                    )
                 )
                 draft = await anyio.to_thread.run_sync(self._prepare, form, recording, engine)
             result = await self._register_preview(draft, root)
@@ -1167,7 +1463,7 @@ class Transcriptions:
             return result
         finally:
             if recording:
-                recording.pcm.close()
+                recording.close()
             self.preparing = False
 
     async def _resume_preview(self, project: str, job: str) -> dict:
@@ -1176,6 +1472,215 @@ class Transcriptions:
         draft = await anyio.to_thread.run_sync(self._prepare_direct_resume, project, job)
         root = self._root(project)
         return await self._register_preview(draft, root)
+
+    def _bind_draft_audio(self, root: Path, draft: Draft, rel_path: str = "") -> None:
+        """Persist local-only playback copy/reference for a confirmed transcription job."""
+        try:
+            rec = draft.recording
+            if rec is not None and rec.original is not None and rec.original_suffix:
+                _persist_audio_binding(
+                    root,
+                    sha256=draft.audio_sha256,
+                    name=draft.source_audio_name or draft.filename,
+                    suffix=rec.original_suffix,
+                    stream=rec.original,
+                    rel_path=rel_path,
+                )
+            elif draft.source_audio_path:
+                _persist_audio_binding(
+                    root,
+                    sha256=draft.audio_sha256,
+                    name=draft.source_audio_name or Path(draft.source_audio_path).name,
+                    suffix=Path(draft.source_audio_path).suffix.lower(),
+                    source_path=draft.source_audio_path,
+                    rel_path=rel_path,
+                )
+            elif rel_path and _HEX64.fullmatch(draft.audio_sha256):
+                # Direct resume after restart: clear any stale unlink marker for this newly saved transcript.
+                meta_path = _audio_meta_path(root, draft.audio_sha256)
+                if meta_path.is_file() and not meta_path.is_symlink():
+                    meta = json.loads(meta_path.read_bytes())
+                    unlinked = [x for x in (meta.get("unlinked_paths") or []) if x != normalize_relative_path(rel_path)]
+                    if unlinked != meta.get("unlinked_paths"):
+                        meta["unlinked_paths"] = unlinked
+                        write_recognition(meta_path, json.dumps(meta, ensure_ascii=False, separators=(",", ":")))
+        except Exception:
+            # Playback convenience must never fail saving a completed transcript.
+            pass
+
+    def resolve_bound_audio(self, project: str, rel_path: str) -> dict | None:
+        """Resolve local-only bound recording for a transcript in a writable project."""
+        if not project or not rel_path:
+            return None
+        self.engine.reload_config_if_changed()
+        cfg = self.engine.config
+        root = cfg.resolve_primary_projects().get(project)
+        if not root or project in cfg.mounted_primary_projects:
+            return None
+        norm_rel = normalize_relative_path(rel_path)
+        if not norm_rel or any(part.startswith(".") for part in norm_rel.split("/")):
+            return None
+        try:
+            target = check_unlinked(root / norm_rel, root)
+        except InputProblem:
+            return None
+        sha = _transcript_audio_sha256(target)
+        if not sha:
+            return None
+        try:
+            meta_path = _audio_meta_path(root, sha)
+        except InputProblem:
+            return None
+        if not meta_path.is_file() or meta_path.is_symlink():
+            return {"available": False, "audio_sha256": sha}
+        try:
+            meta = json.loads(meta_path.read_bytes())
+        except (OSError, ValueError):
+            return {"available": False, "audio_sha256": sha}
+        if not isinstance(meta, dict):
+            return {"available": False, "audio_sha256": sha}
+        unlinked = set(str(x) for x in (meta.get("unlinked_paths") or []) if isinstance(x, str))
+        if norm_rel in unlinked:
+            return {"available": False, "audio_sha256": sha, "unlinked": True}
+
+        audio_path: Path | None = None
+        stored = str(meta.get("stored") or "")
+        if stored:
+            try:
+                audio_dir = _audio_dir(root)
+                cand = check_unlinked(audio_dir / stored, audio_dir)
+                if cand.is_file() and not cand.is_symlink() and cand.suffix.lower() in _AUDIO_SUFFIXES:
+                    audio_path = cand
+            except InputProblem:
+                audio_path = None
+        if audio_path is None and meta.get("source_path"):
+            try:
+                cand = Path(str(meta["source_path"]))
+                if cand.is_absolute() and not cand.is_symlink() and cand.is_file() and cand.suffix.lower() in _AUDIO_SUFFIXES:
+                    st = cand.stat()
+                    saved_stamp = meta.get("source_stamp")
+                    if saved_stamp == [int(st.st_size), int(st.st_mtime_ns)] or _file_sha256(cand) == sha:
+                        audio_path = cand
+            except OSError:
+                audio_path = None
+        if audio_path is None:
+            return {"available": False, "audio_sha256": sha}
+        ext = audio_path.suffix.lower()
+        return {
+            "available": True,
+            "audio_sha256": sha,
+            "path": audio_path,
+            "name": str(meta.get("name") or audio_path.name),
+            "ext": ext,
+            "size": audio_path.stat().st_size,
+            "mime": _AUDIO_MIMES.get(ext, "application/octet-stream"),
+        }
+
+    def bound_audio_info(self, project: str, rel_path: str) -> dict:
+        resolved = self.resolve_bound_audio(project, rel_path)
+        if not resolved:
+            return {"available": False}
+        info: dict = {
+            "available": bool(resolved.get("available")),
+            "audio_sha256": resolved.get("audio_sha256", ""),
+        }
+        if info["available"]:
+            info["name"] = resolved["name"]
+            info["ext"] = resolved["ext"]
+            info["size"] = resolved["size"]
+        return info
+
+    def serve_bound_audio(self, request, library: str):
+        if request.client and request.client.host not in ("testclient", "127.0.0.1", "::1"):
+            raise InputProblem("仅支持在本机工作台回听录音。")
+        if request.query_params.get("lib") != library:
+            raise InputProblem("工作台已切换资料库，请刷新后再回听。")
+        project = str(request.query_params.get("project") or "")
+        rel_path = str(request.query_params.get("rel_path") or "")
+        resolved = self.resolve_bound_audio(project, rel_path)
+        if not resolved or not resolved.get("available"):
+            return JSONResponse({"error": "未找到已关联的本机录音。", "user_message": "未找到已关联的本机录音。"}, status_code=404)
+        audio_path: Path = resolved["path"]
+        headers = {
+            "Cache-Control": "no-store",
+            "Content-Disposition": f"inline; filename*=UTF-8''{quote(resolved['name'])}",
+            "X-Content-Type-Options": "nosniff",
+        }
+        return FileResponse(str(audio_path), media_type=resolved["mime"], headers=headers)
+
+    async def _bind_audio(self, request) -> dict:
+        length = int(request.headers.get("content-length", "0"))
+        if length <= 0:
+            raise InputProblem("无法确认本机录音的大小，请重新选择录音。")
+        if length > audio.LONG_BYTES + 65536:
+            raise InputProblem("录音文件过大（超过 2 GB），请先在本地分段后再关联。")
+        async with request.form(max_files=1, max_fields=8) as form:
+            item = form.get("recording")
+            if not getattr(item, "filename", None):
+                raise InputProblem("请先选择一份录音文件。")
+            project = str(form.get("project", "")).strip()
+            rel_path = normalize_relative_path(str(form.get("rel_path", "")).strip())
+            root = self._root(project)
+            if not rel_path or any(part.startswith(".") for part in rel_path.split("/")):
+                raise InputProblem("缺少目标访谈稿路径。")
+            target = check_unlinked(root / rel_path, root)
+            expected_sha = await anyio.to_thread.run_sync(_transcript_audio_sha256, target)
+            if not expected_sha:
+                return {"bound": False, "reason": "not_transcribed_json"}
+            suffix = Path(item.filename).suffix.lower()
+            if suffix not in _AUDIO_SUFFIXES:
+                raise InputProblem("仅支持 MP3、WAV 或 M4A 录音。")
+
+            def _verify_and_save() -> dict:
+                with tempfile.TemporaryFile() as tmp:
+                    h = hashlib.sha256()
+                    total = 0
+                    while block := item.file.read(1024 * 1024):
+                        total += len(block)
+                        if total > audio.LONG_BYTES:
+                            raise InputProblem("录音文件过大（超过 2 GB）。")
+                        h.update(block)
+                        tmp.write(block)
+                    actual_sha = h.hexdigest()
+                    if actual_sha != expected_sha:
+                        return {"bound": False, "matched": False}
+                    tmp.seek(0)
+                    _persist_audio_binding(
+                        root,
+                        sha256=actual_sha,
+                        name=Path(item.filename).name,
+                        suffix=suffix,
+                        stream=tmp,
+                        rel_path=rel_path,
+                    )
+                    return {"bound": True, "matched": True, "bound_audio": self.bound_audio_info(project, rel_path)}
+
+            return await anyio.to_thread.run_sync(_verify_and_save)
+
+    def _unbind_audio(self, project: str, data: dict) -> dict:
+        root = self._root(project)
+        rel_path = normalize_relative_path(str(data.get("rel_path", "")).strip())
+        if not rel_path or any(part.startswith(".") for part in rel_path.split("/")):
+            raise InputProblem("缺少目标访谈稿路径。")
+        target = check_unlinked(root / rel_path, root)
+        sha = _transcript_audio_sha256(target)
+        if not sha:
+            return {"ok": True}
+        meta_path = _audio_meta_path(root, sha)
+        if meta_path.is_file() and not meta_path.is_symlink():
+            try:
+                meta = json.loads(meta_path.read_bytes())
+            except (OSError, ValueError):
+                meta = None
+            if isinstance(meta, dict):
+                unlinked = list(dict.fromkeys([
+                    *(str(x) for x in (meta.get("unlinked_paths") or []) if isinstance(x, str) and x),
+                    rel_path,
+                ]))
+                meta["unlinked_paths"] = unlinked
+                write_recognition(meta_path, json.dumps(meta, ensure_ascii=False, separators=(",", ":")))
+        _maybe_prune_unbound_audio(root, sha)
+        return {"ok": True}
 
     async def _segment_preview(self, request) -> dict:
         if self.preparing or len(self.segment_previews) >= 3:
@@ -1189,8 +1694,7 @@ class Transcriptions:
                 raise InputProblem("局部重转所选录音超过 512 MB。请先在本机裁切后再试。")
             async with request.form(max_files=1, max_fields=16) as form:
                 item = form.get("recording")
-                if not getattr(item, "filename", None):
-                    raise InputProblem("请先在清洗页关联本机录音。")
+                use_bound = str(form.get("use_bound_audio", "")).strip().lower() in ("1", "true", "yes")
                 project = str(form.get("project", ""))
                 root = self._root(project)
                 rel_path = str(form.get("rel_path", "")).strip()
@@ -1206,16 +1710,29 @@ class Transcriptions:
                     end_ms = int(round(float(form.get("end_ms", -1))))
                 except (TypeError, ValueError):
                     raise InputProblem("请填写有效的起止时间。") from None
-                suffix = Path(item.filename).suffix.lower()
-                wav, sha256, clamped_end = await anyio.to_thread.run_sync(
-                    audio.extract_clip, item.file, suffix, start_ms, end_ms
-                )
+                if getattr(item, "filename", None):
+                    suffix = Path(item.filename).suffix.lower()
+                    rec_name = Path(item.filename).name
+                    wav, sha256, clamped_end = await anyio.to_thread.run_sync(
+                        audio.extract_clip, item.file, suffix, start_ms, end_ms
+                    )
+                elif use_bound:
+                    bound = await anyio.to_thread.run_sync(self.resolve_bound_audio, project, rel_path)
+                    if not bound or not bound.get("available"):
+                        raise InputProblem("请先在清洗页关联本机录音。")
+                    rec_name = bound["name"]
+                    def _extract_bound():
+                        with bound["path"].open("rb") as stream:
+                            return audio.extract_clip(stream, bound["ext"], start_ms, end_ms)
+                    wav, sha256, clamped_end = await anyio.to_thread.run_sync(_extract_bound)
+                else:
+                    raise InputProblem("请先在清洗页关联本机录音。")
                 seg = SegmentDraft(
                     wav=wav,
                     project=project,
                     rel_path=rel_path,
                     segment_id=segment_id,
-                    recording_name=Path(item.filename).name,
+                    recording_name=rec_name,
                     audio_sha256=sha256,
                     start_ms=start_ms,
                     end_ms=clamped_end,
@@ -1316,22 +1833,28 @@ class Transcriptions:
     ) -> BatchItem:
         suffix = Path(raw_name).suffix.lower()
         try:
-            rec = audio.prepare(stream, suffix, long_form=(engine == ENGINE_FILETRANS))
+            rec = audio.prepare(
+                stream,
+                suffix,
+                long_form=(engine == ENGINE_FILETRANS),
+                keep_original=(not source_path),
+            )
         except InputProblem as exc:
             return BatchItem(index=index, name=raw_name, filename="", source_path=source_path,
                              status="skipped", error=str(exc))
         try:
             if expected_sha256 and rec.sha256 != expected_sha256:
-                rec.pcm.close()
+                rec.close()
                 return BatchItem(index=index, name=raw_name, filename="", source_path=source_path,
                                  status="skipped", error="文件内容已变动，与原批量任务不一致。")
             draft = self._build_draft(
                 project=project, root=root, recording=rec, raw_filename=raw_name,
                 engine=engine, mode=mode, speaker_count=speaker_count,
                 folder=folder, workspace=workspace, hotwords=hotwords,
+                source_path=source_path,
             )
         except Exception as exc:
-            rec.pcm.close()
+            rec.close()
             msg = str(exc) if isinstance(exc, InputProblem) else explain(exc, "save")
             return BatchItem(index=index, name=raw_name, filename="", source_path=source_path,
                              status="skipped", error=msg)
@@ -1368,6 +1891,9 @@ class Transcriptions:
         asyncio.get_running_loop().call_later(TTL, self._drop_batch, token)
         res = batch.preview(token)
         res["key_configured"] = bool(self._key(batch.workspace))
+        busy = self._queue_busy_count()
+        res["will_queue"] = busy > 0
+        res["queue_busy_count"] = busy
         return res
 
     def _prepare_folder_batch(self, data: dict) -> BatchDraft:
@@ -1573,12 +2099,17 @@ class Transcriptions:
             raise InputProblem(EXPIRED)
         if data.get("confirmed") is not True:
             raise InputProblem("请先确认批量录音范围、热词和预估费用。")
-        if self.running or self.running_batches:
-            raise InputProblem("已有转写任务进行中。请等它完成或暂停后再开始。")
+        if batch.batch_id in self._active_batch_ids(project):
+            raise InputProblem("这份批量任务已在转写或排队中，请到通知中心查看，无需重复提交。")
         root = self._check_root(project, batch.root_id, batch.folder)
         runnable = [i for i in batch.items if i.status in ("pending", "failed", "paused") and i.draft is not None]
         if not runnable:
             raise InputProblem("没有可执行的录音项。请核对跳过或锁定原因。")
+        active_jobs = self._active_job_ids(project)
+        if any(i.job and i.job in active_jobs for i in runnable):
+            raise InputProblem("所选录音中有任务已在转写或排队中，请勿重复提交。")
+        if len(self.queue) >= MAX_QUEUED_TASKS:
+            raise InputProblem(f"排队中的转写任务已达上限（{MAX_QUEUED_TASKS} 项）。请等前序任务完成后再添加。")
         if not isinstance(data.get("key", ""), str):
             raise InputProblem("请重新填写千问 API Key。", "key")
         key = data.get("key", "").strip() or self._key(batch.workspace)
@@ -1588,26 +2119,35 @@ class Transcriptions:
         )
         if needs_key and not re.fullmatch(r"[!-~]{1,512}", key):
             raise InputProblem("请填写北京地域的千问 API Key。", "key")
-        batch.save_manifest(root)
+        has_prior_manifest = _batch_path(root, batch.batch_id).exists()
+        queued_behind = self._queue_busy_count() > 0
         self.batch_previews.pop(token, None)
         tid = self.tracker.start_task(
             "transcription",
             f"批量转写 · {len(runnable)} 份录音",
             steps=[],
+            stage="queued" if queued_behind else "transcription",
+            stage_label="排队等待中" if queued_behind else "准备开始批量转写",
+            indeterminate=queued_behind,
             meta={
                 "project": project,
                 "batch": True,
                 "batch_id": batch.batch_id,
                 "engine": batch.engine,
+                "queued": queued_behind,
                 "done_count": sum(1 for i in batch.items if i.status == "done"),
                 "total_count": len(batch.items),
             },
         ).task_id
-        self.running_batches[tid] = batch
-        task = asyncio.create_task(self._run_batch(tid, batch, key))
-        self.workers.add(task)
-        task.add_done_callback(self.workers.discard)
-        return {"task_id": tid, "batch_id": batch.batch_id}
+        self._enqueue_job(_QueuedJob(
+            task_id=tid,
+            kind="batch",
+            project=project,
+            key=key,
+            batch=batch,
+            has_prior_checkpoint=has_prior_manifest,
+        ))
+        return {"task_id": tid, "batch_id": batch.batch_id, "queued": queued_behind}
 
     async def _crosscheck_preview(self, request) -> dict:
         if self.preparing or len(self.crosscheck_previews) >= 3:
@@ -1621,8 +2161,7 @@ class Transcriptions:
                 raise InputProblem("多模型核验所选录音超过 512 MB。请先在本机裁切后再试。")
             async with request.form(max_files=1, max_fields=18) as form:
                 item = form.get("recording")
-                if not getattr(item, "filename", None):
-                    raise InputProblem("请先在清洗页关联本机录音。")
+                use_bound = str(form.get("use_bound_audio", "")).strip().lower() in ("1", "true", "yes")
                 project = str(form.get("project", ""))
                 root = self._root(project)
                 rel_path = str(form.get("rel_path", "")).strip()
@@ -1653,10 +2192,23 @@ class Transcriptions:
                     end_ms = int(round(float(form.get("end_ms", -1))))
                 except (TypeError, ValueError):
                     raise InputProblem("请填写有效的起止时间。") from None
-                suffix = Path(item.filename).suffix.lower()
-                wav, sha256, clamped_end = await anyio.to_thread.run_sync(
-                    audio.extract_clip, item.file, suffix, start_ms, end_ms
-                )
+                if getattr(item, "filename", None):
+                    suffix = Path(item.filename).suffix.lower()
+                    rec_name = Path(item.filename).name
+                    wav, sha256, clamped_end = await anyio.to_thread.run_sync(
+                        audio.extract_clip, item.file, suffix, start_ms, end_ms
+                    )
+                elif use_bound:
+                    bound = await anyio.to_thread.run_sync(self.resolve_bound_audio, project, rel_path)
+                    if not bound or not bound.get("available"):
+                        raise InputProblem("请先在清洗页关联本机录音。")
+                    rec_name = bound["name"]
+                    def _extract_bound_cc():
+                        with bound["path"].open("rb") as stream:
+                            return audio.extract_clip(stream, bound["ext"], start_ms, end_ms)
+                    wav, sha256, clamped_end = await anyio.to_thread.run_sync(_extract_bound_cc)
+                else:
+                    raise InputProblem("请先在清洗页关联本机录音。")
                 if "hunyuan" in providers and (len(wav) > hunyuan.MAX_WAV_BYTES or (clamped_end - start_ms) > hunyuan.MAX_CLIP_SECONDS * 1000):
                     raise InputProblem(f"混元 Hy ASR 3.0 单次片段核验最多支持 {hunyuan.MAX_CLIP_SECONDS} 秒（5 MB），请缩小时间范围。")
                 cc = CrossCheckDraft(
@@ -1664,7 +2216,7 @@ class Transcriptions:
                     project=project,
                     rel_path=rel_path,
                     segment_id=segment_id,
-                    recording_name=Path(item.filename).name,
+                    recording_name=rec_name,
                     audio_sha256=sha256,
                     start_ms=start_ms,
                     end_ms=clamped_end,
@@ -1874,6 +2426,8 @@ class Transcriptions:
             result = await self._crosscheck_preview(request)
         elif action == "batch-preview":
             result = await self._batch_upload_preview(request)
+        elif action == "bind-audio":
+            result = await self._bind_audio(request)
         else:
             data = await request.json()
             project = str(data.get("project", ""))
@@ -1881,17 +2435,27 @@ class Transcriptions:
             result: dict = {"ok": True}
             if action == "settings":
                 result = self._settings()
+            elif action == "unbind-audio":
+                result = await anyio.to_thread.run_sync(self._unbind_audio, project, data)
             elif action == "configure":
                 result = self._configure(data)
             elif action == "list":
                 result = await anyio.to_thread.run_sync(self._list, project)
                 result["active"] = [
-                    {"task_id": tid, "job": d.job, "engine": d.engine}
+                    {"task_id": tid, "job": d.job, "engine": d.engine, "queued": False}
                     for tid, d in self.running.items() if d.project == project
                 ] + [
-                    {"task_id": tid, "batch_id": b.batch_id, "engine": b.engine, "batch": True}
+                    {"task_id": tid, "batch_id": b.batch_id, "engine": b.engine, "batch": True, "queued": False}
                     for tid, b in self.running_batches.items() if b.project == project
+                ] + [
+                    (
+                        {"task_id": q.task_id, "job": q.draft.job, "engine": q.draft.engine, "queued": True}
+                        if q.kind == "single" and q.draft is not None
+                        else {"task_id": q.task_id, "batch_id": q.batch.batch_id, "engine": q.batch.engine, "batch": True, "queued": True}
+                    )
+                    for q in self.queue if q.project == project
                 ]
+                result["queue_busy_count"] = self._queue_busy_count()
             elif action == "usage":
                 root = self._root(project)
                 listed = await anyio.to_thread.run_sync(self._list, project)
@@ -1919,8 +2483,8 @@ class Transcriptions:
                 result = self._batch_start(project, token, data)
             elif action == "batch-discard" and data.get("confirmed") is True:
                 bid = str(data.get("batch_id", ""))
-                if any(b.project == project and b.batch_id == bid for b in self.running_batches.values()):
-                    raise InputProblem("请先暂停当前批量任务后再放弃。")
+                if bid in self._active_batch_ids(project):
+                    raise InputProblem("请先在通知中心暂停或取消排队后再放弃任务。")
                 _batch_path(self._root(project), bid).unlink(missing_ok=True)
             elif action == "resume-preview":
                 result = await self._resume_preview(project, str(data.get("job", "")))
@@ -1941,7 +2505,24 @@ class Transcriptions:
                 result = await self._crosscheck_assist_run(project, data)
             elif action == "stop":
                 tid = str(data.get("task_id", ""))
-                if tid in self.running_batches:
+                queued_entry = self._pop_queued(tid, project)
+                if queued_entry is not None:
+                    if queued_entry.draft is not None:
+                        queued_entry.draft.close_audio()
+                    if queued_entry.batch is not None:
+                        queued_entry.batch.close_audio()
+                    self.tracker.finish_task(
+                        tid,
+                        summary="已取消排队",
+                        stopped=True,
+                        detail="尚未开始转写，未外发音频、未产生费用。",
+                        meta_update={
+                            "queued": False,
+                            "cancelled_from_queue": True,
+                            "has_pending": queued_entry.has_prior_checkpoint,
+                        },
+                    )
+                elif tid in self.running_batches:
                     batch = self.running_batches[tid]
                     if batch.project == project:
                         batch.stopping = True
@@ -1970,9 +2551,19 @@ class Transcriptions:
                         self.tracker.update_task(tid, stage_label=label, meta_update={"stopping": True})
             elif action == "discard" and data.get("confirmed") is True:
                 job = str(data.get("job", ""))
-                if any(d.project == project and d.job == job for d in self.running.values()):
-                    raise InputProblem("请先停止当前转写任务后再放弃进度。")
-                _snapshot(self._root(project), job).unlink(missing_ok=True)
+                if job in self._active_job_ids(project):
+                    raise InputProblem("请先在通知中心停止或取消排队后再放弃进度。")
+                root = self._root(project)
+                snap = _snapshot(root, job)
+                old_sha = ""
+                if snap.is_file() and not snap.is_symlink():
+                    try:
+                        old_sha = str(json.loads(snap.read_bytes()).get("audio_sha256") or "")
+                    except (OSError, ValueError):
+                        old_sha = ""
+                snap.unlink(missing_ok=True)
+                if old_sha:
+                    _maybe_prune_unbound_audio(root, old_sha)
             else:
                 raise InputProblem("请重新核对录音和发送范围。")
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
@@ -1983,8 +2574,10 @@ class Transcriptions:
             raise InputProblem(EXPIRED)
         if data.get("confirmed") is not True:
             raise InputProblem("请先确认本次录音范围、接收方和费用。")
-        if self.running or self.running_batches:
-            raise InputProblem("已有转写进行中。请等它完成或停止后再开始。")
+        if draft.job in self._active_job_ids(project):
+            raise InputProblem("这份录音已在转写或排队中，请到通知中心查看，无需重复提交。")
+        if len(self.queue) >= MAX_QUEUED_TASKS:
+            raise InputProblem(f"排队中的转写任务已达上限（{MAX_QUEUED_TASKS} 项）。请等前序任务完成后再添加。")
         root = self._check(draft)
         if _prior(root, draft.job)[1] != draft.previous:
             raise InputProblem("这份录音的进度已改变。请重新核对当前状态。")
@@ -2004,8 +2597,7 @@ class Transcriptions:
         )
         if needs_key and not re.fullmatch(r"[!-~]{1,512}", key):
             raise InputProblem("请填写北京地域的千问 API Key。", "key")
-        if not draft.previous:
-            draft.checkpoint(root)
+        queued_behind = self._queue_busy_count() > 0
         self.previews.pop(token)
         for other, pending in list(self.previews.items()):
             if pending.project == project and pending.job == draft.job:
@@ -2015,18 +2607,26 @@ class Transcriptions:
             "transcription",
             title_prefix + draft.filename[:-5],
             steps=[],
+            stage="queued" if queued_behind else "transcription",
+            stage_label="排队等待中" if queued_behind else "准备开始转写",
+            indeterminate=queued_behind,
             meta={
                 "project": project,
                 "job": draft.job,
                 "engine": draft.engine,
+                "queued": queued_behind,
                 "remote_phase": draft.remote["phase"] if draft.engine == ENGINE_FILETRANS else "",
             },
         ).task_id
-        self.running[tid] = draft
-        task = asyncio.create_task(self._run(tid, draft, key))
-        self.workers.add(task)
-        task.add_done_callback(self.workers.discard)
-        return {"task_id": tid, "job": draft.job, "engine": draft.engine}
+        self._enqueue_job(_QueuedJob(
+            task_id=tid,
+            kind="single",
+            project=project,
+            key=key,
+            draft=draft,
+            has_prior_checkpoint=bool(draft.previous),
+        ))
+        return {"task_id": tid, "job": draft.job, "engine": draft.engine, "queued": queued_behind}
 
     def _save(self, draft: Draft) -> tuple[str, bool, str]:
         with self.engine._primary_sync_lock:
@@ -2045,6 +2645,7 @@ class Transcriptions:
                 raise
             try:
                 _snapshot(root, draft.job).unlink(missing_ok=True)
+                self._bind_draft_audio(root, draft, rel_path=path)
                 stats = self.engine.sync_primary(project=draft.project)
                 searchable = draft.project + "/" + path in stats.searchable
             except Exception:
@@ -2209,6 +2810,13 @@ class Transcriptions:
     async def _run(self, tid: str, draft: Draft, key: str) -> None:
         count = draft.total
         try:
+            root = self._check(draft)
+            if _prior(root, draft.job)[1] != draft.previous:
+                raise InputProblem("这份录音的进度已改变。请重新核对当前状态。")
+            if not draft.previous:
+                await anyio.to_thread.run_sync(draft.checkpoint, root)
+            await anyio.to_thread.run_sync(self._bind_draft_audio, root, draft)
+
             def on_progress(label, pct, extra):
                 kwargs = {}
                 if label is not None:
@@ -2302,6 +2910,7 @@ class Transcriptions:
         total = len(batch.items)
         try:
             root = self._check_root(batch.project, batch.root_id, batch.folder)
+            await anyio.to_thread.run_sync(batch.save_manifest, root)
             runnable = [i for i in batch.items if i.status in ("pending", "failed", "paused") and i.draft is not None]
             for pos, item in enumerate(runnable, 1):
                 if batch.stopping:
@@ -2313,6 +2922,7 @@ class Transcriptions:
                 batch.active_draft = draft
                 if not draft.previous:
                     await anyio.to_thread.run_sync(draft.checkpoint, root)
+                await anyio.to_thread.run_sync(self._bind_draft_audio, root, draft)
                 done_so_far = sum(1 for i in batch.items if i.status == "done")
 
                 def on_progress(label, pct, extra, *, _item=item, _pos=pos, _done=done_so_far):
@@ -2423,6 +3033,7 @@ class Transcriptions:
         return (
             any(d.project == project for d in self.running.values())
             or any(b.project == project for b in self.running_batches.values())
+            or any(q.project == project for q in self.queue)
         )
 
     def clear(self) -> None:
@@ -2437,11 +3048,13 @@ class Transcriptions:
         self.assist_previews.clear()
 
     def switch(self, engine) -> None:
+        self._cancel_all_queued("已切换知识库，未开始的排队任务已取消。")
         self.clear()
         self.engine = engine
         self._load_stored_credentials()
 
     async def close(self) -> None:
+        self._cancel_all_queued("后台正在关闭，未开始的排队任务已取消。")
         self.clear()
         for draft in self.running.values():
             draft.stopping = True

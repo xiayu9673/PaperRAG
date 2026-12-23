@@ -82,9 +82,11 @@ def exercise(page, engine, base, _requests):
                  document.querySelector('.view.active').scrollWidth<=document.querySelector('.view.active').clientWidth+1];
             }""")
             assert all(before), (width,before)
+            expect(form.locator("[name=engine]")).to_have_value("filetrans")
+            expect(form.locator("[name=mode]")).to_have_value("speakers")
+            form.locator("[name=engine]").select_option("flash")
             form.locator("[name=workspace]").fill("ws-synthetic")
-            expect(form.locator("[name=mode]")).to_have_value("dialect")
-            form.locator("[name=mode]").select_option("speakers")
+            expect(form.locator("[name=mode]")).to_have_value("speakers")
             expect(form).to_contain_text("无法同时保留方言")
             form.locator("[name=mode]").select_option("dialect")
             picker.set_input_files(media)
@@ -311,6 +313,7 @@ def exercise(page, engine, base, _requests):
             assert form.evaluate("f=>f.scrollWidth<=f.clientWidth+1")
             media_b = {"name": "合成访谈B.wav", "mimeType": "audio/wav", "buffer": recording(2, freq=520)}
             media_c = {"name": "合成访谈C.wav", "mimeType": "audio/wav", "buffer": recording(2, freq=620)}
+            form.locator("[name=engine]").select_option("flash")
             form.locator("[name=recording]").set_input_files([media_b, media_c])
             expect(form).to_contain_text("已选 2 份录音")
             form.locator("[name=workspace]").fill("ws-synthetic")

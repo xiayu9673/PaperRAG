@@ -319,6 +319,8 @@ class _LibraryGate:
                 "/api/transcription/segment-start",
                 "/api/transcription/crosscheck-start",
                 "/api/transcription/crosscheck-assist-run",
+                "/api/transcription/bind-audio",
+                "/api/transcription/unbind-audio",
             )
             async with self.records_lock if guarded else contextlib.nullcontext():
                 await self.app(scope, receive, send)
@@ -1086,39 +1088,65 @@ def create_app(
             preview_text = ""
             preview_truncated = False
             preview_outline: list[dict[str, Any]] = []
+            preview_edition = ""
+            preview_readable_stats: dict[str, Any] | None = None
+            req_edition = request.query_params.get("edition", "").strip().lower()
+            is_transcript_doc = ext in {".json", ".srt", ".vtt"}
 
             if preview_kind == "text" and not focused:
-                parsed = await anyio.to_thread.run_sync(parse_document, target)
-                parts: list[str] = []
-                offset = 0
-                prev_section = ""
-                for b in parsed.blocks:
-                    if b.section and b.section != prev_section and offset < 120_000 and len(preview_outline) < 400:
-                        sec = b.section.strip()
-                        if sec:
-                            lvl = 0
-                            if b.text.startswith("###"):
-                                lvl = 2
-                            elif b.text.startswith("##"):
-                                lvl = 1
-                            elif sec.startswith(("（", "(")) or re.match(r"^\d+\.\d+\.\d+", sec):
-                                lvl = 2 if re.match(r"^\d+\.\d+\.\d+", sec) else 1
-                            elif re.match(r"^\d+\.\d+\b", sec):
-                                lvl = 1
-                            preview_outline.append(
-                                {"title": sec[:100], "offset": offset, "level": lvl}
-                            )
-                            prev_section = b.section
-                    parts.append(b.text)
-                    offset += len(b.text) + 2
-                full_text = "\n\n".join(parts)
-                if len(full_text) > 120_000:
-                    preview_text = full_text[:120_000]
-                    preview_truncated = True
+                if is_transcript_doc and req_edition != "original":
+                    readable_data = await anyio.to_thread.run_sync(
+                        review.readable_preview,
+                        project if kb == "primary" else "",
+                        rel_path,
+                        target,
+                    )
+                    full_text = str(readable_data.get("text") or "")
+                    preview_outline = [
+                        item for item in (readable_data.get("outline") or [])
+                        if isinstance(item, dict) and int(item.get("offset", 0)) < 120_000
+                    ]
+                    preview_edition = "readable"
+                    preview_readable_stats = readable_data.get("stats")
+                    if len(full_text) > 120_000:
+                        preview_text = full_text[:120_000]
+                        preview_truncated = True
+                    else:
+                        preview_text = full_text
                 else:
-                    preview_text = full_text
-                if parsed.warnings and not raw_warnings:
-                    raw_warnings = parsed.warnings
+                    parsed = await anyio.to_thread.run_sync(parse_document, target)
+                    parts: list[str] = []
+                    offset = 0
+                    prev_section = ""
+                    for b in parsed.blocks:
+                        if b.section and b.section != prev_section and offset < 120_000 and len(preview_outline) < 400:
+                            sec = b.section.strip()
+                            if sec:
+                                lvl = 0
+                                if b.text.startswith("###"):
+                                    lvl = 2
+                                elif b.text.startswith("##"):
+                                    lvl = 1
+                                elif sec.startswith(("（", "(")) or re.match(r"^\d+\.\d+\.\d+", sec):
+                                    lvl = 2 if re.match(r"^\d+\.\d+\.\d+", sec) else 1
+                                elif re.match(r"^\d+\.\d+\b", sec):
+                                    lvl = 1
+                                preview_outline.append(
+                                    {"title": sec[:100], "offset": offset, "level": lvl}
+                                )
+                                prev_section = b.section
+                        parts.append(b.text)
+                        offset += len(b.text) + 2
+                    full_text = "\n\n".join(parts)
+                    if len(full_text) > 120_000:
+                        preview_text = full_text[:120_000]
+                        preview_truncated = True
+                    else:
+                        preview_text = full_text
+                    if is_transcript_doc:
+                        preview_edition = "original"
+                    if parsed.warnings and not raw_warnings:
+                        raw_warnings = parsed.warnings
 
             raw_url = (
                 f"/api/file/raw?kb={quote(kb)}&project={quote(project)}"
@@ -1193,6 +1221,8 @@ def create_app(
                     "preview_text": preview_text,
                     "preview_truncated": preview_truncated,
                     "preview_outline": preview_outline,
+                    "preview_edition": preview_edition,
+                    "preview_readable_stats": preview_readable_stats,
                     "raw_url": raw_url,
                     "snapshot_url": raw_url.replace("/api/file/raw?", "/api/file/snapshot?", 1)
                     if snapshot_companion(target) else None,
@@ -1521,9 +1551,19 @@ def create_app(
         except Exception as exc:
             return _err(exc, action="upload")
 
+    async def api_transcription_bound_audio(request):
+        try:
+            return await anyio.to_thread.run_sync(
+                transcriptions.serve_bound_audio, request, library["id"]
+            )
+        except InputProblem as exc:
+            return _err(exc, 403, action="file")
+        except Exception as exc:
+            return _err(exc, 400, action="file")
+
     async def api_review(request):
         return await review_endpoint(active_engine, review, review_index, review_jobs,
-                                     _read_json_dict, _err)(request)
+                                     _read_json_dict, _err, transcriptions=transcriptions)(request)
 
     async def api_scan_citation(request: Request) -> JSONResponse:
         body, err = await _read_json_dict(request)
@@ -2480,7 +2520,7 @@ def create_app(
             return _err("新旧项目名称相同")
 
         if transcriptions.busy(old_proj):
-            return _err("该项目有录音正在转写。请先到通知中心停止，等当前片段返回后再改名。", 409)
+            return _err("该项目有录音正在转写或排队。请先到通知中心停止或取消排队，等当前片段返回后再改名。", 409)
 
         def _do_project_rename() -> JSONResponse:
             with active_engine._primary_sync_lock:
@@ -2588,7 +2628,7 @@ def create_app(
             return _err(exc, 400, action="save")
 
         if transcriptions.busy(proj):
-            return _err("该项目有录音正在转写。请先到通知中心停止，等当前片段返回后再移除。", 409)
+            return _err("该项目有录音正在转写或排队。请先到通知中心停止或取消排队，等当前片段返回后再移除。", 409)
 
         def _do_delete() -> JSONResponse:
             with active_engine._primary_sync_lock:
@@ -4803,6 +4843,7 @@ def create_app(
         Route("/api/file/reveal", api_file_reveal, methods=["POST"]),
         Route("/api/file/classify", api_material_preview, methods=["POST"]),
         Route("/api/file/upload", api_file_upload, methods=["POST"]),
+        Route("/api/transcription/bound-audio", api_transcription_bound_audio, methods=["GET"]),
         Route("/api/transcription/{action:str}", api_transcription, methods=["POST"]),
         Route("/api/file/move", api_file_move, methods=["POST"]),
         Route("/api/file/trash", api_file_trash, methods=["POST"]),

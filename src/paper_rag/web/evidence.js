@@ -284,8 +284,7 @@
     if(reset){filters=target?.filters || {}; selected=target?.id || "";}
     leave();
     const seq=sequence;
-    view.innerHTML=`<header class="view-header"><div><div class="breadcrumb">${esc(projectName(project))}</div>
-      <h1>研究证据</h1></div><div class="header-actions">
+    view.innerHTML=`<header class="view-header"><div class="view-header-lead"><div class="view-title-line"><span class="breadcrumb">${esc(projectName(project))}</span><h1>研究证据</h1></div></div><div class="header-actions">
       ${project && window.PrivacyUI?btn("privacy","生成脱敏副本"):""}
       ${project && window.ConsistencyUI?btn("consistency",window.ConsistencyUI.label(project)):""}
       ${btn("new","新建问题","secondary")}

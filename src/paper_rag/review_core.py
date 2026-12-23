@@ -21,7 +21,154 @@ from paper_rag.studio_db import WITHDRAWN_EDIT, _utc_now, is_policy_path, normal
 STALE = "原件已变化，旧记录已保留。请重新打开文稿，核对原件后再继续。"
 _TYPES = {"entity", "speaker", "number", "format", "fold", "fact", "listen", "text"}
 _ANNOTATIONS = {"listen", "fact", "fold"}
+_ANN_LABELS = {"fact": "事实旁注", "listen": "建议回听"}
 _UNSAFE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+_ASCII_WORD_CHAR = re.compile(r"[A-Za-z0-9]")
+
+
+def _short_clock(seconds: float | None) -> str:
+    if seconds is None or not isinstance(seconds, (int, float)) or seconds < 0 or not math.isfinite(seconds):
+        return ""
+    total = int(seconds)
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h:02d}:{m:02d}:{s:02d}"
+
+
+def _join_readable_parts(parts: list[str]) -> str:
+    if not parts:
+        return ""
+    out = parts[0]
+    for nxt in parts[1:]:
+        if not nxt:
+            continue
+        if out and _ASCII_WORD_CHAR.match(out[-1]) and _ASCII_WORD_CHAR.match(nxt[0]):
+            out += " " + nxt
+        else:
+            out += nxt
+    return out
+
+
+def format_readable_transcript(
+    segments: list[dict],
+    *,
+    has_review: bool,
+    approved_count: int = 0,
+    confirmed: bool = False,
+) -> dict:
+    """Format transcript turns into a readable reading edition for document preview."""
+    paragraphs: list[str] = []
+    outline: list[dict] = []
+    folded_count = 0
+    offset = 0
+    seen_buckets: set[int] = set()
+    max_start = 0.0
+
+    cur_speaker: str | None = None
+    cur_clock = ""
+    cur_start: float | None = None
+    last_start: float | None = None
+    cur_parts: list[str] = []
+    cur_chars = 0
+    cur_notes: list[str] = []
+
+    def flush() -> None:
+        nonlocal offset, cur_speaker, cur_clock, cur_start, last_start, cur_parts, cur_chars, cur_notes
+        if not cur_parts and not cur_notes:
+            return
+        body = _join_readable_parts(cur_parts).strip()
+        prefix_items: list[str] = []
+        if cur_clock:
+            prefix_items.append(f"[{cur_clock}]")
+        if cur_speaker:
+            prefix_items.append(f"{cur_speaker}：")
+        prefix = " ".join(prefix_items)
+        if prefix and not prefix.endswith("："):
+            para = f"{prefix} {body}".strip()
+        else:
+            para = f"{prefix}{body}".strip()
+        if cur_notes:
+            para = (para + "\n" + "\n".join(cur_notes)).strip()
+        if para:
+            if cur_start is not None:
+                bucket = int(cur_start // 600)
+                if bucket not in seen_buckets and offset < 120_000 and len(outline) < 200:
+                    seen_buckets.add(bucket)
+                    b_clock = _short_clock(bucket * 600)
+                    snippet = body[:22].replace("\n", " ").strip()
+                    label = f"{b_clock} · {cur_speaker}" if cur_speaker else b_clock
+                    if snippet:
+                        label = f"{label}：{snippet}"
+                    outline.append({"title": label[:80], "offset": offset, "level": 0})
+            paragraphs.append(para)
+            offset += len(para) + 2
+        cur_speaker = None
+        cur_clock = ""
+        cur_start = None
+        last_start = None
+        cur_parts = []
+        cur_chars = 0
+        cur_notes = []
+
+    for seg in segments:
+        if has_review and seg.get("folded"):
+            folded_count += 1
+            continue
+        text = str((seg.get("readable") if has_review else seg.get("original")) or "").strip()
+        if not text:
+            continue
+        speaker = str((seg.get("readable_speaker") if has_review else seg.get("speaker")) or "").strip()
+        start = seg.get("start")
+        if isinstance(start, (int, float)) and math.isfinite(start) and start >= 0:
+            max_start = max(max_start, float(start))
+        else:
+            start = None
+        notes = [
+            f"〔{_ANN_LABELS.get(n.get('type', ''), '旁注')}〕"
+            + "　".join(p for p in (n.get("suggestion"), n.get("reason"), n.get("evidence")) if p)
+            for n in (seg.get("annotations") or [])
+            if has_review
+        ]
+        time_gap = (
+            start is not None and last_start is not None and (start - last_start) >= 30.0
+        )
+        can_merge = (
+            cur_parts
+            and cur_speaker == speaker
+            and not cur_notes
+            and not notes
+            and not time_gap
+            and cur_chars + len(text) <= 320
+        )
+        if not can_merge:
+            flush()
+            cur_speaker = speaker
+            cur_start = start
+            cur_clock = _short_clock(start)
+        cur_parts.append(text)
+        cur_chars += len(text)
+        if start is not None:
+            last_start = start
+        if notes:
+            cur_notes.extend(notes)
+            flush()
+    flush()
+
+    full_text = "\n\n".join(paragraphs)
+    if max_start < 600 or len(outline) < 2:
+        outline = []
+    return {
+        "text": full_text,
+        "outline": outline,
+        "stats": {
+            "has_review": has_review,
+            "approved_count": approved_count,
+            "folded_count": folded_count,
+            "total_segments": len(segments),
+            "visible_segments": len(segments) - folded_count,
+            "confirmed": confirmed,
+        },
+    }
 
 
 def _encode(data):
@@ -250,6 +397,33 @@ class ReviewCore:
                        AND a.relative_path=d.relative_path
                    WHERE d.active=1 AND d.published_id!='' AND coalesce(a.material_kind,'') IN ('','interview')"""
             ) if not is_policy_path(r[1])}
+
+    def readable_preview(self, project: str, rel_path: str, target: Path) -> dict:
+        """Build a read-only readable-edition preview for structured transcripts (.json/.srt/.vtt)."""
+        norm_rel = normalize_relative_path(rel_path) if rel_path else ""
+        if project and norm_rel and not is_policy_path(norm_rel):
+            kind = self.store.get_annotation("primary", norm_rel, project).get("material_kind")
+            if kind in ("", "interview"):
+                with self.store._lock:
+                    row = self._record(project, norm_rel)
+                    if row is not None:
+                        try:
+                            digest = _digest(target)
+                            if row["digest"] == digest and not self._old_clock_parse(row, target):
+                                proposals = self._proposals(row["version"])
+                                approved_count = sum(1 for p in proposals if p["status"] == "approved")
+                                segments = _render(row, proposals)
+                                return format_readable_transcript(
+                                    segments,
+                                    has_review=True,
+                                    approved_count=approved_count,
+                                    confirmed=bool(row["published_id"]),
+                                )
+                        except (OSError, InputProblem):
+                            pass
+        turns = parse_turns(target)
+        mark_times(turns, {})
+        return format_readable_transcript(turns, has_review=False, approved_count=0, confirmed=False)
 
     def published(self, project, rel_path):
         if (is_policy_path(rel_path) or

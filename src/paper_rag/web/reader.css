@@ -344,13 +344,21 @@
   font-variant-numeric: tabular-nums;
 }
 
-.pr-stage {
+.pr-stage,
+.pr-stage.pdf-frame {
   flex: 1 1 0;
   min-width: 0;
   min-height: 0;
+  border: 0;
+  border-radius: 0;
   overflow: auto;
   padding: 18px 20px 28px;
   background: var(--bg-reader-stage);
+  outline: none;
+}
+
+.pr-reader .pr-stage:focus,
+.pr-reader .pr-stage:focus-visible {
   outline: none;
 }
 
@@ -574,6 +582,14 @@
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--ink-on-accent);
+}
+
+.fs-esc-hint kbd + kbd {
+  margin-left: 2px;
+}
+
+.fs-hint-sep {
+  opacity: 0.55;
 }
 
 /* Fullscreen Literature Reader Shell */

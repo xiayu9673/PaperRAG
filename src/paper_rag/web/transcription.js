@@ -86,7 +86,7 @@
   function renderHotwordPicker(glossary, selected=[]){
     if(!glossary || !glossary.length)return "";
     const chosen=new Set(selected);
-    return `<details class="asr-hotwords" data-hotwords ${chosen.size?"open":""}>
+    return `<details class="asr-hotwords" data-hotwords>
       <summary data-hw-summary>附带本项目热词（已选 ${chosen.size} / ${glossary.length} 个）</summary>
       <div class="asr-hotwords-box">
         <div class="asr-hotwords-bar">
@@ -201,16 +201,18 @@
             const data=await post("list",{project});
             if(!form.isConnected)return;
             workspace=workspace || data.workspace;
-            if(resumeBatch && !data.active.length){
+            const activeJobs=new Set((data.active||[]).map(a=>a.job).filter(Boolean));
+            const activeBatches=new Set((data.active||[]).map(a=>a.batch_id).filter(Boolean));
+            if(resumeBatch && !activeBatches.has(resumeBatch)){
               const bid=resumeBatch;resumeBatch="";
               if((data.batches||[]).some(b=>b.batch_id===bid))return openBatchResume(bid);
             }
-            const prior=data.pending.find(p=>p.job===resume);
+            const prior=data.pending.find(p=>p.job===resume && !activeJobs.has(p.job));
             if(resume && !prior){
               resume="";
               chosen=[];
             }
-            if(prior?.direct_resume && !data.active.length){
+            if(prior?.direct_resume && !activeJobs.has(prior.job)){
               return openDirectResume(prior);
             }
             display(data,prior);
@@ -234,20 +236,25 @@
           return true;
         }
         function display(data,prior){
-          const pending=data.pending.filter(p=>!data.active.some(a=>a.job===p.job));
-          const batches=data.batches || [];
-          if(data.active.length){
-            closeModal();showNotificationCenter(true);return;
-          }
+          const activeJobs=new Set((data.active||[]).map(a=>a.job).filter(Boolean));
+          const activeBatches=new Set((data.active||[]).map(a=>a.batch_id).filter(Boolean));
+          const pending=data.pending.filter(p=>!activeJobs.has(p.job));
+          const batches=(data.batches || []).filter(b=>!activeBatches.has(b.batch_id));
+          const busyCount=Number(data.queue_busy_count ?? data.active.length ?? 0);
+          const queueBanner=busyCount>0
+            ? `<div class="rv-callout">当前有 ${busyCount} 项转写正在进行或排队中。现在提交的新录音将自动排入通知中心按顺序执行。</div>`
+            : "";
           if(prior && !folders.includes(prior.folder))folders.push(prior.folder);
-          const engine=prior?.engine || draft?.engine || "flash";
+          const engine=prior?.engine || draft?.engine || "filetrans";
           const folder=prior?.folder || draft?.folder || preferred;
-          const mode=prior?.mode || draft?.mode || "dialect";
+          const mode=prior?.mode || draft?.mode || "speakers";
           const speakerCount=prior?.speaker_count ?? draft?.speaker_count ?? "";
-          const selectedHotwords=prior?.hotwords || draft?.hotwords || [];
+          const allHotwords=(data.glossary || []).map(g=>g.term);
+          const selectedHotwords=prior ? (prior.hotwords || []) : (draft?.hotwords ?? allHotwords);
           if(prior?.workspace)workspace=prior.workspace;
           const showUsage=(data.usage_runs || 0)>0 || (data.usage_risks || 0)>0;
           frame(`
+            ${queueBanner}
             ${prior?`<div class="rv-callout">${esc(prior.name)} · ${esc(pendingStatus(prior))}。请重新选择同一份录音，本机会核对文件内容。</div>`:
             [
               ...batches.map((b,i)=>`<div class="asr-resume">
@@ -268,8 +275,8 @@
             </label>
             <div class="asr-grid">
               <label>转写模式<select name="engine" ${prior?"disabled":""}>
-                <option value="flash">分片转写（Flash）</option>
                 <option value="filetrans">整段转写（Filetrans）</option>
+                <option value="flash">分片转写（Flash）</option>
               </select></label>
               <label>转写方式<select name="mode" ${prior?"disabled":""}></select></label>
             </div>
@@ -335,10 +342,10 @@
           function syncModeOptions(preferredMode){
             const isLong=engEl.value==="filetrans";
             const options=isLong
-              ? [["dialect","保留方言原话"],["speakers","区分说话人"],["both","保留方言并区分说话人"]]
-              : [["dialect","保留方言原话"],["speakers","区分说话人"]];
+              ? [["speakers","区分说话人"],["both","保留方言并区分说话人"],["dialect","保留方言原话"]]
+              : [["speakers","区分说话人"],["dialect","保留方言原话"]];
             modeEl.innerHTML=options.map(([v,t])=>`<option value="${v}">${t}</option>`).join("");
-            modeEl.value=options.some(([v])=>v===preferredMode) ? preferredMode : "dialect";
+            modeEl.value=options.some(([v])=>v===preferredMode) ? preferredMode : "speakers";
             syncHints();
           }
           function syncHints(){
@@ -352,7 +359,7 @@
               ? (m==="dialect"
                 ? "整段转写并保留方言表达，不标注说话人。"
                 : m==="speakers"
-                  ? "整段单声道区分说话人（编号整段一致，不推断真实身份）；超过 2 小时存在失败风险。"
+                  ? "整段单声道区分说话人（编号整段一致）；超过 2 小时存在失败风险。"
                   : "同时发送保留方言与整段说话人分离参数；超过 2 小时存在失败风险，真实方言表现需回听核实。")
               : (m==="dialect"
                 ? "优先保留方言表达，不自动标注说话人。"
@@ -473,6 +480,7 @@
             </div>
             <div class="asr-batch-list">${rows}</div>
             ${b.duplicate_count ? `<div class="rv-callout">其中 ${b.duplicate_count} 份录音在项目内已有转录稿。继续转写将另存新稿不覆盖旧稿，对比后请勿重复计入研究资料。</div>` : ""}
+            ${b.will_queue ? `<div class="rv-callout">当前有转写任务正在进行，确认后本批录音将排入通知中心按顺序执行，等待期间可随时取消排队。</div>` : ""}
             <div class="rv-callout">将按顺序逐份发送至千问（北京）· ${esc(b.model)}。${esc(hotwordsDisclosure(b.hotwords))}不发送文件名和无关资料。可随时在通知中心暂停，失败项保留进度。</div>
             ${b.needs_key ? `<label>千问 API Key
               <input type="password" name="key" autocomplete="off" spellcheck="false" ${configured?"":"required"}
@@ -482,7 +490,7 @@
               <small>${esc(b.endpoint)}<br/>每百万输入、输出 Token 分别按 ¥0.8、¥2.7 估算，每秒假设输入 12–20、输出 2–10 Token。未扣除免费额度，以服务账单为准。</small>
             </details>
             <div class="modal-footer">${close}<button type="button" class="btn btn-secondary" data-back>返回</button>
-              ${b.can_start ? start(`确认批量转写（${b.runnable_count} 份）`) : ""}</div>`);
+              ${b.can_start ? start(b.will_queue ? `确认并加入队列（${b.runnable_count} 份）` : `确认批量转写（${b.runnable_count} 份）`) : ""}</div>`);
           find("[data-back]").onclick=()=>{release();load();};
           (form.elements.key || find("[data-back]")).focus();
           form.onsubmit=async e=>{
@@ -532,7 +540,7 @@
             actionBlock="<p>全部转写文字已取回本机。这次只在本机保存访谈稿并同步，无需再次联网。</p>";
             submitLabel="保存访谈稿";
           } else if(pollingOnly){
-            actionBlock=`<div class="rv-callout">将只查询已提交的原云端任务（北京 · ${esc(p.model)}），<strong>不重新上传录音，不新增提交费用</strong>。结果地址有效 ${p.result_ttl_hours || 24} 小时。${chosen.length?"":"原窗口未保留本机录音句柄，成稿后可在清洗页点击「关联录音」回听。"}</div>
+            actionBlock=`<div class="rv-callout">将只查询已提交的原云端任务（北京 · ${esc(p.model)}），<strong>不重新上传录音，不新增提交费用</strong>。结果地址有效 ${p.result_ttl_hours || 24} 小时。${chosen.length?"":"原录音已保留本机回听绑定，成稿后会自动关联回听。"}</div>
               <label>千问 API Key
                 <input type="password" name="key" autocomplete="off" spellcheck="false" ${configured?"":"required"}
                   placeholder="${configured?"留空使用后台已配置的密钥":"用于查询原任务，不写入资料库"}" />
@@ -579,10 +587,11 @@
               ${showEstimate ? `<span>预估费用</span><b>约 ¥${p.estimate.map(cny).join(" – ¥")}</b>` : ""}
             </div>
             ${existingHtml}
+            ${p.will_queue && !blocked ? `<div class="rv-callout">当前有转写任务正在进行，确认后将排入通知中心按顺序执行，等待期间可随时取消排队。</div>` : ""}
             ${actionBlock}
             ${(showEstimate || (isLong && p.remote_task_id) || (p.hotwords && p.hotwords.length)) ? `<details><summary>服务地址与估算依据</summary><small>${detailsLines.join("<br/>")}</small></details>` : ""}
             <div class="modal-footer">${close}<button type="button" class="btn btn-secondary" data-back>返回</button>
-              ${blocked ? '<button type="button" class="btn btn-secondary" data-drop-current>放弃进度</button>' : start(submitLabel)}</div>`);
+              ${blocked ? '<button type="button" class="btn btn-secondary" data-drop-current>放弃进度</button>' : start(p.will_queue ? "确认并加入队列" : submitLabel)}</div>`);
           find("[data-back]").onclick=()=>{release();resume="";load();};
           const dropBtn=find("[data-drop-current]");
           if(dropBtn){
@@ -632,7 +641,7 @@
       }});
   }
 
-  function retranscribe({project, relPath, segment, file, duration, contextBefore="", contextAfter="", onApplyProposal, onAddListenNote}){
+  function retranscribe({project, relPath, segment, file, useBoundAudio=false, duration, contextBefore="", contextAfter="", onApplyProposal, onAddListenNote}){
     const startSec=segment.start!=null ? segment.start : 0;
     const endSec=segment.end!=null && segment.end>startSec
       ? segment.end
@@ -698,7 +707,7 @@
               <label>千问业务空间 ID（选填）<input name="workspace" maxlength="128" autocomplete="off" spellcheck="false"
                 placeholder="留空直连北京域名，或填空间 ID" title="留空直连北京标准域名，或填 llm-/ws- 空间 ID" value="${esc(data.workspace || "")}" /></label>
             </div>
-            ${renderHotwordPicker(data.glossary, [])}
+            ${renderHotwordPicker(data.glossary, (data.glossary || []).map(g=>g.term))}
             <small>只截取所选时间段（最多 220 秒）发送给千问重新识别。结果仅用于对照，不会自动改写原稿。</small>
             <div class="modal-footer">${close}<button type="submit" class="btn btn-primary">核对时段与费用</button></div>`);
           bindTabs(data);
@@ -719,7 +728,8 @@
             body.append("mode",form.elements.mode.value);
             body.append("workspace",form.elements.workspace.value.trim());
             body.append("hotwords",JSON.stringify(getHotwords()));
-            body.append("recording",file);
+            if(file) body.append("recording",file);
+            else if(useBoundAudio) body.append("use_bound_audio","1");
             try{
               segPlan=await api(base+"segment-preview",{method:"POST",body});
               if(!form.isConnected)return release();
@@ -765,7 +775,8 @@
             body.append("baseline_speaker",segment.speaker || "");
             body.append("providers",JSON.stringify(providers));
             body.append("speakers",form.elements.speakers.checked ? "1" : "0");
-            body.append("recording",file);
+            if(file) body.append("recording",file);
+            else if(useBoundAudio) body.append("use_bound_audio","1");
             try{
               ccPlan=await api(base+"crosscheck-preview",{method:"POST",body});
               if(!form.isConnected)return release();
@@ -1024,6 +1035,13 @@
   }
   function buttons(t){
     const running=t.status==="running";
+    const queued=running && (t.stage==="queued" || Boolean(t.meta?.queued));
+    if(queued){
+      return '<button type="button" data-transcription class="btn btn-xs btn-secondary">取消排队</button>';
+    }
+    if(t.status==="stopped" && t.meta?.cancelled_from_queue && !t.meta?.has_pending){
+      return "";
+    }
     if(t.meta.batch){
       if(running){
         if(t.meta.stopping)return "";

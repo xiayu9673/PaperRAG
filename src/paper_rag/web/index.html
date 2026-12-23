@@ -165,9 +165,10 @@
       <!-- View 1: Global Overview Dashboard -->
       <section id="view-dashboard" class="view active">
         <header class="view-header">
-          <div>
-            <h1>双库资料总览与缺口清单</h1>
-            <p class="subtitle">查看各子库的资料数量，记录还要补找的文献或补访的对象。</p>
+          <div class="view-header-lead">
+            <div class="view-title-line">
+              <h1>双库资料总览与缺口清单</h1>
+            </div>
           </div>
           <div class="header-actions">
             <button class="btn btn-ghost" id="btn-refresh-all" title="更新资料数量和待同步状态。要让新内容可以检索，请点「立即增量同步双库」。">刷新盘点</button>
@@ -210,9 +211,11 @@
       <!-- View 2: KB / Sub-KB Workspace -->
       <section id="view-browser" class="view hidden">
         <header class="view-header">
-          <div>
-            <div class="breadcrumb" id="browser-breadcrumb"></div>
-            <h1 id="browser-title">知识库视图</h1>
+          <div class="view-header-lead">
+            <div class="view-title-line">
+              <span class="breadcrumb" id="browser-breadcrumb"></span>
+              <h1 id="browser-title">知识库视图</h1>
+            </div>
             <p class="subtitle" id="browser-desc"></p>
           </div>
           <div class="header-actions">
@@ -361,9 +364,10 @@
       <!-- View 3: Hybrid Search Sandbox -->
       <section id="view-search" class="view hidden">
         <header class="view-header">
-          <div>
-            <h1>文献与资料检索</h1>
-            <p class="subtitle">按项目、子库或标签缩小范围。知道原话时，可以填写精确短语。</p>
+          <div class="view-header-lead">
+            <div class="view-title-line">
+              <h1>文献与资料检索</h1>
+            </div>
           </div>
         </header>
 
@@ -406,18 +410,39 @@
 
       <section id="view-cleaning" class="view hidden" aria-label="一手资料清洗">
         <header class="view-header">
-          <div>
-            <div class="breadcrumb" id="review-breadcrumb"></div>
-            <h1>一手资料清洗</h1>
+          <div class="view-header-lead">
+            <div class="view-title-line">
+              <span class="breadcrumb" id="review-breadcrumb"></span>
+              <h1>一手资料清洗</h1>
+            </div>
           </div>
           <div class="header-actions">
-            <button type="button" class="btn btn-ghost" id="review-files-toggle" aria-controls="review-files">访谈稿</button>
-            <button type="button" class="btn btn-secondary hidden" id="review-import">导入访谈稿</button>
-            <button type="button" class="btn btn-ghost hidden" id="review-transcribe">录音转写</button>
-            <button type="button" class="btn btn-ghost" id="review-glossary">词表管理</button>
-            <button type="button" class="btn btn-ghost" id="review-history">执行记录</button>
-            <button type="button" class="btn btn-secondary" id="review-export">导出</button>
-            <button type="button" class="btn btn-primary" id="review-start">开始清洗</button>
+            <button type="button" class="btn btn-primary hidden" id="review-transcribe">录音转写</button>
+            <button type="button" class="btn btn-ghost" id="review-glossary">词表</button>
+            <div class="rv-menu-wrap">
+              <button type="button" class="icon-btn rv-more-btn" id="review-more-btn" title="更多操作（导入、导出、核验与工作台清洗）" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="5" cy="12" r="1.5" fill="currentColor" />
+                  <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+                  <circle cx="19" cy="12" r="1.5" fill="currentColor" />
+                </svg>
+              </button>
+              <div id="review-more-menu" class="sidebar-popover rv-more-menu hidden" role="menu" aria-label="一手资料清洗更多操作">
+                <div class="rv-menu-group-label">文稿管理</div>
+                <button type="button" class="popover-item hidden" id="review-import" role="menuitem">导入访谈稿</button>
+                <button type="button" class="popover-item" id="review-export" role="menuitem" disabled>导出文稿与记录</button>
+                <button type="button" class="popover-item hidden" id="review-classify" role="menuitem">更改所属子库</button>
+                <div class="popover-divider" role="separator"></div>
+                <div class="rv-menu-group-label">深度核验</div>
+                <button type="button" class="popover-item hidden" id="review-consistency" role="menuitem">跨访谈核对</button>
+                <button type="button" class="popover-item hidden" id="review-privacy" role="menuitem">生成脱敏副本</button>
+                <button type="button" class="popover-item hidden" id="review-evaluate" role="menuitem">质量评测</button>
+                <div class="popover-divider" role="separator"></div>
+                <div class="rv-menu-group-label">工作台内清洗</div>
+                <button type="button" class="popover-item" id="review-start" role="menuitem" disabled>启动工作台清洗</button>
+                <button type="button" class="popover-item" id="review-history" role="menuitem" disabled>执行记录</button>
+              </div>
+            </div>
           </div>
         </header>
         <div id="review-notice" class="model-issue hidden" role="status"></div>
@@ -558,7 +583,7 @@
       <div id="drawer-tab-ocr" class="drawer-pane hidden"></div>
       <div id="drawer-tab-chunks" class="drawer-pane hidden"></div>
     </div>
-    <div id="fs-esc-hint" class="fs-esc-hint hidden" role="status" aria-live="polite">按 <kbd>Esc</kbd> 退出全屏阅读</div>
+    <div id="fs-esc-hint" class="fs-esc-hint hidden" role="status" aria-live="polite"><span>按 <kbd>Esc</kbd> 退出全屏</span><span class="fs-hint-sep">·</span><span><kbd>↑</kbd><kbd>↓</kbd> 翻页</span><span class="fs-hint-sep">·</span><span><kbd>←</kbd><kbd>→</kbd> 侧栏</span></div>
   </aside>
 
   <!-- Global Search Palette (⌘K / Top-Left Search Icon) -->

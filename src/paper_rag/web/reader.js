@@ -621,13 +621,13 @@
     }
     if (ctx.destroyed) return;
     if (!Array.isArray(raw) || !raw.length) {
-      ctx.outlineBtn.disabled = true;
-      ctx.outlineBtn.title = "此 PDF 未包含书签目录";
+      ctx.outlineBtn.disabled = false;
+      ctx.outlineBtn.title = "展开或收起文献目录 (←)（此 PDF 无书签目录）";
       ctx.outlineBody.innerHTML = '<div class="pr-outline-empty">此 PDF 未包含书签目录</div>';
       return;
     }
     ctx.outlineBtn.disabled = false;
-    ctx.outlineBtn.title = "展开或收起文献目录";
+    ctx.outlineBtn.title = "展开或收起文献目录 (←)";
     ctx.outlineItems = [];
     const frag = document.createDocumentFragment();
 
@@ -685,13 +685,19 @@
 
   function setOutlineOpen(ctx, open) {
     if (!ctx?.outlinePane || !ctx.outlineBtn) return;
-    ctx.outlineOpen = Boolean(open);
+    const next = Boolean(open);
+    const changed = ctx.outlineOpen !== next;
+    ctx.outlineOpen = next;
     ctx.outlinePane.classList.toggle("hidden", !ctx.outlineOpen);
     ctx.outlineBtn.classList.toggle("active", ctx.outlineOpen);
     ctx.outlineBtn.setAttribute("aria-pressed", ctx.outlineOpen ? "true" : "false");
+    if (changed && ctx.outlineOpen) {
+      ctx.opts.onOutlineOpenChange?.(true);
+    }
     if (ctx.zoomMode === "fit-width" || ctx.zoomMode === "fit-page") {
       scheduleRelayout(ctx);
     }
+    ctx.vscroll?.sync?.(false);
   }
 
   function setFindOpen(ctx, open) {
@@ -844,7 +850,7 @@
     if (ctx.inspectorBtn) {
       ctx.inspectorBtn.classList.toggle("active", Boolean(ctx.isInspectorOpen));
       ctx.inspectorBtn.setAttribute("aria-pressed", ctx.isInspectorOpen ? "true" : "false");
-      ctx.inspectorBtn.title = ctx.isInspectorOpen ? "收起详情与标注侧栏" : "展开详情与标注侧栏";
+      ctx.inspectorBtn.title = ctx.isInspectorOpen ? "收起详情与标注侧栏 (→)" : "展开详情与标注侧栏 (→)";
     }
     const hideEvidence = Boolean(ctx.opts.hideEvidenceActions);
     ctx.root.querySelectorAll('[data-pr-action="excerpt"]').forEach((b) => {
@@ -868,7 +874,7 @@
         <div class="pr-tb-left">
           <button type="button" class="btn btn-xs pr-exit-btn hidden" data-pr-fs-only data-pr-action="exit-fs" title="退出全屏阅读 (Esc)">${ICONS.back}<span>退出全屏</span></button>
           <span class="pr-divider hidden" data-pr-fs-only></span>
-          <button type="button" class="pr-icon-btn" data-pr-action="outline" title="文献目录大纲" aria-label="文献目录大纲" aria-pressed="false" disabled>${ICONS.outline}</button>
+          <button type="button" class="pr-icon-btn" data-pr-action="outline" title="文献目录大纲 (←)" aria-label="文献目录大纲" aria-pressed="false">${ICONS.outline}</button>
           <span class="pr-divider"></span>
           <button type="button" class="pr-icon-btn" data-pr-action="zoom-out" title="缩小 (⌘-)" aria-label="缩小">${ICONS.zoomOut}</button>
           <select class="pr-zoom-select" aria-label="缩放比例" title="切换缩放比例">
@@ -885,12 +891,12 @@
           </select>
           <button type="button" class="pr-icon-btn" data-pr-action="zoom-in" title="放大 (⌘+)" aria-label="放大">${ICONS.zoomIn}</button>
           <span class="pr-divider"></span>
-          <button type="button" class="pr-icon-btn" data-pr-action="prev-page" title="上一页" aria-label="上一页" disabled>${ICONS.prev}</button>
+          <button type="button" class="pr-icon-btn" data-pr-action="prev-page" title="上一页 (↑)" aria-label="上一页" disabled>${ICONS.prev}</button>
           <div class="pr-page-jump" title="输入页码后按回车跳转">
             <input type="text" inputmode="numeric" class="pr-page-input" aria-label="当前页码（可输入跳转）" value="${initialPage}" />
             <span class="pr-page-meta">/ ${doc.page_count ? escapeHtml(doc.page_count) : "—"}</span>
           </div>
-          <button type="button" class="pr-icon-btn" data-pr-action="next-page" title="下一页" aria-label="下一页" disabled>${ICONS.next}</button>
+          <button type="button" class="pr-icon-btn" data-pr-action="next-page" title="下一页 (↓)" aria-label="下一页" disabled>${ICONS.next}</button>
         </div>
         <div class="pr-fs-title hidden" data-pr-fs-only title="${escapeHtml(doc.title || "")}">${escapeHtml(doc.title || "")}</div>
         <div class="pr-tb-right">
@@ -901,7 +907,7 @@
           <button type="button" class="btn btn-xs btn-secondary hidden" data-pr-fs-only data-pr-action="excerpt">保存摘录</button>
           <button type="button" class="btn btn-xs btn-secondary hidden" data-pr-fs-only data-pr-action="code">编码</button>
           <span class="pr-divider hidden" data-pr-fs-only></span>
-          <button type="button" class="pr-icon-btn hidden" data-pr-fs-only data-pr-action="inspector" title="展开详情与标注侧栏" aria-label="展开详情与标注侧栏" aria-pressed="false">${ICONS.inspector}</button>
+          <button type="button" class="pr-icon-btn hidden" data-pr-fs-only data-pr-action="inspector" title="展开详情与标注侧栏 (→)" aria-label="展开详情与标注侧栏" aria-pressed="false">${ICONS.inspector}</button>
         </div>
       </div>
       <div class="pr-find-bar hidden" role="search" aria-label="PDF 页内查找">
@@ -915,9 +921,9 @@
       <div class="pr-workspace">
         <aside class="pr-outline-pane hidden" aria-label="文献目录">
           <div class="pr-outline-head">文献目录</div>
-          <div class="pr-outline-body"></div>
+          <div class="pr-outline-body"><div class="pr-outline-empty">正在读取目录…</div></div>
         </aside>
-        <div class="pr-stage pdf-frame" tabindex="0" aria-label="PDF 正文阅读区" data-page="${initialPage}" src="${escapeHtml(baseUrl)}#page=${initialPage}">
+        <div class="pr-stage pdf-frame" tabindex="-1" aria-label="PDF 正文阅读区" data-page="${initialPage}" src="${escapeHtml(baseUrl)}#page=${initialPage}">
           <div class="pr-loading">正在加载 PDF 页面…</div>
         </div>
       </div>
@@ -1315,16 +1321,12 @@
     }
 
     ctx.outlineItems = items;
-    ctx.outlineBtnEl.disabled = items.length === 0;
+    ctx.outlineBtnEl.disabled = false;
     ctx.outlineBtnEl.title = items.length
-      ? `文档目录大纲（共 ${items.length} 节）`
-      : "当前文档无识别到目录大纲";
+      ? `展开或收起文档目录 (←)（共 ${items.length} 节）`
+      : "展开或收起文档目录 (←)（当前文档未识别到目录大纲）";
 
     if (!items.length) {
-      ctx.outlineOpen = false;
-      ctx.outlinePaneEl?.classList.add("hidden");
-      ctx.outlineBtnEl.classList.remove("active");
-      ctx.outlineBtnEl.setAttribute("aria-pressed", "false");
       ctx.outlineBodyEl.innerHTML = `<div class="pr-outline-empty">当前文档无识别到目录大纲</div>`;
       return;
     }
@@ -1357,11 +1359,16 @@
 
   function setTextOutlineOpen(ctx, open) {
     if (!ctx?.outlinePaneEl || !ctx.outlineBtnEl) return;
-    if (open && !ctx.outlineItems.length) return;
-    ctx.outlineOpen = Boolean(open);
+    const next = Boolean(open);
+    const changed = ctx.outlineOpen !== next;
+    ctx.outlineOpen = next;
     ctx.outlinePaneEl.classList.toggle("hidden", !ctx.outlineOpen);
     ctx.outlineBtnEl.classList.toggle("active", ctx.outlineOpen);
     ctx.outlineBtnEl.setAttribute("aria-pressed", ctx.outlineOpen ? "true" : "false");
+    if (changed && ctx.outlineOpen) {
+      ctx.opts.onOutlineOpenChange?.(true);
+    }
+    ctx.vscroll?.sync?.(false);
   }
 
   function runTextFind(ctx, rawQuery) {
@@ -1488,7 +1495,7 @@
     }
 
     const activeTab = opts.activeTab || "preview";
-    const docKey = `${doc.kb || ""}|${doc.project || ""}|${doc.relative_path || ""}|${activeTab}`;
+    const docKey = `${doc.kb || ""}|${doc.project || ""}|${doc.relative_path || ""}|${activeTab}|${doc.preview_edition || ""}`;
     const hideEvidence = Boolean(opts.hideEvidenceActions);
 
     // Same doc & tab already mounted -> only sync stateful controls (preserve open find/outline)
@@ -1497,7 +1504,7 @@
       if (textCtx.inspectorBtnEl) {
         textCtx.inspectorBtnEl.classList.toggle("active", Boolean(opts.isInspectorOpen));
         textCtx.inspectorBtnEl.setAttribute("aria-pressed", opts.isInspectorOpen ? "true" : "false");
-        textCtx.inspectorBtnEl.title = opts.isInspectorOpen ? "收起详情与标注侧栏" : "展开详情与标注侧栏";
+        textCtx.inspectorBtnEl.title = opts.isInspectorOpen ? "收起详情与标注侧栏 (→)" : "展开详情与标注侧栏 (→)";
       }
       chrome.querySelector('[data-pr-tfs="excerpt"]')?.classList.toggle("hidden", hideEvidence);
       chrome.querySelector('[data-pr-tfs="code"]')?.classList.toggle("hidden", hideEvidence || !window.Qualitative);
@@ -1519,7 +1526,7 @@
         <div class="pr-tb-left">
           <button type="button" class="btn btn-xs pr-exit-btn" data-pr-tfs="exit" title="退出全屏阅读 (Esc)">${ICONS.back}<span>退出全屏</span></button>
           <span class="pr-divider"></span>
-          <button type="button" class="pr-icon-btn" data-pr-tfs="outline" title="文档目录大纲" aria-label="文档目录大纲" aria-pressed="false" disabled>${ICONS.outline}</button>
+          <button type="button" class="pr-icon-btn" data-pr-tfs="outline" title="展开或收起文档目录 (←)" aria-label="文档目录大纲" aria-pressed="false">${ICONS.outline}</button>
           <span class="pr-divider"></span>
           <div class="pr-mode-pills">
             <button type="button" class="pr-pill ${activeTab === "preview" ? "active" : ""}" data-pr-tfs-tab="preview">${doc.preview_kind === "pdf" ? "PDF 原件" : "原文预览"}</button>
@@ -1537,7 +1544,7 @@
           <button type="button" class="btn btn-xs btn-secondary ${hideEvidence ? "hidden" : ""}" data-pr-tfs="excerpt">保存摘录</button>
           <button type="button" class="btn btn-xs btn-secondary ${hideEvidence || !window.Qualitative ? "hidden" : ""}" data-pr-tfs="code">编码</button>
           <span class="pr-divider"></span>
-          <button type="button" class="pr-icon-btn ${opts.isInspectorOpen ? "active" : ""}" data-pr-tfs="inspector" title="${opts.isInspectorOpen ? "收起详情与标注侧栏" : "展开详情与标注侧栏"}" aria-pressed="${opts.isInspectorOpen ? "true" : "false"}">${ICONS.inspector}</button>
+          <button type="button" class="pr-icon-btn ${opts.isInspectorOpen ? "active" : ""}" data-pr-tfs="inspector" title="${opts.isInspectorOpen ? "收起详情与标注侧栏 (→)" : "展开详情与标注侧栏 (→)"}" aria-pressed="${opts.isInspectorOpen ? "true" : "false"}">${ICONS.inspector}</button>
         </div>
       </div>
       <div id="pr-text-find-bar" class="pr-find-bar hidden" role="search" aria-label="文档页内查找">
@@ -1691,6 +1698,9 @@
         syncZoomSelect(active);
       }
       syncToolbarMode(active);
+      if (fsChanged && !active.isFullscreen && active.outlineOpen) {
+        setOutlineOpen(active, false);
+      }
       if (fsChanged && active.isFullscreen) {
         active.stageEl?.focus?.({ preventScroll: true });
       }
@@ -1703,6 +1713,33 @@
     },
     relayout() {
       if (active && !active.destroyed) scheduleRelayout(active);
+    },
+    isOutlineOpen() {
+      if (textCtx) return Boolean(textCtx.outlineOpen);
+      if (active && !active.destroyed && active.kind === "pdf") return Boolean(active.outlineOpen);
+      return false;
+    },
+    setOutlineOpen(open) {
+      if (textCtx) {
+        setTextOutlineOpen(textCtx, open);
+        return true;
+      }
+      if (active && !active.destroyed && active.kind === "pdf") {
+        setOutlineOpen(active, open);
+        return true;
+      }
+      return false;
+    },
+    toggleOutline() {
+      if (textCtx) {
+        setTextOutlineOpen(textCtx, !textCtx.outlineOpen);
+        return true;
+      }
+      if (active && !active.destroyed && active.kind === "pdf") {
+        setOutlineOpen(active, !active.outlineOpen);
+        return true;
+      }
+      return false;
     },
     isFindOpen() {
       if (active && !active.destroyed && active.findOpen) return true;
@@ -1732,6 +1769,8 @@
     },
     handleKeydown(e, { isFullscreen = false, isEditing = false } = {}) {
       const mod = e.metaKey || e.ctrlKey;
+      const targetTag = (e.target && e.target.tagName ? e.target.tagName : "").toLowerCase();
+      const blockNavKeys = isEditing || targetTag === "select";
       if (textCtx && isFullscreen && (!active || active.destroyed || active.kind !== "pdf" || textCtx.activeTab !== "preview")) {
         if (mod && e.key.toLowerCase() === "f") {
           e.preventDefault();
@@ -1755,6 +1794,32 @@
           savedTextSizeIdx = 2;
           textCtx.applyFont?.();
           return true;
+        }
+        if (!blockNavKeys && !mod && !e.altKey && !e.shiftKey) {
+          if (e.key === "ArrowLeft") {
+            e.preventDefault();
+            setTextOutlineOpen(textCtx, !textCtx.outlineOpen);
+            return true;
+          }
+          if (e.key === "ArrowRight") {
+            e.preventDefault();
+            textCtx.opts.onToggleInspector?.();
+            return true;
+          }
+          if (e.key === "ArrowUp" || e.key === "PageUp" || e.key === "ArrowDown" || e.key === "PageDown") {
+            e.preventDefault();
+            const { pane } = getTextTargetsForTab(textCtx.drawerEl, textCtx.activeTab);
+            if (pane) {
+              const dir = e.key === "ArrowUp" || e.key === "PageUp" ? -1 : 1;
+              const step = Math.max(180, Math.round((pane.clientHeight || 600) * 0.85)) * dir;
+              if (typeof pane.scrollBy === "function") {
+                pane.scrollBy({ top: step, behavior: "smooth" });
+              } else {
+                pane.scrollTop = Math.max(0, (pane.scrollTop || 0) + step);
+              }
+            }
+            return true;
+          }
         }
         return false;
       }
@@ -1782,14 +1847,26 @@
         rerenderAllSlots(active, true);
         return true;
       }
-      if (isFullscreen && !isEditing && !mod && !e.altKey) {
-        if (e.key === "ArrowLeft" || e.key === "PageUp") {
+      if (isFullscreen && !blockNavKeys && !mod && !e.altKey && !e.shiftKey) {
+        if (e.key === "ArrowLeft") {
           e.preventDefault();
+          setOutlineOpen(active, !active.outlineOpen);
+          return true;
+        }
+        if (e.key === "ArrowRight") {
+          e.preventDefault();
+          active.opts.onToggleInspector?.();
+          return true;
+        }
+        if (e.key === "ArrowUp" || e.key === "PageUp") {
+          e.preventDefault();
+          detectCurrentPageFromScroll(active);
           scrollToPage(active, active.currentPage - 1, { behavior: "smooth" });
           return true;
         }
-        if (e.key === "ArrowRight" || e.key === "PageDown") {
+        if (e.key === "ArrowDown" || e.key === "PageDown") {
           e.preventDefault();
+          detectCurrentPageFromScroll(active);
           scrollToPage(active, active.currentPage + 1, { behavior: "smooth" });
           return true;
         }

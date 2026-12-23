@@ -132,6 +132,9 @@ class TaskTracker:
         task_id: str | None = None,
         show_in_dock: bool = True,
         meta: dict[str, Any] | None = None,
+        stage: str | None = None,
+        stage_label: str | None = None,
+        indeterminate: bool = False,
     ) -> TrackedTask:
         base_tid = _sanitize_task_id(task_id)
         now_m = time.monotonic()
@@ -155,9 +158,9 @@ class TaskTracker:
                 kind=kind,
                 title=title,
                 status="running",
-                stage=step_objs[0].id if step_objs else kind,
-                stage_label=step_objs[0].label if step_objs else title,
-                percent=0.0 if step_objs else None,
+                stage=stage if stage is not None else (step_objs[0].id if step_objs else kind),
+                stage_label=stage_label if stage_label is not None else (step_objs[0].label if step_objs else title),
+                percent=None if (indeterminate or not step_objs) else 0.0,
                 show_in_dock=show_in_dock,
                 steps=step_objs,
                 meta=dict(meta or {}),
@@ -242,6 +245,7 @@ class TaskTracker:
         step_detail: str | None = None,
         indeterminate: bool = False,
         meta_update: dict[str, Any] | None = None,
+        force: bool = False,
     ) -> None:
         with self._lock:
             task = self._active.get(task_id)
@@ -272,7 +276,7 @@ class TaskTracker:
             if meta_update:
                 task.meta.update(meta_update)
             self._refresh_timing(task)
-        self._notify()
+        self._notify(force=force)
 
     def finish_task(
         self,

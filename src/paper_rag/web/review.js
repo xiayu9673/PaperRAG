@@ -25,9 +25,69 @@
   const byId = id => doc?.segments.find(s => s.id === id);
   const PAGE_SIZE = 40;
   let project="", rel="", files=[], doc=null, view="original", target="", selected="";
-  let filter="pending", type="", queueHidden=false, generation=0, saving=false;
+  let filter="pending", type="", queueHidden=false, turnFilter="all", generation=0, saving=false;
   let requested=null, search="", panels=null, compactFiles=false;
   let policyCount=0;
+  const isListenTurn = s => Boolean(
+    s && ((s.annotations || []).some(a => a.type === "listen") ||
+      /\[待核\]/.test(`${s.corrected || ""} ${s.readable || ""} ${s.original || ""}`))
+  );
+  const moreBtn = $("review-more-btn");
+  const moreMenu = $("review-more-menu");
+  function closeTurnMenus() {
+    turns.querySelectorAll(".rv-turn-menu:not(.hidden)").forEach(m => m.classList.add("hidden"));
+    turns.querySelectorAll(".rv-turn.rv-menu-open").forEach(el => el.classList.remove("rv-menu-open"));
+    turns.querySelectorAll('[data-turn-more][aria-expanded="true"]').forEach(b => b.setAttribute("aria-expanded", "false"));
+  }
+  function setMoreMenuOpen(open) {
+    if (!moreMenu || !moreBtn) return;
+    const next = Boolean(open);
+    if (next) closeTurnMenus();
+    moreMenu.classList.toggle("hidden", !next);
+    moreBtn.setAttribute("aria-expanded", String(next));
+  }
+  function syncMoreMenuState() {
+    const hasDoc = Boolean(doc);
+    const canWrite = writable();
+    hide("review-import", !canWrite);
+    $("review-export").disabled = !hasDoc;
+    const classifyBtn = $("review-classify");
+    if (classifyBtn) {
+      classifyBtn.classList.toggle("hidden", !hasDoc || !canWrite);
+      classifyBtn.disabled = !hasDoc || !canWrite || saving;
+      classifyBtn.textContent = rel.includes("/") ? "更改所属子库" : "选择子库";
+    }
+    const consBtn = $("review-consistency");
+    if (consBtn) {
+      const showCons = hasDoc && Boolean(window.ConsistencyUI);
+      consBtn.classList.toggle("hidden", !showCons);
+      consBtn.disabled = !showCons;
+      if (showCons) consBtn.textContent = window.ConsistencyUI.label(project);
+    }
+    const privBtn = $("review-privacy");
+    if (privBtn) {
+      const showPriv = hasDoc && Boolean(window.PrivacyUI);
+      privBtn.classList.toggle("hidden", !showPriv);
+      privBtn.disabled = !showPriv;
+    }
+    const evalBtn = $("review-evaluate");
+    if (evalBtn) {
+      const showEval = hasDoc && !doc.stale && Boolean(window.ReviewEvaluation);
+      evalBtn.classList.toggle("hidden", !showEval);
+      evalBtn.disabled = !showEval;
+      if (showEval) evalBtn.textContent = window.ReviewEvaluation.label(scope());
+    }
+    $("review-start").disabled = !hasDoc || Boolean(doc?.stale);
+    $("review-history").disabled = !project;
+    if (moreBtn) {
+      const hasNotice = Boolean(
+        job?.review_pending ||
+        (evalBtn && !evalBtn.classList.contains("hidden") && evalBtn.textContent.startsWith("返回")) ||
+        (consBtn && !consBtn.classList.contains("hidden") && consBtn.textContent.startsWith("返回"))
+      );
+      moreBtn.classList.toggle("has-badge", hasNotice);
+    }
+  }
   const projectInfo=()=>state.overview?.primary?.projects?.find(p=>p.project===project);
   const writable=()=>!!projectInfo() && !projectInfo().read_only;
   const scope = () => ({project, rel_path:rel, version:doc?.version});
@@ -76,6 +136,8 @@
 
   function leave() {
     comparisonAnchor=null;
+    setMoreMenuOpen(false);
+    closeTurnMenus();
     window.ReviewEvaluation?.leave();
     selectionButton.classList.add("hidden");
     generation++;
@@ -108,10 +170,10 @@
     }
     $("review-breadcrumb").textContent = project ? formatProjectName(project) : "";
     $("review-glossary").disabled=!project;
-    hide("review-import",!writable());
     hide("review-transcribe",!writable());
-    $("review-history").disabled=!project;
     $("review-history").textContent="执行记录";
+    setMoreMenuOpen(false);
+    syncMoreMenuState();
     notice("");
     if (!project) {
       renderFiles();
@@ -143,16 +205,17 @@
 
   function resetDoc() {
     comparisonAnchor=null;
+    setMoreMenuOpen(false);
+    closeTurnMenus();
     window.ReviewEvaluation?.leave();
     stopPlayer();
     doc=null; target=""; selected="";
-    view="original"; filter="pending"; type=""; queueHidden=false;
+    view="original"; filter="pending"; type=""; queueHidden=false; turnFilter="all";
     queue.innerHTML="";
     hide("review-queue");
     hide("review-player");
     $("review-reader-head").innerHTML="";
-    $("review-start").disabled=true;
-    $("review-export").disabled=true;
+    syncMoreMenuState();
   }
   function empty(message, link=false) {
     turns.innerHTML = `<div class="rv-empty"><strong>${esc(message)}</strong>
@@ -195,7 +258,11 @@
       else panels=show;
     }
     layout.classList.toggle("with-files",show);
-    $("review-files-toggle").setAttribute("aria-expanded", String(show));
+    const toggleBtn=$("review-files-toggle");
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-expanded", String(show));
+      toggleBtn.title = show ? "收起访谈稿列表" : `切换访谈稿（共 ${files.length} 份）`;
+    }
   }
 
   async function openFile(f, segmentId,comparison=null) {
@@ -215,9 +282,12 @@
       if (changedVersion || next.stale) stopPlayer();
       doc=next;
       if (change || changedVersion) {
-        view=next.confirmed ? "corrected" : "original";
-        target=next.segments[0]?.id;
-        filter="pending"; selected=""; queueHidden=false;
+        const hasApprovedClean = next.proposals.some(
+          p => p.status === "approved" && p.type !== "fact" && p.type !== "listen"
+        );
+        view = next.confirmed || hasApprovedClean ? "corrected" : "original";
+        target = next.segments[0]?.id;
+        filter = "pending"; selected = ""; queueHidden = false; turnFilter = "all";
       }
       if(segmentId && byId(segmentId)) target=segmentId;
       const eligible=next.proposals.filter(p=>(filter==="all" || p.status===filter) && (!type || type===p.type));
@@ -228,8 +298,7 @@
       }
       if (!byId(target)) target=next.segments[0]?.id;
       Object.assign(f,{checked:doc.checked,total:doc.total,pending:doc.pending,stale:doc.stale,confirmed:doc.confirmed});
-      $("review-export").disabled=false;
-      $("review-start").disabled=!!doc.stale;
+      syncMoreMenuState();
       hide("review-player",!!doc.stale);
       renderFiles();
       if(comparison && !doc.stale && byId(segmentId)){
@@ -515,80 +584,76 @@
 
   function renderDocument(focus=false) {
     if (!doc) return;
+    closeTurnMenus();
     recomputeEstimates();
-    const start=doc.segments.findIndex(s=>s.id===target);
-    const at=Math.max(0,Math.floor(start/PAGE_SIZE)*PAGE_SIZE);
+    syncMoreMenuState();
+    const listenSegments = doc.segments.filter(isListenTurn);
+    const listenCount = listenSegments.length;
+    if (turnFilter === "listen" && !listenCount) turnFilter = "all";
+    const visibleSegments = turnFilter === "listen" ? listenSegments : doc.segments;
+    const rawIdx = visibleSegments.findIndex(s => s.id === target);
+    const at = Math.max(0, Math.floor(Math.max(0, rawIdx) / PAGE_SIZE) * PAGE_SIZE);
     const title=files.find(f=>f.rel_path===rel)?.title || displayPath(rel);
     const heads=$("review-reader-head");
     const justSaved=recentEdit?.version===doc.version && doc.proposals.find(
       p=>p.id===recentEdit.current_id && p.status==="approved" && p.history.at(-1)?.edit===recentEdit.edit);
+    const confirmPrimary = !doc.confirmed || doc.dirty;
+    const filesOpen = layout.classList.contains("with-files");
     heads.innerHTML=`${recentEdit?.project===project && recentEdit.version===doc.version?`<div class="rv-edit-saved rv-line">
       <span>已修改 ${recentEdit.files} 份访谈的 ${recentEdit.changed} 处${recentEdit.terms_added?" · 新增 "+recentEdit.terms_added+" 条词条":""}，原件未改动。</span>
       <span>${justSaved?shortBtn("data-repeat-saved","应用到同类表述"):""}${shortBtn("data-undo-group","撤销这次修改")}${shortBtn("data-close-edit","关闭")}</span>
-    </div>`:""}<div class="rv-line">
-      <strong class="rv-ellipsis" title="${esc(displayPath(rel))}">${esc(title)}</strong>
-      <small class="review-caption">${esc(formatSubKbName(rel.split("/").slice(0,-1).join("/")) || "未归类")}</small>
-      ${writable()?shortBtn('id="review-classify"',rel.includes("/")?"更改子库":"选择子库",saving):""}
-      ${doc.stale ? "" : shortBtn('id="review-confirm"',doc.confirmed && !doc.dirty?"退回原稿":"确认校对稿")}
-      ${doc.confirmed && doc.dirty ? shortBtn('id="review-revert"',"退回原稿"):""}
+    </div>`:""}<div class="rv-line rv-head-main">
+      <div class="rv-head-title-group">
+        <button type="button" class="rv-files-btn" id="review-files-toggle" aria-controls="review-files" aria-expanded="${filesOpen}" title="${filesOpen ? "收起访谈稿列表" : `切换访谈稿（共 ${files.length} 份）`}">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+            <circle cx="2.75" cy="4" r="0.85" fill="currentColor" stroke="none" />
+            <line x1="5.5" y1="4" x2="13.5" y2="4" />
+            <circle cx="2.75" cy="8" r="0.85" fill="currentColor" stroke="none" />
+            <line x1="5.5" y1="8" x2="13.5" y2="8" />
+            <circle cx="2.75" cy="12" r="0.85" fill="currentColor" stroke="none" />
+            <line x1="5.5" y1="12" x2="11" y2="12" />
+          </svg>
+          <span>访谈稿</span>
+        </button>
+        <span class="rv-head-sep" aria-hidden="true"></span>
+        <strong class="rv-ellipsis" title="${esc(displayPath(rel))}">${esc(title)}</strong>
+      </div>
+      <div class="rv-head-actions">
+        ${doc.confirmed && doc.dirty ? `<button type="button" class="btn btn-xs btn-ghost" id="review-revert">退回原稿</button>`:""}
+        ${doc.stale ? "" : `<button type="button" class="btn btn-xs ${confirmPrimary ? "btn-secondary rv-confirm-btn" : "btn-ghost"}" id="review-confirm">${doc.confirmed && !doc.dirty ? "退回原稿" : "确认校对稿"}</button>`}
+      </div>
     </div>
     ${doc.stale ? `<div class="rv-callout">${doc.clock_repair?"旧版的发言人或时码识别有变化。请重新解析，再核对修改。原记录会保留。":"原件已变更，以下是旧记录。请先导出修改记录，再根据新原件核对。"}
       ${shortBtn('id="review-rebase"',doc.clock_repair?"重新解析时间":"重新核对旧建议")}</div>` : ""}
-    <div class="rv-line">
-      <span class="review-caption">已检查 ${doc.checked} / ${doc.total} 段${doc.stale?"":doc.dirty && doc.confirmed?" · 有新修改待确认":doc.confirmed?" · 已用于研究":" · 原稿用于研究"}</span>
-      ${doc.proposals.length ? shortBtn('id="review-toggle-queue"',`待核对 ${doc.pending} 条`) : '<span class="review-caption">待核对 0 条</span>'}
-      ${!doc.stale && window.ReviewEvaluation ? shortBtn('id="review-evaluate"',window.ReviewEvaluation.label(scope())) : ""}
-      ${window.PrivacyUI ? shortBtn('id="review-privacy"',"生成脱敏副本") : ""}
-      ${window.ConsistencyUI ? shortBtn('id="review-consistency"',window.ConsistencyUI.label(project)) : ""}
-    </div>
-    <div class="rv-modes" role="group" aria-label="选择文稿版本">
-    ${Object.entries(names).filter(([key])=>key!=="history").map(([key,n])=>`
-      <button type="button" data-view-mode="${key}" aria-pressed="${key===view}">${n}</button>`).join("")}
+    <div class="rv-line rv-head-bar">
+      <div class="rv-modes" role="group" aria-label="选择文稿版本">
+      ${Object.entries(names).filter(([key])=>key!=="history").map(([key,n])=>`
+        <button type="button" data-view-mode="${key}" aria-pressed="${key===view}">${n}</button>`).join("")}
+      </div>
+      <div class="rv-filters" role="group" aria-label="段落与建议筛选">
+        ${listenCount > 0 ? `<button type="button" class="rv-filter-pill" data-turn-filter="all" aria-pressed="${turnFilter==="all"}">全部</button>
+        <button type="button" class="rv-filter-pill rv-filter-listen" data-turn-filter="listen" aria-pressed="${turnFilter==="listen"}">建议回听 ${listenCount}</button>` : ""}
+        ${doc.proposals.length ? `<button type="button" class="rv-filter-pill${doc.pending ? " rv-filter-pending" : ""}" id="review-toggle-queue" aria-pressed="${!queueHidden && (doc.pending > 0 || filter !== "pending")}">${doc.pending ? `待核对 ${doc.pending} 条` : "核对记录"}</button>` : ""}
+      </div>
     </div>`;
-    $("review-privacy")?.addEventListener("click",()=>window.PrivacyUI.open(project,rel));
-    $("review-consistency")?.addEventListener("click",()=>window.ConsistencyUI.open(project,rel));
-    $("review-evaluate")?.addEventListener("click",()=>window.ReviewEvaluation.open({
-      scope:scope(), doc, download, locate(p,action) {
-        const s=byId(p.segment_id);
-        if(!s || doc.stale) return;
-        target=s.id; selected=""; view="original";
-        renderDocument(true);
-        const node=turns.querySelector(".rv-active");
-        const speaker=p.field==="speaker";
-        const field=node?.querySelector(speaker?".rv-speaker":".rv-body");
-        const chars=Array.from(speaker?s.speaker:s.original);
-        if(field && chars.slice(p.start,p.end).join("")===p.original) {
-          field.innerHTML=esc(chars.slice(0,p.start).join(""))+"<mark>"+esc(p.original)+"</mark>"+esc(chars.slice(p.end).join(""));
-          field.querySelector("mark")?.scrollIntoView({block:"nearest"});
-          node.tabIndex=-1;node.focus({preventScroll:true});
-        }
-        if(action==="listen") playTurn(s);
-        if(action==="revise") propose(s,speaker?"speaker":"text","","",p);
-        if(action==="evidence") findEvidence(s);
-      }
-    }));
     query(heads,"[data-repeat-saved]")?.addEventListener("click",()=>directEdit(byId(justSaved.segment_id),null,justSaved,"file"));
     query(heads,"[data-undo-group]")?.addEventListener("click",()=>undoGroup(recentEdit.edit,recentEdit.changed));
     query(heads,"[data-close-edit]")?.addEventListener("click",()=>{recentEdit=null;renderDocument();});
-    $("review-classify")?.addEventListener("click",()=>{
-      const before=scope();
-      openMoveFileModal("primary",before.project,before.rel_path,(next,kind)=>{
-        if(project!==before.project || rel!==before.rel_path || doc?.version!==before.version)return;
-        const oldKey=audioKey();
-        if(!supports(next) || (kind && kind!=="interview")){resetDoc();rel="";return;}
-        rel=next;
-        const newKey=audioKey();
-        if(links.has(oldKey)){links.set(newKey,links.get(oldKey));links.delete(oldKey);}
-        if(currentAudioKey===oldKey)currentAudioKey=newKey;
-        Promise.all([storageKey(oldKey),storageKey(newKey)]).then(([a,b])=>{
-          const hash=localStorage.getItem(a);
-          if(hash){localStorage.setItem(b,hash);localStorage.removeItem(a);}
-        }).catch(()=>{});
-      });
+    $("review-files-toggle")?.addEventListener("click",()=>{
+      setMoreMenuOpen(false);
+      showFiles(!layout.classList.contains("with-files"));
+    });
+    heads.querySelectorAll("[data-turn-filter]").forEach(b=>b.onclick=()=>{
+      const nextFilter = b.dataset.turnFilter || "all";
+      if (nextFilter === turnFilter) return;
+      turnFilter = nextFilter;
+      if (turnFilter === "listen" && listenSegments.length && !listenSegments.some(s => s.id === target)) {
+        target = listenSegments[0].id;
+      }
+      renderDocument(true);
     });
     if ($("review-toggle-queue")) {
       const b=$("review-toggle-queue");
-      b.textContent+=queueHidden || !doc.pending && filter==="pending"?" · 记录":"";
       b.onclick=()=> {
         if (!doc.pending && filter==="pending") { filter="all";type="";queueHidden=false;}
         else queueHidden=!queueHidden;
@@ -615,12 +680,14 @@
         mutate("rebase",{},{filter:"pending",view:"original"});
     });
     const active=doc.proposals.find(p=>String(p.id)===selected);
-    function pageButton(index,label) {
-      return shortBtn(`data-page="${index}"`,label);
+    function pageButton(segId,label) {
+      return shortBtn(`data-page-id="${esc(segId)}"`,label);
     }
     const previous=turns.scrollTop;
-    const audioReady=!!objectUrl && Number.isFinite(audio.duration) && audio.duration>0;
-    turns.innerHTML= (at>0?pageButton(at-1,"向前阅读"):"")+doc.segments.slice(at,at+PAGE_SIZE).map(s=>{
+    const audioReady=!!activeAudioSrc() && Number.isFinite(audio.duration) && audio.duration>0;
+    const pageSlice = visibleSegments.slice(at, at + PAGE_SIZE);
+    const canEvidence = Boolean(window.EvidenceUI && (view==="original" || view==="corrected" && doc.confirmed && !doc.dirty));
+    turns.innerHTML= (at>0?pageButton(visibleSegments[at-1].id,"向前阅读"):"")+pageSlice.map(s=>{
       const speaker=(view!=="original" && s[view+"_speaker"]) || s.speaker || "未标注发言人";
       const est=s.start==null ? estimatedTimes.get(s.id) : null;
       const canPlay=s.start!=null && !doc.stale;
@@ -646,7 +713,8 @@
         : canEst
           ? `<button class="btn btn-xs btn-ghost rv-est-play" type="button" data-play title="按字数估算的回听位置，点击大致跳转，听准后点「打点校准」">▶ 约 ${esc(timestamp(est.start,false))}</button>`
           : "";
-      return `<article data-segment="${esc(s.id)}" class="rv-turn ${target===s.id?"rv-active":""}">
+      const hasListen = isListenTurn(s);
+      return `<article data-segment="${esc(s.id)}" class="rv-turn ${target===s.id?"rv-active":""}${hasListen?" rv-turn-listen":""}">
         <div class="rv-line rv-meta">
           <span class="rv-speaker">${esc(speaker)}</span>
           ${playBtn}
@@ -658,25 +726,32 @@
         ${s.time_warning ? `<small class="rv-warning">${esc(s.time_warning)}</small>` : ""}
         ${expanded ? `<p class="rv-body">${text}</p>` :
           `<details><summary>已折叠，展开核对</summary><p class="rv-body">${esc(s.corrected)}</p></details>`}
-        ${(s.annotations||[]).map(p=>`<div class="rv-footnote"><strong>${p.type==="listen"?"建议回听":"研究旁注"}</strong>
+        ${(s.annotations||[]).map(p=>`<div class="rv-footnote${p.type==="listen"?" rv-footnote-listen":""}"><strong>${p.type==="listen"?"建议回听":"研究旁注"}</strong>
           ${esc(p.suggestion || p.reason)} <small>${esc(p.evidence)}</small></div>`).join("")}
         ${view!=="original" && (s.original!==s[view] || (s.speaker||"")!==(s[view+"_speaker"]||s.speaker||"")) ?
             `<details><summary>对照原话</summary><p class="rv-compare">${esc(s.speaker)}　${esc(s.original)}</p></details>`:""}
         <div class="rv-tools">
           ${shortBtn("data-direct","直接编辑",doc.stale)}
-          ${shortBtn("data-edit","提出修改",doc.stale)}
-          ${shortBtn("data-time","时间码",doc.stale)}
-          ${audioReady && !doc.stale ? shortBtn('data-mark-here title="将当前录音播放位置设为本段开始时间"',"打点校准") : ""}
           ${audioReady && !doc.stale && window.TranscriptionUI?.retranscribe ? shortBtn('data-retranscribe title="截取存疑时段单独重新识别，保留原稿对照"',"局部重转") : ""}
-          ${shortBtn("data-evidence","查找依据",doc.stale)}
           ${shortBtn("data-check",s.checked?"撤销检查":"标记已检查",doc.stale)}
-          ${window.EvidenceUI && (view==="original" || view==="corrected" && doc.confirmed && !doc.dirty)
-            ?shortBtn("data-excerpt","保存摘录",doc.stale)+(window.Qualitative?shortBtn("data-qualify","编码",doc.stale):""):""}
-          ${shortBtn("data-copy","复制出处",doc.stale)}
+          <div class="rv-turn-menu-wrap">
+            <button class="btn btn-xs btn-ghost rv-turn-more-btn" type="button" data-turn-more aria-haspopup="menu" aria-expanded="false" title="更多段落操作" aria-label="更多段落操作" ${doc.stale?"disabled":""}>⋯</button>
+            <div class="sidebar-popover rv-turn-menu hidden" role="menu">
+              <button type="button" class="popover-item" role="menuitem" data-edit ${doc.stale?"disabled":""}>提出修改建议</button>
+              <button type="button" class="popover-item" role="menuitem" data-time ${doc.stale?"disabled":""}>核对时间码</button>
+              ${audioReady && !doc.stale ? '<button type="button" class="popover-item" role="menuitem" data-mark-here>以当前播放位置打点</button>' : ""}
+              <button type="button" class="popover-item" role="menuitem" data-evidence ${doc.stale?"disabled":""}>查找政策依据</button>
+              ${canEvidence ? `<div class="popover-divider" role="separator"></div>
+              <button type="button" class="popover-item" role="menuitem" data-excerpt ${doc.stale?"disabled":""}>保存摘录</button>
+              ${window.Qualitative ? `<button type="button" class="popover-item" role="menuitem" data-qualify ${doc.stale?"disabled":""}>添加编码</button>` : ""}` : ""}
+              <div class="popover-divider" role="separator"></div>
+              <button type="button" class="popover-item" role="menuitem" data-copy ${doc.stale?"disabled":""}>复制本段与出处</button>
+            </div>
+          </div>
         </div>
       </article>`;
-    }).join("")+(at+PAGE_SIZE<doc.total?pageButton(at+PAGE_SIZE,"继续向后阅读"):"");
-    if (!objectUrl && !doc.stale && linkBtn.textContent==="关联录音") {
+    }).join("")+(at+PAGE_SIZE<visibleSegments.length?pageButton(visibleSegments[at+PAGE_SIZE].id,"继续向后阅读"):"");
+    if (!activeAudioSrc() && !doc.stale && linkBtn.textContent==="关联录音") {
       audioNote.textContent=doc.segments.some(s=>s.start==null)
         ? "关联录音后，无时间码段落将按字数估算回听位置，支持边听边打点校准。录音仅在本机播放。"
         : audioHint;
@@ -753,6 +828,7 @@
       selected=chosen?String(chosen.id):"";
       target=chosen?.segment_id || target;
       view="original";
+      turnFilter="all";
       renderDocument(true);
     };
     for (const id of ["review-kind","review-status"]) $(id).onchange=()=>{
@@ -915,22 +991,43 @@
   turns.addEventListener("click",async event=>{
     const node=event.target.closest("[data-segment]");
     const button=event.target.closest("button");
-    if(button?.dataset.page){
-      target=doc.segments[Number(button.dataset.page)].id;
+    if(button?.dataset.pageId){
+      target=button.dataset.pageId;
       renderDocument(true);
+      return;
+    }
+    if(button && "turnMore" in button.dataset && node){
+      event.stopPropagation();
+      const wrap=button.closest(".rv-turn-menu-wrap");
+      const menu=wrap?.querySelector(".rv-turn-menu");
+      if(!menu) return;
+      const willOpen=menu.classList.contains("hidden");
+      setMoreMenuOpen(false);
+      closeTurnMenus();
+      if(willOpen){
+        const trRect=turns.getBoundingClientRect();
+        const btnRect=button.getBoundingClientRect();
+        const openUp=(trRect.bottom - btnRect.bottom) < 220 && (btnRect.top - trRect.top) > 200;
+        menu.classList.toggle("open-up", openUp);
+        menu.classList.remove("hidden");
+        node.classList.add("rv-menu-open");
+        button.setAttribute("aria-expanded","true");
+      }
       return;
     }
     if(!node || !doc) return;
     const s=byId(node.dataset.segment);
     if(!s || doc.stale) return;
     const b=button?.dataset || {};
+    if(button && button.closest(".rv-turn-menu")) closeTurnMenus();
     if("direct" in b)return directEdit(s,selectedSpan());
     if("edit" in b) return propose(s);
     if("time" in b) return editTime(s);
     if("markHere" in b) return markHere(s);
     if("retranscribe" in b) {
       const file=links.get(currentAudioKey);
-      if(!file) return notice("请先在上方重新关联本机录音。");
+      const useBoundAudio=!file && Boolean(boundAudioUrl);
+      if(!file && !useBoundAudio) return notice("请先在上方重新关联本机录音。");
       const idx=doc.segments.findIndex(item=>item.id===s.id);
       const contextBefore=idx>0 ? (doc.segments[idx-1].original || "") : "";
       const contextAfter=idx>=0 && idx+1<doc.segments.length ? (doc.segments[idx+1].original || "") : "";
@@ -939,6 +1036,7 @@
         relPath: rel,
         segment: s,
         file,
+        useBoundAudio,
         duration: audio.duration,
         contextBefore,
         contextAfter,
@@ -1065,34 +1163,45 @@
   function glossary(prefill={}) {
     const proj=project, path=rel;
     modal("词表 · "+formatProjectName(proj),`
-      <label>保存或导入到<select name="term_scope" id="review-term-scope">
-        ${path?'<option value="file">当前访谈</option>':""}
-        <option selected value="project">本项目</option><option value="global">全局通用</option>
-      </select></label>
-      <small id="review-layer-note"></small>
-      <div class="rv-pair">
-        <label>标准写法<input id="review-canonical" name="canonical" required value="${esc(prefill.suggestion)}" placeholder="如 青河村" /></label>
-        <label>已知错写或代号<input id="review-alias" name="alias" value="${esc(prefill.original)}" placeholder="如 青何村" /></label>
+      <div class="rv-glossary-wrap">
+        <div class="rv-pair">
+          <label>标准写法<input id="review-canonical" name="canonical" required value="${esc(prefill.suggestion)}" placeholder="如 青河村" /></label>
+          <label>已知错写或代号<input id="review-alias" name="alias" value="${esc(prefill.original)}" placeholder="如 青何村" /></label>
+        </div>
+        <div class="rv-pair">
+          <label>类型<select name="kind" id="review-term-kind">
+            <option>专名</option><option>地名</option><option>人名</option><option>机构</option><option>专业术语</option>
+            ${path?`<option value="speaker" ${prefill.type==="speaker"?"selected":""}>发言人（仅本稿）</option>`:""}
+          </select></label>
+          <label>核验依据<input id="review-reason" name="reason" value="${esc(prefill.reason || prefill.evidence)}" /></label>
+        </div>
+        <div class="rv-glossary-save-block">
+          <span class="rv-glossary-field-label">保存或导入到</span>
+          <div class="rv-glossary-scope-line">
+            <select name="term_scope" id="review-term-scope" aria-label="保存或导入到">
+              ${path?'<option value="file">当前访谈</option>':""}
+              <option selected value="project">本项目</option><option value="global">全局通用</option>
+            </select>
+            <button class="btn btn-primary" type="submit" id="review-term-save">加入词表</button>
+          </div>
+          <small id="review-layer-note"></small>
+        </div>
+        <div class="rv-glossary-import-row">
+          <input id="review-import-file" type="file" accept=".csv,.xlsx" hidden />
+          <button class="btn btn-xs btn-secondary" type="button" id="review-term-import">导入 Excel / CSV</button>
+          <small class="review-caption">首行依次为标准写法、已知错写、类型、核验依据（XLSX/CSV，限 4 MB）</small>
+        </div>
+        <div class="rv-glossary-list-section">
+          <div class="rv-glossary-list-head">
+            <span class="rv-glossary-list-title">查看词表<small id="review-term-count" class="review-caption"></small></span>
+            <select id="review-term-filter" class="select-sm" aria-label="查看词表范围"><option value="">全部适用词条</option>
+              ${path?'<option value="file">当前访谈</option>':""}
+              <option value="project">本项目</option><option value="global">全局通用</option>
+            </select>
+          </div>
+          <div class="rv-terms"></div>
+        </div>
       </div>
-      <div class="rv-pair">
-        <label>类型<select name="kind" id="review-term-kind">
-          <option>专名</option><option>地名</option><option>人名</option><option>机构</option><option>专业术语</option>
-          ${path?`<option value="speaker" ${prefill.type==="speaker"?"selected":""}>发言人（仅本稿）</option>`:""}
-        </select></label>
-        <label>核验依据<input id="review-reason" name="reason" value="${esc(prefill.reason || prefill.evidence)}" /></label>
-      </div>
-      <small class="review-caption">本机检查遇到相同错写或同音专名时，优先采用当前访谈词表，其次用本项目，最后用全局通用。词条只生成待核对建议，发言人仅限本稿。</small>
-      <div class="rv-line">
-        <input id="review-import-file" type="file" accept=".csv,.xlsx" hidden />
-        ${shortBtn('id="review-term-import"',"导入 Excel / CSV")}
-        <button class="btn btn-primary" type="submit" id="review-term-save">加入词表</button>
-      </div>
-      <small class="review-caption">导入文件首行列名依次为「标准写法」「已知错写」「类型」「核验依据」。支持 XLSX、CSV，限 4 MB。</small>
-      <label>查看词表<select id="review-term-filter"><option value="">全部适用词条</option>
-        ${path?'<option value="file">当前访谈</option>':""}
-        <option value="project">本项目</option><option value="global">全局通用</option>
-      </select></label>
-      <div class="rv-terms"></div>
       <div class="modal-footer">${closeBtn}</div>`,form=>{
         const layer=form.elements.term_scope,kind=form.elements.kind,viewer=query(form,"#review-term-filter");
         const describe=()=>{
@@ -1108,11 +1217,13 @@
           if(!path)data.terms=data.terms.filter(t=>t.scope!=="file");
           if(viewer.value)data.terms=data.terms.filter(t=>t.scope===viewer.value);
           if(!form.isConnected)return;
+          const countEl=query(form,"#review-term-count");
+          if(countEl)countEl.textContent=data.terms.length?`（${data.terms.length} 条）`:"";
           const area=query(form,".rv-terms");
           area.innerHTML=data.terms.map((t,i)=>`<div class="rv-line">
             <span><strong>${esc(t.canonical)}</strong>${t.alias?" ← "+esc(t.alias):""}
             <small>${esc(layerNames[t.scope])} · ${t.kind==="speaker"? "发言人 · "+esc(displayPath(t.rel_path)):esc(t.kind)} ${esc(t.reason)}</small></span>
-            ${t.kind==="speaker"?"":shortBtn(`data-reuse="${i}"`,"复制到…")}
+            ${t.kind==="speaker"?"":shortBtn(`data-reuse="${i}" title="回填到上方表单，可另存到其他词表（当前访谈 / 本项目 / 全局通用）"`,"跨表复用")}
             ${shortBtn(`data-delete="${i}"`,"移除")}</div>`).join("")||'<div class="review-caption">当前范围没有词条。</div>';
           area.querySelectorAll("[data-reuse]").forEach(btn=>btn.onclick=()=>{
             const t=data.terms[Number(btn.dataset.reuse)];
@@ -1230,15 +1341,24 @@
     return out;
   }
   let estimatedTimes=new Map();
+  let estimatedKey="";
   function recomputeEstimates(){
-    if(!doc || doc.stale || !objectUrl || !Number.isFinite(audio.duration) || audio.duration<=0){
+    if(!doc || doc.stale || !activeAudioSrc() || !Number.isFinite(audio.duration) || audio.duration<=0){
+      estimatedTimes=new Map();
+      estimatedKey="";
+      return;
+    }
+    const nextKey=`${doc.version}|${doc.segments.length}|${Math.round(audio.duration*10)}`;
+    if(nextKey===estimatedKey) return;
+    estimatedKey=nextKey;
+    if(!doc.segments.some(s=>s.start==null)){
       estimatedTimes=new Map();
       return;
     }
     estimatedTimes=computeEstimatedTimes(doc.segments, audio.duration);
   }
   async function markHere(s){
-    if(!doc || doc.stale || !objectUrl || !Number.isFinite(audio.duration) || audio.duration<=0) return;
+    if(!doc || doc.stale || !activeAudioSrc() || !Number.isFinite(audio.duration) || audio.duration<=0) return;
     const ceiling=audio.duration>0.2 ? Math.floor((audio.duration-0.1)*10)/10 : 0;
     const now=Math.min(Math.max(0, Math.round(audio.currentTime*10)/10), Math.max(0, ceiling));
     const end=(s.end!=null && !s.inferred_end && s.end>now) ? s.end : null;
@@ -1290,7 +1410,8 @@
   const picker=$("review-audio-file");
   const bar=$("review-seek");
   const repeat=$("review-repeat");
-  let loop=null, pendingTurn=null, currentAudioKey="", objectUrl="";
+  let loop=null, pendingTurn=null, currentAudioKey="", objectUrl="", boundAudioUrl="";
+  const activeAudioSrc=()=>objectUrl || boundAudioUrl;
   const audioKey=()=>JSON.stringify([project,rel,doc?.version]);
   async function digest(s) {
     const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s));
@@ -1307,11 +1428,14 @@
     clearFollow();
     pendingTurn=null;
     estimatedTimes=new Map();
+    estimatedKey="";
+    lastClockText="";
     clearLoop();
     audio.pause();
     $("review-play").textContent="播放";
     if(objectUrl) URL.revokeObjectURL(objectUrl);
     objectUrl="";
+    boundAudioUrl="";
     currentAudioKey="";
     audio.removeAttribute("src");
     audio.load();
@@ -1332,13 +1456,35 @@
       try {localStorage.setItem(await storageKey(key),await audioHash(original));} catch {}
       return;
     }
+    if(doc?.bound_audio?.available){
+      return attachBoundAudio(doc.bound_audio,key);
+    }
     try {
       const known=localStorage.getItem(await storageKey(key));
-      if(known && audioKey()===key && !objectUrl) {
+      if(known && audioKey()===key && !activeAudioSrc()) {
         linkBtn.textContent="重新关联录音";
         audioNote.textContent="请重新选择对应的本地录音。浏览器不会自动读取磁盘文件。";
       }
     } catch { /* Browser storage may be disabled. */ }
+  }
+  function attachBoundAudio(info,key){
+    if(!doc || key!==audioKey() || state.activeView!=="cleaning")return;
+    const pending=pendingTurn;
+    stopPlayer();
+    pendingTurn=pending;
+    currentAudioKey=key;
+    const qs=new URLSearchParams({
+      project,
+      rel_path: rel,
+      lib: document.documentElement.dataset.library || "",
+      v: info.audio_sha256 || doc.version || "",
+    });
+    const resolved=new URL("/api/transcription/bound-audio?"+qs.toString(), location.origin).href;
+    boundAudioUrl=resolved;
+    audio.src=resolved;
+    linkBtn.title="当前录音："+(info.name || "已关联本机录音")+"（仅在本机播放）";
+    linkBtn.textContent="更换录音";
+    audioNote.textContent="正在读取已关联的本机录音…";
   }
   function attach(file,key){
     if(!doc || key!==audioKey() || state.activeView!=="cleaning")return;
@@ -1369,6 +1515,17 @@
       localStorage.setItem(ident,name);
     } catch { /* Still usable without persistent browser storage. */ }
     attach(file,key);
+    // For transcripts created by PaperRAG transcription, persist local playback binding when SHA-256 matches.
+    if (doc?.bound_audio?.audio_sha256 && !doc.bound_audio.available) {
+      const bindProject=project, bindRel=rel, bindDoc=doc;
+      const body=new FormData();
+      body.append("project",bindProject);
+      body.append("rel_path",bindRel);
+      body.append("recording",file);
+      api("/api/transcription/bind-audio",{method:"POST",body}).then(res=>{
+        if(res?.bound && bindDoc===doc && res.bound_audio) bindDoc.bound_audio=res.bound_audio;
+      }).catch(()=>{});
+    }
   };
   function forgetProject(proj) {
     for (const [id, record] of state.tasks.reviewJobs) {
@@ -1387,12 +1544,23 @@
     if(project===proj) stopPlayer();
   }
   $("review-unlink").onclick=()=>{
+    const wasBound=Boolean(boundAudioUrl || doc?.bound_audio?.available);
+    const unbindProject=project, unbindRel=rel;
+    if (doc?.bound_audio) doc.bound_audio={available:false, audio_sha256:doc.bound_audio.audio_sha256 || ""};
     links.delete(currentAudioKey);
     storageKey(currentAudioKey).then(id=>localStorage.removeItem(id)).catch(()=>{});
     stopPlayer();
+    if (wasBound && unbindProject && unbindRel) {
+      api("/api/transcription/unbind-audio",{
+        method:"POST",
+        headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({project:unbindProject, rel_path:unbindRel}),
+      }).catch(()=>{});
+    }
   };
   audio.onloadedmetadata=()=>{
-    if (!objectUrl || audio.src!==objectUrl) return;
+    const src=activeAudioSrc();
+    if (!src || audio.src!==src) return;
     hide("review-playback",false);
     hide("review-audio-note");
     bar.max=Number.isFinite(audio.duration)?audio.duration:0;
@@ -1409,23 +1577,24 @@
     }
   };
   audio.onerror=()=>{
-    if(!objectUrl)return;
+    if(!activeAudioSrc())return;
+    if(boundAudioUrl && doc?.bound_audio) doc.bound_audio.available=false;
     links.delete(currentAudioKey);
     stopPlayer();
     notice("无法播放这份录音。请核对本地文件是否可用，或另选 MP3、WAV。访谈稿和校对记录已保留。");
   };
   function playAudio(){
-    const src=objectUrl;
+    const src=activeAudioSrc();
     audio.play().catch(err=>{
       // pause(), switching transcripts and detaching an object URL cancel pending play().
-      if(err?.name==="AbortError" || src!==objectUrl || !src)return;
+      if(err?.name==="AbortError" || src!==activeAudioSrc() || !src)return;
       notice("未能开始回听。请点击播放，或重新关联本地录音。");
     });
   }
   function playTurn(s){
     const pos=s.start!=null ? s.start : estimatedTimes.get(s.id)?.start;
     if(pos==null || doc.stale)return;
-    if(!objectUrl) { pendingTurn=s;linkBtn.click();return; }
+    if(!activeAudioSrc()) { pendingTurn=s;linkBtn.click();return; }
     if(audio.readyState===0) {pendingTurn=s;return;}
     if(pos>=audio.duration) return notice("本段超出了录音长度，请核对时间码或更换录音。");
     clearLoop();
@@ -1434,19 +1603,25 @@
     playAudio();
   }
   const follow=$("review-follow");
-  let playing=null, sequence=[], priorSegments=null;
+  const clockEl=$("review-clock");
+  let playing=null, sequence=[], priorSegments=null, priorFollowFilter="", lastClockText="", lastMissingFollowId="";
   function clearFollow(){
     playing?.removeAttribute("aria-current");
     playing=null;
     sequence=[];
     priorSegments=null;
+    priorFollowFilter="";
+    lastMissingFollowId="";
   }
   function followTurn(){
     if(!doc || doc.stale || follow.classList.contains("hidden") || follow.getAttribute("aria-pressed")!=="true"
-       || !objectUrl || isModalOpen() || saving || window.getSelection()?.toString()) return;
-    if(priorSegments!==doc.segments){
+       || !activeAudioSrc() || isModalOpen() || saving || window.getSelection()?.toString()) return;
+    if(priorSegments!==doc.segments || priorFollowFilter!==turnFilter){
       priorSegments=doc.segments;
-      sequence=doc.segments.filter(s=>s.start!=null && !s.time_warning).sort((a,b)=>a.start-b.start);
+      priorFollowFilter=turnFilter;
+      lastMissingFollowId="";
+      const pool=turnFilter==="listen" ? doc.segments.filter(isListenTurn) : doc.segments;
+      sequence=pool.filter(s=>s.start!=null && !s.time_warning).sort((a,b)=>a.start-b.start);
     }
     let left=0,right=sequence.length;
     while(left<right){
@@ -1463,15 +1638,23 @@
     if(playing?.isConnected && playing.dataset.segment===s.id)return;
     playing?.removeAttribute("aria-current");
     const selector=`[data-segment="${s.id}"]`;
-    if(!turns.querySelector(selector)){
+    let node=turns.querySelector(selector);
+    if(!node){
+      // Never loop renderDocument() repeatedly for a segment that cannot be displayed in the current filter.
+      if(lastMissingFollowId===s.id) return;
+      lastMissingFollowId=s.id;
       target=s.id;
       renderDocument(true);
+      node=turns.querySelector(selector);
     }
-    playing=turns.querySelector(selector);
-    if(playing){
+    if(node){
+      lastMissingFollowId="";
+      playing=node;
       playing.setAttribute("aria-current","time");
       if(playing.offsetTop<turns.scrollTop || playing.offsetTop+playing.offsetHeight>turns.scrollTop+turns.clientHeight)
         turns.scrollTop=Math.max(0,playing.offsetTop-24);
+    } else {
+      playing=null;
     }
   }
   follow.onclick=()=>{
@@ -1481,8 +1664,12 @@
   };
   function tick(){
     if(loop && audio.currentTime>=loop.end) audio.currentTime=loop.start;
-    $("review-clock").textContent=timestamp(audio.currentTime,false)+" / "+timestamp(audio.duration,false);
-    bar.value=audio.currentTime;
+    const nextClock=timestamp(audio.currentTime,false)+" / "+timestamp(audio.duration,false);
+    if(nextClock!==lastClockText){
+      lastClockText=nextClock;
+      clockEl.textContent=nextClock;
+    }
+    if(document.activeElement!==bar) bar.value=audio.currentTime;
     followTurn();
   }
   audio.ontimeupdate=tick;
@@ -1600,6 +1787,7 @@
       const finished=job?.status==="running" && data.job?.status!=="running";
       setJob(data.job);
       $("review-history").textContent=job?.review_pending ? "执行记录 · 待确认" : "执行记录";
+      syncMoreMenuState();
       if(job?.status==="running") pollTimer=setTimeout(watchJob,1500);
       else if (finished) {
         const list=await post("list",{project:proj});
@@ -2011,7 +2199,7 @@
       reload();
     },true);
   }
-  $("review-history").onclick=()=>historyDialog();
+  $("review-history").onclick=()=>{setMoreMenuOpen(false);historyDialog();};
 
   function settings(root,cur) {
     const pricing=query(root,"#review-price-settings"), connect=query(root,"#review-agent-settings");
@@ -2092,16 +2280,98 @@
     }
   }
 
+  if (moreBtn && moreMenu) {
+    moreBtn.onclick = e => {
+      e.stopPropagation();
+      setMoreMenuOpen(moreMenu.classList.contains("hidden"));
+    };
+  }
+  document.addEventListener("click", e => {
+    if (moreMenu && !moreMenu.classList.contains("hidden") && !e.target.closest?.(".rv-menu-wrap")) {
+      setMoreMenuOpen(false);
+    }
+    if (!e.target.closest?.(".rv-turn-menu-wrap")) {
+      closeTurnMenus();
+    }
+  });
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Escape" || state.activeView !== "cleaning") return;
+    if (moreMenu && !moreMenu.classList.contains("hidden")) {
+      e.stopPropagation();
+      setMoreMenuOpen(false);
+      moreBtn?.focus();
+      return;
+    }
+    const openTurnMenu = turns.querySelector(".rv-turn-menu:not(.hidden)");
+    if (openTurnMenu) {
+      e.stopPropagation();
+      const trigger = openTurnMenu.closest(".rv-turn-menu-wrap")?.querySelector("[data-turn-more]");
+      closeTurnMenus();
+      trigger?.focus();
+    }
+  });
+
   $("review-import").onclick=()=>{
+    setMoreMenuOpen(false);
     if(!writable())return;
     const proj=project;
     openMaterialImport({kb:"primary",project:proj,sub_kb:"",autoSync:true,onSaved:path=>{
       if(project===proj && state.activeView==="cleaning")requested={path};
     }});
   };
-  $("review-start").onclick=()=>startDialog();
-  $("review-glossary").onclick=()=>glossary();
-  $("review-export").onclick=exportDialog;
-  $("review-files-toggle").onclick=()=>showFiles(!layout.classList.contains("with-files"));
+  $("review-classify")?.addEventListener("click",()=>{
+    setMoreMenuOpen(false);
+    if(!doc || !writable()) return;
+    const before=scope();
+    openMoveFileModal("primary",before.project,before.rel_path,(next,kind)=>{
+      if(project!==before.project || rel!==before.rel_path || doc?.version!==before.version)return;
+      const oldKey=audioKey();
+      if(!supports(next) || (kind && kind!=="interview")){resetDoc();rel="";return;}
+      rel=next;
+      const newKey=audioKey();
+      if(links.has(oldKey)){links.set(newKey,links.get(oldKey));links.delete(oldKey);}
+      if(currentAudioKey===oldKey)currentAudioKey=newKey;
+      Promise.all([storageKey(oldKey),storageKey(newKey)]).then(([a,b])=>{
+        const hash=localStorage.getItem(a);
+        if(hash){localStorage.setItem(b,hash);localStorage.removeItem(a);}
+      }).catch(()=>{});
+      syncMoreMenuState();
+    });
+  });
+  $("review-privacy")?.addEventListener("click",()=>{
+    setMoreMenuOpen(false);
+    if(doc) window.PrivacyUI?.open(project,rel);
+  });
+  $("review-consistency")?.addEventListener("click",()=>{
+    setMoreMenuOpen(false);
+    if(doc) window.ConsistencyUI?.open(project,rel);
+  });
+  $("review-evaluate")?.addEventListener("click",()=>{
+    setMoreMenuOpen(false);
+    if(!doc || doc.stale) return;
+    window.ReviewEvaluation?.open({
+      scope:scope(), doc, download, locate(p,action) {
+        const s=byId(p.segment_id);
+        if(!s || doc.stale) return;
+        target=s.id; selected=""; view="original"; turnFilter="all";
+        renderDocument(true);
+        const node=turns.querySelector(".rv-active");
+        const speaker=p.field==="speaker";
+        const field=node?.querySelector(speaker?".rv-speaker":".rv-body");
+        const chars=Array.from(speaker?s.speaker:s.original);
+        if(field && chars.slice(p.start,p.end).join("")===p.original) {
+          field.innerHTML=esc(chars.slice(0,p.start).join(""))+"<mark>"+esc(p.original)+"</mark>"+esc(chars.slice(p.end).join(""));
+          field.querySelector("mark")?.scrollIntoView({block:"nearest"});
+          node.tabIndex=-1;node.focus({preventScroll:true});
+        }
+        if(action==="listen") playTurn(s);
+        if(action==="revise") propose(s,speaker?"speaker":"text","","",p);
+        if(action==="evidence") findEvidence(s);
+      }
+    });
+  });
+  $("review-start").onclick=()=>{setMoreMenuOpen(false);startDialog();};
+  $("review-glossary").onclick=()=>{setMoreMenuOpen(false);glossary();};
+  $("review-export").onclick=()=>{setMoreMenuOpen(false);exportDialog();};
   window.ReviewUI={position:()=>({path:rel,segmentId:target}),refresh,leave,settings,forgetProject,prepareRemoval,supports,taskCard,taskAction,refreshNotifications,computeEstimatedTimes};
 })();

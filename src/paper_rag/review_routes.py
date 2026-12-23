@@ -88,7 +88,7 @@ def evidence(engine, core, body):
     return {"hits": hits}
 
 
-def review_endpoint(engine, core, index, jobs, read_json, error):
+def review_endpoint(engine, core, index, jobs, read_json, error, transcriptions=None):
     def run(action, body):
         if action == "scan":
             return jobs.scan(body)
@@ -109,7 +109,15 @@ def review_endpoint(engine, core, index, jobs, read_json, error):
                 else:
                     index.prune()
                 return response
-        return core.handle(action, body)
+        response = core.handle(action, body)
+        if action == "open" and transcriptions is not None and isinstance(response, dict):
+            try:
+                response["bound_audio"] = transcriptions.bound_audio_info(
+                    body["project"], body.get("rel_path", ""),
+                )
+            except Exception:
+                response["bound_audio"] = {"available": False}
+        return response
 
     async def endpoint(request):
         action = request.path_params["action"]

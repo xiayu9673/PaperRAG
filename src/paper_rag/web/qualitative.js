@@ -385,7 +385,7 @@
 
   function mount(view,scope,name,back,showEvidence){
     view.innerHTML=`<section id="qa-workbench" aria-label="质性分析工作台">
-      <header class="view-header"><div><div class="breadcrumb">${esc(name)}</div><h1>质性分析工作台</h1></div>
+      <header class="view-header"><div class="view-header-lead"><div class="view-title-line"><span class="breadcrumb">${esc(name)} / 研究证据</span><h1>质性分析工作台</h1></div></div>
         <div class="header-actions">${btn("back","← 研究证据")}${btn("create","＋ 新建编码","primary")}</div></header>
       <div class="qa-panels">
         <section class="qa-catalog" aria-label="项目码本"><div class="qa-row qt-title"><h2>项目码本</h2>${btn("tidy","整理码本")}</div>

@@ -1555,3 +1555,378 @@ def test_persistent_credential_store_survives_restart_and_isolates_libraries(rev
         finally:
             assert kc.delete(test_scope) is True
             assert kc.load(test_scope) == {}
+
+
+def test_serial_transcription_queue_fifo_cancel_dedup_and_failure_isolation(review, monkeypatch):
+    """Uploading new recordings while one is transcribing queues them serially in notification center."""
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    entered_first = threading.Event()
+    release_first = threading.Event()
+    in_flight = [0]
+    max_concurrent = [0]
+    call_count = [0]
+    order = []
+
+    async def fake_recognize(wav_bytes, workspace, key, mode, clip, offset, duration, **kwargs):
+        in_flight[0] += 1
+        max_concurrent[0] = max(max_concurrent[0], in_flight[0])
+        try:
+            call_count[0] += 1
+            call_idx = call_count[0]
+            order.append(f"start-{call_idx}")
+            if call_idx == 1:
+                entered_first.set()
+                await asyncio.to_thread(release_first.wait, 5)
+            order.append(f"end-{call_idx}")
+            return dict(
+                usage={"total_tokens": 20, "input_tokens": 14, "output_tokens": 6},
+                text=f"串行第{call_idx}份原话。",
+                turns=[dict(start_ms=50, end_ms=900, text=f"串行第{call_idx}份原话。", timing="sentence", speaker="", clip=1)],
+            )
+        finally:
+            in_flight[0] -= 1
+
+    monkeypatch.setattr(qwen, "recognize", fake_recognize)
+
+    wav1 = recording(2, freq=440)
+    wav2 = recording(2, freq=520)
+    wav3 = recording(2, freq=600)
+    wav4 = recording(2, freq=680)
+    wav5 = recording(2, freq=760)
+    root = review.engine.config.primary_dir / "甲"
+
+    with session(review) as client:
+        # 1. Start task 1 immediately
+        p1 = preview(client, wav=wav1).json()
+        assert p1["will_queue"] is False
+        r1 = start(client, p1["token"]).json()
+        assert r1["queued"] is False
+        assert entered_first.wait(5)
+
+        # 2. While task 1 is running, list shows active + queue_busy_count and preview marks will_queue=True
+        listed = client.post(BASE + "list", json={"project": "甲"}).json()
+        assert listed["queue_busy_count"] == 1
+        assert len(listed["active"]) == 1 and listed["active"][0]["queued"] is False
+
+        # Duplicate submission of the currently running job is rejected
+        p1_dup = preview(client, wav=wav1).json()
+        assert start(client, p1_dup["token"]).status_code == 400
+        client.post(BASE + "cancel-preview", json={"token": p1_dup["token"]})
+
+        # 3. Queue task 2 behind task 1
+        p2 = preview(client, wav=wav2).json()
+        assert p2["will_queue"] is True and p2["queue_busy_count"] == 1
+        r2 = start(client, p2["token"]).json()
+        assert r2["queued"] is True
+
+        # Duplicate submission of an already queued job is also rejected
+        p2_dup = preview(client, wav=wav2).json()
+        assert start(client, p2_dup["token"]).status_code == 400
+        client.post(BASE + "cancel-preview", json={"token": p2_dup["token"]})
+
+        # 4. Queue task 3, then cancel task 3 while still queued -> zero API calls & zero .pending file
+        p3 = preview(client, wav=wav3).json()
+        r3 = start(client, p3["token"]).json()
+        assert r3["queued"] is True
+
+        active_tasks = {t["task_id"]: t for t in client.get("/api/tasks").json()["active"]}
+        assert active_tasks[r1["task_id"]]["stage"] != "queued"
+        assert active_tasks[r2["task_id"]]["stage"] == "queued"
+        assert active_tasks[r2["task_id"]]["stage_label"] == "排队等待中"
+        assert active_tasks[r2["task_id"]]["meta"]["queued"] is True
+        assert active_tasks[r3["task_id"]]["stage"] == "queued"
+
+        # Cancel queued task 3 before it starts
+        assert client.post(BASE + "stop", json={"project": "甲", "task_id": r3["task_id"]}).is_success
+        t3 = wait(client, r3["task_id"])
+        assert t3["status"] == "stopped" and t3["summary"] == "已取消排队"
+        assert t3["meta"]["cancelled_from_queue"] is True and t3["meta"]["has_pending"] is False
+        assert not (root / service.CACHE / f"{r3['job']}.pending").exists()
+
+        # 5. Queue a 2-file batch behind task 2
+        bp = client.post(
+            BASE + "batch-preview?engine=flash",
+            data={"project": "甲", "mode": "dialect", "folder": "01_访谈转录", "workspace": "ws-1", "hotwords": "[]"},
+            files=[
+                ("recording", ("排队批1.wav", wav4, "audio/wav")),
+                ("recording", ("排队批2.wav", wav5, "audio/wav")),
+            ],
+        ).json()
+        assert bp["will_queue"] is True and bp["runnable_count"] == 2
+        rb = client.post(BASE + "batch-start", json={
+            "project": "甲", "token": bp["token"], "key": "test_key_no_log", "confirmed": True,
+        }).json()
+        assert rb["queued"] is True
+
+        # Project delete is blocked while tasks are running/queued
+        assert client.post("/api/project/delete", json={"project": "甲"}).status_code == 409
+
+        # Release task 1 -> task 1, then task 2, then batch (4, 5) execute strictly serially in FIFO order
+        release_first.set()
+        t1 = wait(client, r1["task_id"])
+        t2 = wait(client, r2["task_id"])
+        tb = wait(client, rb["task_id"])
+        assert t1["status"] == "done" and t2["status"] == "done" and tb["status"] == "done"
+        assert tb["meta"]["done_count"] == 2
+        assert max_concurrent[0] == 1
+        assert order == [
+            "start-1", "end-1",
+            "start-2", "end-2",
+            "start-3", "end-3",
+            "start-4", "end-4",
+        ]
+        assert len(list(root.rglob("*.json"))) == 4
+
+
+def test_serial_queue_continues_after_preceding_failure(review, monkeypatch):
+    """If the running transcription fails, the queued transcription behind it still executes cleanly."""
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    entered_first = threading.Event()
+    release_first = threading.Event()
+    calls = []
+
+    async def flaky_recognize(*args, **kwargs):
+        calls.append(len(calls) + 1)
+        if calls[-1] == 1:
+            entered_first.set()
+            await asyncio.to_thread(release_first.wait, 5)
+            raise InputProblem("模拟前序任务失败")
+        return dict(
+            usage={"total_tokens": 16, "input_tokens": 10, "output_tokens": 6},
+            text="后序排队成功原话。",
+            turns=[dict(start_ms=50, end_ms=800, text="后序排队成功原话。", timing="sentence", speaker="", clip=1)],
+        )
+
+    monkeypatch.setattr(qwen, "recognize", flaky_recognize)
+
+    with session(review) as client:
+        p1 = preview(client, wav=recording(2, freq=410)).json()
+        r1 = start(client, p1["token"]).json()
+        assert entered_first.wait(5)
+
+        p2 = preview(client, wav=recording(2, freq=510)).json()
+        r2 = start(client, p2["token"]).json()
+        assert r2["queued"] is True
+
+        release_first.set()
+        t1 = wait(client, r1["task_id"])
+        t2 = wait(client, r2["task_id"])
+        assert t1["status"] == "error" and "模拟前序任务失败" in t1["error"]
+        assert t2["status"] == "done" and t2["meta"]["path"]
+        assert calls == [1, 2]
+
+
+def test_persistent_bound_audio_playback_retranscribe_folder_and_unbind(review, monkeypatch, tmp_path):
+    """Transcribed recordings auto-bind in #review-player, support Range streaming, segment re-transcribe, folder zero-copy, and unbind/rebind."""
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+    wav_single = recording(3, freq=440)
+    wav_folder = recording(2, freq=520)
+
+    async def fake_flash(*args, **kwargs):
+        return dict(
+            usage={"total_tokens": 18, "input_tokens": 12, "output_tokens": 6},
+            text="访谈自动绑定录音原话。",
+            turns=[
+                dict(start_ms=0, end_ms=1200, text="我们村以前种水稻。", timing="sentence", speaker="说话人 1", clip=1),
+                dict(start_ms=1300, end_ms=2500, text="嗯。", timing="sentence", speaker="说话人 2", clip=1),
+                dict(start_ms=2600, end_ms=3000, text="后来办了村办企业。", timing="sentence", speaker="说话人 1", clip=1),
+            ],
+        )
+
+    monkeypatch.setattr(qwen, "recognize", fake_flash)
+    root = review.engine.config.primary_dir / "甲"
+
+    with session(review) as client:
+        lib = client.headers["X-PaperRAG-Library"]
+        # 1. Single upload transcription -> persists local audio binding
+        p = preview(client, wav=wav_single).json()
+        done = wait(client, start(client, p["token"]).json()["task_id"])
+        assert done["status"] == "done"
+        rel = done["meta"]["path"]
+
+        # 2. review/open returns bound_audio available=True
+        opened = client.post(
+            "/api/review/open",
+            json={"project": "甲", "rel_path": rel},
+        ).json()
+        assert opened["bound_audio"]["available"] is True
+        assert opened["bound_audio"]["name"] == "私密.wav"
+        assert opened["bound_audio"]["ext"] == ".wav"
+
+        # 3. GET bound-audio enforces lib token and supports Range 206 streaming
+        bad_lib = client.get(
+            "/api/transcription/bound-audio",
+            params={"project": "甲", "rel_path": rel, "lib": "wrong"},
+        )
+        assert bad_lib.status_code == 403
+        full = client.get(
+            "/api/transcription/bound-audio",
+            params={"project": "甲", "rel_path": rel, "lib": lib},
+        )
+        assert full.status_code == 200 and full.content == wav_single
+        ranged = client.get(
+            "/api/transcription/bound-audio",
+            params={"project": "甲", "rel_path": rel, "lib": lib},
+            headers={"Range": "bytes=0-99"},
+        )
+        assert ranged.status_code == 206 and len(ranged.content) == 100 and ranged.content == wav_single[:100]
+
+        # 4. Segment re-transcription works with use_bound_audio=1 (no file re-upload!)
+        seg_prev = client.post(
+            BASE + "segment-preview",
+            data={
+                "project": "甲",
+                "rel_path": rel,
+                "segment_id": "S000001",
+                "start_ms": "0",
+                "end_ms": "1500",
+                "mode": "dialect",
+                "workspace": "ws-1",
+                "hotwords": "[]",
+                "use_bound_audio": "1",
+            },
+        )
+        assert seg_prev.is_success
+        assert seg_prev.json()["name"] == "私密.wav"
+
+        # 5. Unbind detaches audio & prunes cached copy; re-bind rejects wrong file and accepts matching SHA-256
+        assert client.post(BASE + "unbind-audio", json={"project": "甲", "rel_path": rel}).is_success
+        after_unbind = client.post(
+            "/api/review/open",
+            json={"project": "甲", "rel_path": rel},
+        ).json()
+        assert after_unbind["bound_audio"]["available"] is False
+        assert after_unbind["bound_audio"]["audio_sha256"]
+
+        wrong_bind = client.post(
+            BASE + "bind-audio",
+            data={"project": "甲", "rel_path": rel},
+            files={"recording": ("错误.wav", wav_folder, "audio/wav")},
+        ).json()
+        assert wrong_bind["bound"] is False and wrong_bind["matched"] is False
+
+        ok_bind = client.post(
+            BASE + "bind-audio",
+            data={"project": "甲", "rel_path": rel},
+            files={"recording": ("原音回绑.wav", wav_single, "audio/wav")},
+        ).json()
+        assert ok_bind["bound"] is True and ok_bind["bound_audio"]["available"] is True
+        assert ok_bind["bound_audio"]["name"] == "原音回绑.wav"
+
+        # 6. Folder batch binds zero-copy via source_path without duplicating audio into cache dir
+        folder_dir = tmp_path / "田野原音"
+        folder_dir.mkdir()
+        f_wav = folder_dir / "村干部.wav"
+        f_wav.write_bytes(wav_folder)
+        fp = client.post(BASE + "folder-preview", json={
+            "project": "甲", "source_dir": str(folder_dir), "engine": "flash",
+            "mode": "dialect", "folder": "01_访谈转录", "workspace": "ws-1", "hotwords": [],
+        }).json()
+        fb = wait(client, client.post(BASE + "batch-start", json={
+            "project": "甲", "token": fp["token"], "key": "test_key_no_log", "confirmed": True,
+        }).json()["task_id"])
+        assert fb["status"] == "done"
+        f_rel = fb["meta"]["path"]
+        f_open = client.post(
+            "/api/review/open",
+            json={"project": "甲", "rel_path": f_rel},
+        ).json()
+        assert f_open["bound_audio"]["available"] is True and f_open["bound_audio"]["name"] == "村干部.wav"
+        f_sha = f_open["bound_audio"]["audio_sha256"]
+        assert not (root / service.CACHE / service.AUDIO_CACHE / f"{f_sha}.wav").exists()
+        assert client.get(
+            "/api/transcription/bound-audio",
+            params={"project": "甲", "rel_path": f_rel, "lib": lib},
+        ).content == wav_folder
+
+        # 7. Backup still excludes all .paper-rag-transcription/audio artifacts
+        from zipfile import ZipFile
+        from paper_rag import backup as backup_mod
+        bdir = tmp_path / "bk"
+        bdir.mkdir()
+        created = backup_mod.create(review.engine.config, bdir, lambda *_: None, light=False)
+        with ZipFile(bdir / created["name"]) as zf:
+            names = zf.namelist()
+            assert not any(".paper-rag-transcription" in n for n in names)
+            assert not any(n.endswith((".wav", ".mp3", ".m4a", ".binding")) for n in names)
+
+
+def test_transcript_file_preview_defaults_to_readable_edition_and_allows_original_toggle(review, monkeypatch):
+    """GET /api/file/preview renders transcripts as readable edition (applying approved edits/folds and merging turns), with ?edition=original fallback."""
+    monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
+
+    async def fake_flash(*args, **kwargs):
+        return dict(
+            usage={"total_tokens": 20, "input_tokens": 12, "output_tokens": 8},
+            text="测试易读整理稿。",
+            turns=[
+                dict(start_ms=0, end_ms=5000, text="我们以前住在开弦工村。", timing="sentence", speaker="说话人 1", clip=1),
+                dict(start_ms=6000, end_ms=10000, text="村里水网很密。", timing="sentence", speaker="说话人 1", clip=1),
+                dict(start_ms=11000, end_ms=12000, text="嗯嗯。", timing="sentence", speaker="说话人 2", clip=1),
+                dict(start_ms=650000, end_ms=660000, text="后来发展了电商。", timing="sentence", speaker="说话人 1", clip=1),
+            ],
+        )
+
+    monkeypatch.setattr(qwen, "recognize", fake_flash)
+
+    with session(review) as client:
+        p = preview(client, wav=recording(3, freq=460)).json()
+        done = wait(client, start(client, p["token"]).json()["task_id"])
+        rel = done["meta"]["path"]
+
+        # Before any cleaning: default preview is still readable edition (same-speaker merged, outline built for >10min span)
+        uncleaned = client.get(
+            "/api/file/preview",
+            params={"kb": "primary", "project": "甲", "rel_path": rel},
+        ).json()
+        assert uncleaned["preview_edition"] == "readable"
+        assert "[00:00:00] 说话人 1：我们以前住在开弦工村。村里水网很密。" in uncleaned["preview_text"]
+        assert len(uncleaned["preview_outline"]) == 2
+
+        # Open in review, approve a speaker rename, a text correction, and a readable fold
+        opened = client.post("/api/review/open", json={"project": "甲", "rel_path": rel}).json()
+        ver = opened["version"]
+        client.post("/api/review/propose", json={
+            "project": "甲", "rel_path": rel, "version": ver,
+            "segment_id": "S000001", "type": "speaker", "target": "corrected",
+            "original": "说话人 1", "suggestion": "受访者周叔", "reason": "确认身份",
+        })
+        client.post("/api/review/propose", json={
+            "project": "甲", "rel_path": rel, "version": ver,
+            "segment_id": "S000001", "type": "entity", "target": "corrected",
+            "original": "开弦工村", "suggestion": "开弦弓村", "reason": "地名校对",
+        })
+        client.post("/api/review/propose", json={
+            "project": "甲", "rel_path": rel, "version": ver,
+            "segment_id": "S000003", "type": "fold", "target": "readable",
+            "original": "嗯嗯。", "suggestion": "", "reason": "口语短应答",
+        })
+        opened2 = client.post("/api/review/open", json={"project": "甲", "rel_path": rel}).json()
+        for prop in opened2["proposals"]:
+            assert client.post("/api/review/decide", json={
+                "project": "甲", "rel_path": rel, "version": ver,
+                "id": prop["id"], "status": "approved",
+            }).is_success
+
+        # Now default preview reflects approved readable edits and omits folded filler
+        cleaned = client.get(
+            "/api/file/preview",
+            params={"kb": "primary", "project": "甲", "rel_path": rel},
+        ).json()
+        assert cleaned["preview_edition"] == "readable"
+        assert cleaned["preview_readable_stats"]["has_review"] is True
+        assert cleaned["preview_readable_stats"]["approved_count"] == 3
+        assert cleaned["preview_readable_stats"]["folded_count"] == 1
+        assert "受访者周叔：我们以前住在开弦弓村。" in cleaned["preview_text"]
+        assert "嗯嗯。" not in cleaned["preview_text"]
+
+        # Explicit ?edition=original returns raw uncleaned turns verbatim
+        raw = client.get(
+            "/api/file/preview",
+            params={"kb": "primary", "project": "甲", "rel_path": rel, "edition": "original"},
+        ).json()
+        assert raw["preview_edition"] == "original"
+        assert "开弦工村" in raw["preview_text"]
+        assert "嗯嗯。" in raw["preview_text"]
+
+
