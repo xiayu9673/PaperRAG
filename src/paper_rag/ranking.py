@@ -95,14 +95,99 @@ def admit_supplements(pools, additions):
         pools[hit.kb].append(hit)
 
 
-def combine(pools, top_k):
+def primary_source_tier(hit, cleaned_keys=None):
+    """Classify a primary-KB hit into the four evidence priority tiers."""
+    if getattr(hit, "kb", "") != "primary":
+        return ""
+    from paper_rag.store import normalize_nfc
+    from paper_rag.studio_db import is_fieldnotes_path, is_policy_path, normalize_relative_path
+
+    rel = normalize_relative_path(getattr(hit, "relative_path", ""))
+    if is_policy_path(rel):
+        return "policy"
+    if is_fieldnotes_path(rel):
+        return "fieldnotes"
+    if getattr(hit, "review_version", ""):
+        return "cleaned_transcript"
+    if cleaned_keys:
+        proj = normalize_nfc(getattr(hit, "project", ""))
+        if (proj, rel) in cleaned_keys:
+            return "cleaned_transcript"
+    return "raw_transcript"
+
+
+def primary_priority_weight(hit, priority_cfg, cleaned_keys=None):
+    """Return the configured tie/boost multiplier for primary-KB hits (theory stays 1.0)."""
+    if priority_cfg is None or not getattr(priority_cfg, "enabled", False):
+        return 1.0
+    tier = primary_source_tier(hit, cleaned_keys)
+    if tier == "policy":
+        return float(priority_cfg.policy_weight)
+    if tier == "fieldnotes":
+        return float(priority_cfg.fieldnotes_weight)
+    if tier == "cleaned_transcript":
+        return float(priority_cfg.cleaned_transcript_weight)
+    if tier == "raw_transcript":
+        return float(priority_cfg.raw_transcript_weight)
+    return 1.0
+
+
+def weighted_score(score, weight):
+    """Apply a non-negative priority multiplier without inverting negative scores."""
+    if score is None:
+        return 0.0
+    val = float(score)
+    w = float(weight)
+    if w == 1.0:
+        return val
+    if val >= 0.0:
+        return val * w
+    return val / w if w > 0.0 else val
+
+
+def rank_primary_hits(hits, priority_cfg=None, cleaned_keys=None, *, mode: str = "hybrid"):
+    """Sort non-reranked hits with primary-source four-tier priority weighting."""
+    if not hits or priority_cfg is None or not getattr(priority_cfg, "enabled", False):
+        return list(hits)
+    use_vector_sim = mode == "semantic" or all(
+        h.bm25_rank is None and h.vector_score is not None for h in hits
+    )
+
+    def _base(h):
+        if use_vector_sim and h.vector_score is not None:
+            return h.vector_score
+        return h.score
+
+    return sorted(
+        hits,
+        key=lambda h: (
+            -weighted_score(_base(h), primary_priority_weight(h, priority_cfg, cleaned_keys)),
+            -_base(h),
+            -h.score,
+            h.doc_id,
+            h.chunk_index,
+        ),
+    )
+
+
+def combine(pools, top_k, *, priority_cfg=None, cleaned_keys=None):
     """Match the original per-library tie breaking before comparing the two sets."""
+    def _w(hit):
+        return primary_priority_weight(hit, priority_cfg, cleaned_keys)
+
     ranked = []
     for kb in ("theory", "primary"):
         pool = pools.get(kb, [])
-        pool.sort(key=lambda h: (-h.rerank_score, -h.score, h.doc_id, h.chunk_index))
+        pool.sort(
+            key=lambda h: (
+                -weighted_score(h.rerank_score, _w(h)),
+                -weighted_score(h.score, _w(h)),
+                h.doc_id,
+                h.chunk_index,
+            )
+        )
         ranked.extend(pool[:top_k])
-    ranked.sort(key=lambda h: -h.rerank_score)
+    ranked.sort(key=lambda h: -weighted_score(h.rerank_score, _w(h)))
     return ranked[:top_k]
 
 
@@ -202,18 +287,25 @@ def recall_focus(search, query, vector, mode, previous, encode, check, **filters
     return focus.choose(previous)
 
 
-def finish_weak(ranked, focused, top_k, mode):
+def finish_weak(ranked, focused, top_k, mode, *, priority_cfg=None, cleaned_keys=None):
     """Conservative promotion. Keep the original query's best evidence protected."""
+    def _w(hit):
+        return primary_priority_weight(hit, priority_cfg, cleaned_keys)
+
     if mode == "semantic" and ranked[0].rerank_score < 0.05:
         # Near-zero cross-encoder scores are noisy. Preserve the original
         # vector ranking as a prior instead of deciding by tiny score gaps.
-        ranked.sort(key=lambda h: -h.rerank_score * h.score)
+        ranked.sort(key=lambda h: -weighted_score(h.rerank_score * h.score, _w(h)))
     if focused:
         # A single promotion across both libraries. Require a clear lead
         # over the cutoff, including when the base scores are almost zero.
-        best = max(focused, key=lambda h: h.rerank_score)
+        best = max(focused, key=lambda h: weighted_score(h.rerank_score, _w(h)))
         floor = ranked[top_k - 1].rerank_score if len(ranked) >= top_k else 0
         if best.rerank_score > max(0.025, 2 * floor, 0.15 * ranked[0].rerank_score):
-            pos = next((i for i, h in enumerate(ranked) if h.rerank_score < best.rerank_score), len(ranked))
+            best_score = weighted_score(best.rerank_score, _w(best))
+            pos = next(
+                (i for i, h in enumerate(ranked) if weighted_score(h.rerank_score, _w(h)) < best_score),
+                len(ranked),
+            )
             ranked.insert(pos, best)
     return ranked[:top_k]

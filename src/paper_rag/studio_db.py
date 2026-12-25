@@ -44,6 +44,12 @@ def is_policy_path(relative_path: str) -> bool:
     return any(re.sub(r"^\d+_", "", part).strip() == "政策与档案" for part in parts)
 
 
+def is_fieldnotes_path(relative_path: str) -> bool:
+    """A fieldwork-notes folder (including its descendants) sits directly below policy archives."""
+    parts = normalize_relative_path(relative_path).split("/")[:-1]
+    return any(re.sub(r"^\d+_", "", part).strip() == "田野笔记" for part in parts)
+
+
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -1302,6 +1308,56 @@ class StudioStore:
                 continue
             matched.add(key)
         return matched
+
+    def cleaned_primary_keys(
+        self, project: str | None = None
+    ) -> set[tuple[str, str]]:
+        """Return NFC-normalized (project, relative_path) keys for AI-cleaned or confirmed primary docs."""
+        proj_filter = unicodedata.normalize("NFC", project.strip()) if project else None
+        keys: set[tuple[str, str]] = set()
+        with self._lock:
+            ann_rows = self._conn.execute(
+                """SELECT project, relative_path FROM doc_annotations
+                   WHERE kb = 'primary' AND clean_status IN ('cleaned', 'verified')
+                     AND (? IS NULL OR project = ?)""",
+                (proj_filter, proj_filter),
+            ).fetchall()
+            for r in ann_rows:
+                keys.add(
+                    (
+                        unicodedata.normalize("NFC", str(r["project"])),
+                        normalize_relative_path(str(r["relative_path"])),
+                    )
+                )
+            pub_rows = self._conn.execute(
+                """SELECT project, relative_path FROM review_documents
+                   WHERE active = 1 AND published_id != ''
+                     AND (? IS NULL OR project = ?)""",
+                (proj_filter, proj_filter),
+            ).fetchall()
+            for r in pub_rows:
+                keys.add(
+                    (
+                        unicodedata.normalize("NFC", str(r["project"])),
+                        normalize_relative_path(str(r["relative_path"])),
+                    )
+                )
+            prop_rows = self._conn.execute(
+                f"""SELECT DISTINCT d.project, d.relative_path
+                   FROM cleaning_proposals p
+                   JOIN review_documents d ON d.version = p.version AND d.active = 1
+                   WHERE p.status = 'approved' AND NOT ({WITHDRAWN_EDIT})
+                     AND (? IS NULL OR d.project = ?)""",
+                (proj_filter, proj_filter),
+            ).fetchall()
+            for r in prop_rows:
+                keys.add(
+                    (
+                        unicodedata.normalize("NFC", str(r["project"])),
+                        normalize_relative_path(str(r["relative_path"])),
+                    )
+                )
+        return keys
 
     # ------------------------------------------------------------------
     # Project-scoped review metadata

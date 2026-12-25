@@ -35,8 +35,8 @@ from paper_rag.parsers import (
 from paper_rag.feedback import document_issue, explain, validate_query
 from paper_rag.platform_utils import is_path_within
 from paper_rag.ranking import (
-    Memo, SearchStopped, admit_supplements, batch_key, batches, by_library, combine, digest, needs_more, recall_size,
-    FOCUS_CUTOFF, finish_weak, recall_focus,
+    Memo, SearchStopped, admit_supplements, batch_key, batches, by_library, combine, digest, needs_more,
+    rank_primary_hits, recall_size, FOCUS_CUTOFF, finish_weak, recall_focus,
 )
 from paper_rag.reranker import DEFAULT_RERANKER_MODEL, LocalReranker, RerankerProtocol
 from paper_rag.store import KnowledgeBaseStore, SearchHit, normalize_nfc
@@ -1916,9 +1916,34 @@ class DualKnowledgeEngine:
         if stats is not None:
             stats.update(rerank_candidates=total, cached_scores=cached, expanded_candidates=total - len(hits),
                          focused_candidates=len(focused))
+        cfg = getattr(self, "config", None)
+        priority_cfg = cfg.retrieval.primary_priority if cfg is not None else None
+        studio = getattr(self, "studio_store", None)
+        cleaned_keys = (
+            studio.cleaned_primary_keys()
+            if (studio is not None and priority_cfg is not None and priority_cfg.enabled and "primary" in pools)
+            else None
+        )
         if weak:
-            return finish_weak(combine(pools, len(hits) + len(reserve or [])), focused, top_k, mode)
-        return combine(pools, top_k)
+            return finish_weak(
+                combine(
+                    pools,
+                    len(hits) + len(reserve or []),
+                    priority_cfg=priority_cfg,
+                    cleaned_keys=cleaned_keys,
+                ),
+                focused,
+                top_k,
+                mode,
+                priority_cfg=priority_cfg,
+                cleaned_keys=cleaned_keys,
+            )
+        return combine(
+            pools,
+            top_k,
+            priority_cfg=priority_cfg,
+            cleaned_keys=cleaned_keys,
+        )
 
     def _focus_callback(self, search, query, q_vec, mode, **filters):
         # Use the same filters and the same original/confirmed choice. No
@@ -2095,13 +2120,19 @@ class DualKnowledgeEngine:
             allowed_keys.update((d["project"], d["relative_path"])
                                 for d in self.primary_store.get_indexed_documents(project).values()
                                 if is_policy_path(d["relative_path"]))
+        priority_cfg = self.config.retrieval.primary_priority
         use_rerank = (
             self.config.reranker.enabled if rerank is None else bool(rerank)
         ) and bool(query.strip())
+        defer_to_rerank = use_rerank or reserve is not None or followups is not None
         fetch_k = (
             recall_size(top_k, self.config.reranker.candidate_multiplier)
             if use_rerank
-            else top_k
+            else (
+                top_k
+                if defer_to_rerank
+                else (min(50, max(top_k * 2, top_k)) if priority_cfg.enabled else top_k)
+            )
         )
 
         if use_rerank:
@@ -2136,6 +2167,9 @@ class DualKnowledgeEngine:
                 preview=preview, cancelled=cancelled, stats=timing_out)
             rerank_ms = (time.perf_counter() - t_rr) * 1000.0
         else:
+            if not defer_to_rerank and priority_cfg.enabled and hits:
+                cleaned_keys = self.studio_store.cleaned_primary_keys(project=project)
+                hits = rank_primary_hits(hits, priority_cfg, cleaned_keys, mode=mode)
             out_hits = hits[:top_k]
 
         if timing_out is not None:

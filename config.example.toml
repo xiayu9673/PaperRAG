@@ -27,6 +27,15 @@ vector_weight = 0.65
 bm25_weight = 0.35
 rrf_k = 60
 
+[retrieval.primary_priority]
+# 一手资料检索四级证据优先级加权（仅作用于 primary 一手资料库，不影响理论文献库）：
+# 03_政策与档案 > 02_田野笔记 > 已 AI 清洗的访谈转录 > 未清洗的访谈转录
+enabled = true
+policy_weight = 1.15
+fieldnotes_weight = 1.08
+cleaned_transcript_weight = 1.03
+raw_transcript_weight = 1.00
+
 [reranker]
 # 可开关的本地离线多语言重排器（BAAI/bge-reranker-v2-m3-int8，约 570MB，8K 上下文，Apache 2.0）
 enabled = true

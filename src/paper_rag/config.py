@@ -53,10 +53,20 @@ class EmbeddingConfig:
 
 
 @dataclass(frozen=True)
+class PrimaryPriorityConfig:
+    enabled: bool = True
+    policy_weight: float = 1.15
+    fieldnotes_weight: float = 1.08
+    cleaned_transcript_weight: float = 1.03
+    raw_transcript_weight: float = 1.00
+
+
+@dataclass(frozen=True)
 class RetrievalConfig:
     vector_weight: float = 0.65
     bm25_weight: float = 0.35
     rrf_k: int = 60
+    primary_priority: PrimaryPriorityConfig = field(default_factory=PrimaryPriorityConfig)
 
 
 @dataclass(frozen=True)
@@ -246,10 +256,25 @@ def load_config(config_path: str | Path | None = None) -> RagConfig:
     )
 
     ret = raw.get("retrieval", {})
+    pp_raw = ret.get("primary_priority", {})
+    if not isinstance(pp_raw, dict):
+        pp_raw = {}
+    primary_priority_cfg = PrimaryPriorityConfig(
+        enabled=bool(pp_raw.get("enabled", True)),
+        policy_weight=max(0.0, float(pp_raw.get("policy_weight", 1.15))),
+        fieldnotes_weight=max(0.0, float(pp_raw.get("fieldnotes_weight", 1.08))),
+        cleaned_transcript_weight=max(
+            0.0, float(pp_raw.get("cleaned_transcript_weight", 1.03))
+        ),
+        raw_transcript_weight=max(
+            0.0, float(pp_raw.get("raw_transcript_weight", 1.00))
+        ),
+    )
     retrieval_cfg = RetrievalConfig(
         vector_weight=float(ret.get("vector_weight", 0.65)),
         bm25_weight=float(ret.get("bm25_weight", 0.35)),
         rrf_k=int(ret.get("rrf_k", 60)),
+        primary_priority=primary_priority_cfg,
     )
 
     rr = raw.get("reranker", {})
