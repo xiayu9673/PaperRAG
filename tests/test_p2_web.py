@@ -784,3 +784,114 @@ def test_reading_note_annotation_roundtrip(tmp_path: Path) -> None:
             assert prev["annotation"]["reading_note"] == "[p.13] 补充第二条体会。"
     finally:
         engine.close()
+
+
+def test_batch_local_ocr_serial_queue_and_cancel(tmp_path: Path) -> None:
+    """Distinct batch local OCR jobs queue serially behind an active batch and support cancelling queued entries."""
+    import threading
+    import time
+
+    cfg_path = _write_test_config(tmp_path)
+    cfg = load_config(cfg_path)
+    cfg.ensure_directories()
+    (cfg.theory_dir / "book_a.pdf").write_bytes(_make_scanned_pdf_bytes(1))
+    (cfg.theory_dir / "book_b.pdf").write_bytes(_make_scanned_pdf_bytes(1))
+    (cfg.theory_dir / "book_c.pdf").write_bytes(_make_scanned_pdf_bytes(1))
+
+    entered = threading.Event()
+    gate = threading.Event()
+
+    def _gated_ocr(imgs: list[Path]) -> list[str]:
+        entered.set()
+        gate.wait(5)
+        return ["用于验证批量本地离线 OCR 串行排队的有效正文段落内容。"] * len(imgs)
+
+    engine = DualKnowledgeEngine(
+        cfg,
+        embedder=DeterministicTestEmbedder(),
+        reranker=DeterministicTestReranker(),
+    )
+    app = create_app(engine=engine, local_ocr_override=_gated_ocr)
+    try:
+        with TestClient(app) as client:
+            r1 = client.post("/api/ocr/batch", json={"kb": "theory", "paths": ["book_a.pdf"]})
+            assert r1.status_code == 200 and r1.json()["queued"] is False
+            assert entered.wait(3)
+            tid1 = r1.json()["task_id"]
+
+            # Identical scope rejected with 409
+            assert client.post("/api/ocr/batch", json={"kb": "theory", "paths": ["book_a.pdf"]}).status_code == 409
+
+            # Distinct scopes queue cleanly
+            r2 = client.post("/api/ocr/batch", json={"kb": "theory", "paths": ["book_b.pdf"]})
+            assert r2.status_code == 200 and r2.json()["queued"] is True
+            tid2 = r2.json()["task_id"]
+
+            r3 = client.post("/api/ocr/batch", json={"kb": "theory", "paths": ["book_c.pdf"]})
+            assert r3.status_code == 200 and r3.json()["queued"] is True
+            tid3 = r3.json()["task_id"]
+
+            # Cancel tid3 from queue before running
+            assert client.post(f"/api/ocr/batch/{tid3}/cancel").json()["stopping"] is True
+
+            gate.set()
+            settled: dict[str, dict] = {}
+            for _ in range(150):
+                rec = client.get("/api/tasks").json()["recent"]
+                for tid in (tid1, tid2, tid3):
+                    hit = next((t for t in rec if t["task_id"] == tid), None)
+                    if hit:
+                        settled[tid] = hit
+                if len(settled) == 3:
+                    break
+                time.sleep(0.05)
+
+            assert len(settled) == 3
+            assert settled[tid1]["meta"]["succeeded"] == 1
+            assert settled[tid2]["meta"]["succeeded"] == 1
+            assert settled[tid3]["meta"].get("cancelled_from_queue") is True
+            assert (cfg.theory_dir / "book_a.ocr.md").is_file()
+            assert (cfg.theory_dir / "book_b.ocr.md").is_file()
+            assert not (cfg.theory_dir / "book_c.ocr.md").exists()
+    finally:
+        gate.set()
+        engine.close()
+
+
+def test_long_text_preview_on_demand_full_load_beyond_120k_chars(tmp_path: Path) -> None:
+    """GET /api/file/preview truncates >120k chars by default and returns full text + tail outline with ?full=1."""
+    cfg_path = _write_test_config(tmp_path)
+    cfg = load_config(cfg_path)
+    cfg.ensure_directories()
+    long_doc = cfg.theory_dir / "long_field_chronicle.md"
+    head = "# 第一章 导论\n\n" + ("开弦弓村田野笔记段落内容。" * 10500)
+    tail = "\n\n# 第二章 尾声结论\n\n这是超过十二万字之后的尾部核心结论标记_TAIL_OK。"
+    long_doc.write_text(head + tail, encoding="utf-8")
+    assert len(head + tail) > 130_000
+
+    engine = DualKnowledgeEngine(
+        cfg,
+        embedder=DeterministicTestEmbedder(),
+        reranker=DeterministicTestReranker(),
+    )
+    try:
+        with TestClient(create_app(engine=engine)) as client:
+            part = client.get(
+                "/api/file/preview",
+                params={"kb": "theory", "project": "", "rel_path": "long_field_chronicle.md"},
+            ).json()
+            assert part["preview_truncated"] is True
+            assert part["preview_full"] is False
+            assert part["preview_total_chars"] > 130_000
+            assert "TAIL_OK" not in part["preview_text"]
+
+            full = client.get(
+                "/api/file/preview",
+                params={"kb": "theory", "project": "", "rel_path": "long_field_chronicle.md", "full": "1"},
+            ).json()
+            assert full["preview_truncated"] is False
+            assert full["preview_full"] is True
+            assert "TAIL_OK" in full["preview_text"]
+            assert any("尾声结论" in item["title"] for item in full["preview_outline"])
+    finally:
+        engine.close()

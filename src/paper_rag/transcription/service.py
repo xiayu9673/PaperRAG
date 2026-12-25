@@ -170,6 +170,59 @@ def _transcript_audio_sha256(path: Path) -> str:
     return sha if _HEX64.fullmatch(sha) else ""
 
 
+def _manual_binding_path(root: Path, rel_path: str) -> Path:
+    norm_rel = normalize_relative_path(rel_path)
+    if not norm_rel or any(part.startswith(".") for part in norm_rel.split("/")):
+        raise InputProblem("缺少目标访谈稿路径。")
+    key = hashlib.sha256(norm_rel.encode("utf-8")).hexdigest()
+    audio_dir = _audio_dir(root)
+    return check_unlinked(audio_dir / f"link_{key}.binding", audio_dir)
+
+
+def _read_manual_binding_sha(root: Path, rel_path: str) -> str:
+    try:
+        link_path = _manual_binding_path(root, rel_path)
+    except InputProblem:
+        return ""
+    if not link_path.is_file() or link_path.is_symlink():
+        return ""
+    try:
+        data = json.loads(link_path.read_bytes())
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    if normalize_relative_path(str(data.get("rel_path") or "")) != normalize_relative_path(rel_path):
+        return ""
+    sha = str(data.get("audio_sha256") or "")
+    return sha if _HEX64.fullmatch(sha) else ""
+
+
+def _remove_manual_ref(root: Path, sha256: str, rel_path: str) -> None:
+    if not _HEX64.fullmatch(sha256):
+        return
+    norm_rel = normalize_relative_path(rel_path)
+    try:
+        meta_path = _audio_meta_path(root, sha256)
+    except InputProblem:
+        return
+    if not meta_path.is_file() or meta_path.is_symlink():
+        return
+    try:
+        meta = json.loads(meta_path.read_bytes())
+    except (OSError, ValueError):
+        return
+    if not isinstance(meta, dict):
+        return
+    manual_paths = [
+        str(x) for x in (meta.get("manual_paths") or [])
+        if isinstance(x, str) and x and normalize_relative_path(x) != norm_rel
+    ]
+    if manual_paths != (meta.get("manual_paths") or []):
+        meta["manual_paths"] = manual_paths
+        write_recognition(meta_path, json.dumps(meta, ensure_ascii=False, separators=(",", ":")))
+
+
 def _persist_audio_binding(
     root: Path,
     *,
@@ -179,6 +232,7 @@ def _persist_audio_binding(
     stream: BinaryIO | None = None,
     source_path: str = "",
     rel_path: str = "",
+    manual_rel_path: str = "",
 ) -> dict | None:
     """Persist local-only playback binding under hidden 0o700 .paper-rag-transcription/audio."""
     if not _HEX64.fullmatch(sha256):
@@ -242,9 +296,19 @@ def _persist_audio_binding(
         str(x) for x in (existing.get("unlinked_paths") or [])
         if isinstance(x, str) and x
     ]
+    manual_paths = [
+        str(x) for x in (existing.get("manual_paths") or [])
+        if isinstance(x, str) and x
+    ]
     norm_rel = normalize_relative_path(rel_path) if rel_path else ""
     if norm_rel and norm_rel in unlinked:
         unlinked = [x for x in unlinked if x != norm_rel]
+    norm_manual = normalize_relative_path(manual_rel_path) if manual_rel_path else ""
+    if norm_manual:
+        if norm_manual in unlinked:
+            unlinked = [x for x in unlinked if x != norm_manual]
+        if norm_manual not in manual_paths:
+            manual_paths.append(norm_manual)
 
     meta = {
         "sha256": sha256,
@@ -254,6 +318,7 @@ def _persist_audio_binding(
         "source_path": saved_source,
         "source_stamp": source_stamp,
         "unlinked_paths": unlinked,
+        "manual_paths": manual_paths,
     }
     write_recognition(meta_path, json.dumps(meta, ensure_ascii=False, separators=(",", ":")))
     return meta
@@ -276,6 +341,19 @@ def _maybe_prune_unbound_audio(root: Path, sha256: str) -> None:
     if not isinstance(meta, dict):
         return
     unlinked = set(str(x) for x in (meta.get("unlinked_paths") or []) if isinstance(x, str))
+    # Check active manually bound transcripts in the project
+    for mrel in (meta.get("manual_paths") or []):
+        if not isinstance(mrel, str) or not mrel:
+            continue
+        norm_mrel = normalize_relative_path(mrel)
+        if norm_mrel in unlinked:
+            continue
+        try:
+            cand = check_unlinked(root / norm_mrel, root)
+        except InputProblem:
+            continue
+        if cand.is_file() and not cand.is_symlink() and _read_manual_binding_sha(root, norm_mrel) == sha256:
+            return
     # Check active transcripts in the project
     for match in _existing_transcripts(root, sha256):
         if normalize_relative_path(match["path"]) not in unlinked:
@@ -1524,7 +1602,13 @@ class Transcriptions:
             target = check_unlinked(root / norm_rel, root)
         except InputProblem:
             return None
+        if not target.is_file() or target.is_symlink():
+            return None
         sha = _transcript_audio_sha256(target)
+        manual = False
+        if not sha:
+            sha = _read_manual_binding_sha(root, norm_rel)
+            manual = bool(sha)
         if not sha:
             return None
         try:
@@ -1532,16 +1616,16 @@ class Transcriptions:
         except InputProblem:
             return None
         if not meta_path.is_file() or meta_path.is_symlink():
-            return {"available": False, "audio_sha256": sha}
+            return {"available": False, "audio_sha256": sha, "manual": manual}
         try:
             meta = json.loads(meta_path.read_bytes())
         except (OSError, ValueError):
-            return {"available": False, "audio_sha256": sha}
+            return {"available": False, "audio_sha256": sha, "manual": manual}
         if not isinstance(meta, dict):
-            return {"available": False, "audio_sha256": sha}
+            return {"available": False, "audio_sha256": sha, "manual": manual}
         unlinked = set(str(x) for x in (meta.get("unlinked_paths") or []) if isinstance(x, str))
         if norm_rel in unlinked:
-            return {"available": False, "audio_sha256": sha, "unlinked": True}
+            return {"available": False, "audio_sha256": sha, "unlinked": True, "manual": manual}
 
         audio_path: Path | None = None
         stored = str(meta.get("stored") or "")
@@ -1564,11 +1648,12 @@ class Transcriptions:
             except OSError:
                 audio_path = None
         if audio_path is None:
-            return {"available": False, "audio_sha256": sha}
+            return {"available": False, "audio_sha256": sha, "manual": manual}
         ext = audio_path.suffix.lower()
         return {
             "available": True,
             "audio_sha256": sha,
+            "manual": manual,
             "path": audio_path,
             "name": str(meta.get("name") or audio_path.name),
             "ext": ext,
@@ -1583,12 +1668,52 @@ class Transcriptions:
         info: dict = {
             "available": bool(resolved.get("available")),
             "audio_sha256": resolved.get("audio_sha256", ""),
+            "manual": bool(resolved.get("manual")),
         }
         if info["available"]:
             info["name"] = resolved["name"]
             info["ext"] = resolved["ext"]
             info["size"] = resolved["size"]
         return info
+
+    def on_transcript_moved(self, project: str, old_rel: str, new_rel: str) -> None:
+        """Preserve local audio binding metadata when an interview transcript is moved across sub-KBs."""
+        if not project or not old_rel or not new_rel:
+            return
+        try:
+            root = self._root(project)
+        except InputProblem:
+            return
+        old_norm = normalize_relative_path(old_rel)
+        new_norm = normalize_relative_path(new_rel)
+        if not old_norm or not new_norm or old_norm == new_norm:
+            return
+        try:
+            old_link = _manual_binding_path(root, old_norm)
+            if old_link.is_file() and not old_link.is_symlink():
+                sha = _read_manual_binding_sha(root, old_norm)
+                old_link.unlink(missing_ok=True)
+                if sha:
+                    new_link = _manual_binding_path(root, new_norm)
+                    write_recognition(
+                        new_link,
+                        json.dumps({"rel_path": new_norm, "audio_sha256": sha}, ensure_ascii=False, separators=(",", ":")),
+                    )
+                    meta_path = _audio_meta_path(root, sha)
+                    if meta_path.is_file() and not meta_path.is_symlink():
+                        meta = json.loads(meta_path.read_bytes())
+                        if isinstance(meta, dict):
+                            manual_paths = [
+                                new_norm if normalize_relative_path(str(x)) == old_norm else str(x)
+                                for x in (meta.get("manual_paths") or [])
+                                if isinstance(x, str) and x
+                            ]
+                            if new_norm not in manual_paths:
+                                manual_paths.append(new_norm)
+                            meta["manual_paths"] = manual_paths
+                            write_recognition(meta_path, json.dumps(meta, ensure_ascii=False, separators=(",", ":")))
+        except Exception:
+            pass
 
     def serve_bound_audio(self, request, library: str):
         if request.client and request.client.host not in ("testclient", "127.0.0.1", "::1"):
@@ -1624,9 +1749,9 @@ class Transcriptions:
             if not rel_path or any(part.startswith(".") for part in rel_path.split("/")):
                 raise InputProblem("缺少目标访谈稿路径。")
             target = check_unlinked(root / rel_path, root)
+            if not target.is_file() or target.is_symlink():
+                raise InputProblem("未找到目标访谈稿。")
             expected_sha = await anyio.to_thread.run_sync(_transcript_audio_sha256, target)
-            if not expected_sha:
-                return {"bound": False, "reason": "not_transcribed_json"}
             suffix = Path(item.filename).suffix.lower()
             if suffix not in _AUDIO_SUFFIXES:
                 raise InputProblem("仅支持 MP3、WAV 或 M4A 录音。")
@@ -1642,8 +1767,22 @@ class Transcriptions:
                         h.update(block)
                         tmp.write(block)
                     actual_sha = h.hexdigest()
-                    if actual_sha != expected_sha:
-                        return {"bound": False, "matched": False}
+                    if expected_sha:
+                        if actual_sha != expected_sha:
+                            return {"bound": False, "matched": False}
+                        tmp.seek(0)
+                        _persist_audio_binding(
+                            root,
+                            sha256=actual_sha,
+                            name=Path(item.filename).name,
+                            suffix=suffix,
+                            stream=tmp,
+                            rel_path=rel_path,
+                        )
+                        return {"bound": True, "matched": True, "manual": False, "bound_audio": self.bound_audio_info(project, rel_path)}
+
+                    # External imported transcript (.srt/.vtt/.docx/.txt/.md/external .json): persist local manual link.
+                    old_manual_sha = _read_manual_binding_sha(root, rel_path)
                     tmp.seek(0)
                     _persist_audio_binding(
                         root,
@@ -1651,9 +1790,17 @@ class Transcriptions:
                         name=Path(item.filename).name,
                         suffix=suffix,
                         stream=tmp,
-                        rel_path=rel_path,
+                        manual_rel_path=rel_path,
                     )
-                    return {"bound": True, "matched": True, "bound_audio": self.bound_audio_info(project, rel_path)}
+                    link_path = _manual_binding_path(root, rel_path)
+                    write_recognition(
+                        link_path,
+                        json.dumps({"rel_path": rel_path, "audio_sha256": actual_sha}, ensure_ascii=False, separators=(",", ":")),
+                    )
+                    if old_manual_sha and old_manual_sha != actual_sha:
+                        _remove_manual_ref(root, old_manual_sha, rel_path)
+                        _maybe_prune_unbound_audio(root, old_manual_sha)
+                    return {"bound": True, "matched": True, "manual": True, "bound_audio": self.bound_audio_info(project, rel_path)}
 
             return await anyio.to_thread.run_sync(_verify_and_save)
 
@@ -1664,6 +1811,14 @@ class Transcriptions:
             raise InputProblem("缺少目标访谈稿路径。")
         target = check_unlinked(root / rel_path, root)
         sha = _transcript_audio_sha256(target)
+        manual_sha = _read_manual_binding_sha(root, rel_path)
+        if manual_sha:
+            try:
+                _manual_binding_path(root, rel_path).unlink(missing_ok=True)
+            except InputProblem:
+                pass
+            _remove_manual_ref(root, manual_sha, rel_path)
+            _maybe_prune_unbound_audio(root, manual_sha)
         if not sha:
             return {"ok": True}
         meta_path = _audio_meta_path(root, sha)

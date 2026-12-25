@@ -28,8 +28,7 @@
     current=dialog;
     dialog.className="qe";
     dialog.setAttribute("aria-labelledby","qe-title");
-    dialog.innerHTML=`<header><div><h2 id="qe-title">质量评测</h2>
-      <div class="qe-caption">${esc(scope.project)}　/　${esc(scope.rel_path)}</div></div>
+    dialog.innerHTML=`<header><div class="view-title-line" title="${esc(formatProjectName(scope.project)+" / "+scope.rel_path)}"><span class="breadcrumb">${esc(formatProjectName(scope.project))} / ${esc(String(scope.rel_path||"").split("/").pop())}</span><h2 id="qe-title">质量评测</h2></div>
       <div class="qe-actions" id="qe-nav"></div>${btn("close","关闭")}</header>
       <p id="qe-issue" role="alert" hidden></p><div id="qe-main" aria-busy="true">正在读取本稿评测记录…</div>`;
     document.body.appendChild(dialog);

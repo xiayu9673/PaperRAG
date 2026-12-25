@@ -219,9 +219,21 @@
             <p class="subtitle" id="browser-desc"></p>
           </div>
           <div class="header-actions">
-            <button class="btn btn-ghost" id="btn-rename-subkb">重命名子库</button>
-            <button class="btn btn-ghost btn-danger-text" id="btn-delete-subkb" title="删除当前子库（为防误删，需先清空子库内文件）">删除子库</button>
             <button class="btn btn-ghost" id="btn-open-finder">打开所在文件夹</button>
+            <div class="rv-menu-wrap hidden" id="browser-more-wrap">
+              <button type="button" class="icon-btn rv-more-btn" id="browser-more-btn" aria-haspopup="menu" aria-expanded="false" aria-label="更多子库操作" title="更多子库操作">
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                  <circle cx="3" cy="8" r="1.4" />
+                  <circle cx="8" cy="8" r="1.4" />
+                  <circle cx="13" cy="8" r="1.4" />
+                </svg>
+              </button>
+              <div class="sidebar-popover rv-more-menu hidden" id="browser-more-menu" role="menu" aria-label="更多子库操作">
+                <button type="button" class="popover-item" role="menuitem" id="btn-rename-subkb">重命名子库</button>
+                <div class="popover-divider" role="separator"></div>
+                <button type="button" class="popover-item btn-danger-text" role="menuitem" id="btn-delete-subkb" title="删除当前子库（为防误删，需先清空子库内文件）">删除子库</button>
+              </div>
+            </div>
           </div>
         </header>
 
@@ -458,7 +470,7 @@
           <audio id="review-audio" preload="metadata"></audio>
           <input type="file" id="review-audio-file" accept=".mp3,.wav,.m4a,audio/mpeg,audio/wav,audio/mp4" hidden />
           <button type="button" class="btn btn-sm btn-secondary" id="review-link-audio">关联录音</button>
-          <span class="review-caption" id="review-audio-note">仅在本机播放。支持 MP3、WAV 和浏览器可解码的 M4A。</span>
+          <span class="review-caption" id="review-audio-note">支持本地 MP3、WAV、M4A 回听。</span>
           <div id="review-playback" class="hidden">
             <button type="button" class="btn btn-xs btn-ghost" id="review-back" aria-label="后退五秒">−5 秒</button>
             <button type="button" class="btn btn-sm btn-primary" id="review-play">播放</button>

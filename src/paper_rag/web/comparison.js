@@ -519,7 +519,7 @@
           <td>${number(row.counts)}</td></tr>`).join("")}</tbody>
         <tfoot><tr><th scope="row">去重合计</th>${cols.map(id=>`<td>${number(m.totals[id])}</td>`).join("")}
           <td>${number(m.counts)}</td></tr></tfoot></table></div>
-        <div class="ev-note">点格子核对原句与反例。合计跨全部选中列去重${env.unit==="summary"?"，概括视图合计为摘录数":""}。未见记录不代表现象不存在。</div>`:
+        <div class="ev-note">点格子核对原句与反例。合计跨全部选中列去重${env.unit==="summary"?"，概括视图合计为摘录数":""}。</div>`:
         `<div class="empty-state">${n?"没有符合条件的案例，请调整比较条件。":"先在「原句编码」为材料赋码。"}</div>`}`;
     ctrl(host,"unit").onchange=e=>{env.unit=e.target.value;env.page=0;matrixView(env);ctrl(host,"unit").focus();};
     window.ExploreUI.bind(env);
@@ -551,9 +551,33 @@
     header.after(tabs);root.append(host);
     tabs.className="qc-nav";tabs.setAttribute("aria-label","质性分析功能");
     host.className="qc-host";host.hidden=true;
+    const primaryPanels=["coding","case","note","matrix","output"];
+    const advancedGroups=[
+      {label:"深度建构与论证", keys:["event","contest","argument","diagram"]},
+      {label:"协同与数据交换", keys:["ai","exchange"]},
+    ];
     const labels={coding:"原句编码",case:"案例与属性",note:"研究备忘",matrix:"证据矩阵",
       event:"事件时间线",contest:"竞争性解释",argument:"研究论证",diagram:"概念与机制",output:"快照与导出",ai:"AI 辅助分析",exchange:"交换与协作"};
-    tabs.innerHTML=Object.entries(labels).map(([k,t])=>`<button data-panel="${k}" aria-pressed="${k==="coding"}">${t}</button>`).join("");
+    const advancedSet=new Set(advancedGroups.flatMap(g=>g.keys));
+    tabs.innerHTML=primaryPanels.map(k=>`<button type="button" data-panel="${k}" aria-pressed="${k==="coding"}">${labels[k]}</button>`).join("")+
+      `<div class="qc-more-wrap">
+        <button type="button" class="qc-more-btn" id="qc-more-btn" aria-haspopup="menu" aria-expanded="false" aria-pressed="false">进阶分析 ▾</button>
+        <div class="sidebar-popover rv-more-menu qc-more-menu hidden" id="qc-more-menu" role="menu" aria-label="进阶质性分析功能">
+          ${advancedGroups.map((g,gi)=>`${gi>0?'<div class="popover-divider" role="separator"></div>':""}<div class="rv-menu-group-label">${g.label}</div>${g.keys.map(k=>`<button type="button" class="popover-item" role="menuitem" data-panel="${k}" aria-pressed="false">${labels[k]}</button>`).join("")}`).join("")}
+        </div>
+      </div>`;
+    const moreBtn=tabs.querySelector("#qc-more-btn"), moreMenu=tabs.querySelector("#qc-more-menu");
+    const setMoreOpen=open=>{
+      if(!moreBtn||!moreMenu)return;
+      const next=Boolean(open);
+      moreMenu.classList.toggle("hidden",!next);
+      moreBtn.setAttribute("aria-expanded",String(next));
+    };
+    moreBtn.onclick=e=>{e.stopPropagation();setMoreOpen(moreMenu.classList.contains("hidden"));};
+    const onDocClick=e=>{if(!moreMenu.classList.contains("hidden")&&!e.target.closest?.(".qc-more-wrap"))setMoreOpen(false);};
+    const onDocKey=e=>{if(e.key==="Escape"&&!moreMenu.classList.contains("hidden")){e.stopPropagation();setMoreOpen(false);moreBtn.focus();}};
+    document.addEventListener("click",onDocClick);
+    document.addEventListener("keydown",onDocKey);
     create.insertAdjacentHTML("afterend",btn("new-record","＋ 新建案例","primary"));
     const add=one(header,"new-record");add.hidden=true;
     add.insertAdjacentHTML("afterend",btn("exit","← 返回编码"));
@@ -565,6 +589,7 @@
     window.MatrixFlow.navigation(env,tabs,labels);
     function go(mode,id){
       if(!root.isConnected)return;
+      setMoreOpen(false);
       if(mode!==env.mode&&mode!=="matrix"){env.detail=[];env.pin=null;env.last=null;}
       if(id){
         env.chosen[mode]=id;
@@ -580,14 +605,18 @@
       one(header,"back").hidden=tabs.hidden;
       exit.hidden=!tabs.hidden;
       exit.onclick=()=>go(env.tidy?.origin||"coding");
-      tabs.querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.panel===mode)));
+      tabs.querySelectorAll("button[data-panel]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.panel===mode)));
+      const inAdv=advancedSet.has(mode);
+      moreBtn.setAttribute("aria-pressed",String(inAdv));
+      moreBtn.textContent=inAdv?`进阶 · ${labels[mode]} ▾`:"进阶分析 ▾";
       codingView.hidden=mode!=="coding";create.hidden=codingView.hidden;
       host.hidden=!codingView.hidden;
       const names={case:"＋ 新建案例",note:"＋ 新建备忘",event:"＋ 新建事件",contest:"＋ 比较解释",argument:"＋ 新建命题",diagram:"＋ 新建图",output:"预览成果",matrix:"快照与导出",ai:"＋ 新建任务"};
       add.hidden=!names[mode];add.textContent=names[mode]||"";
       refresh();
     }
-    tabs.querySelectorAll("button").forEach(b=>b.onclick=()=>{
+    tabs.querySelectorAll("button[data-panel]").forEach(b=>b.onclick=()=>{
+      setMoreOpen(false);
       if(b.dataset.panel==="matrix")env.detail=[];
       go(b.dataset.panel);
     });
@@ -668,7 +697,7 @@
     observer.observe(host);
     return {refresh,resume:()=>env.mode==="coding"?coding.resume():refresh(),
       returnLabel:()=>env.mode==="coding"?null:env.mode==="tidy"?"← 返回码本整理":env.mode==="matrix"&&env.detail.length?"← 返回矩阵明细":"← 返回"+labels[env.mode],
-      destroy(){window.MatrixFlow.stop(env);env.closeAnalysis?.();observer.disconnect();controller?.abort();seq++;}};
+      destroy(){document.removeEventListener("click",onDocClick);document.removeEventListener("keydown",onDocKey);window.MatrixFlow.stop(env);env.closeAnalysis?.();observer.disconnect();controller?.abort();seq++;}};
   }
   window.ResearchComparison={mount,itemActions,connectItem,
     ui:{catalogMaps,queryDialog,matrixView,detail,newDialog,option,options,checks,checked,pickItems,quote,linkClicks,recordLink,writable,counts,units,describeQuery}};

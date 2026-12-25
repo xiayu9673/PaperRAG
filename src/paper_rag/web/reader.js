@@ -1495,7 +1495,7 @@
     }
 
     const activeTab = opts.activeTab || "preview";
-    const docKey = `${doc.kb || ""}|${doc.project || ""}|${doc.relative_path || ""}|${activeTab}|${doc.preview_edition || ""}`;
+    const docKey = `${doc.kb || ""}|${doc.project || ""}|${doc.relative_path || ""}|${activeTab}|${doc.preview_edition || ""}|${doc.preview_full ? "full" : "part"}`;
     const hideEvidence = Boolean(opts.hideEvidenceActions);
 
     // Same doc & tab already mounted -> only sync stateful controls (preserve open find/outline)

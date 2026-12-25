@@ -32,7 +32,7 @@
     const live=()=>current===d && d.open && state.selectedProject===project;
     let ctx={project}, catalog=null, report=null,pairId="",filter="all",screen="select",timer,busy=false;
     let grant=null, chosenSources=[],editor=null,targeted=false;
-    d.innerHTML=`<header><div><h2 id="cx-title">跨访谈核对</h2><small>${esc(formatProjectName(project))}</small></div>
+    d.innerHTML=`<header><div class="view-title-line"><span class="breadcrumb">${esc(formatProjectName(project))}</span><h2 id="cx-title">跨访谈核对</h2></div>
       <div class="cx-tools" id="cx-nav"></div>${button("close","关闭")}</header>
       <div role="alert" id="cx-error" hidden></div><div role="status" id="cx-status" hidden></div>
       <div id="cx-main" aria-busy="true"></div>`;

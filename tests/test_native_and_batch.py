@@ -335,3 +335,41 @@ def test_copied_mcp_configs_run_the_correct_tools(batch, mode):
                     assert "PAPER_RAG_MCP_READ_ONLY=0" in prompt
     anyio.run(verify)
     assert calls == []
+
+
+def test_batch_summary_serial_queue_and_cancel_from_queue(batch):
+    """Distinct summary batches queue serially behind active run, reject duplicate scope with 409, and allow cancelling queued jobs."""
+    client, engine, calls, gate, entered = batch
+    gate.clear()
+    r1 = client.post(BATCH, json={"kb": "theory", "paths": ["书目/乙.md"], "concurrency": 1})
+    assert r1.status_code == 202 and entered.wait(3)
+    assert r1.json()["queued"] is False
+    tid1 = r1.json()["task_id"]
+
+    # Second distinct batch queues cleanly
+    r2 = client.post(BATCH, json={"kb": "theory", "paths": ["书目/子类/丁.md"], "concurrency": 1})
+    assert r2.status_code == 202 and r2.json()["queued"] is True
+    tid2 = r2.json()["task_id"]
+
+    # Third distinct batch queues cleanly and is cancelled before starting
+    r3 = client.post(BATCH, json={"kb": "theory", "paths": ["别处/戊.txt"], "concurrency": 1})
+    assert r3.status_code == 202 and r3.json()["queued"] is True
+    tid3 = r3.json()["task_id"]
+
+    # Duplicate of queued scope is still rejected with 409
+    assert client.post(BATCH, json={"kb": "theory", "paths": ["书目/子类/丁.md"], "concurrency": 1}).status_code == 409
+
+    # Cancel tid3 while still queued
+    assert client.post(f"{BATCH}/{tid3}/cancel").is_success
+    t3_done = _finish(client, tid3)
+    assert t3_done["meta"].get("cancelled_from_queue") is True
+
+    # Release gate -> tid1 finishes, then tid2 runs automatically
+    gate.set()
+    t1_done = _finish(client, tid1)
+    t2_done = _finish(client, tid2)
+    assert t1_done["meta"]["succeeded"] == 1
+    assert t2_done["meta"]["succeeded"] == 1
+    assert engine.studio_store.get_annotation("theory", "书目/乙.md")["ai_summary"] == "模拟摘要"
+    assert engine.studio_store.get_annotation("theory", "书目/子类/丁.md")["ai_summary"] == "模拟摘要"
+    assert not engine.studio_store.get_annotation("theory", "别处/戊.txt")["ai_summary"]

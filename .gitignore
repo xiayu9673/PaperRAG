@@ -13,3 +13,5 @@ scripts/launch_studio_windows.vbs
 dist/
 build/
 *.egg-info/
+docs/HANDOFF_*.md
+docs/archive_*/

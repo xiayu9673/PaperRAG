@@ -284,11 +284,22 @@
     if(reset){filters=target?.filters || {}; selected=target?.id || "";}
     leave();
     const seq=sequence;
+    const hasMore = Boolean(project && (window.PrivacyUI || window.ConsistencyUI));
+    const consLabel = project && window.ConsistencyUI ? window.ConsistencyUI.label(project) : "";
     view.innerHTML=`<header class="view-header"><div class="view-header-lead"><div class="view-title-line"><span class="breadcrumb">${esc(projectName(project))}</span><h1>研究证据</h1></div></div><div class="header-actions">
-      ${project && window.PrivacyUI?btn("privacy","生成脱敏副本"):""}
-      ${project && window.ConsistencyUI?btn("consistency",window.ConsistencyUI.label(project)):""}
-      ${btn("new","新建问题","secondary")}
-      ${btn("write","写作预览","primary")}</div></header>
+      ${btn("new","新建问题","ghost")}
+      ${btn("write","写作预览","primary")}
+      ${hasMore ? `<div class="rv-menu-wrap" id="ev-more-wrap">
+        <button type="button" class="icon-btn rv-more-btn${consLabel.startsWith("返回") ? " has-badge" : ""}" id="ev-more-btn" aria-haspopup="menu" aria-expanded="false" aria-label="更多研究工具" title="更多研究工具（跨访谈核对、脱敏副本）">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <circle cx="3" cy="8" r="1.4" /><circle cx="8" cy="8" r="1.4" /><circle cx="13" cy="8" r="1.4" />
+          </svg>
+        </button>
+        <div class="sidebar-popover rv-more-menu hidden" id="ev-more-menu" role="menu" aria-label="更多研究工具">
+          ${project && window.ConsistencyUI ? `<button type="button" class="popover-item" role="menuitem" id="ev-consistency">${esc(consLabel)}</button>` : ""}
+          ${project && window.PrivacyUI ? `<button type="button" class="popover-item" role="menuitem" id="ev-privacy">生成脱敏副本</button>` : ""}
+        </div>
+      </div>` : ""}</div></header>
       <div class="ev-toolbar"><select id="ev-topic" aria-label="研究问题和论点"></select>
       <input type="search" id="ev-search" aria-label="搜索摘录" placeholder="搜原句、主题或备忘" maxlength="256">
       ${btn("filter","筛选","secondary")}${btn("check","复核出处")}</div>
@@ -296,8 +307,21 @@
       <div id="ev-layout"><section id="ev-list" aria-label="摘录列表"></section>
       <section aria-label="摘录详情" id="ev-detail"></section></div>`;
     if(window.Qualitative){
-      by("new").insertAdjacentHTML("beforebegin",btn("qa","质性分析","secondary"));
+      by("write").insertAdjacentHTML("beforebegin",btn("qa","质性分析","secondary"));
       by("qa").disabled=true;
+    }
+    const setEvMoreOpen = open => {
+      const m = by("more-menu"), b = by("more-btn");
+      if (!m || !b) return;
+      const next = Boolean(open);
+      m.classList.toggle("hidden", !next);
+      b.setAttribute("aria-expanded", String(next));
+    };
+    if (by("more-btn")) {
+      by("more-btn").onclick = e => {
+        e.stopPropagation();
+        setEvMoreOpen(by("more-menu")?.classList.contains("hidden"));
+      };
     }
     by("write").disabled=by("new").disabled=true;
     by("message").textContent="正在打开研究记录…";
@@ -306,8 +330,8 @@
       if(seq!==sequence||!active())return;
       if(!reset && opened.space_id!==scope.space_id){filters={};selected="";}
       scope=scopeOf(opened);
-      if(by("privacy"))by("privacy").onclick=()=>window.PrivacyUI.open(project);
-      if(by("consistency"))by("consistency").onclick=()=>window.ConsistencyUI.open(project);
+      if(by("privacy"))by("privacy").onclick=()=>{setEvMoreOpen(false);by("more-btn")?.focus();window.PrivacyUI.open(project);};
+      if(by("consistency"))by("consistency").onclick=()=>{setEvMoreOpen(false);by("more-btn")?.focus();window.ConsistencyUI.open(project);};
       topics=opened.topics;
       if(analysis&&window.Qualitative){
         workspace=window.Qualitative.mount(view,scope,projectName(project),
@@ -793,6 +817,24 @@
   back.textContent="← 返回证据";
   back.onclick=()=>switchView("evidence");
   $("view-cleaning").prepend(back);
+
+  document.addEventListener("click", e => {
+    const m = by("more-menu"), b = by("more-btn");
+    if (m && !m.classList.contains("hidden") && !e.target?.closest?.("#ev-more-wrap")) {
+      m.classList.add("hidden");
+      b?.setAttribute("aria-expanded", "false");
+    }
+  });
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Escape" || !active()) return;
+    const m = by("more-menu"), b = by("more-btn");
+    if (m && !m.classList.contains("hidden")) {
+      e.stopPropagation();
+      m.classList.add("hidden");
+      b?.setAttribute("aria-expanded", "false");
+      b?.focus();
+    }
+  });
 
   window.EvidenceUI={
     fromComparison(topic,id){literatureOnly=false;jump({filters:{topic_id:topic},id});},

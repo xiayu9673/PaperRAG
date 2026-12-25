@@ -121,6 +121,7 @@ def run(page, base, root, received, channel):
     assert loc("#pr-text").evaluate("e=>e.value.slice(e.selectionStart,e.selectionEnd)") == "600元"
     expect(loc("#pr-copy")).not_to_contain_text("江墨兰")
     page.keyboard.press("Escape")
+    loc("#ev-more-btn").click()
     loc("#ev-privacy").click()
     expect(loc("#pr-secret")).to_be_visible()
     page.keyboard.press("Escape")

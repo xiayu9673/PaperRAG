@@ -81,6 +81,11 @@ def test_capture_index_read_move_and_trash(studio, tmp_path, kb):
     page = client.get(preview["snapshot_url"])
     assert page.content == archive.read_bytes()
     assert "sandbox" in page.headers["content-security-policy"]
+    assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
+    embedded = client.get(preview["snapshot_url"] + "&embed=1")
+    assert embedded.status_code == 200 and embedded.content == archive.read_bytes()
+    assert "sandbox" in embedded.headers["content-security-policy"]
+    assert "frame-ancestors 'self'" in embedded.headers["content-security-policy"]
     assert "<script" not in page.text and "url(unsafe)" not in page.text
     assert 'font-size:27px' in page.text and "<table>" in page.text and "水渠地图" in page.text
     assert client.get(preview["snapshot_url"] + "&download=1").headers["content-disposition"].startswith("attachment")

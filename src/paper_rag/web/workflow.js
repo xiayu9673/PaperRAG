@@ -146,7 +146,8 @@
   }
   function navigation(env,tabs,labels){
     const {root,scope}=env,controls=root.querySelector(".header-actions");
-    const list=[...tabs.querySelectorAll("button")];
+    const list=[...tabs.querySelectorAll(":scope > button, :scope > .qc-more-wrap > .qc-more-btn")];
+    const allPanels=[...tabs.querySelectorAll("button[data-panel]")];
     tabs.onkeydown=e=>{
       const i=list.indexOf(e.target);
       if(i<0||e.ctrlKey||e.altKey||e.metaKey)return;
@@ -154,7 +155,7 @@
       if(j!==undefined){e.preventDefault();list[j].focus();}
     };
     const last=position(scope);
-    const canResume=last&&list.some(b=>b.dataset.panel===last.tab)&&(last.tab!=="coding"||last.key);
+    const canResume=last&&allPanels.some(b=>b.dataset.panel===last.tab)&&(last.tab!=="coding"||last.key);
     controls.insertAdjacentHTML("afterbegin",btn("steps","研究步骤")+(canResume?btn("continue","继续上次"):""));
     if(canResume){
       const go=one(controls,"continue");

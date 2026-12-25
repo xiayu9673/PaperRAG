@@ -1930,3 +1930,82 @@ def test_transcript_file_preview_defaults_to_readable_edition_and_allows_origina
         assert "嗯嗯。" in raw["preview_text"]
 
 
+def test_external_imported_transcript_persistent_audio_bind_move_and_unbind(review, tmp_path):
+    """Externally imported .srt/.txt transcripts persist local audio bindings across reload, survive sub-KB move, and prune on unbind."""
+    root = review.engine.config.primary_dir / "甲"
+    sub_a = root / "01_访谈转录"
+    sub_b = root / "02_复核访谈"
+    sub_a.mkdir(parents=True, exist_ok=True)
+    sub_b.mkdir(parents=True, exist_ok=True)
+    rel_a = "01_访谈转录/外部听悟访谈.srt"
+    (root / rel_a).write_text(
+        "1\n00:00:00,000 --> 00:00:02,000\n说话人 1：这是外部导入的字幕稿。\n",
+        encoding="utf-8",
+    )
+    wav_a = recording(2, freq=480)
+    wav_b = recording(2, freq=620)
+
+    with session(review) as client:
+        lib = client.headers["X-PaperRAG-Library"]
+        # Initially no bound audio
+        opened0 = client.post("/api/review/open", json={"project": "甲", "rel_path": rel_a}).json()
+        assert opened0["bound_audio"]["available"] is False
+
+        # Bind audio to external .srt transcript
+        b1 = client.post(
+            BASE + "bind-audio",
+            data={"project": "甲", "rel_path": rel_a},
+            files={"recording": ("外部原音A.wav", wav_a, "audio/wav")},
+        ).json()
+        assert b1["bound"] is True and b1["manual"] is True
+        assert b1["bound_audio"]["available"] is True
+        assert b1["bound_audio"]["name"] == "外部原音A.wav"
+        sha_a = b1["bound_audio"]["audio_sha256"]
+
+        # Re-open returns persistent bound audio and Range-streamable content
+        opened1 = client.post("/api/review/open", json={"project": "甲", "rel_path": rel_a}).json()
+        assert opened1["bound_audio"]["available"] is True
+        assert opened1["bound_audio"]["manual"] is True
+        streamed = client.get(
+            "/api/transcription/bound-audio",
+            params={"project": "甲", "rel_path": rel_a, "lib": lib},
+        )
+        assert streamed.status_code == 200 and streamed.content == wav_a
+
+        # Replacing with another recording updates binding and prunes old cached audio copy
+        b2 = client.post(
+            BASE + "bind-audio",
+            data={"project": "甲", "rel_path": rel_a},
+            files={"recording": ("外部原音B.wav", wav_b, "audio/wav")},
+        ).json()
+        assert b2["bound"] is True and b2["bound_audio"]["name"] == "外部原音B.wav"
+        sha_b = b2["bound_audio"]["audio_sha256"]
+        assert sha_b != sha_a
+        assert not (root / service.CACHE / service.AUDIO_CACHE / f"{sha_a}.wav").exists()
+
+        # Moving transcript across sub-KBs preserves manual audio binding
+        mv = client.post(
+            "/api/file/move",
+            json={"kb": "primary", "project": "甲", "rel_path": rel_a, "target_sub_kb": "02_复核访谈"},
+        )
+        assert mv.status_code == 200, mv.text
+        rel_b = mv.json()["new_rel_path"]
+        opened2 = client.post("/api/review/open", json={"project": "甲", "rel_path": rel_b}).json()
+        assert opened2["bound_audio"]["available"] is True
+        assert opened2["bound_audio"]["name"] == "外部原音B.wav"
+        assert client.get(
+            "/api/transcription/bound-audio",
+            params={"project": "甲", "rel_path": rel_b, "lib": lib},
+        ).content == wav_b
+
+        # No .json files leaked under .paper-rag-transcription/
+        assert not list((root / service.CACHE).rglob("*.json"))
+
+        # Unbind removes link and prunes cached audio copy
+        assert client.post(BASE + "unbind-audio", json={"project": "甲", "rel_path": rel_b}).is_success
+        opened3 = client.post("/api/review/open", json={"project": "甲", "rel_path": rel_b}).json()
+        assert opened3["bound_audio"]["available"] is False
+        assert not (root / service.CACHE / service.AUDIO_CACHE / f"{sha_b}.wav").exists()
+
+
+

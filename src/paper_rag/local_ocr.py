@@ -836,20 +836,40 @@ def count_effective_ocr_chars(md_path: Path) -> int:
     return total
 
 
+MAX_QUEUED_OCR_BATCHES = 8
+
+
 class LocalOcrBatch:
-    """Run a single sequential user-confirmed local OCR batch per Studio."""
+    """Run sequential user-confirmed local OCR batches with serial background queueing."""
 
     def __init__(self, tracker: Any) -> None:
         self.tracker = tracker
         self.task_id = ""
         self.stopping = False
+        self._closing = False
+        self._current_key: tuple[Any, ...] | None = None
+        self._queue: list[dict[str, Any]] = []
         self._task: asyncio.Task | None = None
 
     @property
     def running(self) -> bool:
         return self._task is not None and not self._task.done()
 
+    def is_queued(self, task_id: str) -> bool:
+        return any(item["task_id"] == task_id for item in self._queue)
+
     def cancel(self, task_id: str) -> bool:
+        for idx, item in enumerate(self._queue):
+            if item["task_id"] == task_id:
+                self._queue.pop(idx)
+                self.tracker.finish_task(
+                    task_id,
+                    summary="已取消排队",
+                    detail="尚未开始执行，已从队列移除",
+                    stopped=True,
+                    meta_update={"queued": False, "cancelled_from_queue": True},
+                )
+                return True
         if not self.running or self.task_id != task_id:
             return False
         self.stopping = True
@@ -861,6 +881,16 @@ class LocalOcrBatch:
         return True
 
     async def close(self) -> None:
+        self._closing = True
+        while self._queue:
+            item = self._queue.pop(0)
+            self.tracker.finish_task(
+                item["task_id"],
+                summary="已取消排队",
+                detail="后台正在关闭，未开始的排队任务已取消",
+                stopped=True,
+                meta_update={"queued": False, "cancelled_from_queue": True},
+            )
         if self.cancel(self.task_id) and self._task is not None:
             await self._task
 
@@ -871,16 +901,24 @@ class LocalOcrBatch:
         engine_label: str,
         kb: str,
         project: str,
+        overwrite: bool = False,
         run_one: Callable[[str, Callable[[dict[str, Any]], None]], Awaitable[dict[str, Any]]],
     ) -> str:
-        if self.running:
-            raise RuntimeError("已有批量离线 OCR 任务在执行，请稍后再试。")
-        self.stopping = False
+        key = (kb, project, tuple(sorted(paths)), bool(overwrite))
+        if (self.running and self._current_key == key) or any(item["key"] == key for item in self._queue):
+            raise RuntimeError("相同范围的批量离线 OCR 已在运行或排队中，请到通知中心查看，无需重复提交。")
+        if self.running and len(self._queue) >= MAX_QUEUED_OCR_BATCHES:
+            raise RuntimeError(f"排队中的批量离线 OCR 已达上限（{MAX_QUEUED_OCR_BATCHES} 项），请等前序完成后再添加。")
+
         total = len(paths)
+        queued_behind = self.running
         job = self.tracker.start_task(
             "local_ocr_batch",
             f"批量离线 OCR · {total} 份",
             steps=[("ocr", "本地离线 OCR 与入库")],
+            stage="queued" if queued_behind else "ocr",
+            stage_label="排队等待中" if queued_behind else f"准备离线识别 {total} 份",
+            indeterminate=queued_behind,
             meta={
                 "engine": engine_label,
                 "kb": kb,
@@ -889,12 +927,45 @@ class LocalOcrBatch:
                 "skipped": 0,
                 "failed": 0,
                 "stopping": False,
+                "queued": queued_behind,
             },
         )
+        if queued_behind:
+            self._queue.append({
+                "task_id": job.task_id,
+                "key": key,
+                "paths": list(paths),
+                "run_one": run_one,
+            })
+            return job.task_id
+
+        self.stopping = False
         self.task_id = job.task_id
+        self._current_key = key
         self.tracker.update_task(job.task_id, total=total, current=0)
-        self._task = asyncio.create_task(self._run(paths, run_one))
+        self._task = asyncio.create_task(self._run(list(paths), run_one))
         return self.task_id
+
+    def _drain_next(self) -> None:
+        if self._closing or not self._queue:
+            self._current_key = None
+            return
+        nxt = self._queue.pop(0)
+        self.stopping = False
+        self.task_id = nxt["task_id"]
+        self._current_key = nxt["key"]
+        total = len(nxt["paths"])
+        self.tracker.update_task(
+            self.task_id,
+            stage="ocr",
+            stage_label=f"准备离线识别 {total} 份",
+            total=total,
+            current=0,
+            percent=0.0,
+            meta_update={"queued": False},
+            force=True,
+        )
+        self._task = asyncio.create_task(self._run(nxt["paths"], nxt["run_one"]))
 
     async def _run(
         self,
@@ -1015,3 +1086,6 @@ class LocalOcrBatch:
         except BaseException:
             self.tracker.fail_task(job_id, "批量离线 OCR 中断，已完成识别的文档已保留。")
             raise
+        finally:
+            if self.task_id == job_id:
+                self._drain_next()

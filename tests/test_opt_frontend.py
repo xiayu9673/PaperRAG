@@ -1555,6 +1555,51 @@ def test_cleaning_workbench_header_more_menu_listen_filter_and_default_view() ->
     assert "transition: all" not in review_css
 
 
+def test_audit_remediation_phase1_to_phase3_guards() -> None:
+    """Verify all 11 self-audit improvements: sub-KB/evidence/qualitative menus, select alignment, SSE dock guard, full-text load, inline snapshot, and dialog headers."""
+    web = APP_JS.parent
+    html = (web / "index.html").read_text(encoding="utf-8")
+    app_js = (web / "app.js").read_text(encoding="utf-8")
+    review_js = (web / "review.js").read_text(encoding="utf-8")
+    ev_js = (web / "evidence.js").read_text(encoding="utf-8")
+    comp_js = (web / "comparison.js").read_text(encoding="utf-8")
+    tr_js = (web / "transcription.js").read_text(encoding="utf-8")
+    tr_css = (web / "transcription.css").read_text(encoding="utf-8")
+    styles_css = (web / "styles.css").read_text(encoding="utf-8")
+
+    # 1. Sub-KB header converges rename/delete into More menu
+    browser_head = html.split('id="view-browser"', 1)[1].split("</header>", 1)[0]
+    assert 'id="browser-more-btn"' in browser_head
+    assert 'id="browser-more-menu"' in browser_head
+    more_part = browser_head.split('id="browser-more-menu"', 1)[1]
+    assert 'id="btn-rename-subkb"' in more_part and 'id="btn-delete-subkb"' in more_part
+
+    # 2. Evidence header converges privacy/consistency into #ev-more-menu; Qualitative converges 11 tabs into 5 primary + 进阶分析 popover
+    assert 'id="ev-more-btn"' in ev_js and 'id="ev-more-menu"' in ev_js
+    assert 'id="qc-more-btn"' in comp_js and 'id="qc-more-menu"' in comp_js
+    assert 'const primaryPanels=["coding","case","note","matrix","output"]' in comp_js
+
+    # 3. Segment ASR dialog locks min-height and defaults to speakers
+    assert ".modal-body:has(#segment-asr-form)" in tr_css
+    assert '<option value="speakers" selected>区分说话人</option>' in tr_js
+
+    # 4. Task dock idempotent HTML guard + batch cancel-from-queue label + full-text & inline snapshot support
+    assert "state.tasks.lastDockHtml" in app_js
+    assert "取消排队" in app_js
+    assert "loadFullDocumentPreview" in app_js
+    assert "data-toggle-snapshot-embed" in app_js
+    assert 'sandbox=""' in app_js
+
+    # 5. Stale copy removed & three sub-workbenches adopt single-line `/` headers + focus guard
+    assert 'modal("开始清洗' not in review_js
+    assert "一手资料清洗 → 开始清洗" not in review_js
+    assert '返回「一手资料清洗 → ⋯ → 启动工作台清洗 → 智能助手」' in review_js
+    for fname in ("consistency.js", "privacy.js", "review_eval.js"):
+        assert 'class="view-title-line"' in (web / fname).read_text(encoding="utf-8"), fname
+    assert '[tabindex="-1"]:focus:not(:focus-visible)' in styles_css
+
+
+
 
 
 

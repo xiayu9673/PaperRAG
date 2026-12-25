@@ -701,8 +701,8 @@
             </div>
             <div class="asr-grid">
               <label>识别方式<select name="mode">
+                <option value="speakers" selected>区分说话人</option>
                 <option value="dialect">保留方言原话</option>
-                <option value="speakers">区分说话人</option>
               </select></label>
               <label>千问业务空间 ID（选填）<input name="workspace" maxlength="128" autocomplete="off" spellcheck="false"
                 placeholder="留空直连北京域名，或填空间 ID" title="留空直连北京标准域名，或填 llm-/ws- 空间 ID" value="${esc(data.workspace || "")}" /></label>

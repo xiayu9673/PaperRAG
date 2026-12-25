@@ -7,6 +7,8 @@ Zero external dependencies (stdlib only). Checks:
 - P1: transition: all occurrences (causes layout/paint jank)
 - P1: Missing prefers-reduced-motion media query
 - P1: Hardcoded hex colors outside :root (token drift)
+- P1: WKWebView <select> vertical-centering drift (height without line-height)
+- P1: Root/shell bare 100vh sizing (causes green-light fullscreen scrollbar)
 - P2: Fragmented font-size values outside the 5-step scale
 - P2: Ad-hoc z-index values not using CSS variables
 - P2: !important usage & hover font-weight shift risks
@@ -113,6 +115,32 @@ def audit_css(path: Path) -> list[tuple[str, str]]:
     if hexes:
         sample = ", ".join(hexes[:8]) + ("..." if len(hexes) > 8 else "")
         findings.append(("P1", f"{rel}: {len(hexes)} hardcoded hex color(s) outside :root ({sample})"))
+
+    # P1: WKWebView <select> height without matching line-height
+    # Collect selectors that explicitly specify line-height anywhere in this stylesheet.
+    select_lh_selectors: set[str] = set()
+    select_rules: list[tuple[str, str]] = []
+    for m in re.finditer(r"([^{}\n;]*select[^{};]*)\{([^}]+)\}", body, flags=re.I):
+        sel_text = " ".join(m.group(1).split())
+        rule_body = m.group(2)
+        if re.search(r"\bline-height\s*:", rule_body):
+            for part in sel_text.split(","):
+                select_lh_selectors.add(" ".join(part.split()))
+        select_rules.append((sel_text, rule_body))
+    for sel_text, rule_body in select_rules:
+        if re.search(r"(?<![a-z-])height\s*:\s*\d+(?:\.\d+)?px", rule_body) and not re.search(r"\bline-height\s*:", rule_body):
+            select_parts = [" ".join(p.split()) for p in sel_text.split(",") if "select" in p.lower()]
+            missing = [p for p in select_parts if p not in select_lh_selectors]
+            if missing:
+                findings.append(("P1", f"{rel}: `<select>` sets fixed height without `line-height` (WKWebView vertical drift): {', '.join(missing[:3])}"))
+
+    # P1: Bare height: 100vh / min-height: 100vh on root or desktop shell containers
+    for m in re.finditer(r"([^{};]+)\{([^}]+)\}", body):
+        sel_text = " ".join(m.group(1).split())
+        rule_body = m.group(2)
+        if re.search(r"(?:^|[,\s])(html|body|\.app-shell|\.main-canvas|\.doc-drawer)(?:$|[,\s.:#])", sel_text):
+            if re.search(r"\b(?:min-)?height\s*:\s*100vh\b", rule_body):
+                findings.append(("P1", f"{rel}: Root/shell selector `{sel_text}` uses bare `100vh` (prefer `100%` to avoid macOS fullscreen scrollbar)"))
 
     # P2: Font size sprawl
     raw_sizes = set(s.strip() for s in re.findall(r"font-size\s*:\s*([^;}\n]+)", body))

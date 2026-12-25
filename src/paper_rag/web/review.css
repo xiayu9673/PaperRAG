@@ -129,7 +129,7 @@
 .rv-footnote-listen { border-left-color:var(--warn); background:var(--warn-soft); }
 #review-queue { display:flex; flex-direction:column; width:276px; overflow:auto; border-left:1px solid var(--border);
   background:var(--bg-surface-warm); padding:14px 14px 12px; }
-#review-queue select { flex:1; min-width:0; height:29px; padding:0 26px 0 7px; max-width:100%; font-size:12px;
+#review-queue select { flex:1; min-width:0; height:29px; line-height:27px; padding:0 26px 0 7px; max-width:100%; font-size:12px;
   border:1px solid var(--border); border-radius:var(--radius-sm); background-color:var(--bg-surface); color:var(--ink); }
 #review-queue > * { flex-shrink:0; }
 #review-queue > * + * { margin-top:9px; }

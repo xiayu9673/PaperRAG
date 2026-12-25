@@ -1515,8 +1515,8 @@
       localStorage.setItem(ident,name);
     } catch { /* Still usable without persistent browser storage. */ }
     attach(file,key);
-    // For transcripts created by PaperRAG transcription, persist local playback binding when SHA-256 matches.
-    if (doc?.bound_audio?.audio_sha256 && !doc.bound_audio.available) {
+    // Persist local playback binding in writable projects (both PaperRAG transcripts and externally imported files).
+    if (writable() && !doc.stale) {
       const bindProject=project, bindRel=rel, bindDoc=doc;
       const body=new FormData();
       body.append("project",bindProject);
@@ -1863,7 +1863,7 @@
   function startDialog(retry=null) {
     const proj=project,group=files.slice(),orig=rel;
     if (!group.length) return;
-    modal("开始清洗 · "+formatProjectName(proj),`
+    modal("启动工作台清洗 · "+formatProjectName(proj),`
       <div class="rv-options">
         <label><input type="radio" name="review-method" value="agent" />智能助手</label>
         <label><input type="radio" name="review-method" value="local" checked />本机检查</label>
@@ -2223,7 +2223,7 @@
       <textarea readonly rows="6" aria-label="清洗专用连接配置"></textarea>
       <div class="rv-tools"><button type="button" class="btn btn-sm btn-secondary" data-copy disabled>复制专用配置</button>
         <button type="button" class="btn btn-sm btn-ghost" data-skill disabled>下载清洗 Skill</button></div>
-      <p class="settings-note">合并配置并重启助手。需要时将 SKILL.md 放入 paper-rag-review 技能目录。返回「一手资料清洗 → 开始清洗 → 智能助手」领取任务。专用配置含本机安装路径，请勿公开。工作台直接启动 Codex 时可选模型、思考强度和自动识别待核验事实。识别完成后，在「执行记录」选定公开关键词并确认才会联网核验。进度及来源见「执行记录」。</p>`);
+      <p class="settings-note">合并配置并重启助手。需要时将 SKILL.md 放入 paper-rag-review 技能目录。返回「一手资料清洗 → ⋯ → 启动工作台清洗 → 智能助手」领取任务。专用配置含本机安装路径，请勿公开。工作台直接启动 Codex 时可选模型、思考强度和自动识别待核验事实。识别完成后，在「执行记录」选定公开关键词并确认才会联网核验。进度及来源见「执行记录」。</p>`);
     for(const host of [pricing,connect]){
       const panel=query(host,"details");
       const status=query(host,"[role=status]");
@@ -2293,6 +2293,10 @@
     if (!e.target.closest?.(".rv-turn-menu-wrap")) {
       closeTurnMenus();
     }
+    if (state.activeView === "cleaning" && compactWidth.matches && layout.classList.contains("with-files")
+        && !isModalOpen() && !e.target.closest?.("#review-files") && !e.target.closest?.("#review-files-toggle")) {
+      showFiles(false);
+    }
   });
   document.addEventListener("keydown", e => {
     if (e.key !== "Escape" || state.activeView !== "cleaning") return;
@@ -2308,6 +2312,12 @@
       const trigger = openTurnMenu.closest(".rv-turn-menu-wrap")?.querySelector("[data-turn-more]");
       closeTurnMenus();
       trigger?.focus();
+      return;
+    }
+    if (compactWidth.matches && layout.classList.contains("with-files") && !isModalOpen()) {
+      e.stopPropagation();
+      showFiles(false);
+      $("review-files-toggle")?.focus();
     }
   });
 

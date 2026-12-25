@@ -4,7 +4,7 @@
   const kinds={person:"人物",contact:"联系方式",id:"个人标识",org:"单位",place:"地点",birth:"出生信息",rare:"特殊经历",other:"其他信息"};
   const decisions={mask:"遮盖",keep:"保留",pending:"待核对",general:"概括"};
   const relation={same:"同一人",different:"不同人",uncertain:"暂时分开",risk:"残留风险",excess:"遮盖过宽"};
-  const clients={codex:"Codex CLI",antigravity:"反重力",claude:"Claude Code",api:"当前 API"};
+  const clients={codex:"Codex CLI",antigravity:"Antigravity（反重力）",claude:"Claude Code",api:"当前 API"};
   const models={codex:"gpt-6.3-astra",antigravity:"gemini-4-neon-high",claude:"claude-opus-5-5",api:""};
   const btn=(a,text,style="ghost",attrs="")=>`<button type="button" class="btn btn-sm btn-${style}" data-pr="${a}" ${attrs}>${esc(text)}</button>`;
   const opt=(items,value)=>Object.entries(items).map(([k,t])=>`<option value="${esc(k)}" ${value===k?"selected":""}>${esc(t)}</option>`).join("");
@@ -20,7 +20,7 @@
     if(active?.open||!project)return;
     const d=active=document.createElement("dialog"), launcher=document.activeElement;
     d.className="prv";d.setAttribute("aria-labelledby","pr-title");
-    d.innerHTML=`<header><div><h2 id="pr-title">生成脱敏副本</h2><small>${esc(formatProjectName(project))}</small></div>
+    d.innerHTML=`<header><div class="view-title-line"><span class="breadcrumb">${esc(formatProjectName(project))}</span><h2 id="pr-title">生成脱敏副本</h2></div>
       <nav id="pr-nav"></nav>${btn("close","关闭")}</header>
       <div id="pr-message" role="status" hidden></div><div id="pr-error" role="alert" hidden></div>
       <div id="pr-main"></div>`;

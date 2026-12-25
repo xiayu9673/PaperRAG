@@ -91,6 +91,10 @@
   outline-offset: 2px;
 }
 
+[tabindex="-1"]:focus:not(:focus-visible) {
+  outline: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
@@ -1960,6 +1964,7 @@ html, body {
   flex: 0 1 auto;
   min-width: 0;
   max-width: 100%;
+  line-height: 28px;
 }
 
 .search-row-filters .input-sm {
@@ -2271,6 +2276,10 @@ html, body {
   color: var(--ink);
   font-size: 13px;
   transition: border-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
+}
+
+.annotation-box select {
+  line-height: 28px;
 }
 
 .annotation-box input:hover,
@@ -3645,6 +3654,26 @@ details.settings-card[open] > summary.settings-card-title {
 }
 
 .snapshot-tools a { text-decoration: none; }
+
+.snapshot-embed-frame {
+  display: block;
+  width: 100%;
+  flex: 1 1 480px;
+  min-height: 480px;
+  height: calc(100vh - 220px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+}
+
+.doc-drawer.fullscreen #drawer-tab-preview:has(.snapshot-embed-frame) {
+  display: flex;
+  flex-direction: column;
+}
+
+.doc-drawer.fullscreen .snapshot-embed-frame {
+  height: calc(100vh - 130px);
+}
 
 .settings-steps {
   margin: 0;

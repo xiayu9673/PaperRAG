@@ -1,13 +1,16 @@
 /* Keep contextual navigation in the existing qualitative workspace. */
 #qa-workbench [hidden] {display:none}
-.qc-nav {display:flex;flex-wrap:wrap;gap:clamp(14px,3vw,32px);margin-bottom:14px}
-.qc-nav button {
+.qc-nav {display:flex;flex-wrap:wrap;align-items:center;gap:clamp(14px,2.6vw,28px);margin-bottom:14px}
+.qc-nav > button,.qc-more-btn {
   color:var(--ink-secondary);font:inherit;font-size:14px;font-weight:600;cursor:pointer;
   border:0;border-bottom:2px solid transparent;background:none;padding:5px 1px 8px;
   transition:color 150ms var(--ease-out),border-color 150ms var(--ease-out);
 }
-.qc-nav button:hover,.qc-nav [aria-pressed=true] {color:var(--cleaning-strong)}
-.qc-nav [aria-pressed=true] {border-color:var(--cleaning)}
+.qc-nav > button:hover,.qc-nav > button[aria-pressed=true],.qc-more-btn:hover,.qc-more-btn[aria-pressed=true],.qc-more-btn[aria-expanded=true] {color:var(--cleaning-strong)}
+.qc-nav > button[aria-pressed=true],.qc-more-btn[aria-pressed=true] {border-color:var(--cleaning)}
+.qc-more-wrap {position:relative;display:inline-flex;align-items:center}
+.qc-more-menu {left:0;right:auto;min-width:168px}
+.qc-more-menu .popover-item[aria-pressed=true] {background:var(--cleaning-soft);color:var(--cleaning-strong);font-weight:600}
 .qc-host {min-height:0;min-width:0;flex:1;display:flex;flex-direction:column;gap:10px}
 .qc-columns,.qc-drill {
   flex:1;min-height:0;display:grid;grid-template-rows:minmax(0,1fr);

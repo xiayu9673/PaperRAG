@@ -1091,6 +1091,10 @@ def create_app(
             preview_edition = ""
             preview_readable_stats: dict[str, Any] | None = None
             req_edition = request.query_params.get("edition", "").strip().lower()
+            req_full = request.query_params.get("full", "").strip().lower() in ("1", "true", "yes")
+            preview_limit = 2_000_000 if req_full else 120_000
+            outline_limit = 1200 if req_full else 400
+            preview_total_chars = 0
             is_transcript_doc = ext in {".json", ".srt", ".vtt"}
 
             if preview_kind == "text" and not focused:
@@ -1102,14 +1106,15 @@ def create_app(
                         target,
                     )
                     full_text = str(readable_data.get("text") or "")
+                    preview_total_chars = len(full_text)
                     preview_outline = [
                         item for item in (readable_data.get("outline") or [])
-                        if isinstance(item, dict) and int(item.get("offset", 0)) < 120_000
-                    ]
+                        if isinstance(item, dict) and int(item.get("offset", 0)) < preview_limit
+                    ][:outline_limit]
                     preview_edition = "readable"
                     preview_readable_stats = readable_data.get("stats")
-                    if len(full_text) > 120_000:
-                        preview_text = full_text[:120_000]
+                    if len(full_text) > preview_limit:
+                        preview_text = full_text[:preview_limit]
                         preview_truncated = True
                     else:
                         preview_text = full_text
@@ -1119,7 +1124,7 @@ def create_app(
                     offset = 0
                     prev_section = ""
                     for b in parsed.blocks:
-                        if b.section and b.section != prev_section and offset < 120_000 and len(preview_outline) < 400:
+                        if b.section and b.section != prev_section and offset < preview_limit and len(preview_outline) < outline_limit:
                             sec = b.section.strip()
                             if sec:
                                 lvl = 0
@@ -1138,8 +1143,9 @@ def create_app(
                         parts.append(b.text)
                         offset += len(b.text) + 2
                     full_text = "\n\n".join(parts)
-                    if len(full_text) > 120_000:
-                        preview_text = full_text[:120_000]
+                    preview_total_chars = len(full_text)
+                    if len(full_text) > preview_limit:
+                        preview_text = full_text[:preview_limit]
                         preview_truncated = True
                     else:
                         preview_text = full_text
@@ -1158,6 +1164,7 @@ def create_app(
             derived_text_kind = ""
             derived_preview_text = ""
             derived_preview_truncated = False
+            derived_total_chars = 0
             chunks_source_rel = rel_path
             effective_chunk_count = int(idx_rec["chunk_count"]) if idx_rec else 0
 
@@ -1177,8 +1184,9 @@ def create_app(
                     raw_derived = await anyio.to_thread.run_sync(
                         lambda: derived_path.read_text(encoding="utf-8", errors="ignore")
                     )
-                    if len(raw_derived) > 120_000:
-                        derived_preview_text = raw_derived[:120_000]
+                    derived_total_chars = len(raw_derived)
+                    if len(raw_derived) > preview_limit:
+                        derived_preview_text = raw_derived[:preview_limit]
                         derived_preview_truncated = True
                     else:
                         derived_preview_text = raw_derived
@@ -1220,6 +1228,8 @@ def create_app(
                     "focus": focus,
                     "preview_text": preview_text,
                     "preview_truncated": preview_truncated,
+                    "preview_total_chars": preview_total_chars,
+                    "preview_full": req_full,
                     "preview_outline": preview_outline,
                     "preview_edition": preview_edition,
                     "preview_readable_stats": preview_readable_stats,
@@ -1232,6 +1242,7 @@ def create_app(
                     "derived_text_kind": derived_text_kind,
                     "derived_preview_text": derived_preview_text,
                     "derived_preview_truncated": derived_preview_truncated,
+                    "derived_total_chars": derived_total_chars,
                     "vision_ocr_available": is_local_ocr_available(),
                     "local_ocr_engine": get_local_ocr_engine_name(),
                     "oxr_base_url": active_engine.config.oxr.base_url,
@@ -1256,9 +1267,11 @@ def create_app(
                 return _err("不允许访问隐藏文件。", 403)
             data = await anyio.to_thread.run_sync(read_snapshot, doc, root)
             disposition = "attachment" if request.query_params.get("download") == "1" else "inline"
+            embed = disposition == "inline" and request.query_params.get("embed") == "1"
+            frame_ancestors = "'self'" if embed else "'none'"
             return Response(data, media_type="text/html", headers={
                 "Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(doc.with_suffix('.html').name)}",
-                "Content-Security-Policy": f"sandbox; {PAGE_POLICY}; frame-ancestors 'none'",
+                "Content-Security-Policy": f"sandbox; {PAGE_POLICY}; frame-ancestors {frame_ancestors}",
                 "X-Content-Type-Options": "nosniff",
                 "Referrer-Policy": "no-referrer",
                 "Cache-Control": "no-store",
@@ -1919,6 +1932,7 @@ def create_app(
                 raise
             # The corrected index is refreshed lazily by the next search.
             review_index.prune()
+            transcriptions.on_transcript_moved(project, old_rel, new_rel)
             return {"ok": True, "old_rel_path": old_rel, "new_rel_path": new_rel,
                     "moved_companions": [], "index_preserved": synced}
 
@@ -1999,6 +2013,7 @@ def create_app(
             moved_companions = [new for old, new in updates[1:]]
             if kb == "primary":
                 review_index.prune()
+                transcriptions.on_transcript_moved(project, old_rel, new_rel)
             for source, _ in paths:
                 active_engine.get_store(kb).delete_document_by_source(str(source))
 
@@ -2394,6 +2409,7 @@ def create_app(
             )
             if kb == "primary":
                 review_index.prune()
+                transcriptions.on_transcript_moved(project, old_rel, new_rel)
             return JSONResponse(
                 {
                     "ok": True,
@@ -3548,8 +3564,6 @@ def create_app(
             }:
                 return _err("AI 模型设置已更改，请刷新后重新确认发送范围。", 409)
             model_endpoint(cfg.provider, cfg.base_url, cfg.model)
-            if batches.running:
-                return _err("已有批量摘要任务在执行，请稍后再试。", 409)
             scope = body.get("sub_kb", "")
             overwrite = body.get("overwrite", False)
             all_in_scope = body.get("all_in_scope", False)
@@ -3570,17 +3584,20 @@ def create_app(
                      list(dict.fromkeys(_prepare_rel_path_for_fs(path) for path in selected)))
             if not paths or not set(paths).issubset(allowed):
                 return _err("所选资料不存在或超出当前子库，请刷新后重新选择。")
-            indexed = await anyio.to_thread.run_sync(
-                lambda: active_engine.get_store(kb).get_indexed_documents(project=project or None)
-            )
+            indexed_ref: list[dict | None] = [None]
 
             async def summarize(path: str) -> bool:
-                result = await _summarize_one(kb, project, path, cfg, indexed_map=indexed,
+                if indexed_ref[0] is None:
+                    indexed_ref[0] = await anyio.to_thread.run_sync(
+                        lambda: active_engine.get_store(kb).get_indexed_documents(project=project or None)
+                    )
+                result = await _summarize_one(kb, project, path, cfg, indexed_map=indexed_ref[0],
                                               overwrite=overwrite, expected_root=root)
                 return result is not None
 
-            task_id = batches.start(paths, concurrency, cfg.model, summarize)
-            return JSONResponse({"ok": True, "task_id": task_id, "total": len(paths)}, status_code=202)
+            scope_key = (kb, project, tuple(sorted(paths)), bool(overwrite))
+            task_id = batches.start(paths, concurrency, cfg.model, summarize, scope_key=scope_key)
+            return JSONResponse({"ok": True, "task_id": task_id, "total": len(paths), "queued": batches.is_queued(task_id)}, status_code=202)
         except PermissionError as exc:
             return _err(exc, 403, action="save")
         except RuntimeError as exc:
@@ -3965,8 +3982,6 @@ def create_app(
                 return _err("外部只读挂载目录不支持本地离线 OCR 落盘。请改用可写目录。", 403)
             if local_ocr_override is None and not is_local_ocr_available():
                 return _err("当前电脑未检测到可用的本地离线 OCR 引擎，请改用云端 OXR 深度解析。", 400)
-            if ocr_batches.running:
-                return _err("已有批量离线 OCR 任务在执行，请等待完成或先停止当前任务。", 409)
 
             raw_paths = body.get("paths")
             if not isinstance(raw_paths, list) or not raw_paths:
@@ -4039,11 +4054,20 @@ def create_app(
                 engine_label=engine_label,
                 kb=kb,
                 project=project,
+                overwrite=overwrite,
                 run_one=_run_one,
             )
-            return JSONResponse({"ok": True, "task_id": job_id, "total": len(clean_paths), "engine": engine_label})
+            return JSONResponse({
+                "ok": True,
+                "task_id": job_id,
+                "total": len(clean_paths),
+                "engine": engine_label,
+                "queued": ocr_batches.is_queued(job_id),
+            })
         except PermissionError as exc:
             return _err(exc, 403, action="ocr")
+        except RuntimeError as exc:
+            return _err(exc, 409, action="ocr")
         except Exception as exc:
             return _err(exc, 400, action="ocr")
 

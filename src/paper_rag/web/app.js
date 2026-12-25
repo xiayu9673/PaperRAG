@@ -586,7 +586,10 @@ function renderTaskDock() {
   $("notification-empty")?.classList.toggle("hidden", !empty);
   dock.classList.toggle("hidden", empty);
   if (empty) {
+    state.tasks.lastDockHtml = "";
+    state.tasks.dockMap = new Map();
     dock.innerHTML = "";
+    if (state.overview?.summary) renderSyncBanner();
     return;
   }
 
@@ -602,14 +605,12 @@ function renderTaskDock() {
     stopped && `已停止 ${stopped} 项`,
     !items.length && "最近消息",
   ].filter(Boolean).join(" · ");
-  const priorScroll = dock.parentElement?.scrollTop;
   const working = items.some(t => t.status === "running" && !isQueuedActive(t) && (t.percent > 0 || t.current > 0));
   const isTaskQueued = t => isQueuedActive(t) ||
     (t.status === "running" && working && !t.percent && (t.stage === "scan" || t.stage === "sync"));
 
-  const expanded = new Set();
-  dock.querySelectorAll?.(".task-card details[open]").forEach(el => expanded.add(el.closest(".task-card").dataset.taskId));
-  dock.innerHTML = `
+  state.tasks.dockMap = map;
+  const nextHtml = `
     <div class="task-dock-header">
       <span>${esc(headerLabel)}</span>
       ${clearable ? `<button type="button" class="btn btn-xs btn-ghost" id="btn-task-clear" title="保留进行中和需要处理的消息">清除已结束</button>` : ""}
@@ -639,19 +640,29 @@ function renderTaskDock() {
         .join("")}
     </div>
   `;
+  if (nextHtml === state.tasks.lastDockHtml && dock.innerHTML) {
+    if (state.overview?.summary) renderSyncBanner();
+    return;
+  }
+  state.tasks.lastDockHtml = nextHtml;
+  const priorScroll = dock.parentElement?.scrollTop;
+  const expanded = new Set();
+  dock.querySelectorAll?.(".task-card details[open]").forEach(el => expanded.add(el.closest(".task-card").dataset.taskId));
+  dock.innerHTML = nextHtml;
 
   dock.querySelectorAll?.(".task-card details").forEach(el => {
     el.open = expanded.has(el.closest(".task-card").dataset.taskId);
   });
   dock.querySelectorAll?.("[data-transcription]").forEach(btn => btn.onclick = () => {
-    const task = map.get(btn.closest(".task-card").dataset.taskId);
+    const task = state.tasks.dockMap?.get(btn.closest(".task-card").dataset.taskId);
     if (task) window.TranscriptionUI.action(task, btn);
   });
   dock.querySelectorAll?.(".batch-stop").forEach((btn) => btn.addEventListener("click", async () => {
     btn.disabled = true;
+    const wasQueued = btn.dataset.queued === "1";
     try {
       await api("/api/ai/summarize-batch/" + encodeURIComponent(btn.dataset.job) + "/cancel", {method: "POST"});
-      toast("已停止安排新请求。正在生成的摘要会继续保存。");
+      toast(wasQueued ? "已取消排队。" : "已停止安排新请求。正在生成的摘要会继续保存。");
       await refreshTasksOnce();
     } catch (err) {
       toast(issueMessage(err), "error");
@@ -660,9 +671,10 @@ function renderTaskDock() {
   }));
   dock.querySelectorAll?.(".ocr-batch-stop").forEach((btn) => btn.addEventListener("click", async () => {
     btn.disabled = true;
+    const wasQueued = btn.dataset.queued === "1";
     try {
       await api("/api/ocr/batch/" + encodeURIComponent(btn.dataset.job) + "/cancel", {method: "POST"});
-      toast("已停止安排后续识别。当前文档识别完成后将自动结束。");
+      toast(wasQueued ? "已取消排队。" : "已停止安排后续识别。当前文档识别完成后将自动结束。");
       await refreshTasksOnce();
     } catch (err) {
       toast(issueMessage(err), "error");
@@ -671,11 +683,11 @@ function renderTaskDock() {
   }));
   if (priorScroll) dock.parentElement.scrollTop = priorScroll;
   dock.querySelectorAll?.(".review-job button").forEach(btn => btn.onclick = () => {
-    const task = map.get(btn.closest(".task-card").dataset.taskId);
+    const task = state.tasks.dockMap?.get(btn.closest(".task-card").dataset.taskId);
     if (task) window.ReviewUI.taskAction(btn, task);
   });
   dock.querySelectorAll?.(".gap-open, .gap-stop").forEach(btn => btn.onclick = async () => {
-    const job = items.find(t => t.task_id === btn.closest(".task-card").dataset.taskId);
+    const job = state.tasks.dockMap?.get(btn.closest(".task-card").dataset.taskId);
     if (!job) return;
     if (btn.classList.contains("gap-open")) {
       showNotificationCenter(false);
@@ -691,13 +703,13 @@ function renderTaskDock() {
   };
   dock.querySelectorAll?.("[data-dismiss-problem]").forEach(btn => {
     btn.onclick = () => {
-      dismissTask(map.get(btn.closest(".task-card").dataset.taskId));
+      dismissTask(state.tasks.dockMap?.get(btn.closest(".task-card").dataset.taskId));
       renderTaskDock();
     };
   });
   dock.querySelector("#btn-task-clear")?.addEventListener("click", () => {
     messages?.querySelectorAll?.(".toast:not(.error)").forEach(el => el.remove());
-    items.filter(t => !problem(t)).forEach(dismissTask);
+    Array.from(state.tasks.dockMap?.values() || []).filter(t => !problem(t)).forEach(dismissTask);
     renderTaskDock();
   });
   if (state.overview?.summary) renderSyncBanner();
@@ -2025,8 +2037,13 @@ async function refreshBrowserView({ propagate = true } = {}) {
   $("browser-desc").textContent = customDesc && !DEFAULT_SUBKB_DESCS.has(customDesc) ? customDesc : "";
 
   const isSpecificSub = Boolean(sub_kb && sub_kb !== "__root__");
-  $("btn-rename-subkb").classList.toggle("hidden", !isSpecificSub || isReadOnly);
-  $("btn-delete-subkb").classList.toggle("hidden", !isSpecificSub || isReadOnly);
+  const canManageSub = isSpecificSub && !isReadOnly;
+  state.browserMoreOpen = false;
+  $("browser-more-wrap")?.classList?.toggle("hidden", !canManageSub);
+  $("browser-more-menu")?.classList?.add("hidden");
+  $("browser-more-btn")?.setAttribute?.("aria-expanded", "false");
+  $("btn-rename-subkb").classList.toggle("hidden", !canManageSub);
+  $("btn-delete-subkb").classList.toggle("hidden", !canManageSub);
 
   // Upload dropzone vs read-only shield
   const chooseUpload=kb==="primary" && !isSpecificSub && !isReadOnly;
@@ -2809,16 +2826,7 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
         prevPane.innerHTML = `<iframe class="pdf-frame" src="${esc(doc.raw_url)}" title="PDF 预览"></iframe>`;
       }
     } else {
-      prevPane.innerHTML = `
-        ${doc.snapshot_url ? `<div class="snapshot-tools">
-          <strong>网页快照</strong>
-          <a class="btn btn-sm btn-secondary" href="${esc(doc.snapshot_url)}" target="_blank" rel="noopener noreferrer">查看采集时的页面</a>
-          <a class="btn btn-sm btn-ghost" href="${esc(doc.snapshot_url)}&amp;download=1" download>下载离线网页</a>
-        </div>` : doc.filename?.endsWith(".snapshot.md") ? '<div class="readonly-banner">关联网页快照缺失，以下为保存的正文。</div>' : ""}
-        ${doc.preview_truncated ? '<div class="readonly-banner">文档较长，当前预览前 12 万字；浏览全文请 <button type="button" class="btn btn-xs btn-ghost" data-inline-open-system>用系统打开</button></div>' : ""}
-        <pre class="text-preview">${esc(doc.preview_text || "(空文本)")}</pre>
-      `;
-      prevPane.querySelector("[data-inline-open-system]")?.addEventListener("click", () => openDocInSystemApp(doc));
+      renderTextPreviewPane(prevPane, doc);
     }
 
     if (doc.focus && hit) renderFocus(prevPane, doc, hit);
@@ -2831,14 +2839,7 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
       ocrTabBtn.textContent =
         doc.derived_text_kind === "ocr" ? "离线 OCR 全文" : "OXR 识别全文";
       ocrTabBtn.classList.remove("hidden");
-      ocrPane.innerHTML = `
-        ${
-          doc.derived_preview_truncated
-            ? '<div class="readonly-banner">OCR 派生全文较长，此处展示前 12 万字。</div>'
-            : ""
-        }
-        <pre class="text-preview">${esc(doc.derived_preview_text)}</pre>
-      `;
+      renderDerivedOcrPane(ocrPane, doc);
     } else {
       ocrTabBtn.classList.add("hidden");
       ocrPane.innerHTML = "";
@@ -2898,6 +2899,108 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
     const errHtml = `<div class="empty-state">加载失败：${esc(issueMessage(err))}</div>`;
     $("drawer-tab-preview").innerHTML = errHtml;
     $("drawer-tab-chunks").innerHTML = errHtml;
+  }
+}
+
+function formatCharSpanLabel(chars) {
+  const n = Number(chars || 0);
+  if (!n) return "";
+  return n >= 10000 ? `约 ${(n / 10000).toFixed(1).replace(/\.0$/, "")} 万字` : `${n} 字`;
+}
+
+function renderTextPreviewPane(prevPane, doc) {
+  if (!prevPane || !doc) return;
+  const totalLabel = formatCharSpanLabel(doc.preview_total_chars);
+  const canLoadFull = Boolean(doc.preview_truncated && !doc.preview_full);
+  const embedMode = Boolean(doc._snapshotEmbed && doc.snapshot_url);
+  const truncMsg = doc.preview_full
+    ? "文档超过 200 万字，当前预览前 200 万字；浏览全文请"
+    : "文档较长，当前预览前 12 万字；浏览全文请";
+  prevPane.innerHTML = `
+    ${doc.snapshot_url ? `<div class="snapshot-tools">
+      <strong>网页快照</strong>
+      <button type="button" class="btn btn-sm ${embedMode ? "btn-primary" : "btn-secondary"}" data-toggle-snapshot-embed aria-pressed="${embedMode ? "true" : "false"}">${embedMode ? "返回整理文本" : "内嵌原页排版"}</button>
+      <a class="btn btn-sm btn-ghost" href="${esc(doc.snapshot_url)}" target="_blank" rel="noopener noreferrer">查看采集时的页面</a>
+      <a class="btn btn-sm btn-ghost" href="${esc(doc.snapshot_url)}&amp;download=1" download>下载离线网页</a>
+    </div>` : doc.filename?.endsWith(".snapshot.md") ? '<div class="readonly-banner">关联网页快照缺失，以下为保存的正文。</div>' : ""}
+    ${!embedMode && doc.preview_truncated ? `<div class="readonly-banner">${truncMsg} ${canLoadFull ? `<button type="button" class="btn btn-xs btn-secondary" data-load-full-preview>加载完整全文${totalLabel ? `（${esc(totalLabel)}）` : ""}</button> ` : ""}<button type="button" class="btn btn-xs btn-ghost" data-inline-open-system>用系统打开</button></div>` : ""}
+    ${embedMode
+      ? `<iframe class="snapshot-embed-frame" sandbox="" referrerpolicy="no-referrer" src="${esc(doc.snapshot_url)}&amp;embed=1" title="离线网页原页排版"></iframe>`
+      : `<pre class="text-preview">${esc(doc.preview_text || "(空文本)")}</pre>`}
+  `;
+  prevPane.querySelector("[data-inline-open-system]")?.addEventListener("click", () => openDocInSystemApp(doc));
+  prevPane.querySelector("[data-load-full-preview]")?.addEventListener("click", (e) => {
+    loadFullDocumentPreview(doc, e.currentTarget);
+  });
+  prevPane.querySelector("[data-toggle-snapshot-embed]")?.addEventListener("click", () => {
+    doc._snapshotEmbed = !doc._snapshotEmbed;
+    renderTextPreviewPane(prevPane, doc);
+  });
+}
+
+function renderDerivedOcrPane(ocrPane, doc) {
+  if (!ocrPane || !doc) return;
+  const totalLabel = formatCharSpanLabel(doc.derived_total_chars);
+  const canLoadFull = Boolean(doc.derived_preview_truncated && !doc.preview_full);
+  ocrPane.innerHTML = `
+    ${doc.derived_preview_truncated
+      ? `<div class="readonly-banner">OCR 派生全文较长，此处展示前 ${doc.preview_full ? "200 万" : "12 万"}字。${canLoadFull ? ` <button type="button" class="btn btn-xs btn-secondary" data-load-full-preview>加载完整全文${totalLabel ? `（${esc(totalLabel)}）` : ""}</button>` : ""}</div>`
+      : ""}
+    <pre class="text-preview">${esc(doc.derived_preview_text)}</pre>
+  `;
+  ocrPane.querySelector("[data-load-full-preview]")?.addEventListener("click", (e) => {
+    loadFullDocumentPreview(doc, e.currentTarget);
+  });
+}
+
+async function loadFullDocumentPreview(doc, triggerBtn = null) {
+  if (!doc || doc.preview_full || doc._loadingFull) return;
+  doc._loadingFull = true;
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = "正在加载完整全文…";
+  }
+  try {
+    const qs = new URLSearchParams({
+      kb: doc.kb,
+      project: doc.project || "",
+      rel_path: doc.relative_path,
+      full: "1",
+    });
+    if (doc.preview_edition) qs.set("edition", doc.preview_edition);
+    const fullDoc = await api(`/api/file/preview?${qs.toString()}`);
+    if (state.drawerDoc !== doc) return;
+    doc.preview_text = fullDoc.preview_text;
+    doc.preview_truncated = Boolean(fullDoc.preview_truncated);
+    doc.preview_total_chars = fullDoc.preview_total_chars;
+    doc.preview_full = true;
+    doc.preview_outline = fullDoc.preview_outline || [];
+    if (fullDoc.derived_preview_text) {
+      doc.derived_preview_text = fullDoc.derived_preview_text;
+      doc.derived_preview_truncated = Boolean(fullDoc.derived_preview_truncated);
+      doc.derived_total_chars = fullDoc.derived_total_chars;
+    }
+    const prevPane = $("drawer-tab-preview");
+    if (doc.preview_kind === "text" && prevPane) {
+      const top = prevPane.scrollTop;
+      renderTextPreviewPane(prevPane, doc);
+      prevPane.scrollTop = top;
+    }
+    const ocrPane = $("drawer-tab-ocr");
+    if (doc.extension === ".pdf" && doc.derived_preview_text && ocrPane) {
+      const top = ocrPane.scrollTop;
+      renderDerivedOcrPane(ocrPane, doc);
+      ocrPane.scrollTop = top;
+    }
+    if (state.drawerFullscreen) syncDocFullscreenUi();
+  } catch (err) {
+    if (triggerBtn && triggerBtn.isConnected) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = "加载完整全文";
+    }
+    toast(issueMessage(err), "error");
+  } finally {
+    doc._loadingFull = false;
   }
 }
 
@@ -2992,6 +3095,13 @@ function setDocFullscreen(open) {
   syncDocFullscreenUi();
   if (entering) {
     showFullscreenEscHint();
+    const doc = state.drawerDoc;
+    if (doc && !doc.preview_full && !doc._loadingFull) {
+      if ((state.drawerActiveTab === "preview" && doc.preview_kind === "text" && doc.preview_truncated)
+          || (state.drawerActiveTab === "ocr" && doc.derived_preview_truncated)) {
+        loadFullDocumentPreview(doc);
+      }
+    }
   }
 }
 
@@ -5130,7 +5240,9 @@ function renderDrawerAiSummary(doc, expanded = false) {
 
 function batchTaskActions(task) {
   if (task.status === "running") {
-    return `<button class="btn btn-xs btn-ghost batch-stop" data-job="${esc(task.task_id)}" ${task.meta?.stopping ? "disabled" : ""}>${task.meta?.stopping ? "正在停止…" : "停止后续请求"}</button>`;
+    const queued = task.stage === "queued" || Boolean(task.meta?.queued);
+    const label = queued ? "取消排队" : (task.meta?.stopping ? "正在停止…" : "停止后续请求");
+    return `<button class="btn btn-xs btn-ghost batch-stop" data-job="${esc(task.task_id)}" data-queued="${queued ? "1" : "0"}" ${task.meta?.stopping ? "disabled" : ""}>${label}</button>`;
   }
   const failures = task.meta?.failures || [];
   if (!failures.length) return "";
@@ -5144,10 +5256,7 @@ function openBatchSummary() {
     toast("请先在扩展与设置中配置 AI 模型接口");
     return openLlmSettingsModal();
   }
-  if (state.tasks.active.some(t => t.kind === "summary_batch")) {
-    showNotificationCenter(true);
-    return;
-  }
+  const hasActiveSummary = state.tasks.active.some(t => t.kind === "summary_batch");
   const { kb, project, sub_kb } = state.browserScope;
   const files = state.browserFiles.slice();
   const filtered = new Set(state.summaryCandidates || files);
@@ -5157,7 +5266,7 @@ function openBatchSummary() {
   openModal("批量生成 AI 摘要", `
     <form class="modal-form" id="batch-form">
       <div class="batch-context"><strong>${esc(name)}</strong>
-        <span>将逐份发送题录和正文节选至 ${esc(destination)}。在线服务可能计费，停止后已发送的请求仍可能完成。</span>
+        <span>将逐份发送题录和正文节选至 ${esc(destination)}。在线服务可能计费，停止后已发送的请求仍可能完成。${hasActiveSummary ? "当前已有批量摘要运行中，本次提交将自动排队衔接执行。" : ""}</span>
       </div>
       <div class="batch-row">
         <button type="button" class="btn btn-xs btn-secondary" id="batch-all">${sub_kb ? "全选本子库" : "全部选择"}（${files.length}）</button>
@@ -5232,7 +5341,7 @@ function openBatchSummary() {
           }),
         });
         if (form.isConnected) closeModal();
-        toast(`已提交 ${res.total} 份，进度见通知中心。`, "success");
+        toast(res.queued ? `已加入后台队列（${res.total} 份），前序完成后自动开始，进度见通知中心。` : `已提交 ${res.total} 份，进度见通知中心。`, "success");
         await refreshTasksOnce();
       } catch (err) {
         delete form.dataset.busy;
@@ -5245,7 +5354,9 @@ function openBatchSummary() {
 
 function ocrBatchTaskActions(task) {
   if (task.status === "running") {
-    return `<button type="button" class="btn btn-xs btn-ghost ocr-batch-stop" data-job="${esc(task.task_id)}" ${task.meta?.stopping ? "disabled" : ""}>${task.meta?.stopping ? "正在停止…" : "停止后续识别"}</button>`;
+    const queued = task.stage === "queued" || Boolean(task.meta?.queued);
+    const label = queued ? "取消排队" : (task.meta?.stopping ? "正在停止…" : "停止后续识别");
+    return `<button type="button" class="btn btn-xs btn-ghost ocr-batch-stop" data-job="${esc(task.task_id)}" data-queued="${queued ? "1" : "0"}" ${task.meta?.stopping ? "disabled" : ""}>${label}</button>`;
   }
   return "";
 }
@@ -5256,10 +5367,7 @@ function openBatchLocalOcr() {
     toast("当前电脑未检测到可用的本地离线 OCR 引擎，请点开单篇使用云端 OXR", "info");
     return;
   }
-  if (state.tasks.active.some(t => t.kind === "local_ocr_batch")) {
-    showNotificationCenter(true);
-    return;
-  }
+  const hasActiveOcr = state.tasks.active.some(t => t.kind === "local_ocr_batch");
   const { kb, project, sub_kb } = state.browserScope;
   const candidates = (state.ocrCandidates || []).slice();
   if (!candidates.length) {
@@ -5275,7 +5383,7 @@ function openBatchLocalOcr() {
   openModal("批量本地离线 OCR", `
     <form class="modal-form" id="batch-ocr-form">
       <div class="batch-context"><strong>${esc(scopeName)}</strong>
-        <span>使用 ${esc(engineLabel)} 逐份本机离线识别（免费、不联网、不修改原 PDF），识别后自动入库。</span>
+        <span>使用 ${esc(engineLabel)} 逐份本机离线识别（免费、不联网、不修改原 PDF），识别后自动入库。${hasActiveOcr ? "当前已有离线 OCR 批量任务进行中，本次提交将自动排队衔接执行。" : ""}</span>
       </div>
       <div class="ocr-choice-tip">
         <div><strong>选型提示：</strong>单栏印刷件与一手资料优先用本地离线 OCR；竖排、双栏或复杂表格建议跑完抽查，效果不佳或未识别出正文的可对单篇改用云端 OXR 覆盖。</div>
@@ -5332,7 +5440,7 @@ function openBatchLocalOcr() {
           body: JSON.stringify({ kb, project, paths: docs.map(f => f.relative_path) }),
         });
         if (form.isConnected) closeModal();
-        toast(`已排队 ${res.total} 份离线 OCR，进度见通知中心，可随时停止。`, "success");
+        toast(res.queued ? `已加入离线 OCR 后台队列（${res.total} 份），前序完成后自动衔接，进度见通知中心。` : `已排队 ${res.total} 份离线 OCR，进度见通知中心，可随时停止。`, "success");
         showNotificationCenter(true);
         await refreshTasksOnce();
       } catch (err) {
@@ -5532,7 +5640,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
     <div class="settings-pane ${validTab === "mcp" ? "" : "hidden"}" data-settings-pane="mcp">
       <details class="settings-card" open>
         <summary class="settings-card-title">用自然语言接入</summary>
-        <p class="settings-note">在 WorkBuddy 等支持本机 MCP 的助手中新建对话，粘贴并发送下面的指令。默认请求全部 12 个工具，包括同步和添加缺口。仅需查询可使用下方手动配置。</p>
+        <p class="settings-note">在支持本机 MCP 的 AI 助手（如 Claude Desktop、Codex、WorkBuddy 等）中新建对话，粘贴并发送下面的指令。默认请求全部 12 个工具，包括同步和添加缺口。仅需查询可使用下方手动配置。</p>
         <textarea id="mcp-prompt" readonly aria-label="自然语言接入指令" spellcheck="false" rows="6">${esc(mcpAgentPrompt())}</textarea>
         <div class="settings-status-row">
           <label class="inline-check"><input type="checkbox" id="mcp-include-paths" disabled />附上本机路径</label>
@@ -7350,7 +7458,26 @@ function wireEvents() {
   });
 
   // Browser view actions
+  const setBrowserMoreOpen = (open) => {
+    const next = Boolean(open);
+    state.browserMoreOpen = next;
+    const menu = $("browser-more-menu");
+    const btn = $("browser-more-btn");
+    if (!menu || !btn) return;
+    menu.classList?.toggle("hidden", !next);
+    btn.setAttribute?.("aria-expanded", String(next));
+  };
+  $("browser-more-btn")?.addEventListener?.("click", (e) => {
+    e.stopPropagation();
+    setBrowserMoreOpen(!state.browserMoreOpen);
+  });
+  document.addEventListener("click", (e) => {
+    if (state.browserMoreOpen && !e.target?.closest?.("#browser-more-wrap")) {
+      setBrowserMoreOpen(false);
+    }
+  });
   $("btn-rename-subkb").addEventListener("click", async (e) => {
+    setBrowserMoreOpen(false);
     const btn = e.currentTarget;
     if (btn.disabled) return;
     const { kb, project, sub_kb } = state.browserScope;
@@ -7376,6 +7503,7 @@ function wireEvents() {
     }
   });
   $("btn-delete-subkb").addEventListener("click", async (e) => {
+    setBrowserMoreOpen(false);
     const btn = e.currentTarget;
     if (btn.disabled) return;
     const { kb, project, sub_kb } = state.browserScope;
@@ -7790,6 +7918,11 @@ function wireEvents() {
       e.preventDefault();
       navigateHistory(1);
     } else if (e.key === "Escape") {
+      if (state.browserMoreOpen) {
+        setBrowserMoreOpen(false);
+        $("browser-more-btn")?.focus?.();
+        return;
+      }
       if (!notifications.classList.contains("hidden")) {
         showNotificationCenter(false);
         notifyButton.focus();

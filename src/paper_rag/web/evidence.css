@@ -20,6 +20,7 @@
   font:inherit; font-size:13px; color:var(--ink); background-color:var(--bg-surface);
   border:1px solid var(--border-strong); border-radius:var(--radius-sm);
 }
+.ev-toolbar select { padding-top:0; padding-bottom:0; line-height:32px; }
 #ev-tools:not(:empty) { margin-top:8px; }
 #ev-message { padding:10px 0; font-size:13px; color:var(--ink-secondary); }
 #ev-layout {
