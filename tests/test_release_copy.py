@@ -88,7 +88,7 @@ def test_four_guides_and_release_summary():
             assert launcher in guide
             assert "MCP 接入" in read("install.sh" if platform == "macOS" else "install.ps1")
             for phrase in ("保留", "config.toml", "knowledge_base", "重新加载", "无需配对码",
-                           "批量 AI 摘要", "云端", "12 个工具", "10 个工具"):
+                           "批量 AI 摘要", "云端", "20 个工具", "16 个工具"):
                 assert phrase in guide and phrase in workflow, phrase
             assert "扫描件离线 OCR/OXR" not in guide
 
