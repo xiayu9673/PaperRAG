@@ -7,11 +7,12 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
 import secrets
-import shutil
+import subprocess
 import tempfile
 import time
 from typing import BinaryIO
@@ -179,23 +180,29 @@ def _manual_binding_path(root: Path, rel_path: str) -> Path:
     return check_unlinked(audio_dir / f"link_{key}.binding", audio_dir)
 
 
-def _read_manual_binding_sha(root: Path, rel_path: str) -> str:
+def _manual_link(root: Path, rel_path: str) -> dict | None:
+    """Read a local pointer for maintenance. Playback must verify the source as well."""
     try:
         link_path = _manual_binding_path(root, rel_path)
-    except InputProblem:
-        return ""
-    if not link_path.is_file() or link_path.is_symlink():
-        return ""
-    try:
+        if not link_path.is_file() or link_path.is_symlink():
+            return None
         data = json.loads(link_path.read_bytes())
     except (OSError, ValueError):
-        return ""
+        return None
     if not isinstance(data, dict):
-        return ""
+        return None
     if normalize_relative_path(str(data.get("rel_path") or "")) != normalize_relative_path(rel_path):
-        return ""
-    sha = str(data.get("audio_sha256") or "")
-    return sha if _HEX64.fullmatch(sha) else ""
+        return None
+    sha = data.get("audio_sha256")
+    return data if isinstance(sha, str) and _HEX64.fullmatch(sha) else None
+
+
+def _read_manual_binding_sha(root: Path, rel_path: str) -> str:
+    return (_manual_link(root, rel_path) or {}).get("audio_sha256", "")
+
+
+def _write_binding(path: Path, data: dict) -> None:
+    write_recognition(path, json.dumps(data, ensure_ascii=False, separators=(",", ":")))
 
 
 def _remove_manual_ref(root: Path, sha256: str, rel_path: str) -> None:
@@ -221,6 +228,9 @@ def _remove_manual_ref(root: Path, sha256: str, rel_path: str) -> None:
     if manual_paths != (meta.get("manual_paths") or []):
         meta["manual_paths"] = manual_paths
         write_recognition(meta_path, json.dumps(meta, ensure_ascii=False, separators=(",", ":")))
+
+
+_AUDIO_WARNING = "访谈稿已保存。请打开该稿，点「关联录音」选择原文件，无需重新转写。"
 
 
 def _persist_audio_binding(
@@ -262,14 +272,20 @@ def _persist_audio_binding(
     if stream is not None:
         stored_name = f"{sha256}{ext}"
         dest = check_unlinked(audio_dir / stored_name, audio_dir)
-        if not dest.is_file():
+        # Rebinding must repair a damaged cache even when the filename still matches.
+        if not dest.is_file() or _file_sha256(dest) != sha256:
             stream.seek(0)
             fd, tmp_name = tempfile.mkstemp(prefix=".audio-", suffix=ext, dir=str(audio_dir))
             tmp_path = Path(tmp_name)
             try:
-                os.chmod(tmp_path, 0o600)
                 with os.fdopen(fd, "wb") as out:
-                    shutil.copyfileobj(stream, out, 1024 * 1024)
+                    os.chmod(tmp_path, 0o600)
+                    digest = hashlib.sha256()
+                    while chunk := stream.read(1024 * 1024):
+                        digest.update(chunk)
+                        out.write(chunk)
+                if digest.hexdigest() != sha256:
+                    raise InputProblem("录音内容已变化，请重新选择原文件。")
                 os.replace(tmp_path, dest)
             except BaseException:
                 tmp_path.unlink(missing_ok=True)
@@ -284,6 +300,9 @@ def _persist_audio_binding(
         p = Path(source_path).expanduser().resolve()
         if p.is_file() and not p.is_symlink() and p.suffix.lower() in _AUDIO_SUFFIXES:
             st = p.stat()
+            # A folder import keeps a reference. The file can change after preview.
+            if _file_sha256(p) != sha256:
+                raise InputProblem("录音内容已变化，请重新选择原文件。")
             saved_source = str(p)
             source_stamp = [int(st.st_size), int(st.st_mtime_ns)]
             ext = p.suffix.lower()
@@ -348,11 +367,8 @@ def _maybe_prune_unbound_audio(root: Path, sha256: str) -> None:
         norm_mrel = normalize_relative_path(mrel)
         if norm_mrel in unlinked:
             continue
-        try:
-            cand = check_unlinked(root / norm_mrel, root)
-        except InputProblem:
-            continue
-        if cand.is_file() and not cand.is_symlink() and _read_manual_binding_sha(root, norm_mrel) == sha256:
+        # A trashed transcript may return with its original bytes. Never prune its shared recording.
+        if _read_manual_binding_sha(root, norm_mrel) == sha256:
             return
     # Check active transcripts in the project
     for match in _existing_transcripts(root, sha256):
@@ -377,7 +393,12 @@ def _maybe_prune_unbound_audio(root: Path, sha256: str) -> None:
             check_unlinked(audio_dir / stored, audio_dir).unlink(missing_ok=True)
         except (OSError, InputProblem):
             pass
-    meta_path.unlink(missing_ok=True)
+    if unlinked:
+        # Another transcript may reuse this SHA later. Forget the media location,
+        # but never turn an explicit unlink back into an implicit association.
+        _write_binding(meta_path, {"sha256": sha256, "unlinked_paths": sorted(unlinked)})
+    else:
+        meta_path.unlink(missing_ok=True)
 
 
 def _load_pending(root: Path, job: str) -> tuple[dict | None, str]:
@@ -888,6 +909,8 @@ class Transcriptions:
         self.running_batches: dict[str, BatchDraft] = {}
         self.queue: deque[_QueuedJob] = deque()
         self._queue_worker: asyncio.Task | None = None
+        self.audio_epoch = secrets.token_hex(16)
+        self._audio_orders: dict[tuple[str, str], int] = {}
         self.workers = set()
         self.preparing = False
         self.session_workspace = self.session_key = ""
@@ -1586,6 +1609,32 @@ class Transcriptions:
             # Playback convenience must never fail saving a completed transcript.
             pass
 
+    def _accept_audio_order(self, data) -> None:
+        """The library write lock serializes arrivals. Keep the newest choice even if a file arrives late."""
+        if "audio_epoch" not in data and "audio_order" not in data and "audio_writer" not in data:
+            return  # Pre-existing local API callers without a browser session.
+        version = str(data.get("version", ""))
+        writer = str(data.get("audio_writer", ""))
+        order = str(data.get("audio_order", ""))
+        if (data.get("audio_epoch") != self.audio_epoch or not re.fullmatch("[0-9a-f]{32}", writer)
+                or not version or not re.fullmatch("[0-9]{1,15}", order)):
+            raise InputProblem("工作台已更新。请刷新窗口，核对访谈稿后重试。")
+        key = (version, writer)
+        if int(order) <= self._audio_orders.get(key, 0):
+            raise InputProblem("已保留较新的录音选择。请重新打开访谈稿查看。")
+        self._audio_orders[key] = int(order)
+
+    def _binding_version(self, project: str, rel: str, digest: str) -> str:
+        store = self.engine.studio_store
+        with store._lock:
+            row = store._conn.execute(
+                "SELECT version, digest FROM review_documents WHERE project=? AND relative_path=? AND active=1",
+                (project, rel),
+            ).fetchone()
+        if row and row["digest"] != digest:
+            raise InputProblem("这份访谈稿已更改。请先重新打开并核对原件。")
+        return row["version"] if row else ""
+
     def resolve_bound_audio(self, project: str, rel_path: str) -> dict | None:
         """Resolve local-only bound recording for a transcript in a writable project."""
         if not project or not rel_path:
@@ -1607,8 +1656,22 @@ class Transcriptions:
         sha = _transcript_audio_sha256(target)
         manual = False
         if not sha:
-            sha = _read_manual_binding_sha(root, norm_rel)
-            manual = bool(sha)
+            link = _manual_link(root, norm_rel)
+            if not link:
+                return None
+            # Older path-only links have no evidence that this is still the same interview.
+            # Keep the cache for explicit re-binding. Never infer the pairing from today's file.
+            digest = _file_sha256(target)
+            if link.get("source_digest") != digest:
+                return {"available": False, "needs_rebind": True}
+            if link.get("source_version"):
+                try:
+                    if self._binding_version(project, norm_rel, digest) != link["source_version"]:
+                        return {"available": False, "needs_rebind": True}
+                except InputProblem:
+                    return {"available": False, "needs_rebind": True}
+            sha = link["audio_sha256"]
+            manual = True
         if not sha:
             return None
         try:
@@ -1665,55 +1728,74 @@ class Transcriptions:
         resolved = self.resolve_bound_audio(project, rel_path)
         if not resolved:
             return {"available": False}
+        if resolved.get("needs_rebind"):
+            return {"available": False, "needs_rebind": True}
         info: dict = {
             "available": bool(resolved.get("available")),
             "audio_sha256": resolved.get("audio_sha256", ""),
             "manual": bool(resolved.get("manual")),
         }
+        if resolved.get("unlinked"):
+            info["unlinked"] = True
         if info["available"]:
             info["name"] = resolved["name"]
             info["ext"] = resolved["ext"]
             info["size"] = resolved["size"]
         return info
 
-    def on_transcript_moved(self, project: str, old_rel: str, new_rel: str) -> None:
-        """Preserve local audio binding metadata when an interview transcript is moved across sub-KBs."""
-        if not project or not old_rel or not new_rel:
+    def on_transcript_moved(self, project: str, old_rel: str, new_rel: str, *, folder=False) -> None:
+        """Move the existing identity, never manufacture a proof for a path-only legacy link."""
+        old, new = normalize_relative_path(old_rel), normalize_relative_path(new_rel)
+        if not project or not old or not new or old == new:
             return
+
+        def moved(rel):
+            if not isinstance(rel, str):
+                return rel
+            if (folder and rel.startswith(old + "/")) or (not folder and rel == old):
+                return new + rel[len(old):]
+            return rel
+
         try:
             root = self._root(project)
-        except InputProblem:
-            return
-        old_norm = normalize_relative_path(old_rel)
-        new_norm = normalize_relative_path(new_rel)
-        if not old_norm or not new_norm or old_norm == new_norm:
-            return
-        try:
-            old_link = _manual_binding_path(root, old_norm)
-            if old_link.is_file() and not old_link.is_symlink():
-                sha = _read_manual_binding_sha(root, old_norm)
-                old_link.unlink(missing_ok=True)
-                if sha:
-                    new_link = _manual_binding_path(root, new_norm)
-                    write_recognition(
-                        new_link,
-                        json.dumps({"rel_path": new_norm, "audio_sha256": sha}, ensure_ascii=False, separators=(",", ":")),
-                    )
-                    meta_path = _audio_meta_path(root, sha)
-                    if meta_path.is_file() and not meta_path.is_symlink():
-                        meta = json.loads(meta_path.read_bytes())
-                        if isinstance(meta, dict):
-                            manual_paths = [
-                                new_norm if normalize_relative_path(str(x)) == old_norm else str(x)
-                                for x in (meta.get("manual_paths") or [])
-                                if isinstance(x, str) and x
-                            ]
-                            if new_norm not in manual_paths:
-                                manual_paths.append(new_norm)
-                            meta["manual_paths"] = manual_paths
-                            write_recognition(meta_path, json.dumps(meta, ensure_ascii=False, separators=(",", ":")))
-        except Exception:
-            pass
+            directory = _audio_dir(root)
+            if not directory.is_dir():
+                return
+            # The index also contains explicit unlinks for native transcription JSON.
+            for path in directory.glob("*.binding"):
+                if path.is_symlink() or not path.is_file() or not _HEX64.fullmatch(path.stem):
+                    continue
+                try:
+                    meta = json.loads(path.read_bytes())
+                except ValueError:
+                    continue
+                if not isinstance(meta, dict) or meta.get("sha256") != path.stem:
+                    continue
+                changed = False
+                for field_name in ("manual_paths", "unlinked_paths"):
+                    refs = meta.get(field_name)
+                    if not isinstance(refs, list):
+                        continue
+                    updated = []
+                    for rel in refs:
+                        if not isinstance(rel, str):
+                            continue
+                        dest = moved(rel)
+                        if dest != rel and field_name == "manual_paths":
+                            link = _manual_link(root, rel)
+                            if not link or link["audio_sha256"] != path.stem:
+                                continue
+                            _write_binding(_manual_binding_path(root, dest), {**link, "rel_path": dest})
+                            _manual_binding_path(root, rel).unlink(missing_ok=True)
+                        updated.append(dest)
+                    if updated != refs:
+                        meta[field_name] = list(dict.fromkeys(updated))
+                        changed = True
+                if changed:
+                    _write_binding(path, meta)
+        except (OSError, InputProblem):
+            # The file move is already committed. An unavailable binding must never undo that move.
+            logging.getLogger(__name__).warning("Could not relocate local playback metadata")
 
     def serve_bound_audio(self, request, library: str):
         if request.client and request.client.host not in ("testclient", "127.0.0.1", "::1"):
@@ -1723,7 +1805,8 @@ class Transcriptions:
         project = str(request.query_params.get("project") or "")
         rel_path = str(request.query_params.get("rel_path") or "")
         resolved = self.resolve_bound_audio(project, rel_path)
-        if not resolved or not resolved.get("available"):
+        expected = request.query_params.get("v")
+        if not resolved or not resolved.get("available") or (expected and expected != resolved["audio_sha256"]):
             return JSONResponse({"error": "未找到已关联的本机录音。", "user_message": "未找到已关联的本机录音。"}, status_code=404)
         audio_path: Path = resolved["path"]
         headers = {
@@ -1751,6 +1834,11 @@ class Transcriptions:
             target = check_unlinked(root / rel_path, root)
             if not target.is_file() or target.is_symlink():
                 raise InputProblem("未找到目标访谈稿。")
+            digest = await anyio.to_thread.run_sync(_file_sha256, target)
+            version = self._binding_version(project, rel_path, digest)
+            if (form.get("source_digest", digest) != digest or form.get("version", version) != version):
+                raise InputProblem("访谈稿已变化，请重新打开后再关联录音。")
+            self._accept_audio_order(form)
             expected_sha = await anyio.to_thread.run_sync(_transcript_audio_sha256, target)
             suffix = Path(item.filename).suffix.lower()
             if suffix not in _AUDIO_SUFFIXES:
@@ -1767,6 +1855,9 @@ class Transcriptions:
                         h.update(block)
                         tmp.write(block)
                     actual_sha = h.hexdigest()
+                    if (_file_sha256(check_unlinked(target, root)) != digest
+                            or self._binding_version(project, rel_path, digest) != version):
+                        raise InputProblem("访谈稿已变化，请重新打开后再关联录音。")
                     if expected_sha:
                         if actual_sha != expected_sha:
                             return {"bound": False, "matched": False}
@@ -1793,10 +1884,8 @@ class Transcriptions:
                         manual_rel_path=rel_path,
                     )
                     link_path = _manual_binding_path(root, rel_path)
-                    write_recognition(
-                        link_path,
-                        json.dumps({"rel_path": rel_path, "audio_sha256": actual_sha}, ensure_ascii=False, separators=(",", ":")),
-                    )
+                    _write_binding(link_path, {"rel_path": rel_path, "audio_sha256": actual_sha,
+                                              "source_digest": digest, "source_version": version})
                     if old_manual_sha and old_manual_sha != actual_sha:
                         _remove_manual_ref(root, old_manual_sha, rel_path)
                         _maybe_prune_unbound_audio(root, old_manual_sha)
@@ -1810,30 +1899,37 @@ class Transcriptions:
         if not rel_path or any(part.startswith(".") for part in rel_path.split("/")):
             raise InputProblem("缺少目标访谈稿路径。")
         target = check_unlinked(root / rel_path, root)
+        if "source_digest" in data:
+            if (not target.is_file() or _file_sha256(target) != data["source_digest"]
+                    or self._binding_version(project, rel_path, data["source_digest"]) != data.get("version")):
+                raise InputProblem("访谈稿已变化，请重新打开后检查录音关联。")
+        self._accept_audio_order(data)
         sha = _transcript_audio_sha256(target)
         manual_sha = _read_manual_binding_sha(root, rel_path)
         if manual_sha:
-            try:
-                _manual_binding_path(root, rel_path).unlink(missing_ok=True)
-            except InputProblem:
-                pass
+            _manual_binding_path(root, rel_path).unlink(missing_ok=True)
             _remove_manual_ref(root, manual_sha, rel_path)
             _maybe_prune_unbound_audio(root, manual_sha)
         if not sha:
             return {"ok": True}
         meta_path = _audio_meta_path(root, sha)
-        if meta_path.is_file() and not meta_path.is_symlink():
+        if not meta_path.exists():
+            # An unlink can arrive before the browser finishes sending a binding.
+            check_unlinked(root / CACHE, root).mkdir(mode=0o700, exist_ok=True)
+            _audio_dir(root).mkdir(mode=0o700, exist_ok=True)
+            _write_binding(meta_path, {"sha256": sha, "unlinked_paths": [rel_path]})
+        elif meta_path.is_file() and not meta_path.is_symlink():
             try:
                 meta = json.loads(meta_path.read_bytes())
-            except (OSError, ValueError):
-                meta = None
-            if isinstance(meta, dict):
-                unlinked = list(dict.fromkeys([
-                    *(str(x) for x in (meta.get("unlinked_paths") or []) if isinstance(x, str) and x),
-                    rel_path,
-                ]))
-                meta["unlinked_paths"] = unlinked
-                write_recognition(meta_path, json.dumps(meta, ensure_ascii=False, separators=(",", ":")))
+            except ValueError:
+                raise InputProblem("无法读取录音关联记录。请重新关联原录音后再试。") from None
+            if not isinstance(meta, dict):
+                raise InputProblem("无法读取录音关联记录。请重新关联原录音后再试。")
+            meta["unlinked_paths"] = list(dict.fromkeys([
+                *(str(x) for x in (meta.get("unlinked_paths") or []) if isinstance(x, str) and x),
+                rel_path,
+            ]))
+            _write_binding(meta_path, meta)
         _maybe_prune_unbound_audio(root, sha)
         return {"ok": True}
 
@@ -2618,9 +2714,15 @@ class Transcriptions:
                     lambda: ledger.summarize(root, pending_items=listed["pending"])
                 )
             elif action == "pick-folder":
+                self._root(project)
                 if not self.directory_picker:
                     raise InputProblem("当前环境不支持系统文件夹选择，请直接多选录音文件。")
-                picked = await anyio.to_thread.run_sync(self.directory_picker, "选择包含访谈录音的文件夹")
+                try:
+                    picked = await anyio.to_thread.run_sync(
+                        lambda: self.directory_picker(prompt="选择包含访谈录音的文件夹", initial_dir="")
+                    )
+                except (OSError, RuntimeError, subprocess.SubprocessError):
+                    raise InputProblem("未能打开录音文件夹。请重试「选择文件夹」，也可以直接多选录音文件。") from None
                 result = {"path": str(picked)} if picked else {"cancelled": True}
             elif action == "folder-preview":
                 if self.preparing or len(self.batch_previews) >= 3:
@@ -2783,7 +2885,7 @@ class Transcriptions:
         ))
         return {"task_id": tid, "job": draft.job, "engine": draft.engine, "queued": queued_behind}
 
-    def _save(self, draft: Draft) -> tuple[str, bool, str]:
+    def _save(self, draft: Draft) -> dict:
         with self.engine._primary_sync_lock:
             root = self._check(draft)
             content = draft.transcript()
@@ -2800,12 +2902,22 @@ class Transcriptions:
                 raise
             try:
                 _snapshot(root, draft.job).unlink(missing_ok=True)
+            except (OSError, InputProblem):
+                # Cleanup is independent of both local playback and search.
+                pass
+            try:
                 self._bind_draft_audio(root, draft, rel_path=path)
+                info = self.bound_audio_info(draft.project, path)
+                audio_bound = bool(info.get("available") and info.get("audio_sha256") == draft.audio_sha256)
+            except Exception:
+                audio_bound = False
+            try:
                 stats = self.engine.sync_primary(project=draft.project)
                 searchable = draft.project + "/" + path in stats.searchable
             except Exception:
                 searchable = False
-            return path, searchable, hashlib.sha256(content).hexdigest()
+            return dict(path=path, searchable=searchable, audio_bound=audio_bound,
+                        digest=hashlib.sha256(content).hexdigest())
 
     async def _record_ledger(
         self,
@@ -2934,12 +3046,12 @@ class Transcriptions:
 
             draft.saving = True
             on_progress("正在保存访谈稿并同步", 99, {"stopping": True, "current": count, "total": count})
-            path, searchable, digest = await anyio.to_thread.run_sync(self._save, draft)
+            saved = await anyio.to_thread.run_sync(self._save, draft)
             await self._record_ledger(
                 draft, kind=kind, requests_planned=planned_reqs, requests_sent=sent,
                 range_ms=[range_start, range_end], estimate_cny=planned_est, status="done",
             )
-            return "done", {"path": path, "searchable": searchable, "digest": digest}
+            return "done", saved
         except Exception as exc:
             msg = str(exc) if isinstance(exc, InputProblem) else explain(exc, "save")
             phase = draft.remote["phase"] if draft.engine == ENGINE_FILETRANS else ""
@@ -3014,7 +3126,7 @@ class Transcriptions:
                     )
                 return
 
-            path, searchable, digest = info["path"], info["searchable"], info["digest"]
+            path, searchable = info["path"], info["searchable"]
             usage = [r["usage"] for r in draft.results]
             tokens = sum(u["total_tokens"] for u in usage) if all("total_tokens" in u for u in usage) else None
             if draft.engine == ENGINE_FILETRANS:
@@ -3035,12 +3147,17 @@ class Transcriptions:
                 detail.append(f"使用 {len(draft.hotwords)} 个项目热词")
             if tokens is not None:
                 detail.append(f"成功请求回报 {tokens} Token")
-            meta = dict(path=path, searchable=searchable, digest=digest, engine=draft.engine)
+            meta = dict(info, engine=draft.engine)
+            summary = "转写完成，可回听"
             if not searchable:
+                summary = "已保存访谈稿，检索同步待检查"
                 meta["issues"] = [{"file": path, "reason": "访谈稿已保存。请在资料库重新同步后再检索。"}]
+            if not info["audio_bound"]:
+                summary = "已保存访谈稿，录音待关联"
+                meta.setdefault("issues", []).append({"file": path, "reason": _AUDIO_WARNING})
             self.tracker.finish_task(
                 tid,
-                summary="转写完成，可回听" if searchable else "已保存访谈稿，检索同步待检查",
+                summary=summary,
                 detail=" · ".join(detail),
                 meta_update=meta,
             )
@@ -3063,6 +3180,7 @@ class Transcriptions:
 
     async def _run_batch(self, tid: str, batch: BatchDraft, key: str) -> None:
         total = len(batch.items)
+        missing_audio = []
         try:
             root = self._check_root(batch.project, batch.root_id, batch.folder)
             await anyio.to_thread.run_sync(batch.save_manifest, root)
@@ -3106,6 +3224,8 @@ class Transcriptions:
                         item.status = "done"
                         item.path = info["path"]
                         item.error = ""
+                        if not info["audio_bound"]:
+                            missing_audio.append(item.path)
                 except Exception as exc:
                     msg = str(exc) if isinstance(exc, InputProblem) else explain(exc, "save")
                     phase = draft.remote["phase"] if draft.engine == ENGINE_FILETRANS else ""
@@ -3134,8 +3254,11 @@ class Transcriptions:
                 {"file": i.name, "reason": i.error or "已暂停，可继续转写"}
                 for i in batch.items if i.status in ("failed", "uncertain", "skipped")
             ]
+            issues.extend({"file": path, "reason": _AUDIO_WARNING} for path in missing_audio)
             last_done = next((i.path for i in reversed(batch.items) if i.status == "done" and i.path), "")
             detail_parts = [f"已完成 {done_cnt}/{total} 份"]
+            if missing_audio:
+                detail_parts.append(f"录音待关联 {len(missing_audio)} 份")
             if fail_cnt:
                 detail_parts.append(f"失败/待核对 {fail_cnt} 份")
             if paused_cnt:
@@ -3158,7 +3281,8 @@ class Transcriptions:
                 _batch_path(root, batch.batch_id).unlink(missing_ok=True)
                 self.tracker.finish_task(
                     tid,
-                    summary=f"批量转写完成，共 {done_cnt} 份",
+                    summary=(f"批量转写完成，{len(missing_audio)} 份录音待关联" if missing_audio
+                             else f"批量转写完成，共 {done_cnt} 份"),
                     detail=" · ".join(detail_parts),
                     meta_update={**meta, "path": last_done},
                 )
@@ -3203,6 +3327,8 @@ class Transcriptions:
         self.assist_previews.clear()
 
     def switch(self, engine) -> None:
+        self.audio_epoch = secrets.token_hex(16)
+        self._audio_orders.clear()
         self._cancel_all_queued("已切换知识库，未开始的排队任务已取消。")
         self.clear()
         self.engine = engine

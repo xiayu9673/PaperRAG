@@ -16,6 +16,7 @@ from typing import Any, Callable
 
 import numpy as np
 
+from paper_rag import page_ocr
 from paper_rag.chunker import TextChunk, chunk_primary_document, chunk_theory_document
 from paper_rag.cleaning import CleaningWorkbenchService
 from paper_rag.config import MountConflict, RagConfig, load_config, validate_project_name
@@ -309,6 +310,17 @@ def _discover_sub_kb_dirs(root_dir: Path, max_depth: int = 2) -> list[str]:
     return found
 
 
+def gap_destination(root_dir: Path, proposed: str) -> str:
+    """Resolve only exact visible ancestors inside the selected library or project."""
+    requested = normalize_nfc(proposed.strip().replace("\\", "/").strip("/"))
+    if not requested:
+        return ""
+    visible = set(_discover_sub_kb_dirs(root_dir))
+    while requested and requested not in visible:
+        requested = requested.rpartition("/")[0]
+    return requested
+
+
 def source_stamp(stat: os.stat_result) -> str:
     # Preserve nanoseconds without rounding to a SQLite float. Hash verification remains in sync.
     return f"{stat.st_size}:{stat.st_mtime_ns}:{stat.st_ctime_ns}"
@@ -534,6 +546,7 @@ class DualKnowledgeEngine:
             relative_path=rel_path,
             year_or_date=fill_year,
             author_or_role=fill_author,
+            _from_indexer=True,
         )
         return True
 
@@ -1004,6 +1017,7 @@ class DualKnowledgeEngine:
         file_path: Path,
         root_dir: Path,
         read_only: bool,
+        page_reviewed: bool = False,
         page_count: int,
         warnings: list[str],
         display_name: str,
@@ -1014,7 +1028,7 @@ class DualKnowledgeEngine:
         """Auto-run local offline OCR for short pure-scanned PDFs in writable dirs; fallback on low quality."""
         cfg = self.config.parsing
         if (
-            read_only
+            read_only or page_reviewed
             or not cfg.auto_local_ocr_enabled
             or cfg.auto_local_ocr_max_pages <= 0
             or file_path.suffix.lower() != ".pdf"
@@ -1278,6 +1292,11 @@ class DualKnowledgeEngine:
                     progress_cb=progress_cb,
                     event_cb=event_cb,
                 )
+                reviewed = False
+                if file_path.suffix.lower() == ".pdf":
+                    warnings, embeddings, reviewed = page_ocr.restore(
+                        self, "theory", "", rel_path, file_path, file_hash, page_count, warnings, chunks, embeddings
+                    )
                 if chunks and not model_checked:
                     actual_dim = int(embeddings.shape[1])
                     if pre_reset and not self.theory_store.get_meta("embedding_dim", ""):
@@ -1311,6 +1330,7 @@ class DualKnowledgeEngine:
                     )
 
                 derived_ocr_md, warnings = self._maybe_auto_local_ocr(
+                    page_reviewed=reviewed,
                     file_path=file_path,
                     root_dir=self.config.theory_dir,
                     read_only=False,
@@ -1446,6 +1466,8 @@ class DualKnowledgeEngine:
                 if self.theory_store.delete_document_by_source(old_source):
                     report.deleted.append(str(old_rec["relative_path"]))
 
+        if not report.errors:
+            self.studio_store.prune_automatic_metadata("theory", {"": self.config.theory_dir}, seen_sources)
         return report
 
     def sync_primary(
@@ -1640,6 +1662,11 @@ class DualKnowledgeEngine:
                     progress_cb=progress_cb,
                     event_cb=event_cb,
                 )
+                reviewed = False
+                if file_path.suffix.lower() == ".pdf":
+                    warnings, embeddings, reviewed = page_ocr.restore(
+                        self, "primary", proj_name, rel_path, file_path, file_hash, page_count, warnings, chunks, embeddings
+                    )
                 if chunks and not model_checked:
                     actual_dim = int(embeddings.shape[1])
                     if pre_reset and not self.primary_store.get_meta("embedding_dim", ""):
@@ -1682,6 +1709,7 @@ class DualKnowledgeEngine:
                     )
 
                 derived_ocr_md, warnings = self._maybe_auto_local_ocr(
+                    page_reviewed=reviewed,
                     file_path=file_path,
                     root_dir=item_proj_dir,
                     read_only=self.config.has_mounted_name(proj_name),
@@ -1824,6 +1852,15 @@ class DualKnowledgeEngine:
                         f"{old_rec['project']}/{old_rec['relative_path']}"
                     )
 
+        if not report.errors:
+            scanned = {normalize_nfc(name): root for name, root in target_projects.items()
+                       if normalize_nfc(name) not in unavailable_projects}
+            self.studio_store.prune_automatic_metadata("primary", scanned, seen_sources)
+            if project is None and not unavailable_projects:
+                self.reload_config_if_changed()
+                self.studio_store.prune_unused_templates(
+                    self.config.primary_dir, set(all_projects) | set(self.config.resolve_primary_projects())
+                )
         return report
 
     # ------------------------------------------------------------------
@@ -1994,9 +2031,11 @@ class DualKnowledgeEngine:
         self,
         query: str,
         *,
+        source_keys: set[tuple[str, str]] | None = None,
         top_k: int = 6,
         topic: str | None = None,
         doc_filter: str | None = None,
+        exclude_doc_filter: str | None = None,
         tag: str | None = None,
         mode: str = "hybrid",
         exact_phrase: str | None = None,
@@ -2039,9 +2078,12 @@ class DualKnowledgeEngine:
             progress_cb({"stage": "search", "substage": "hybrid_recall", "kb": "theory"})
         t_rec = time.perf_counter()
         search = self.theory_store.search
+        if source_keys is not None:
+            allowed_keys = source_keys if allowed_keys is None else allowed_keys & source_keys
         filters = dict(
             topic=topic,
             doc_filter=doc_filter,
+            exclude_doc_filter=exclude_doc_filter,
             exact_phrase=exact_phrase,
             allowed_doc_keys=allowed_keys,
         )
@@ -2081,10 +2123,12 @@ class DualKnowledgeEngine:
         self,
         query: str,
         *,
+        source_keys: set[tuple[str, str]] | None = None,
         project: str | None = None,
         sub_kb: str | None = None,
         top_k: int = 6,
         doc_filter: str | None = None,
+        exclude_doc_filter: str | None = None,
         tag: str | None = None,
         clean_status: str | None = None,
         mode: str = "hybrid",
@@ -2142,10 +2186,13 @@ class DualKnowledgeEngine:
             progress_cb({"stage": "search", "substage": "hybrid_recall", "kb": "primary"})
         t_rec = time.perf_counter()
         search = (review_index or self.primary_store).search
+        if source_keys is not None:
+            allowed_keys = source_keys if allowed_keys is None else allowed_keys & source_keys
         filters = dict(
             project=project,
             sub_kb=sub_kb,
             doc_filter=doc_filter,
+            exclude_doc_filter=exclude_doc_filter,
             exact_phrase=exact_phrase,
             allowed_doc_keys=allowed_keys,
         )
@@ -2321,6 +2368,7 @@ class DualKnowledgeEngine:
                         "has_warning": bool(warnings),
                         "derived_text_rel_path": derived_rel,
                         "derived_text_kind": derived_kind,
+                        "page_revision": ann.get("page_revision", ""),
                         "year_or_date": ann["year_or_date"],
                         "author_or_role": ann["author_or_role"],
                         "tags": ann["tags"],

@@ -1,7 +1,10 @@
 """Real Studio and native media playback, synthetic local audio, no real vendor request."""
 import asyncio
+import hashlib
+import json
 import os
 from pathlib import Path
+import tempfile
 import threading
 from unittest.mock import patch
 
@@ -326,5 +329,166 @@ def exercise(page, engine, base, _requests):
             assert len(list(engine.config.primary_dir.rglob("*转录稿*.json"))) == 4
 
 
+def exercise_folder_picker(page, engine, base, requests):
+    """Select a folder via the UI, never pass a source path straight to preview."""
+    page.goto(base, wait_until="domcontentloaded")
+    page.locator("#nav-cleaning").click()
+    entry = page.locator("#review-transcribe")
+    form = page.locator("#recording-form")
+    folder = form.locator("[data-pick-folder]")
+    hint = form.locator("[data-file-name]")
+    sent = []
+    page.on("request", lambda req: sent.append(req.url) if req.method == "POST" and (
+        not req.url.startswith(base + "/") or req.url.endswith(("/batch-start", "/start"))) else None)
+    for width, height in [(1360, 900), (1024, 820), (940, 820), (850, 760)]:
+        page.set_viewport_size(dict(width=width, height=height))
+        entry.click()
+        expect(form.locator("[name=recording]")).to_be_visible()
+        if width == 1360:
+            folder.click()
+            expect(form.locator(".field-issue")).to_contain_text("选择文件夹")
+        folder.press("Enter")
+        expect(hint).to_contain_text("已选文件夹")
+        expect(form.locator(".field-issue")).to_have_count(0)
+        expect(form.locator("[name=recording]")).to_be_hidden()
+        expect(folder).to_be_focused()
+        if width == 1360:
+            folder.click()  # Cancel a second pick and preserve the original selection.
+            expect(folder).to_be_enabled()
+            expect(hint).to_contain_text("已选文件夹")
+        for preview in (False, True):
+            if preview:
+                form.locator('[type="submit"]').click()
+                expect(form).to_contain_text("批量转写 · 3 份录音（文件夹）")
+                expect(form).to_contain_text("第二天/乙.WAV")
+                expect(form).to_contain_text("跳过 1 份")
+                expect(form).to_contain_text("预估费用")
+            assert form.evaluate("""f=>f.scrollWidth<=f.clientWidth+1 &&
+                f.querySelector('[type=submit]').getBoundingClientRect().bottom<=innerHeight"""), width
+        form.locator("[data-back]").click()
+        expect(hint).to_contain_text("已选文件夹")
+        with page.expect_file_chooser() as chooser:
+            form.locator("[data-pick-files]").click()
+        chooser.value.set_files(dict(name="另选.wav", mimeType="audio/wav", buffer=recording(1)))
+        expect(hint).to_contain_text("另选.wav")
+        expect(form.locator("[name=recording]")).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(form).to_be_hidden()
+    assert not sent and not requests
+    assert not list(engine.config.primary_dir.rglob("*转录稿*.json"))
+    print("PASS: recording folder retry, cancel, nested preview and switch to files, no cloud requests")
+
+
+def run_folder_picker():
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / "本机 录音"
+        (source / "第二天").mkdir(parents=True)
+        (source / "甲.wav").write_bytes(recording(2))
+        (source / "第二天" / "乙.WAV").write_bytes(recording(2, freq=520))
+        (source / "坏.wav").write_bytes(b"invalid")
+        (source / ".隐藏.wav").write_bytes(b"hidden")
+        with patch("paper_rag.web_server.pick_local_directory_native", autospec=True,
+                   side_effect=[RuntimeError("fixture"), source, None, source, source, source]):
+            main(exercise_folder_picker)
+
+
+def exercise_missing_audio(page, engine, base, requests):
+    name = "历史转录稿.json"
+    content = recording(2)
+    file = engine.config.primary_dir / "default" / name
+    file.write_text(json.dumps(dict(
+        time_unit="ms", source=dict(audio_sha256=hashlib.sha256(content).hexdigest()),
+        sentences=[dict(start_ms=50, end_ms=900, text="历史合成访谈。", speaker="甲")],
+    ), ensure_ascii=False), "utf8")
+    assert not engine.sync_primary().errors
+    loc = page.locator
+
+    def reopen():
+        page.goto(base, wait_until="domcontentloaded")
+        loc("#nav-cleaning").click()
+        if page.viewport_size["width"] == 850:
+            loc("#review-files-toggle").click()
+        loc(f'#review-files [data-file="{name}"]').click()
+        expect(loc(".rv-body").first).to_contain_text("历史合成访谈")
+
+    reopen()
+    note = loc("#review-audio-note")
+    expect(note).to_contain_text("无需重新转写")
+    for width, height in [(1360, 900), (1024, 820), (940, 820), (850, 760)]:
+        page.set_viewport_size(dict(width=width, height=height))
+        expect(loc("#review-link-audio")).to_be_visible()
+        assert loc("#review-player").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    with page.expect_response("**/api/transcription/bind-audio") as saved:
+        loc("#review-audio-file").set_input_files(dict(name="历史录音.wav", mimeType="audio/wav", buffer=content))
+    assert saved.value.json()["bound"]
+    reopen()
+    expect(loc("#review-playback")).to_be_visible()
+    with page.expect_response("**/api/transcription/unbind-audio") as removed:
+        loc("#review-unlink").click()
+    assert removed.value.ok
+    reopen()
+    expect(loc("#review-link-audio")).to_have_text("关联录音")
+    expect(note).not_to_contain_text("未找到对应录音")
+    assert not requests
+    print("PASS: historical recording association after reload and explicit unlink at four viewport sizes")
+
+
+def exercise_binding_order(page, engine, base, requests):
+    """Use real multipart requests, with an out-of-order arrival and a recoverable local failure."""
+    name = "本机关联.txt"
+    folder = engine.config.primary_dir / "default"
+    (folder / name).write_text("说话人 1 00:00:00\n核对录音。", "utf8")
+    assert not engine.sync_primary().errors
+    local = "/api/transcription/"
+    held, external = [], []
+    page.on("request", lambda r: external.append(r.url) if r.method == "POST"
+            and not r.url.startswith(base + "/") else None)
+    page.route("**" + local + "bind-audio", lambda r: held.append(r))
+    loc = page.locator
+
+    def reopen():
+        page.goto(base, wait_until="domcontentloaded")
+        loc("#nav-cleaning").click()
+        loc(f'#review-files [data-file="{name}"]').click()
+        expect(loc(".rv-body").first).to_contain_text("核对录音")
+
+    reopen()
+    wav = dict(name="本机.wav", mimeType="audio/wav", buffer=recording(2))
+    loc("#review-audio-file").set_input_files(wav)
+    expect(loc("#review-unlink")).to_be_visible()
+    assert len(held) == 1
+    with page.expect_response("**" + local + "unbind-audio") as unlink:
+        loc("#review-unlink").click()
+    assert unlink.value.ok
+    with page.expect_response("**" + local + "bind-audio") as late:
+        held[0].continue_()
+    assert not late.value.ok
+    page.unroute("**" + local + "bind-audio")
+    reopen()
+    expect(loc("#review-link-audio")).to_have_text("关联录音")
+    expect(loc("#review-unlink")).to_be_hidden()
+    with page.expect_response("**" + local + "bind-audio") as bound:
+        loc("#review-audio-file").set_input_files(wav)
+    assert bound.value.json()["bound"]
+    page.set_viewport_size({"width":850,"height":760})
+    page.route("**" + local + "unbind-audio", lambda r: r.fulfill(
+        status=503, json={"user_message":"请稍后重试。"}), times=1)
+    loc("#review-unlink").click()
+    expect(loc("#review-binding-retry")).to_be_visible()
+    assert loc("#review-player").evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+    with page.expect_response("**" + local + "unbind-audio") as retry:
+        loc("#review-binding-retry").click()
+    assert retry.value.ok
+    expect(loc("#review-binding-status")).to_be_hidden()
+    page.set_viewport_size({"width":1360,"height":900})
+    reopen()
+    expect(loc("#review-link-audio")).to_have_text("关联录音")
+    assert not external and not requests
+    print("PASS: late recording ignored, failed unlink retried, reload detached, no cloud requests")
+
+
 if __name__=="__main__":
+    run_folder_picker()
     main(exercise)
+    main(exercise_missing_audio)
+    main(exercise_binding_order)

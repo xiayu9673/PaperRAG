@@ -858,6 +858,84 @@ def test_batch_local_ocr_serial_queue_and_cancel(tmp_path: Path) -> None:
         engine.close()
 
 
+def test_ocr_rechecks_version_in_file_list(tmp_path):
+    from tests.test_review_pipeline import make_engine
+    engine = make_engine(_write_test_config(tmp_path))
+    pdf = engine.config.theory_dir / "原件.pdf"
+    pdf.write_bytes(_make_scanned_pdf_bytes(1))
+    calls = []
+    try:
+        with TestClient(create_app(engine=engine, local_ocr_override=calls.append)) as client:
+            listed = client.get("/api/files", params={"kb": "theory"}).json()["files"][0]
+            pdf.write_bytes(_make_scanned_pdf_bytes(2))
+            data = dict(kb="theory", paths=[pdf.name], revisions={pdf.name: listed["summary_revision"]})
+            blocked = client.post("/api/ocr/batch", json=data)
+            assert blocked.status_code == 409 and "重新选择" in blocked.json()["user_message"]
+            assert not calls and not pdf.with_suffix(".ocr.md").exists()
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize("change", ["queued", "during", "move", "old_output", "new_output", "low_quality"])
+def test_batch_ocr_only_writes_the_selected_revision(tmp_path, change):
+    import threading
+    import time
+    from tests.test_review_pipeline import make_engine
+    engine = make_engine(_write_test_config(tmp_path))
+    root = engine.config.theory_dir
+    pdf, first = root / "第二份.pdf", root / "第一份.pdf"
+    for path in (pdf, first):
+        path.write_bytes(_make_scanned_pdf_bytes(1))
+    side = pdf.with_suffix(".ocr.md")
+    if change in ("old_output", "low_quality"):
+        side.write_text("已有识别稿应当保留。", encoding="utf8")
+    expected = side.read_bytes() if side.exists() else None
+    gate, entered = threading.Event(), threading.Event()
+    calls = []
+
+    def ocr(images):
+        calls.append(len(images))
+        entered.set()
+        gate.wait(10)
+        return ["甲" if change == "low_quality" else "供演练使用的真实排队与识别流程。" * 8] * len(images)
+
+    def start(target):
+        response = client.post("/api/ocr/batch", json=dict(kb="theory", paths=[target.name], overwrite=True))
+        assert response.is_success, response.text
+        return response.json()
+
+    try:
+        with TestClient(create_app(engine=engine, local_ocr_override=ocr)) as client:
+            job = start(first if change == "queued" else pdf)
+            assert entered.wait(6)
+            if change == "queued":
+                job = start(pdf)
+                assert job["queued"]
+            if change in ("queued", "during", "move", "old_output"):
+                pdf.rename(tmp_path / "移走.pdf")
+                if change != "move":
+                    pdf.write_bytes(_make_scanned_pdf_bytes(2))
+            if change == "new_output":
+                side.write_text("识别期间由研究者补充的稿件。", encoding="utf8")
+                expected = side.read_bytes()
+            gate.set()
+            for _ in range(300):
+                report = next((t for t in client.get("/api/tasks").json()["recent"]
+                               if t["task_id"] == job["task_id"]), None)
+                if report:
+                    break
+                time.sleep(.04)
+            assert report and report["meta"]["failed"] == 1 and not report["meta"]["succeeded"]
+            if change != "low_quality":
+                assert "重新选择" in report["meta"]["failures"][0]["reason"]
+            assert len(calls) == 1
+            assert (side.read_bytes() if side.exists() else None) == expected
+            assert not list(root.glob(".recognition-*"))
+    finally:
+        gate.set()
+        engine.close()
+
+
 def test_long_text_preview_on_demand_full_load_beyond_120k_chars(tmp_path: Path) -> None:
     """GET /api/file/preview truncates >120k chars by default and returns full text + tail outline with ?full=1."""
     cfg_path = _write_test_config(tmp_path)
@@ -893,5 +971,186 @@ def test_long_text_preview_on_demand_full_load_beyond_120k_chars(tmp_path: Path)
             assert full["preview_full"] is True
             assert "TAIL_OK" in full["preview_text"]
             assert any("尾声结论" in item["title"] for item in full["preview_outline"])
+    finally:
+        engine.close()
+
+
+def test_reading_position_persistence_move_and_legacy_migration(tmp_path: Path) -> None:
+    """reading_position persists in doc_annotations, survives file move, rejects invalid input, and migrates legacy DBs."""
+    import sqlite3
+    from paper_rag.studio_db import StudioStore
+
+    # 1. Legacy DB without reading_position_json migrates cleanly
+    legacy_db = tmp_path / "legacy_pos.db"
+    conn = sqlite3.connect(str(legacy_db))
+    conn.execute(
+        """
+        CREATE TABLE doc_annotations (
+            kb TEXT NOT NULL,
+            project TEXT NOT NULL DEFAULT '',
+            relative_path TEXT NOT NULL,
+            year_or_date TEXT NOT NULL DEFAULT '',
+            author_or_role TEXT NOT NULL DEFAULT '',
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            read_status TEXT NOT NULL DEFAULT 'unread',
+            clean_status TEXT NOT NULL DEFAULT 'raw',
+            note TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (kb, project, relative_path)
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+    migrated = StudioStore(legacy_db)
+    try:
+        cols = {str(r["name"]) for r in migrated._conn.execute("PRAGMA table_info(doc_annotations)").fetchall()}
+        assert "reading_position_json" in cols
+        assert migrated.get_annotation("theory", "missing.pdf", "")["reading_position"] is None
+    finally:
+        migrated.close()
+
+    # 2. Full API roundtrip + field preservation + move migration + clear + validation
+    cfg_path = _write_test_config(tmp_path)
+    cfg = load_config(cfg_path)
+    cfg.ensure_directories()
+    (cfg.theory_dir / "01_核心理论").mkdir(parents=True, exist_ok=True)
+    (cfg.theory_dir / "02_议题综述").mkdir(parents=True, exist_ok=True)
+    (cfg.theory_dir / "01_核心理论" / "long_paper.pdf").write_bytes(_make_scanned_pdf_bytes(25))
+
+    engine = DualKnowledgeEngine(
+        cfg,
+        embedder=DeterministicTestEmbedder(),
+        reranker=DeterministicTestReranker(),
+    )
+    try:
+        with TestClient(create_app(engine=engine)) as client:
+            from paper_rag.backup import workspace
+            payload = {"kb": "theory", "relative_path": "01_核心理论/long_paper.pdf",
+                       "reading_position": {"page": 4}}
+            assert client.put("/api/annotations", json=payload).status_code == 409
+            assert client.put("/api/annotations", json=payload,
+                              headers={"X-PaperRAG-Library": "stale"}).status_code == 409
+            assert engine.studio_store.get_annotation("theory", payload["relative_path"])["reading_position"] is None
+            client.headers["X-PaperRAG-Library"] = workspace(cfg)
+            r1 = client.put(
+                "/api/annotations",
+                json={
+                    "kb": "theory",
+                    "project": "",
+                    "relative_path": "01_核心理论/long_paper.pdf",
+                    "note": "保留原有备注",
+                    "reading_note": "保留阅读笔记",
+                    "reading_position": {
+                        "page": 17,
+                        "scroll": 0,
+                        "tab": "preview",
+                        "full": False,
+                        "updated_at": 1798212000000,
+                    },
+                },
+            )
+            assert r1.status_code == 200, r1.text
+            assert r1.json()["annotation"]["reading_position"]["page"] == 17
+
+            # Updating note alone keeps reading_position intact
+            r2 = client.put(
+                "/api/annotations",
+                json={
+                    "kb": "theory",
+                    "project": "",
+                    "relative_path": "01_核心理论/long_paper.pdf",
+                    "note": "更新备注",
+                },
+            )
+            assert r2.status_code == 200
+            assert r2.json()["annotation"]["reading_position"]["page"] == 17
+
+            # Updating reading_position alone keeps note & reading_note intact
+            r3 = client.put(
+                "/api/annotations",
+                json={
+                    "kb": "theory",
+                    "project": "",
+                    "relative_path": "01_核心理论/long_paper.pdf",
+                    "reading_position": {
+                        "page": 22,
+                        "scroll": 0,
+                        "tab": "preview",
+                        "full": False,
+                        "updated_at": 1798212099000,
+                    },
+                },
+            )
+            assert r3.status_code == 200
+            prev = client.get(
+                "/api/file/preview",
+                params={"kb": "theory", "project": "", "rel_path": "01_核心理论/long_paper.pdf"},
+            ).json()
+            assert prev["annotation"]["note"] == "更新备注"
+            assert prev["annotation"]["reading_note"] == "保留阅读笔记"
+            assert prev["annotation"]["reading_position"]["page"] == 22
+
+            # Moving file across sub-KBs preserves reading_position
+            r_mv = client.post(
+                "/api/file/move",
+                json={
+                    "kb": "theory",
+                    "project": "",
+                    "rel_path": "01_核心理论/long_paper.pdf",
+                    "target_sub_kb": "02_议题综述",
+                },
+            )
+            assert r_mv.status_code == 200, r_mv.text
+            prev_moved = client.get(
+                "/api/file/preview",
+                params={"kb": "theory", "project": "", "rel_path": "02_议题综述/long_paper.pdf"},
+            ).json()
+            assert prev_moved["annotation"]["reading_position"]["page"] == 22
+
+            # OCR-only reading does not require a previous PDF page.
+            anchor = dict(page=0, scroll=0.63, tab="ocr", full=True, offset=152880, inset=31, updated_at=1234)
+            fields = dict(kb="theory", relative_path="02_议题综述/long_paper.pdf")
+            ok = client.put("/api/annotations", json=dict(fields, reading_position=anchor))
+            assert ok.json()["annotation"]["reading_position"] == anchor
+            for invalid in ({"offset": -1}, {"offset": False}, {"inset": 99999}, {"offset": 4000001}):
+                invalid_pos = dict(anchor, **invalid)
+                assert client.put("/api/annotations", json=dict(fields, reading_position=invalid_pos)).status_code == 400
+            assert engine.studio_store.get_annotation("theory", fields["relative_path"])["reading_position"] == anchor
+
+            # Clearing reading_position via empty object
+            r_clr = client.put(
+                "/api/annotations",
+                json={
+                    "kb": "theory",
+                    "project": "",
+                    "relative_path": "02_议题综述/long_paper.pdf",
+                    "reading_position": {},
+                },
+            )
+            assert r_clr.status_code == 200
+            assert r_clr.json()["annotation"]["reading_position"] is None
+
+            # Reject malformed reading_position payloads
+            r_bad1 = client.put(
+                "/api/annotations",
+                json={
+                    "kb": "theory",
+                    "project": "",
+                    "relative_path": "02_议题综述/long_paper.pdf",
+                    "reading_position": "page-17",
+                },
+            )
+            assert r_bad1.status_code == 400
+            r_bad2 = client.put(
+                "/api/annotations",
+                json={
+                    "kb": "theory",
+                    "project": "",
+                    "relative_path": "02_议题综述/long_paper.pdf",
+                    "reading_position": {"page": True},
+                },
+            )
+            assert r_bad2.status_code == 400
     finally:
         engine.close()

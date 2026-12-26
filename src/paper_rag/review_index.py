@@ -11,7 +11,7 @@ from contextlib import closing
 
 from paper_rag.chunker import TextChunk
 from paper_rag.feedback import InputProblem
-from paper_rag.indexer import compute_file_sha256, source_stamp
+from paper_rag.indexer import _call_embed_documents, compute_file_sha256, source_stamp
 from paper_rag.platform_utils import check_unlinked
 from paper_rag.reading import STALE
 from paper_rag.store import reserve_candidates, KnowledgeBaseStore, build_fts5_query, normalize_nfc
@@ -90,7 +90,15 @@ class ReviewIndex:
         # records on first use, including after a chunk setting change.
         return f"turns-v2:{cfg.chunk_size}:{cfg.chunk_overlap}:{source_stamp(path.stat())}"
 
-    def _put(self, project, rel, path, stamp, published):
+    def ready(self, project, rel, path, version):
+        """Check persisted search data, including after a previous interrupted refresh."""
+        record = self.store.indexed_source(str(path.resolve()))
+        return bool(record and (record["project"], record["relative_path"]) == (project, rel)
+                    and record["file_hash"] == version and record["source_stamp"] == self._stamp(path)
+                    and self.store.get_meta("embedding_model") == self.engine.embedder.model_name
+                    and self.store.has_search_rows(record["doc_id"], version))
+
+    def _put(self, project, rel, path, stamp, published, progress_cb=None):
         engine = self.engine
         ann = engine.studio_store.get_annotation("primary", rel, project)
         chunks = []
@@ -109,7 +117,7 @@ class ReviewIndex:
                     break
         if not chunks:
             raise InputProblem("校对稿没有可检索的文字。请检查修改记录。")
-        embeddings = engine.embedder.embed_documents([c.content for c in chunks])
+        embeddings = _call_embed_documents(engine.embedder, [c.content for c in chunks], progress_cb)
         self.store.ensure_embedding_model(engine.embedder.model_name, embeddings.shape[1], force_reset=True)
         if self._stamp(path) != stamp or self.core.published_keys().get((project, rel)) != published["version"]:
             raise InputProblem(STALE)
@@ -128,7 +136,7 @@ class ReviewIndex:
                 if current.get((record["project"], record["relative_path"])) != record["file_hash"]:
                     self.store.delete_document_by_source(path)
 
-    def refresh(self, project=None, only=None):
+    def refresh(self, project=None, only=None, progress_cb=None):
         with self.lock:
             engine = self.engine
             engine.reload_config_if_changed()
@@ -146,11 +154,14 @@ class ReviewIndex:
                     stamp = self._stamp(path)
                     record = current.get(str(path))
                     if (not record or record["file_hash"] != ver or record["source_stamp"] != stamp
-                            or self.store.get_meta("embedding_model") != engine.embedder.model_name):
+                            or self.store.get_meta("embedding_model") != engine.embedder.model_name
+                            or (only and not self.ready(proj, rel, path, ver))):
                         doc = self.core.published(proj, rel)
                         if not doc or doc["version"] != ver:
                             raise InputProblem(STALE)
-                        self._put(proj, rel, path, stamp, doc)
+                        self._put(proj, rel, path, stamp, doc, progress_cb)
+                    if only and not self.ready(proj, rel, path, ver):
+                        raise InputProblem("校对稿的检索更新未完成，请重试。")
                     valid[proj, rel] = ver
                 except (InputProblem, OSError):
                     if only:
@@ -173,14 +184,18 @@ class ReviewIndex:
         except OSError:
             return False
 
-    def search(self, **options):
+    def search(self, *, prepared=None, **options):
         with self.lock:
-            published = self.core.published_sources()
+            # A research session may supply only revisions already checked for
+            # publication, file identity and index completeness. Never repair on read.
+            published = self.core.published_sources() if prepared is None else prepared
             raw = self.engine.primary_store
             if not published:
                 return raw.search(**options)
             project = options.get("project")
-            valid = self.refresh(project)
+            valid = self.refresh(project) if prepared is None else {
+                key: ver for key, (ver, _) in published.items()
+            }
             allowed = options.pop("allowed_doc_keys", None)
             # Exclude superseded records *before* top-k and before reranking.
             roots = self.engine.config.resolve_primary_projects()

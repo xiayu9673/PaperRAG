@@ -11,6 +11,7 @@ from pathlib import Path
 from mcp import ClientSession, StdioServerParameters, stdio_client
 from playwright.sync_api import expect
 
+from tests.browser_menus import select_panel
 from tests.browser_comparison_e2e import seed
 from tests.browser_research_e2e import main
 from tests.test_qualitative_ai import reply
@@ -87,7 +88,7 @@ def exercise(page, engine, base, requests):
 
     loc("#nav-evidence").click()
     loc("#ev-qa").click()
-    loc('[data-panel="ai"]').click()
+    select_panel(page, "ai")
     q("help").click()
     config = json.loads(field("mcp").input_value())["mcpServers"][
         "paper-rag-qualitative"
@@ -222,7 +223,7 @@ def exercise(page, engine, base, requests):
         page.keyboard.press("Escape")
         loc("#primary-project-select").select_option("项目乙")
         expect(loc("#qa-list")).to_contain_text("打开资料原文")
-        loc('[data-panel="ai"]').click()
+        select_panel(page, "ai")
         expect(loc(".qai-layout")).not_to_contain_text("模拟助手甲")
     assert not requests
     print(

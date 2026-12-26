@@ -1599,10 +1599,288 @@ def test_audit_remediation_phase1_to_phase3_guards() -> None:
     assert '[tabindex="-1"]:focus:not(:focus-visible)' in styles_css
 
 
+def test_browser_file_table_multi_mode_sorting(tmp_path: Path) -> None:
+    """Browser table supports multi-mode sorting via dropdown and header clicks with empty values sunk to bottom and per-KB persistence."""
+    html = (APP_JS.parent / "index.html").read_text(encoding="utf-8")
+    assert 'id="filter-sort"' in html
+    assert 'data-sort-col="title"' in html
+    assert 'data-sort-col="year"' in html
+    assert 'data-sort-col="author"' in html
+    assert 'data-sort-col="clean"' in html
+    assert 'id="th-author-label"' in html
+
+    res = _run_js(
+        """
+        state.overview = {
+          theory: { sub_kbs: [] },
+          primary: { projects: [{ project: '江村', read_only: false, sub_kbs: [] }] },
+          local_ocr: { available: true },
+        };
+        state.browserScope = { kb: 'theory', project: '', sub_kb: '' };
+        state.browserFiles = [
+          {
+            relative_path: '01_核心理论/b.pdf', sub_kb: '01_核心理论', filename: 'b.pdf',
+            title: '访谈10', extension: '.pdf', year_or_date: '2024-03-01', author: '张静',
+            mtime: 200, sync_status: 'synced', has_warning: false, warnings: [], tags: [],
+          },
+          {
+            relative_path: '01_核心理论/a.pdf', sub_kb: '01_核心理论', filename: 'a.pdf',
+            title: '访谈2', extension: '.pdf', year_or_date: '', author: '',
+            mtime: 300, sync_status: 'synced', has_warning: false, warnings: [], tags: [],
+          },
+          {
+            relative_path: '02_议题综述/c.pdf', sub_kb: '02_议题综述', filename: 'c.pdf',
+            title: 'EOD 协同', extension: '.pdf', year_or_date: '2026', author: '陈锋',
+            mtime: 100, sync_status: 'synced', has_warning: false, warnings: [], tags: [],
+          },
+          {
+            relative_path: '02_议题综述/d.pdf', sub_kb: '02_议题综述', filename: 'd.pdf',
+            title: '阳澄湖治理', extension: '.pdf', year_or_date: '2024年11月', author: '王诗钠',
+            mtime: 400, sync_status: 'synced', has_warning: false, warnings: [], tags: [],
+          },
+        ];
+
+        const titlesFromTbody = () => {
+          const html = $('file-table-body').innerHTML;
+          return [...html.matchAll(/data-rel="([^"]+)"/g)].map((m) => m[1]);
+        };
+
+        setBrowserSort('year_desc');
+        const yearDesc = titlesFromTbody();
+        setBrowserSort('year_asc');
+        const yearAsc = titlesFromTbody();
+        setBrowserSort('title_asc');
+        const titleAsc = titlesFromTbody();
+        setBrowserSort('author_asc');
+        const authorAsc = titlesFromTbody();
+        setBrowserSort('mtime_desc');
+        const mtimeDesc = titlesFromTbody();
+
+        // Column toggle cycle on year: year_desc -> year_asc -> default
+        setBrowserSort('default');
+        toggleBrowserSortColumn('year');
+        const cyc1 = state.browserSort.theory;
+        toggleBrowserSortColumn('year');
+        const cyc2 = state.browserSort.theory;
+        toggleBrowserSortColumn('year');
+        const cyc3 = state.browserSort.theory;
+
+        // Primary KB clean_status sort puts policy/not_needed at bottom in both directions
+        state.browserScope = { kb: 'primary', project: '江村', sub_kb: '' };
+        state.browserFiles = [
+          {
+            relative_path: '03_政策与档案/policy.pdf', sub_kb: '03_政策与档案', filename: 'policy.pdf',
+            title: '政策文件', extension: '.pdf', year_or_date: '2025', author: '',
+            clean_status: 'verified', material_kind: 'policy', mtime: 10, sync_status: 'synced', has_warning: false, warnings: [], tags: [],
+          },
+          {
+            relative_path: '01_访谈转录/v.json', sub_kb: '01_访谈转录', filename: 'v.json',
+            title: '已核访谈', extension: '.json', year_or_date: '2025', author: '甲',
+            clean_status: 'verified', material_kind: 'interview', mtime: 20, sync_status: 'synced', has_warning: false, warnings: [], tags: [],
+          },
+          {
+            relative_path: '01_访谈转录/r.json', sub_kb: '01_访谈转录', filename: 'r.json',
+            title: '未洗访谈', extension: '.json', year_or_date: '2025', author: '乙',
+            clean_status: 'raw', material_kind: 'interview', mtime: 30, sync_status: 'synced', has_warning: false, warnings: [], tags: [],
+          },
+        ];
+        setBrowserSort('clean_asc');
+        const cleanAsc = titlesFromTbody();
+        setBrowserSort('clean_desc');
+        const cleanDesc = titlesFromTbody();
+        const sortOptsHtml = $('filter-sort').innerHTML;
+
+        __out({
+          yearDesc,
+          yearAsc,
+          titleAsc,
+          authorAsc,
+          mtimeDesc,
+          cycle: [cyc1, cyc2, cyc3],
+          cleanAsc,
+          cleanDesc,
+          persisted: JSON.parse(localStorage.getItem(SAVED_SORT_KEY)),
+          hasHiddenOption: sortOptsHtml.includes('class="hidden"'),
+          hasCleanOptInPrimary: sortOptsHtml.includes('clean_asc'),
+        });
+        """,
+        tmp_path,
+        setup_js=_make_dom_setup_js(),
+    )
+
+    # Empty year_or_date ('01_核心理论/a.pdf') sinks to bottom in BOTH desc and asc
+    assert res["yearDesc"] == [
+        "02_议题综述/c.pdf",
+        "02_议题综述/d.pdf",
+        "01_核心理论/b.pdf",
+        "01_核心理论/a.pdf",
+    ]
+    assert res["yearAsc"] == [
+        "01_核心理论/b.pdf",
+        "02_议题综述/d.pdf",
+        "02_议题综述/c.pdf",
+        "01_核心理论/a.pdf",
+    ]
+    # Natural numeric zh-CN order puts '访谈2' before '访谈10'
+    assert res["titleAsc"].index("01_核心理论/a.pdf") < res["titleAsc"].index("01_核心理论/b.pdf")
+    # Empty author sinks to bottom
+    assert res["authorAsc"][-1] == "01_核心理论/a.pdf"
+    # mtime desc: 400 -> 300 -> 200 -> 100
+    assert res["mtimeDesc"] == [
+        "02_议题综述/d.pdf",
+        "01_核心理论/a.pdf",
+        "01_核心理论/b.pdf",
+        "02_议题综述/c.pdf",
+    ]
+    assert res["cycle"] == ["year_desc", "year_asc", "default"]
+    assert res["cleanAsc"] == [
+        "01_访谈转录/r.json",
+        "01_访谈转录/v.json",
+        "03_政策与档案/policy.pdf",
+    ]
+    assert res["cleanDesc"] == [
+        "01_访谈转录/v.json",
+        "01_访谈转录/r.json",
+        "03_政策与档案/policy.pdf",
+    ]
+    assert res["persisted"]["primary"] == "clean_desc"
+    assert res["hasHiddenOption"] is False
+    assert res["hasCleanOptInPrimary"] is True
 
 
+def test_fullscreen_reading_position_memory_pdf_and_text(tmp_path: Path) -> None:
+    """Fullscreen reader remembers last PDF page and text scroll position across reopens while honoring explicit search hits and guarding unready loads."""
+    res = _run_js(
+        """
+        const putCalls = [];
+        let serverPos = null;
+        let mountedInitialPages = [];
+        let lastMountOpts = null;
+        let fakeReaderState = { kind: 'pdf', page: 1, totalPages: 40, ready: true };
 
+        window.PaperReader = {
+          mountPdf(pane, doc, opts) {
+            mountedInitialPages.push(opts.initialPage);
+            lastMountOpts = opts;
+            fakeReaderState = { kind: 'pdf', page: opts.initialPage, totalPages: 40, ready: true };
+          },
+          mountTextFullscreenBar() { return null; },
+          cleanupTextMode() {},
+          destroy() {},
+          isActivePdf() { return true; },
+          getReadingState() { return fakeReaderState; },
+          setFullscreenState() {},
+          setOutlineOpen() {},
+          relayout() {},
+        };
 
+        globalThis.fetch = async (url, init) => {
+          if (String(url).startsWith('/api/annotations') && init?.method === 'PUT') {
+            const body = JSON.parse(init.body);
+            if (init.headers["X-PaperRAG-Library"] !== "reader-test") throw Error("wrong library");
+            putCalls.push({ body, keepalive: Boolean(init.keepalive) });
+            if (body.reading_position && body.reading_position.page) {
+              serverPos = body.reading_position;
+            } else if (body.reading_position && body.reading_position.scroll) {
+              serverPos = body.reading_position;
+            } else if (body.reading_position && Object.keys(body.reading_position).length === 0) {
+              serverPos = null;
+            }
+            return { ok: true, status: 200, json: async () => ({ ok: true }) };
+          }
+          if (String(url).startsWith('/api/file/preview')) {
+            const isText = String(url).includes('notes.docx');
+            const doc = isText
+              ? {
+                  kb: 'theory', project: '', relative_path: '01_核心理论/notes.docx',
+                  filename: 'notes.docx', title: '田野笔记', extension: '.docx',
+                  source_path: '/tmp/notes.docx', preview_kind: 'text',
+                  preview_text: 'A\\n'.repeat(200), preview_truncated: false,
+                  chunks: [], chunk_count: 0, warnings: [],
+                  annotation: { reading_position: serverPos },
+                }
+              : {
+                  kb: 'theory', project: '', relative_path: '01_核心理论/paper.pdf',
+                  filename: 'paper.pdf', title: '长论文', extension: '.pdf',
+                  source_path: '/tmp/paper.pdf', preview_kind: 'pdf',
+                  raw_url: '/api/file/raw?kb=theory&rel_path=01_%E6%A0%B8%E5%BF%83%E7%90%86%E8%AE%BA%2Fpaper.pdf',
+                  page_count: 40, chunks: [], chunk_count: 0, warnings: [],
+                  annotation: { reading_position: serverPos },
+                };
+            return { ok: true, status: 200, json: async () => doc };
+          }
+          return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        };
 
+        // 1. Open PDF -> enter fullscreen -> turn to page 17 -> exit fullscreen -> close
+        await openDocDrawer('theory', '', '01_核心理论/paper.pdf');
+        setDocFullscreen(true);
+        fakeReaderState.page = 17;
+        lastMountOpts.onPageChange(17, 40, '17', { ready: true, source: 'user' });
+        setDocFullscreen(false);
+        closeDocDrawer();
 
+        const putAfterFsExit = putCalls.length ? putCalls[putCalls.length - 1] : null;
 
+        // 2. Reopen PDF normally -> restores to page 17, fullscreen hint shows page 17 ONCE
+        await openDocDrawer('theory', '', '01_核心理论/paper.pdf');
+        setDocFullscreen(true);
+        const hintFirst = $('fs-esc-hint').innerHTML;
+        setDocFullscreen(false);
+        setDocFullscreen(true);
+        const hintSecond = $('fs-esc-hint').innerHTML;
+        setDocFullscreen(false);
+
+        // 3. Guard unready PDF load: closing while ready=false must NOT overwrite page 17 with page 1
+        fakeReaderState = { kind: 'pdf', page: 1, totalPages: 0, ready: false };
+        closeDocDrawer();
+        const localAfterUnreadyClose = readLocalReadingPos('theory||01_核心理论/paper.pdf');
+
+        // 4. Opening from explicit search hit (page 5) honors page 5 and does NOT overwrite saved page 17 when closed without fullscreen
+        await openDocDrawer('theory', '', '01_核心理论/paper.pdf', 'preview', 5);
+        closeDocDrawer();
+        const localAfterHitClose = readLocalReadingPos('theory||01_核心理论/paper.pdf');
+
+        // 5. Text/Word doc fullscreen scroll memory
+        serverPos = null;
+        await openDocDrawer('theory', '', '01_核心理论/notes.docx');
+        const prevPane = $('drawer-tab-preview');
+        prevPane.scrollHeight = 1000;
+        prevPane.clientHeight = 200;
+        setDocFullscreen(true);
+        prevPane.scrollTop = 400; // 0.5 ratio
+        setDocFullscreen(false);
+        closeDocDrawer();
+        const savedTextPos = readLocalReadingPos('theory||01_核心理论/notes.docx');
+
+        prevPane.scrollTop = 0;
+        await openDocDrawer('theory', '', '01_核心理论/notes.docx');
+        const restoredTextScrollTop = prevPane.scrollTop;
+
+        __out({
+          mountedInitialPages,
+          putPage: putAfterFsExit?.body?.reading_position?.page,
+          putKeepalive: putAfterFsExit?.keepalive,
+          hintFirstHasRestored: hintFirst.includes('已回到上次阅读的第 17 页'),
+          hintSecondHasRestored: hintSecond.includes('已回到上次阅读的第 17 页'),
+          pageAfterUnreadyClose: localAfterUnreadyClose?.page,
+          pageAfterHitClose: localAfterHitClose?.page,
+          savedTextScroll: savedTextPos?.scroll,
+          restoredTextScrollTop,
+        });
+        """,
+        tmp_path,
+        setup_js=_make_dom_setup_js() + "document.documentElement = {dataset:{library:'reader-test'}};",
+    )
+
+    assert res == {
+        "mountedInitialPages": [1, 17, 5],
+        "putPage": 17,
+        "putKeepalive": True,
+        "hintFirstHasRestored": True,
+        "hintSecondHasRestored": False,
+        "pageAfterUnreadyClose": 17,
+        "pageAfterHitClose": 17,
+        "savedTextScroll": 0.5,
+        "restoredTextScrollTop": 400,
+    }

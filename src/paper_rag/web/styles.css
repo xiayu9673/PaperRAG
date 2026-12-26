@@ -842,6 +842,7 @@ html, body {
   min-width: 0;
   height: 100%;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 22px 28px 48px;
 }
 
@@ -1103,6 +1104,8 @@ html, body {
 
 /* Cards & Grids */
 .card {
+  min-width: 0;
+  max-width: 100%;
   background: var(--bg-surface);
   border: none;
   border-radius: var(--radius-lg);
@@ -1708,16 +1711,19 @@ html, body {
 
 .search-input {
   flex: 1;
-  min-width: 200px;
+  min-width: 150px;
 }
 
 #primary-upload-target {
   gap: 8px;
   margin-bottom: 10px;
+  max-width: 100%;
+  flex-wrap: wrap;
 }
 
 #primary-upload-folder {
   min-width: 148px;
+  max-width: 100%;
 }
 
 .table-toolbar .search-input,
@@ -1733,6 +1739,8 @@ html, body {
   padding-top: 0;
   padding-bottom: 0;
   line-height: 32px;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .table-count {
@@ -1810,6 +1818,61 @@ html, body {
   padding: 8px 10px;
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
+}
+
+.th-sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+}
+
+.th-sort-btn:hover {
+  color: var(--ink);
+  background-color: var(--bg-hover);
+}
+
+.th-sort-btn:focus-visible {
+  outline: 2px solid var(--theory);
+  outline-offset: 2px;
+  color: var(--ink);
+}
+
+.th-sort-btn.is-sorted {
+  color: var(--ink);
+}
+
+.th-sort-ind {
+  display: inline-block;
+  width: 10px;
+  text-align: center;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--ink-muted);
+  opacity: 0;
+  transition: opacity 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+
+.th-sort-btn:hover .th-sort-ind,
+.th-sort-btn:focus-visible .th-sort-ind {
+  opacity: 0.65;
+}
+
+.th-sort-btn.is-sorted .th-sort-ind {
+  opacity: 1;
+  color: var(--theory);
+}
+
+.table-toolbar #filter-sort {
+  min-width: 118px;
 }
 
 .data-table td {
@@ -2095,6 +2158,7 @@ html, body {
   z-index: var(--z-drawer-backdrop);
 }
 
+/* Resolve wrapping in one layout pass before restoring the visible line. */
 .doc-drawer {
   position: fixed;
   top: 0;
@@ -2108,7 +2172,6 @@ html, body {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  transition: width 0.2s ease;
 }
 
 .drawer-header {
@@ -2367,6 +2430,7 @@ html, body {
 .drawer-pane {
   flex: 1;
   overflow-y: auto;
+  overflow-anchor: none;
   padding: 16px 18px 20px;
 }
 
@@ -3758,6 +3822,11 @@ details.settings-card[open] > summary.settings-card-title {
 .gap-coverage details { margin: 4px 0; cursor: pointer; }
 .gap-coverage p { white-space: pre-wrap; }
 .ai-gap-pick-row select { margin-top: 4px; }
+.ai-gap-pick-row [data-gap-target] {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .action-dialog .modal-form > div:not(.modal-footer) { white-space: pre-line; line-height: 1.65; }
 
 .action-dialog:has(.confirm-fields) { width: min(510px, 94vw); }

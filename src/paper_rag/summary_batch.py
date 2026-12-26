@@ -2,10 +2,15 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
+from paper_rag.indexer import compute_file_sha256, find_valid_derived_text, source_stamp
 from paper_rag.llm_client import ModelServiceError
+from paper_rag.platform_utils import check_unlinked
 from paper_rag.task_tracker import TaskTracker
 
 MAX_QUEUED_SUMMARY_BATCHES = 8
@@ -13,6 +18,46 @@ MAX_QUEUED_SUMMARY_BATCHES = 8
 
 class SummaryTargetChanged(RuntimeError):
     """Stop a confirmed batch before it can use changed settings or a different scope."""
+
+
+def summary_revision(root: Path, rel: str, derived: str | None, published: str | None,
+                     page_revision: str = "") -> str:
+    """Cheap, opaque identity for the file list, including the effective reading edition."""
+    def stamp(name):
+        st = check_unlinked(root / name, root).stat()
+        return (name, st.st_dev, st.st_ino, source_stamp(st))
+
+    value = (str(root), stamp(rel), stamp(derived) if derived else None, published, page_revision)
+    return hashlib.sha256(repr(value).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class SummarySource:
+    """The scope approved at submission. Never enqueue the transcript itself."""
+
+    revision: str
+    published: str | None
+    digests: tuple[str, ...]
+    metadata: tuple[str, ...]
+
+    @staticmethod
+    def bibliography(annotation):
+        return tuple(annotation.get(k, "") for k in ("title", "author_or_role", "year_or_date"))
+
+    @classmethod
+    def capture(cls, root, rel, published, annotation, listed_revision=None):
+        source = check_unlinked(root / rel, root)
+        derived = find_valid_derived_text(source, root)
+        revision = summary_revision(root, rel, derived, published, annotation.get("page_revision", ""))
+        if listed_revision is not None and listed_revision != revision:
+            raise SummaryTargetChanged()
+        paths = [source]
+        if derived:
+            paths.append(check_unlinked(root / derived, root))
+        digests = tuple(compute_file_sha256(p) for p in paths)
+        if summary_revision(root, rel, derived, published, annotation.get("page_revision", "")) != revision:
+            raise SummaryTargetChanged()
+        return cls(revision, published, digests, cls.bibliography(annotation))
 
 
 class SummaryBatch:
@@ -145,7 +190,7 @@ class SummaryBatch:
                     counts["failed"] += 1
                     # Never copy upstream response bodies, document text or keys into the event stream.
                     if isinstance(exc, SummaryTargetChanged):
-                        reason = "资料范围或模型配置已变更，请重新确认"
+                        reason = "资料或接收服务已变化，请刷新列表后重新选择"
                         self.stopping = True
                     elif isinstance(exc, ModelServiceError):
                         reason = str(exc)

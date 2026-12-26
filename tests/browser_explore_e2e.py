@@ -7,6 +7,7 @@ from pathlib import Path
 import httpx
 from playwright.sync_api import expect
 
+from tests.browser_menus import select_panel
 from tests.browser_research_e2e import main
 from tests.test_qualitative_comparison import Fieldwork
 
@@ -78,7 +79,7 @@ def exercise(page, engine, base, requests):
         return loc('[data-qa="' + k + '"]:visible').last
 
     def tab(k):
-        loc('[data-panel="' + k + '"]').click()
+        select_panel(page, k)
 
     def field(k):
         return loc('dialog[open] [name="' + k + '"]').last
@@ -181,8 +182,10 @@ def exercise(page, engine, base, requests):
     tab("diagram")
     expect(loc(".qd-node")).to_have_count(3)
     shot("flow")
-    loc('.qd-figure [data-edge="1"]').focus()
-    page.keyboard.press("Enter")
+    # The graph is redrawn when its detail arrives. Send Enter to the live
+    # edge in one locator action instead of leaving a gap after focus.
+    expect(loc(".qd-reading")).to_contain_text("由干部代送")
+    loc('.qd-figure [data-edge="1"]').press("Enter")
     expect(loc(".qd-reading")).to_contain_text("请了一天假")
     text = download("download-map")
     assert "办事成本转移" in text and "请了一天假" not in text

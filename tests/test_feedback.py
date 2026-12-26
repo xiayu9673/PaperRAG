@@ -44,6 +44,33 @@ def test_warning_classification_and_legacy_messages(warning, label):
     assert "synthetic-private" not in str(messages)
 
 
+def test_gap_targets_stay_in_existing_folders_of_selected_library(studio):
+    client, engine = studio
+    theory = engine.config.theory_dir
+    parent = "01_核心理论"
+    path = parent + "/建议分类"
+    (theory / parent).mkdir(exist_ok=True)
+    (engine.config.primary_dir / "survey" / path).mkdir(parents=True)
+    ai = dict(kb="theory", sub_kb=path, title="补充文献", source="ai", suggestion_id="23-4")
+    first = client.post("/api/gaps", json=ai).json()["item"]
+    assert first["sub_kb"] == parent and first["status"] == "open"
+    assert not (theory / path).exists()
+    assert client.get("/api/gaps", params=dict(kb="theory", sub_kb=parent)).json()["gaps"] == [first]
+    route = f"/api/gaps/{first['id']}"
+    assert client.patch(route, json=dict(sub_kb=path, title="误改")).status_code == 400
+    assert client.post("/api/gaps", json=dict(title="手工输入", sub_kb=path)).status_code == 400
+    assert engine.studio_store.get_gap(first["id"]) == first
+    other = dict(ai, kb="primary", project="survey", suggestion_id="23-5")
+    assert client.post("/api/gaps", json=other).json()["item"]["sub_kb"] == path
+    missing = dict(ai, sub_kb="不存在/建议", suggestion_id="23-6")
+    assert client.post("/api/gaps", json=missing).json()["item"]["sub_kb"] == ""
+    (theory / path).mkdir()
+    repeated = client.post("/api/gaps", json=ai).json()["item"]
+    assert repeated["already_added"] and repeated["sub_kb"] == parent
+    assert client.patch(route, json=dict(sub_kb=path)).json()["item"]["sub_kb"] == path
+    assert len(engine.studio_store.list_gaps()) == 3
+
+
 def test_saved_files_survive_interrupted_sync(studio, monkeypatch):
     client, engine = studio
 

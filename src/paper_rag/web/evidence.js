@@ -284,18 +284,19 @@
     if(reset){filters=target?.filters || {}; selected=target?.id || "";}
     leave();
     const seq=sequence;
-    const hasMore = Boolean(project && (window.PrivacyUI || window.ConsistencyUI));
+    const hasMore = Boolean(project && (window.ResearchUI || window.PrivacyUI || window.ConsistencyUI));
     const consLabel = project && window.ConsistencyUI ? window.ConsistencyUI.label(project) : "";
     view.innerHTML=`<header class="view-header"><div class="view-header-lead"><div class="view-title-line"><span class="breadcrumb">${esc(projectName(project))}</span><h1>研究证据</h1></div></div><div class="header-actions">
       ${btn("new","新建问题","ghost")}
       ${btn("write","写作预览","primary")}
       ${hasMore ? `<div class="rv-menu-wrap" id="ev-more-wrap">
-        <button type="button" class="icon-btn rv-more-btn${consLabel.startsWith("返回") ? " has-badge" : ""}" id="ev-more-btn" aria-haspopup="menu" aria-expanded="false" aria-label="更多研究工具" title="更多研究工具（跨访谈核对、脱敏副本）">
+        <button type="button" class="icon-btn rv-more-btn${consLabel.startsWith("返回") ? " has-badge" : ""}" id="ev-more-btn" aria-haspopup="menu" aria-expanded="false" aria-label="更多研究工具" title="更多研究工具（论文研究、跨访谈核对、脱敏副本）">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
             <circle cx="3" cy="8" r="1.4" /><circle cx="8" cy="8" r="1.4" /><circle cx="13" cy="8" r="1.4" />
           </svg>
         </button>
         <div class="sidebar-popover rv-more-menu hidden" id="ev-more-menu" role="menu" aria-label="更多研究工具">
+          ${project && window.ResearchUI ? '<button type="button" class="popover-item" role="menuitem" id="ev-research" disabled>论文研究</button>' : ""}
           ${project && window.ConsistencyUI ? `<button type="button" class="popover-item" role="menuitem" id="ev-consistency">${esc(consLabel)}</button>` : ""}
           ${project && window.PrivacyUI ? `<button type="button" class="popover-item" role="menuitem" id="ev-privacy">生成脱敏副本</button>` : ""}
         </div>
@@ -330,6 +331,13 @@
       if(seq!==sequence||!active())return;
       if(!reset && opened.space_id!==scope.space_id){filters={};selected="";}
       scope=scopeOf(opened);
+      if(by("research")){
+        by("research").disabled=false;
+        by("research").onclick=()=>{
+          setEvMoreOpen(false); by("more-btn")?.focus();
+          window.ResearchUI.open({...scope},projectName(project));
+        };
+      }
       if(by("privacy"))by("privacy").onclick=()=>{setEvMoreOpen(false);by("more-btn")?.focus();window.PrivacyUI.open(project);};
       if(by("consistency"))by("consistency").onclick=()=>{setEvMoreOpen(false);by("more-btn")?.focus();window.ConsistencyUI.open(project);};
       topics=opened.topics;

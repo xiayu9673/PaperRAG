@@ -56,12 +56,13 @@ def test_mcp_explicit_confirmed_edition_full_and_readonly(mcp_env, monkeypatch):
     engine, core, interview = mcp_env
     raw_bytes = interview.read_bytes()
 
-    # Tool counts remain 12 (full) and 10 (read-only)
+    # Tool counts: 20 (full) and 16 (read-only); all 4 write tools removed in read-only mode
     full_tools = _tools(read_only=False, monkeypatch=monkeypatch)
     ro_tools = _tools(read_only=True, monkeypatch=monkeypatch)
-    assert len(full_tools) == 12
-    assert len(ro_tools) == 10
-    assert "add_kb_gap" not in ro_tools and "sync_knowledge_base" not in ro_tools
+    assert len(full_tools) == 20
+    assert len(ro_tools) == 16
+    for w_tool in ("add_kb_gap", "update_kb_gap", "sync_knowledge_base", "save_research_entry"):
+        assert w_tool in full_tools and w_tool not in ro_tools
 
     # Open interview, approve a corrected edit + a readable-only edit, but do NOT confirm yet
     opened = core.handle("open", {"project": "Alpha", "rel_path": interview.name})
@@ -106,10 +107,20 @@ def test_mcp_explicit_confirmed_edition_full_and_readonly(mcp_env, monkeypatch):
     pub_res = core.handle("confirm", scope)
     pub_ver = pub_res["published_id"]
 
-    # Default MCP (edition='original') STILL reads raw original only
-    orig_search = ro_tools["search_primary"](query="青何村", project="Alpha", exact_phrase="青何村")
+    # Explicit edition='original' STILL reads raw original only
+    orig_search = ro_tools["search_primary"](
+        query="青何村", project="Alpha", exact_phrase="青何村", edition="original"
+    )
     assert "青何村" in orig_search and "review_version=" not in orig_search
-    assert "未检索到" in ro_tools["search_primary"](query="青河村", project="Alpha", exact_phrase="青河村")
+    assert "未检索到" in ro_tools["search_primary"](
+        query="青河村", project="Alpha", exact_phrase="青河村", edition="original"
+    )
+
+    # Default MCP (edition='auto') automatically prioritizes confirmed faithful edition
+    auto_search = ro_tools["search_primary"](
+        query="青河村", project="Alpha", exact_phrase="青河村"
+    )
+    assert "青河村" in auto_search and "版本=忠实校对稿" in auto_search and f"review_version={pub_ver}" in auto_search
 
     # Explicit edition='confirmed' reads confirmed text (works in read-only mode too)
     conf_search = ro_tools["search_primary"](
@@ -254,3 +265,79 @@ def test_mcp_confirmed_edition_stale_source_guard(mcp_env, monkeypatch):
     assert "已撤回或原件已变更" in ro_tools["read_document_excerpt"](
         kb="primary", doc_id=old_conf_doc_id, start_chunk=0, edition="confirmed", review_version=pub_ver
     )
+
+
+def test_default_full_mcp_unlocked_research_tools(mcp_env, monkeypatch, tmp_path):
+    engine, core, interview = mcp_env
+    full_tools = _tools(read_only=False, monkeypatch=monkeypatch)
+
+    opened = core.handle("open", {"project": "Alpha", "rel_path": interview.name})
+    scope = {"project": "Alpha", "rel_path": interview.name, "version": opened["version"]}
+    seg1 = opened["segments"][1]
+    core.handle(
+        "propose",
+        {
+            **scope,
+            "segment_id": seg1["id"],
+            "type": "entity",
+            "original": "青何村",
+            "suggestion": "青河村",
+            "target": "corrected",
+            "reason": "村名核对",
+        },
+    )
+    for prop in core.handle("open", {"project": "Alpha", "rel_path": interview.name})["proposals"]:
+        core.handle("decide", {**scope, "id": prop["id"], "status": "approved"})
+    core.handle("confirm", scope)
+
+    res_excl = full_tools["search_primary"](
+        queries=["修渠", "水闸"],
+        project="Alpha",
+        exclude_doc_filter="访谈A",
+        mode="keyword",
+        rerank=False,
+        group_by_source=True,
+    )
+    assert "笔记B.txt" in res_excl and "访谈A.txt" not in res_excl
+
+    outline = json.loads(
+        full_tools["get_document_outline"](kb="primary", project="Alpha", relative_path="访谈A.txt")
+    )
+    assert outline["document"]["edition"] == "confirmed"
+
+    vq = json.loads(
+        full_tools["verify_quotes"](
+            project="Alpha",
+            quotes=[{"quote": "我们青河村去年开始修渠", "relative_path": "访谈A.txt"}],
+        )
+    )
+    assert vq["verified"] == 1
+
+    added_gap = json.loads(
+        full_tools["add_kb_gap"](kb="primary", project="Alpha", title="补查修渠账册")
+    )
+    gap_id = added_gap["item"]["id"]
+    upd_gap = json.loads(full_tools["update_kb_gap"](gap_id=gap_id, status="done", note="已补齐"))
+    assert upd_gap["ok"] is True and upd_gap["item"]["status"] == "done"
+
+    saved = json.loads(
+        full_tools["save_research_entry"](
+            project="Alpha",
+            kind="checkpoint",
+            request_id="full_mcp_cp1",
+            data={"title": "阶段交接", "statement": "已完成初轮核验"},
+        )
+    )
+    assert saved["submitted_as"] == "ai_proposed" and saved["notebook_id"]
+    brief = json.loads(full_tools["get_research_brief"](project="Alpha"))
+    assert any(e["title"] == "阶段交接" for e in brief["entries"])
+
+    md = tmp_path / "case_draft.md"
+    md.write_text("受访者原话：“我们青河村去年开始修渠”。\n", encoding="utf-8")
+    audit = json.loads(
+        full_tools["audit_manuscript_citations"](
+            file_path=str(md), project="Alpha", section="quotes"
+        )
+    )
+    assert audit["quotes"][0]["status"] == "kb_exact_match"
+    assert audit["quotes"][0]["source_match"] is True

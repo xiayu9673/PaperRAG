@@ -47,6 +47,11 @@ int main(int argc, const char *argv[]) {
         [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
         WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
         cfg.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+        // This probe never joins a window. Keep its event loop running through
+        // the full interaction and download without bringing an app to the front.
+        if (@available(macOS 14.0, *)) {
+            cfg.preferences.inactiveSchedulingPolicy = WKInactiveSchedulingPolicyNone;
+        }
         WKWebView *view = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 940, 820) configuration:cfg];
         __attribute__((objc_precise_lifetime)) Probe *probe = [Probe new];
         probe.script = [NSString stringWithUTF8String:argv[2]];

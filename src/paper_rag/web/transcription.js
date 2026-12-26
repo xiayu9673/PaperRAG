@@ -266,13 +266,15 @@
                 <button type="button" class="btn btn-xs btn-secondary" data-resume="${i}">${pendingActionLabel(p)}</button>
                 <button type="button" class="btn btn-xs btn-ghost" data-drop="${i}">放弃进度</button></div>`),
             ].join("")}
-            <label>本机录音${prior ? "" : "（可多选或整夹导入）"}
+            <div class="asr-source">
+              <label for="asr-recording">本机录音${prior ? "" : "（可多选或整夹导入）"}</label>
               <div class="asr-pick-row">
-                <input name="recording" type="file" ${prior?"":"multiple"} accept=".wav,.mp3,.m4a,audio/wav,audio/mpeg,audio/mp4" />
+                <input id="asr-recording" name="recording" type="file" ${prior?"":"multiple"} accept=".wav,.mp3,.m4a,audio/wav,audio/mpeg,audio/mp4" />
+                <button type="button" class="btn btn-xs btn-secondary" data-pick-files hidden>改选录音文件…</button>
                 ${prior ? "" : '<button type="button" class="btn btn-xs btn-secondary" data-pick-folder>选择文件夹…</button>'}
               </div>
-              <small data-file-name></small>
-            </label>
+              <small data-file-name role="status"></small>
+            </div>
             <div class="asr-grid">
               <label>转写模式<select name="engine" ${prior?"disabled":""}>
                 <option value="filetrans">整段转写（Filetrans）</option>
@@ -324,8 +326,14 @@
             };
           }
 
+          const pick=form.elements.recording;
+          const pickFiles=find("[data-pick-files]");
+          const folderBtn=find("[data-pick-folder]");
           function syncFileHint(){
             const isLong=engEl.value==="filetrans";
+            // The system file input cannot show a folder or a selection retained after Back.
+            pick.hidden=!!chosenDir || (chosen.length>0 && !pick.files.length);
+            pickFiles.hidden=!pick.hidden;
             if(chosenDir){
               find("[data-file-name]").textContent="已选文件夹 · "+chosenDir;
             } else if(chosen.length===1){
@@ -397,27 +405,43 @@
           });
           if(prior)find("[data-other]").onclick=()=>{resume="";chosen=[];chosenDir="";draft=null;load();};
 
-          const pick=form.elements.recording;
-          const folderBtn=find("[data-pick-folder]");
+          pickFiles.onclick=()=>pick.click();
           if(folderBtn){
             folderBtn.onclick=async()=>{
-              folderBtn.disabled=true;
+              const submit=find('[type="submit"]');
+              folderBtn.disabled=pick.disabled=pickFiles.disabled=submit.disabled=true;
+              folderBtn.textContent="正在选择…";
               try{
-                const res=await post("pick-folder",{project});
-                if(res.path){
-                  chosenDir=res.path;chosen=[];pick.value="";
+                // Use the shared native chooser, including on a backend still busy indexing.
+                const res=await api("/api/system/pick-directory",{
+                  method:"POST",headers:{"Content-Type":"application/json"},
+                  body:JSON.stringify({prompt:"选择包含访谈录音的文件夹",initial_dir:chosenDir})
+                });
+                if(folderBtn.isConnected && !res.cancelled && res.directory){
+                  chosenDir=res.directory;chosen=[];pick.value="";
+                  find(".field-issue")?.remove();
                   syncFileHint();
                 }
-              }catch(err){fieldIssue(form,err);}
-              finally{folderBtn.disabled=false;}
+              }catch(err){
+                if(folderBtn.isConnected)fieldIssue(form,
+                  err.message===uncertainMessage ? err :
+                    new StudioProblem("未能打开录音文件夹。请重试「选择文件夹」，也可以直接多选录音文件。"));
+              }
+              finally{
+                folderBtn.disabled=pick.disabled=pickFiles.disabled=submit.disabled=false;
+                folderBtn.textContent="选择文件夹…";
+                if(folderBtn.isConnected)folderBtn.focus();
+              }
             };
           }
           pick.onchange=()=>{
+            if(!pick.files.length && chosenDir)return;
             chosen=[...pick.files];
-            if(chosen.length)chosenDir="";
+            chosenDir="";
+            find(".field-issue")?.remove();
             syncFileHint();
           };
-          pick.focus();
+          (pick.hidden ? pickFiles : pick).focus();
           form.onsubmit=async e=>{
             e.preventDefault();
             const submit=find('[type="submit"]');
@@ -1030,7 +1054,8 @@
       if(seen.has(tag) && !t.meta.path)state.tasks.dismissed.add(t.task_id);
       seen.add(tag);
       const record=files.get(t.task_id);
-      if(record && t.meta.path)Object.assign(record,{path:t.meta.path,digest:t.meta.digest});
+      if(record && t.meta.audio_bound===false)files.delete(t.task_id);
+      else if(record && t.meta.path)Object.assign(record,{path:t.meta.path,digest:t.meta.digest});
     }
   }
   function buttons(t){
@@ -1062,6 +1087,7 @@
       return `<button type="button" data-transcription class="btn btn-xs btn-secondary">停止后续请求</button>`;
     }
     if(t.meta.path){
+      if(t.meta.audio_bound===false)return '<button type="button" data-transcription class="btn btn-xs btn-secondary">打开访谈稿</button>';
       return `<button type="button" data-transcription class="btn btn-xs btn-secondary">打开访谈稿回听</button>`;
     }
     let resumeLabel="继续转写";

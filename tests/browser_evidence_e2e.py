@@ -6,6 +6,7 @@ from pathlib import Path
 from docx import Document
 from playwright.sync_api import expect
 
+from tests.browser_menus import turn_action
 from tests.browser_research_e2e import main
 
 
@@ -38,7 +39,7 @@ def exercise(page, engine, base, requests):
     loc('#review-files [data-file="访谈乙.txt"]').click()
     turn = loc(".rv-turn").nth(1)
     turn.hover()
-    turn.locator("[data-excerpt]").click()
+    turn_action(turn, "excerpt")
     expect(ev("text")).to_have_value("补材料又跑了两趟。")
     ev("all").click()
     ev("save").click()

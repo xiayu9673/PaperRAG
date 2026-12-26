@@ -83,13 +83,15 @@ def check_unlinked(path: Path, root: Path | None = None) -> Path:
     return path
 
 
-def write_recognition(path: Path, text: str) -> None:
+def write_recognition(path: Path, text: str, *, before_replace: Callable[[Path], None] | None = None) -> None:
     """Replace a regular sidecar atomically, never writing through a link."""
     check_unlinked(path)
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=".recognition-", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
+        if before_replace is not None:
+            before_replace(Path(name))
         check_unlinked(path)
         os.replace(name, path)
     finally:

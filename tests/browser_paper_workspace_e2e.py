@@ -1,0 +1,92 @@
+"""Single-claim workflow in an isolated workbench, including a revocable client."""
+
+import os
+import secrets
+from pathlib import Path
+
+from playwright.sync_api import expect
+
+from tests.browser_research_e2e import main
+from tests.test_research_word import sample
+
+
+def exercise(page, engine, base, requests):
+    page.goto(base, wait_until="domcontentloaded")
+    loc = page.locator
+    expect(loc('#primary-project-select option[value="default"]')).to_have_count(1)
+    page.locator("#nav-evidence").click()
+    expect(loc("#ev-research")).to_be_enabled()
+    loc("#ev-more-btn").click()
+    loc("#ev-research").click()
+    loc("#paper-name").fill("合成询价研究")
+    loc("#paper-question").fill("共同议事是否改变审批权？")
+    loc("#paper-works").fill("正文\n报告")
+    loc("#paper-create").click()
+    expect(loc("#paper-book")).to_contain_text("合成询价研究")
+    for width, height in [(1360, 900), (1024, 820), (940, 820), (850, 760)]:
+        page.set_viewport_size({"width": width, "height": height})
+        assert not page.evaluate(
+            """()=>[...document.querySelectorAll('.paper-research,.paper-research .ev-dialog-body,.paper-research .paper-tools,.sidebar')].some(el=>el.scrollWidth>el.clientWidth+1)"""
+        )
+        assert page.evaluate(
+            "()=>document.querySelector('#paper-close').getBoundingClientRect().bottom<=innerHeight"
+        )
+    loc("#paper-audit summary").first.click()
+    for key, raw in [("file", sample(first="所有", swap=True)), ("before", sample())]:
+        loc("#paper-" + key).set_input_files(
+            {
+                "name": key + ".docx",
+                "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "buffer": raw,
+            }
+        )
+    loc("#paper-compare").click()
+    expect(loc("#paper-result")).to_contain_text("范围、否定")
+    expect(loc("#paper-result")).not_to_contain_text("私密")
+    token = secrets.token_hex(32)
+
+    def req(tool, **args):
+        response = page.request.post(
+            base + "/api/evidence/research/bridge",
+            data={"tool": tool, "project": "default", "args": args, "session": token},
+        )
+        assert response.ok, response.status
+        return response.json()
+
+    first = req("get_research_brief")
+    assert not first["authorized"]
+    loc("#paper-refresh").click()
+    expect(loc("#paper-connection")).to_contain_text(first["connection"])
+    loc("#paper-submit").check()
+    loc("#paper-share").check()
+    loc("#paper-grant").click()
+    expect(loc("#paper-message")).to_contain_text("已授权")
+    b = req("get_research_brief")
+    assert b["can_submit"] and b["manuscript_version"]
+    assert req("audit_manuscript_citations", version=b["manuscript_version"])["changes"]
+    receipt = req(
+        "save_research_entry",
+        kind="checkpoint",
+        request_id="r1",
+        data={"title": "补查审批", "statement": "待补证，不能推断决定权已转移。"},
+    )
+    assert receipt["submitted_as"] == "ai_proposed"
+    loc("#paper-refresh").click()
+    expect(loc(".paper-list")).to_contain_text("待核对")
+    loc(".paper-list details summary").last.click()
+    loc("#paper-reason-0").fill("确认待办")
+    loc("#paper-accepted0").click()
+    expect(loc(".paper-list")).to_contain_text("已确认")
+    assert req("get_research_brief")["entries"][0]["state"] == "accepted"
+    loc("#paper-access summary").first.click()
+    if out := os.getenv("RESEARCH_SHOTS"):
+        page.screenshot(path=str(Path(out) / "workspace.png"))
+    loc("#paper-stop").click()
+    expect(loc("#paper-message")).to_contain_text("已停止")
+    assert req("get_research_brief")["authorized"] is False
+    page.keyboard.press("Escape")
+    expect(loc(".paper-research")).to_have_count(0)
+
+
+if __name__ == "__main__":
+    main(exercise)

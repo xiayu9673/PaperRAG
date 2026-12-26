@@ -15,6 +15,7 @@ from playwright.sync_api import expect
 
 from paper_rag.config import load_config
 from paper_rag.review_core import ReviewCore
+from tests.browser_menus import monitor_audio_transfers, review_action, select_panel
 from tests.browser_analysis_e2e import agent
 from tests.browser_research_e2e import main
 from tests.test_backup import restore, run
@@ -69,7 +70,7 @@ def clean(page, engine, base):
     loc("#review-term-save").click()
     expect(loc(".rv-terms")).to_contain_text("青河村")
     page.keyboard.press("Escape")
-    loc("#review-start").click()
+    review_action(page, "start")
     loc("[name=review-method][value=local]").check()
     loc("#review-preview").click()
     expect(loc(".rv-diff")).to_contain_text("青河村")
@@ -97,19 +98,7 @@ def clean(page, engine, base):
 
 
 def exercise(page, engine, base, requests):
-    uploads = []
-    page.on(
-        "request",
-        lambda r: (
-            uploads.append(r.url)
-            if r.method == "POST"
-            and (
-                "multipart" in r.headers.get("content-type", "")
-                or not r.url.startswith(base)
-            )
-            else None
-        ),
-    )
+    bindings, uploads = monitor_audio_transfers(page, base)
     a, b, originals, pub = clean(page, engine, base)
     sandbox = engine.config.config_path.parent / "synthetic-backup"
     with (
@@ -137,7 +126,7 @@ def exercise(page, engine, base, requests):
             return loc(f'[data-qa="{name}"]:visible').last
 
         def tab(name):
-            loc(f'[data-panel="{name}"]').click()
+            select_panel(page, name)
 
         def field(name):
             return loc(f'.qc-dialog[open] [name="{name}"]').last
@@ -157,7 +146,12 @@ def exercise(page, engine, base, requests):
         expect(loc(".ev-dialog")).to_have_count(0)
         loc(".qc-nav button").first.focus()
         page.keyboard.press("End")
-        expect(loc(".qc-nav button").last).to_be_focused()
+        expect(loc("#qc-more-btn")).to_be_focused()
+        page.keyboard.press("Enter")
+        expect(loc("#qc-more-menu")).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(loc("#qc-more-menu")).to_be_hidden()
+        expect(loc("#qc-more-btn")).to_be_focused()
         page.keyboard.press("Home")
         page.keyboard.press("ArrowRight")
         expect(loc('[data-panel="case"]')).to_be_focused()
@@ -324,7 +318,7 @@ def exercise(page, engine, base, requests):
             flush=True,
         )
         finish(s, client, engine, i, j, code, fewer, supplement, pub, a, b, originals)
-    assert not uploads and not requests
+    assert len(bindings) == 1 and not uploads and not requests
 
 
 def finish(s, client, engine, i, j, code, fewer, supplement, pub, a, b, originals):

@@ -8,8 +8,9 @@ from urllib.parse import quote
 from zipfile import ZipFile, ZIP_DEFLATED
 
 import anyio
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, Response, StreamingResponse
 
+from paper_rag import review_batch
 from paper_rag.feedback import InputProblem, validate_query
 from paper_rag.indexer import compute_file_sha256
 from paper_rag.platform_utils import check_unlinked
@@ -89,7 +90,43 @@ def evidence(engine, core, body):
 
 
 def review_endpoint(engine, core, index, jobs, read_json, error, transcriptions=None):
+    async def publish_frames(body):
+        # Long transcripts can take minutes. Keep the connection live and send
+        # only numeric progress. A disconnect must not abandon a committing worker.
+        finished = anyio.Event()
+        position = (0, 0)
+        result = None
+
+        def progress(event):
+            nonlocal position
+            if event.get("event") == "embedding":
+                position = (event["done"], event["total"])
+
+        async def produce():
+            nonlocal result
+            try:
+                data = await anyio.to_thread.run_sync(review_batch.publish_item, core, index, body, progress)
+                result = JSONResponse(data)
+            except Exception as exc:
+                result = error(exc, 400, action="file" if isinstance(exc, (InputProblem, PermissionError)) else "save")
+            finally:
+                finished.set()
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(produce)
+            while not finished.is_set():
+                with anyio.move_on_after(1):
+                    await finished.wait()
+                if not finished.is_set():
+                    done, total = position
+                    yield JSONResponse(dict(phase="preview", done=done, total=total)).body + b"\n"
+        yield result.body + b"\n"
+
     def run(action, body):
+        if action == "publish_preview":
+            return review_batch.preview(core, index, body["project"])
+        if action == "publish_item":
+            return review_batch.publish_item(core, index, body)
         if action == "scan":
             return jobs.scan(body)
         if action == "project_export":
@@ -111,6 +148,7 @@ def review_endpoint(engine, core, index, jobs, read_json, error, transcriptions=
                 return response
         response = core.handle(action, body)
         if action == "open" and transcriptions is not None and isinstance(response, dict):
+            response["audio_epoch"] = transcriptions.audio_epoch
             try:
                 response["bound_audio"] = transcriptions.bound_audio_info(
                     body["project"], body.get("rel_path", ""),
@@ -140,6 +178,8 @@ def review_endpoint(engine, core, index, jobs, read_json, error, transcriptions=
                 engine.reload_config_if_changed()
                 if project not in engine.config.resolve_primary_projects():
                     raise InputProblem("该项目已不可用，请刷新后重新选择。")
+            if action == "publish_item" and body.get("progressive") is True:
+                return StreamingResponse(publish_frames(body), media_type="application/x-ndjson", headers=headers)
             if action.startswith("job_") or action == "bridge":
                 body["_port"] = request.url.port or 8765
                 result = await jobs.handle(action, body)

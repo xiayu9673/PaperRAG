@@ -77,13 +77,18 @@ def _indexed_window(store, context, hit, offset):
         start = first if offset < 0 else last - 1
         excerpt = store.read_document_excerpt(context["doc_id"], max(start, 0), 2)
         chunks = (excerpt or {}).get("chunks", [])
+    # Supplements are appended for stable citation IDs, not physically adjacent to the last page.
+    supplement = hit.get("section") == "按页补扫"
+    chunks = [c for c in chunks if (c.get("section") == "按页补扫") == supplement
+              and (not supplement or c["location"] == hit["location"])]
     return {
         "text": hit["content"],
         "before": "".join(c["content"] + "\n\n" for c in chunks
                           if first <= c["chunk_index"] < min(first + 2, idx)),
         "after": "".join("\n\n" + c["content"] for c in chunks
                          if max(idx, last - 2) < c["chunk_index"] <= last),
-        "earlier": first > 0, "later": last + 1 < total, "excerpt": True,
+        "earlier": first > 0 and any(c["chunk_index"] <= first for c in chunks),
+        "later": last + 1 < total and any(c["chunk_index"] >= last for c in chunks), "excerpt": True,
     }
 
 

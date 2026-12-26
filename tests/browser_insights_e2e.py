@@ -6,6 +6,7 @@ from pathlib import Path
 
 from playwright.sync_api import expect
 
+from tests.browser_menus import select_panel
 from tests.browser_analysis_e2e import agent
 from tests.browser_comparison_e2e import seed
 from tests.browser_research_e2e import main
@@ -36,14 +37,14 @@ def exercise(page, engine, base, requests):
 
     loc("#nav-evidence").click()
     loc("#ev-qa").click()
-    loc('[data-panel="case"]').click()
+    select_panel(page, "case")
     for i, name in enumerate(["甲村", "乙村"]):
         q("new-record").click()
         field("name").fill(name)
         loc(".qc-pick-row input").nth(i).check()
         q("save-record").click()
         expect(loc(".qc-main h2")).to_have_text(name)
-    loc('[data-panel="ai"]').click()
+    select_panel(page, "ai")
     q("help").click()
     config = json.loads(field("mcp").input_value())["mcpServers"][
         "paper-rag-qualitative"
@@ -124,7 +125,7 @@ def exercise(page, engine, base, requests):
         loc("[data-note]").click()
         expect(loc(".qc-main h2")).to_have_text("核对后的比较")
         expect(loc(".qc-quote")).to_have_count(2)
-        loc('[data-panel="ai"]').click()
+        select_panel(page, "ai")
         loc('[data-insight="2"]').click()
         q("undo-insight").click()
         confirm()

@@ -6,6 +6,7 @@ from pathlib import Path
 
 from playwright.sync_api import expect
 
+from tests.browser_menus import turn_action
 from tests.browser_research_e2e import main
 
 
@@ -46,14 +47,14 @@ def exercise(page, engine, base, requests):
       const n=el.firstChild, start=n.textContent.lastIndexOf("几次");
       getSelection().setBaseAndExtent(n,start,n,start+2);
     }""")
-    first.locator("[data-qualify]").click()
+    turn_action(first, "qualify")
     expect(loc("#ev-text")).to_have_value("𠮷，几次？后来又去了几次？")
     expect(loc("#ev-range")).to_contain_text("已选 2 字")
     assert loc("#ev-text").evaluate("e=>e.selectionStart===e.value.lastIndexOf('几次')")
     page.keyboard.press("Escape")
     turn = loc(".rv-turn").nth(1)
     turn.hover()
-    turn.locator("[data-qualify]").click()
+    turn_action(turn, "qualify")
     expect(loc("#ev-text")).to_have_value("补件后我又去了两趟。")
     loc("#ev-all").click()
     loc('.qa-picker [name="name"]').fill("补件")

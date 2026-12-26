@@ -88,6 +88,9 @@ class Evidence:
                     counts["process"] = db.execute(
                         """SELECT count(DISTINCT q.id) FROM qa_process q JOIN evidence_spaces s
                            ON q.space_id=s.id WHERE s.project=?""", (body.get("project"),)).fetchone()[0]
+                    counts["notebooks"] = db.execute(
+                        "SELECT count(*) FROM research_notebooks n JOIN evidence_spaces s ON s.id=n.space_id WHERE s.project=?",
+                        (body.get("project"),)).fetchone()[0]
                     return counts
                 rec = Records(db, self.engine.config, body, create=action == "open")
                 if action == "open":

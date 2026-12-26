@@ -9,6 +9,7 @@ import httpx
 from playwright.sync_api import expect
 
 from paper_rag.qualitative import refi
+from tests.browser_menus import select_panel
 from tests.browser_research_e2e import main
 from tests.test_qualitative_exchange import Desk
 
@@ -83,7 +84,7 @@ def exercise(page, engine, base, requests):
     page.goto(base)
     loc("#nav-evidence").click()
     loc("#ev-qa").click()
-    loc('[data-panel="exchange"]').click()
+    select_panel(page, "exchange")
     expect(loc(".qs-sheet")).to_contain_text("REFI-QDA")
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
@@ -215,7 +216,7 @@ def exercise(page, engine, base, requests):
         expect(loc(".qs-host")).not_to_contain_text("本人实际出行")
         loc("#primary-project-select").select_option("对照项目")
         expect(loc("#qa-list")).to_be_visible()
-        loc('[data-panel="exchange"]').click()
+        select_panel(page, "exchange")
         q("import").click()
         field("source").set_input_files(folder / "sample.qdpx")
         q("preview").click()

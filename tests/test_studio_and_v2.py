@@ -356,7 +356,7 @@ def test_mcp_v2_gap_collaboration_and_subkb_filtering(tmp_path: Path) -> None:
             async with ClientSession(r, w) as session:
                 await session.initialize()
                 tools = {t.name: t for t in (await session.list_tools()).tools}
-                assert len(tools) == 12
+                assert len(tools) == 20
                 assert {"list_kb_overview", "list_kb_gaps", "add_kb_gap"}.issubset(tools)
                 assert "priority" not in tools["add_kb_gap"].input_schema["properties"]
 
@@ -373,6 +373,7 @@ def test_mcp_v2_gap_collaboration_and_subkb_filtering(tmp_path: Path) -> None:
                 )
                 add_data = json.loads(add_res.content[0].text)
                 assert add_data["item"]["source"] == "ai"
+                assert add_data["item"]["sub_kb"] == "" and "根目录" in add_data["message"]
                 assert "priority" not in add_data["item"]
 
                 # Overview & gap listing confirm visibility

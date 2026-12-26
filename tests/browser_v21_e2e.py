@@ -8,6 +8,7 @@ import os
 
 import pymupdf
 from playwright.sync_api import expect
+from tests.browser_menus import turn_action
 from tests.browser_research_e2e import main
 
 
@@ -87,17 +88,17 @@ def exercise(page, engine, base, requests):
     expect(loc(".rv-est-play")).to_have_count(3)
     turn=loc(".rv-turn").nth(1)
     turn.hover()
-    turn.locator("[data-copy]").click()
+    turn_action(turn, "copy")
     page.wait_for_function("async()=> (await navigator.clipboard.readText()).includes('访谈样本甲')")
     assert not re.search(r"\d+:\d+",page.evaluate("navigator.clipboard.readText()"))
     loc("#review-audio").evaluate("a=>{a.currentTime=17;}")
     page.wait_for_function("!document.getElementById('review-audio').seeking")
-    turn.locator("[data-mark-here]").click()
+    turn_action(turn, "mark-here")
     expect(turn.locator("[data-play]")).to_contain_text("00:00:17")
     turn.hover()
-    turn.locator("[data-copy]").click()
+    turn_action(turn, "copy")
     page.wait_for_function("async()=> (await navigator.clipboard.readText()).includes('00:00:17')")
-    turn.locator("[data-time]").click()
+    turn_action(turn, "time")
     loc("[data-clear-time]").click()
     expect(loc(".rv-est-play")).to_have_count(3)
     assert source.read_bytes()==raw

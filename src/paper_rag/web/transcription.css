@@ -13,6 +13,7 @@
 .asr-grid > .field-issue { grid-column:1 / -1; }
 .asr-grid :is(input:not([type="checkbox"]):not([type="radio"]), select) { height:34px; line-height:32px; padding-top:0; padding-bottom:0; box-sizing:border-box; }
 select[data-hy-engine-select] { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.asr-source { display:flex; flex-direction:column; gap:4px; min-width:0; }
 .asr-pick-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .asr-pick-row input[type=file] { flex:1; min-width:160px; }
 .asr-resume { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }

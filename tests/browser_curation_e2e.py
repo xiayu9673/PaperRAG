@@ -6,6 +6,7 @@ from pathlib import Path
 import httpx
 from playwright.sync_api import expect
 
+from tests.browser_menus import select_panel
 from tests.browser_research_e2e import main
 from tests.test_qualitative_curation import Tidy, rounds, seed
 
@@ -127,7 +128,7 @@ def exercise(page, engine, base, requests):
         choose("right", "manual")
         expect(loc(".qt-count")).to_contain_text("可比较 2 / 3")
         q("exit").click()
-        loc('[data-panel="ai"]').click()
+        select_panel(page, "ai")
         q("consistency").click()
         expect(loc(".qt-count")).to_be_visible()
         q("exit").click()

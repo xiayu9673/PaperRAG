@@ -188,6 +188,84 @@ def _finish(client, tid):
 BATCH = "/api/ai/summarize-batch"
 
 
+@pytest.mark.parametrize("change", ["replace", "same_size", "revoke", "confirm", "replace_ocr", "new_ocr", "metadata"])
+def test_batch_rechecks_selected_edition_before_sending(batch, change):
+    from paper_rag.review_core import ReviewCore
+
+    client, engine, calls, gate, entered = batch
+    root = engine.config.primary_dir / "proj"
+    scope = dict(kb="primary", project="proj", confirm_primary=True)
+    path = "书目/甲.md"
+    source = root / path
+    if change in ("replace_ocr", "new_ocr"):
+        import pymupdf
+        path = "书目/扫描.pdf"
+        source = root / path
+        with pymupdf.open() as pdf:
+            pdf.new_page()
+            pdf.save(source)
+        if change == "replace_ocr":
+            source.with_suffix(".ocr.md").write_text("扫描原始测试文字。", encoding="utf8")
+    core = ReviewCore(engine)
+    if change in ("revoke", "confirm"):
+        selected = dict(project="proj", rel_path=path)
+        selected["version"] = core.handle("open", selected)["version"]
+        if change == "revoke":
+            core.handle("confirm", selected)
+    gate.clear()
+    try:
+        first = client.post(BATCH, json=dict(scope, paths=["书目/乙.md"]))
+        assert first.status_code == 202 and entered.wait(3)
+        queued = client.post(BATCH, json=dict(scope, paths=[path]))
+        assert queued.status_code == 202 and queued.json()["queued"]
+        if change == "replace":
+            source.rename(root / "移走的原稿.md")
+            source.write_text("未经授权的另一份材料", encoding="utf8")
+        elif change == "same_size":
+            st = source.stat()
+            source.write_bytes(b"x" * st.st_size)
+            os.utime(source, ns=(st.st_atime_ns, st.st_mtime_ns))
+        elif change == "metadata":
+            engine.studio_store.upsert_annotation(kb="primary", relative_path=path, project="proj", title="新的访谈对象")
+        elif change in ("revoke", "confirm"):
+            core.handle("unconfirm" if change == "revoke" else "confirm", selected)
+        else:
+            source.with_suffix(".ocr.md").write_text("不在授权范围的识别稿。", encoding="utf8")
+    finally:
+        gate.set()
+    report = _finish(client, queued.json()["task_id"])
+    assert len(calls) == 1 and report["meta"]["failed"] == 1
+    assert "重新选择" in report["meta"]["failures"][0]["reason"]
+    assert not engine.studio_store.get_annotation("primary", path, "proj")["ai_summary"]
+    assert engine.studio_store.get_annotation("primary", "书目/乙.md", "proj")["ai_summary"] == "模拟摘要"
+
+
+def test_batch_revision_covers_list_to_submit_and_read_to_send(batch, monkeypatch):
+    client, engine, calls, *_ = batch
+    path = "书目/甲.md"
+    source = engine.config.primary_dir / "proj" / path
+    data = dict(kb="primary", project="proj", confirm_primary=True, paths=[path])
+    listing = client.get("/api/files", params=dict(kb="primary", project="proj")).json()["files"]
+    item = next(x for x in listing if x["relative_path"] == path)
+    source.write_text("新版本", encoding="utf8")
+    assert client.post(BATCH, json=dict(data, revisions={path:item["summary_revision"]})).status_code == 409
+    from paper_rag.summary_batch import SummarySource
+    capture = SummarySource.capture
+    checks = 0
+
+    def change_before_send(*args):
+        nonlocal checks
+        checks += 1
+        if checks == 2:
+            source.write_text("发送前变化", encoding="utf8")
+        return capture(*args)
+
+    monkeypatch.setattr(SummarySource, "capture", staticmethod(change_before_send))
+    job = client.post(BATCH, json=data).json()
+    assert _finish(client, job["task_id"])["meta"]["failed"] == 1
+    assert not calls
+
+
 def test_batch_selection_skip_scope_failures_and_overwrite(batch):
     client, engine, calls, _, _ = batch
     base = {"kb": "theory", "sub_kb": "书目"}
@@ -325,7 +403,7 @@ def test_copied_mcp_configs_run_the_correct_tools(batch, mode):
                 await session.initialize()
                 names = {tool.name for tool in (await session.list_tools()).tools}
                 assert "search_theory" in names and "search_primary" in names
-                assert len(names) == (10 if mode == "read" else 12)
+                assert len(names) == (16 if mode == "read" else 20)
                 for name in ("sync_knowledge_base", "add_kb_gap"):
                     assert (name in names) == (mode == "full")
                 if mode == "full":

@@ -92,7 +92,8 @@ def format_readable_transcript(
         if para:
             if cur_start is not None:
                 bucket = int(cur_start // 600)
-                if bucket not in seen_buckets and offset < 120_000 and len(outline) < 200:
+                # Preview and full-text views slice this same outline at their own limits.
+                if bucket not in seen_buckets:
                     seen_buckets.add(bucket)
                     b_clock = _short_clock(bucket * 600)
                     snippet = body[:22].replace("\n", " ").strip()

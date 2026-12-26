@@ -13,6 +13,7 @@ _MODULES = (
 def check_review_files(archive: ZipFile, root: str, platform: str) -> None:
     src = Path("src/paper_rag")
     files = {src / (name + ".py") for name in _MODULES}
+    files.update({src / "page_ocr.py", src / "web/page_ocr.js", src / "web/page_ocr.css"})
     files.update(src.glob("review_*.py"))
     files.update(src / "transcription" / name for name in ("__init__.py", "audio.py", "crosscheck.py", "doubao.py", "filetrans.py", "hunyuan.py", "ledger.py", "qwen.py", "secrets_store.py", "service.py"))
     files.update(src / "web" / name for name in ("transcription.js", "transcription.css"))
@@ -24,6 +25,8 @@ def check_review_files(archive: ZipFile, root: str, platform: str) -> None:
     files.add(src / "review_eval" / "pilot.html")
     files.update(src / "web" / name for name in ("review_eval.js", "review_eval.css"))
     files.update(src.glob("evidence_*.py"))
+    files.update((src / "research").glob("*.py"))
+    files.update(src / path for path in ("web/research.js", "skills/paper-rag-research/SKILL.md"))
     files.update((src / "qualitative").glob("*.py"))
     files.add(src / "qualitative" / "coding_packet.html")
     files.update(src / "web" / name for name in ("workflow.css","workflow.js"))

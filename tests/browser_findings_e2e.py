@@ -7,6 +7,7 @@ from pathlib import Path
 from docx import Document
 from playwright.sync_api import expect
 
+from tests.browser_menus import select_panel
 from tests.browser_comparison_e2e import seed
 from tests.browser_research_e2e import main
 
@@ -17,7 +18,7 @@ def exercise(page, engine, base, requests):
     loc = page.locator
 
     def tab(name):
-        loc('[data-panel="' + name + '"]').click()
+        select_panel(page, name)
 
     def btn(name):
         return loc('[data-qa="' + name + '"]:visible').last

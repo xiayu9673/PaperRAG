@@ -1,0 +1,569 @@
+"""Local quote and bibliography checks. Text similarity never confers approval."""
+
+from __future__ import annotations
+
+import difflib
+import heapq
+import re
+import unicodedata
+from collections import Counter
+from pathlib import Path
+
+from paper_rag.evidence_resolver import Resolver, canonical
+from paper_rag.evidence_store import check, fingerprint
+from paper_rag.feedback import InputProblem
+from paper_rag.reading import _page_bodies
+from paper_rag.research.catalog import CHANGED, MISSING
+from paper_rag.research.reading import page, pin
+from paper_rag.review_core import _render
+
+
+def normalized(s):
+    return re.sub(
+        r"\s+",
+        "",
+        unicodedata.normalize("NFKC", s).translate(str.maketrans("“”‘’，。！？：；", "\"\"'',.!?:;")),
+    )
+
+
+def differences(old, new):
+    parts = []
+    for op, a, b, c, d in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if op != "equal":
+            parts.append(dict(at=a, submitted=old[a:b][:60], source=new[c:d][:60]))
+    return parts[:12]
+
+
+def _near(quote, text):
+    if len(quote) > 800 or len(quote) < 4:
+        return None
+    # Compare a short window, not the entire transcript. A hint only.
+    anchor = difflib.SequenceMatcher(None, quote, text, autojunk=False).find_longest_match()
+    if anchor.size < max(2, len(quote) // 6):
+        return None
+    start = max(0, anchor.b - anchor.a)
+    window = text[start : start + len(quote) + 6]
+    candidates = [
+        window[:n] for n in range(max(1, len(quote) - 4), min(len(window), len(quote) + 4) + 1)
+    ]
+    if not candidates:
+        return None
+    score, match = max((difflib.SequenceMatcher(None, quote, c).ratio(), c) for c in candidates)
+    return (score, match) if score >= 0.65 else None
+
+
+def _elsewhere(cat, quote, rel):
+    """Look up leads only, within this project. These are never proof of a quote."""
+    result = []
+    for store in [cat.s.index.store, cat.raw] if cat.project else [cat.raw]:
+        with store._lock:
+            rows = store._conn.execute(
+                """SELECT DISTINCT d.relative_path FROM documents d JOIN chunks c ON c.doc_id=d.doc_id
+                   WHERE d.project=? AND d.relative_path<>? AND instr(c.content,?)>0 LIMIT 12""",
+                (cat.project, rel or "", quote),
+            ).fetchall()
+        for row in rows:
+            try:
+                info = cat.inspect(row[0])
+            except (OSError, InputProblem):
+                continue
+            if (store is cat.raw) == (info["edition"] == "original") and canonical(row[0]) != canonical(
+                rel or ""
+            ):
+                result.append(pin(info))
+                if len(result) == 3:
+                    return result
+    return result
+
+
+def draft_snapshot(cat, rel):
+    s = cat.s
+    with s.db._lock:
+        record = s.core._record(cat.project, rel)
+        check(record is not None, MISSING)
+        s.core._assert_source(record, s.path("primary", rel))
+        segs = _render(record, s.core._proposals(record["version"]))
+    return fingerprint([record["version"], segs]), [(x["id"], x["corrected"]) for x in segs]
+
+
+def _source(cat, resolver, info):
+    rel = info["relative_path"]
+    if info["edition"] == "confirmed":
+        src = resolver.read(cat.kb, rel, "confirmed", info["review_version"])
+    elif (
+        cat.project
+        and info["source_tier"] in ("unclassified", "raw_transcript")
+        and (
+            Path(rel).suffix.lower() in (".txt", ".md", ".docx", ".json", ".vtt", ".srt")
+            and not rel.endswith((".snapshot.md", ".ocr.md", ".oxr.md"))
+        )
+    ):
+        src = resolver.read(cat.kb, rel, "original")
+    else:
+        src = resolver.read(cat.kb, rel)
+    check((src.review_version or src.digest) == info["source_version"], CHANGED)
+    return src
+
+
+def _match(src, q):
+    text = q["quote"]
+    speaker = q.get("speaker_hint") or ""
+    segment = q.get("segment_id")
+    target_page = q.get("page")
+    location = q.get("location")
+    matches = []
+    near = None
+    mismatch = set()
+    if src.edition == "pdf" and target_page:
+        check(type(target_page) is int and 0 < target_page <= src.total, MISSING)
+        units = [target_page - 1]
+    elif src.edition == "pdf" and src.total > 40:
+        return dict(status="needs_page", note="长篇 PDF 请指定被引的物理页，未检查全文。")
+    else:
+        units = range(src.total)
+    fmt = False
+    grams = {text[j : j + 2] for j in range(len(text) - 1)}
+    leads = []
+    wanted = normalized(text)
+    for i in units:
+        u = src.unit(i)
+        val = u["text"]
+        if u.get("location") in ("批注", "笔记") or val.startswith("[批注 "):
+            continue
+        start = val.find(text)
+        wrong = None
+        if speaker and u.get("speaker") != speaker:
+            wrong = "speaker_mismatch" if u.get("speaker") else "unknown_speaker"
+        elif segment and u.get("segment_id") != segment:
+            wrong = "location_mismatch"
+        elif target_page and src.edition != "scan" and u.get("page") != target_page:
+            wrong = "location_mismatch"
+        elif location and location != u.get("location"):
+            wrong = "location_mismatch"
+        if wrong:
+            if start >= 0:
+                mismatch.add(wrong)
+            continue
+        if start < 0:
+            if not fmt and wanted in normalized(val):
+                fmt = True
+            if not matches and not fmt and 4 <= len(text) <= 800 and len(val) < 24000:
+                common = len(grams.intersection(val[j : j + 2] for j in range(len(val) - 1)))
+                if common:
+                    heapq.heappush(leads, (common, i))
+                    if len(leads) > 6:
+                        heapq.heappop(leads)
+            continue
+        if matches or val.find(text, start + 1) >= 0:
+            return dict(status="ambiguous", note="同一句有多个位置，请补充发言段或页码。")
+        sel = src.selection(i, start, start + len(text))
+        if src.edition == "scan":
+            proof, _ = src.proof(sel)
+            if not proof:
+                return dict(status="scan_unverified", note="识别稿命中，须对照影印页。")
+            if target_page and proof["page"] != target_page:
+                mismatch.add("location_mismatch")
+                continue
+            sel["selector"]["proof"] = proof["token"]
+            label = proof["label"]
+        else:
+            label = sel["selector"]["location"]
+        matches.append(
+            dict(
+                location=label,
+                speaker=u.get("speaker", ""),
+                segment_id=u.get("segment_id", ""),
+                unit=i,
+                start=start,
+                stop=start + len(text),
+                page=target_page or u.get("page"),
+                proof=fingerprint([sel["source_rev"], sel["anchor_key"], sel["selector"].get("proof")]),
+            )
+        )
+    if matches:
+        m = matches[0]
+        if q.get("proof") and q["proof"] != m["proof"]:
+            return dict(status="stale", note="上次出处核验已变化。")
+        return dict(status="exact_match", **m)
+    if mismatch:
+        return dict(status=sorted(mismatch)[0], note="原句存在，发言人或位置不符，请核对。")
+    if fmt:
+        return dict(status="normalized_match", note="规范化后相同，需核对标点、全半角和空白。")
+    for _, i in leads:
+        u = src.unit(i)
+        candidate = _near(text, u["text"])
+        if candidate and (not near or candidate[0] > near[0]):
+            near = (*candidate, u["location"])
+    if near:
+        return dict(
+            status="near_match",
+            matched_excerpt=near[1][:800],
+            diff=differences(text, near[1]),
+            location=near[2],
+            note="仅供查找，请逐字核对否定、数字及限定。",
+        )
+    return dict(status="not_found")
+
+
+def verify(
+    cat,
+    quotes,
+    *,
+    edition="auto",
+    include_unpublished_review=False,
+    max_bytes=8192,
+    cursor=None,
+    draft_paths=None,
+):
+    check(isinstance(quotes, list) and 1 <= len(quotes) <= 50, "请每批提供 1 至 50 条引文。")
+    if include_unpublished_review:
+        check(cat.project, "仅一手资料项目支持未发布草稿预核。")
+        if draft_paths is not None:
+            check(bool(draft_paths), "请在本机单独授权草稿预核。")
+    resolver = Resolver(cat.s.engine, cat.s.core, cat.project)
+    rows = []
+    for num, raw in enumerate(quotes, 1):
+        q = {"quote": raw} if isinstance(raw, str) else raw
+        check(
+            isinstance(q, dict)
+            and isinstance(q.get("quote"), str)
+            and 0 < len(q["quote"]) <= 4000
+            and normalized(q["quote"]),
+            "请提供不超过 4000 字的连续原话。",
+        )
+        check(q.get("kb", cat.kb) == cat.kb and q.get("project", cat.project) == cat.project, MISSING)
+        if not set(q) <= {
+            "quote",
+            "kb",
+            "project",
+            "relative_path",
+            "source_hint",
+            "edition",
+            "revision",
+            "speaker_hint",
+            "segment_id",
+            "location",
+            "page",
+            "proof",
+            "source_version",
+            "review_version",
+        }:
+            rows.append(
+                dict(
+                    number=num,
+                    verified=False,
+                    status="invalid_reference",
+                    note="请核对字段，发言人请用 speaker_hint。",
+                )
+            )
+            continue
+        if (
+            q.get("relative_path") and q.get("source_hint") and q["relative_path"] != q["source_hint"]
+        ) or ("page" in q and not (q["page"] is None or type(q["page"]) is int and q["page"] > 0)):
+            rows.append(dict(number=num, verified=False, status="invalid_reference"))
+            continue
+        quote = q["quote"]
+        rel = q.get("relative_path") or q.get("source_hint")
+        item = {"number": num, "verified": False}
+        try:
+            if not rel:
+                item.update(status="needs_source", candidates=_elsewhere(cat, quote, None))
+            else:
+                info = cat.resolve(rel, edition=q.get("edition", edition), revision=q.get("revision"))
+                if any(k in q and q[k] != info[k] for k in ("review_version", "source_version")):
+                    item.update(status="stale", note="稿件版本不一致。")
+                    rows.append(item)
+                    continue
+                item.update(pin(info))
+                src = _source(cat, resolver, info)
+                item.update(_match(src, q))
+                if item["status"] == "not_found":
+                    leads = _elsewhere(cat, quote, rel)
+                    if leads:
+                        item.update(status="other_source", candidates=leads)
+                if (
+                    include_unpublished_review
+                    and item["status"] != "exact_match"
+                    and (
+                        (draft_paths is None and rel in cat.turns)
+                        or (draft_paths is not None and rel in draft_paths)
+                    )
+                ):
+                    stamp, segments = draft_snapshot(cat, rel)
+                    if draft_paths is not None and stamp != draft_paths[rel]:
+                        item.update(status="draft_changed", note="草稿有变化，请重新授权。")
+                    elif any(quote in text for _, text in segments):
+                        item.update(
+                            status="draft_only",
+                            note="待工作台确认的清洗草稿，定稿前须在 Studio 发布。",
+                        )
+                item["verified"] = item["status"] == "exact_match"
+                if (
+                    item["verified"]
+                    and cat.kb == "primary"
+                    and (
+                        info["source_tier"] == "raw_transcript"
+                        or (
+                            src.edition == "original"
+                            and any(u.get("speaker") or "段起" in u["location"] for u in src.units)
+                        )
+                    )
+                ):
+                    item.update(
+                        verified=False,
+                        status="original_only",
+                        note="仅原始转录命中，请回听并确认校对稿。",
+                    )
+        except (InputProblem, OSError, KeyError, IndexError, ValueError):
+            item.update(
+                status="stale" if q.get("revision") else "unavailable",
+                verified=False,
+                note="资料不可用或版本已变化，请重新查阅。",
+            )
+        rows.append(item)
+    resolver.verify()
+    cat.validate()
+    return page(
+        dict(
+            counts=dict(Counter(x["status"] for x in rows)),
+            verified=sum(x["verified"] for x in rows),
+            scope="仅核查文字和出处，语境与论证须另审。",
+        ),
+        "results",
+        rows,
+        max_bytes,
+        cursor,
+        [cat.s.binding, quotes],
+    )
+
+
+def lookup_unregistered_quote(
+    scope,
+    quote: str,
+    *,
+    include_unpublished_review: bool = False,
+    draft_paths=None,
+) -> dict:
+    """Best-effort read-only KB verification for manuscript quotes not yet in the ledger."""
+    if len(normalized(quote)) < 4:
+        return dict(
+            status="short_term",
+            verified=False,
+            source_match=False,
+            in_ledger=False,
+            note="短术语或概念词，跳过原话核验。",
+        )
+    for kb in ("primary", "theory"):
+        cat = scope.catalog(kb)
+        leads = _elsewhere(cat, quote, None)
+        if not leads:
+            continue
+        if len(leads) > 1:
+            return dict(
+                status="kb_ambiguous",
+                verified=False,
+                source_match=False,
+                in_ledger=False,
+                kb=kb,
+                candidates=leads,
+                note="知识库存在多处匹配，请核对具体出处。",
+            )
+        cand = leads[0]
+        outcome = verify(
+            cat,
+            [dict(quote=quote, **cand)],
+            include_unpublished_review=False,
+            draft_paths=None,
+        )["results"][0]
+        st = outcome["status"]
+        if st == "exact_match":
+            return dict(
+                status="kb_exact_match",
+                verified=False,
+                source_match=True,
+                in_ledger=False,
+                kb=kb,
+                relative_path=outcome.get("relative_path", cand["relative_path"]),
+                edition=outcome.get("edition", cand["edition"]),
+                location=outcome.get("location", ""),
+                speaker=outcome.get("speaker", ""),
+                note="知识库原件/确认稿唯一匹配（尚未登记入研究本）。",
+            )
+        mapped = {
+            "original_only": "kb_original_only",
+            "ambiguous": "kb_ambiguous",
+            "scan_unverified": "scan_unverified",
+        }.get(st, st)
+        return dict(
+            status=mapped,
+            verified=False,
+            source_match=False,
+            in_ledger=False,
+            kb=kb,
+            relative_path=outcome.get("relative_path", cand["relative_path"]),
+            edition=outcome.get("edition", cand["edition"]),
+            location=outcome.get("location", ""),
+            note=outcome.get("note", "请核对来源与版本。"),
+        )
+
+    if include_unpublished_review and scope.project:
+        cat_p = scope.catalog("primary")
+        allowed_rels = (
+            list(draft_paths.keys()) if draft_paths is not None else list(cat_p.turns.keys())
+        )
+        draft_hits = []
+        for rel in allowed_rels:
+            if rel not in cat_p.turns:
+                continue
+            try:
+                stamp, segments = draft_snapshot(cat_p, rel)
+            except (InputProblem, OSError):
+                continue
+            if draft_paths is not None and stamp != draft_paths[rel]:
+                continue
+            if any(quote in text for _, text in segments):
+                draft_hits.append(rel)
+                if len(draft_hits) > 1:
+                    break
+        if len(draft_hits) == 1:
+            return dict(
+                status="draft_only",
+                verified=False,
+                source_match=False,
+                in_ledger=False,
+                kb="primary",
+                relative_path=draft_hits[0],
+                edition="draft",
+                note="待工作台确认的清洗草稿，定稿前须在 Studio 发布。",
+            )
+        if len(draft_hits) > 1:
+            return dict(
+                status="kb_ambiguous",
+                verified=False,
+                source_match=False,
+                in_ledger=False,
+                kb="primary",
+                note="多份未发布清洗草稿命中该句，请核对出处并发布校对稿。",
+            )
+
+    return dict(
+        status="not_found_in_kb",
+        verified=False,
+        source_match=False,
+        in_ledger=False,
+        note="双库未检索到精确原话，请核查是否转述、改写或尚未入库。",
+    )
+
+
+def bibliography(
+    cat,
+    relative_paths=None,
+    topic=None,
+    probe_pdf_pages=False,
+    max_bytes=8192,
+    cursor=None,
+    offset=0,
+    limit=50,
+):
+    paths = list(
+        dict.fromkeys(relative_paths if relative_paths is not None else cat.names(topic=topic))
+    )
+    check(offset >= 0 and 1 <= limit <= 50, "每页可选 1 至 50 篇文献。")
+    total = len(paths)
+    paths = paths[offset : offset + limit]
+    entries = []
+    for rel in paths:
+        try:
+            d = cat.resolve(rel)
+            ann = cat.ann(rel)
+            # Legacy RIS imports append private notes after 笔记:/备注:. Strip them first.
+            note = re.split(
+                r"(?:^|\s*·\s*|\s+)(?:笔记|备注|note)\s*[:：]",
+                ann.get("note") or "",
+                1,
+                flags=re.I,
+            )[0].strip()
+            fields = dict(title=d["title"], author=d["author_or_role"], year=d["year_or_date"])
+            provenance = {k: "资料清单" for k, v in fields.items() if v}
+            parts = [p.strip() for p in re.split(r"\s*·\s*", note) if p.strip()]
+            for idx, part in enumerate(parts):
+                m_doi = re.fullmatch(
+                    r"DOI:\s*(10\.\d{4,9}/[-._;()/:A-Za-z0-9]+)", part, re.I
+                )
+                if m_doi:
+                    fields["doi"] = m_doi[1].rstrip(".")
+                    provenance["doi"] = "导入题录"
+                    continue
+                m_issue = re.fullmatch(
+                    r"(?:Vol\.(\d+))?(?:\((\d+)\))?(?::(\d+(?:\s*[-–]\s*\d+)?))?",
+                    part,
+                )
+                if m_issue and any(m_issue.groups()):
+                    for key, val in zip(
+                        ("volume", "issue", "journal_page_range"), m_issue.groups()
+                    ):
+                        if val:
+                            fields[key] = val
+                            provenance[key] = "导入题录"
+                    continue
+                if idx == 0 and "venue" not in fields:
+                    if (
+                        2 <= len(part) <= 100
+                        and not re.search(r"[。！？；?!\n]", part)
+                        and re.fullmatch(
+                            r"[\w\u4e00-\u9fff· &，,（）()《》\-—/.'’：:]+", part
+                        )
+                    ):
+                        # Accompanied by structured RIS parts (e.g. "南京农业大学学报：社会科学版 · Vol.26(3):51-62"): allow colon edition subtitle;
+                        # standalone note without RIS parts: forbid colons/commas to avoid personal notes.
+                        if len(parts) > 1 or (
+                            len(part) <= 48 and "，" not in part and ":" not in part and "：" not in part
+                        ):
+                            fields["venue"] = part
+                            provenance["venue"] = "导入题录候选"
+            if rel.lower().endswith(".pdf") and probe_pdf_pages and d["page_count"]:
+                n = d["page_count"]
+                first = _page_bodies(cat.s.path(cat.kb, rel), 1, 1)[0]
+                last = first if n == 1 else _page_bodies(cat.s.path(cat.kb, rel), n, n)[0]
+                match = re.search(r"\bdoi\s*[:：]\s*(10\.\d{4,9}/[-._;()/:A-Z0-9]+)", first, re.I)
+                if match and "doi" not in fields:
+                    fields["doi"] = match[1].rstrip(".")
+                    provenance["doi"] = "首页候选"
+                a, b = [re.findall(r"(?m)^\s*[-–]?\s*(\d{1,5})\s*[-–]?\s*$", v) for v in [first, last]]
+                if len(a) == len(b) == 1 and int(b[0]) - int(a[0]) == n - 1:
+                    fields["printed_page_candidates"] = [int(a[0]), int(b[0])]
+                    provenance["printed_page_candidates"] = "首页与末页候选，未核准"
+            entries.append(
+                dict(
+                    **pin(d),
+                    **fields,
+                    pdf_page_count=d["page_count"] or None,
+                    provenance=provenance,
+                    missing_fields=[
+                        k
+                        for k in (
+                            "author",
+                            "year",
+                            "venue",
+                            "volume",
+                            "issue",
+                            "journal_page_range",
+                            "doi",
+                        )
+                        if not fields.get(k)
+                    ],
+                )
+            )
+        except (InputProblem, OSError, ValueError):
+            entries.append(dict(number=len(entries) + 1, status="unavailable"))
+    cat.validate()
+    return page(
+        dict(
+            total_count=total, next_offset=offset + len(paths) if offset + len(paths) < total else None
+        ),
+        "entries",
+        entries,
+        max_bytes,
+        cursor,
+        [cat.s.binding, offset],
+    )

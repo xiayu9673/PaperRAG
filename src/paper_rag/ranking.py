@@ -145,29 +145,49 @@ def weighted_score(score, weight):
     return val / w if w > 0.0 else val
 
 
-def rank_primary_hits(hits, priority_cfg=None, cleaned_keys=None, *, mode: str = "hybrid"):
-    """Sort non-reranked hits with primary-source four-tier priority weighting."""
-    if not hits or priority_cfg is None or not getattr(priority_cfg, "enabled", False):
-        return list(hits)
-    use_vector_sim = mode == "semantic" or all(
+def _vector_scale(hits, mode):
+    return mode == "semantic" or all(
         h.bm25_rank is None and h.vector_score is not None for h in hits
     )
 
-    def _base(h):
-        if use_vector_sim and h.vector_score is not None:
-            return h.vector_score
-        return h.score
 
-    return sorted(
-        hits,
-        key=lambda h: (
-            -weighted_score(_base(h), primary_priority_weight(h, priority_cfg, cleaned_keys)),
-            -_base(h),
-            -h.score,
-            h.doc_id,
-            h.chunk_index,
-        ),
-    )
+def _recall_key(hit, vector_scale, priority_cfg, cleaned_keys):
+    base = hit.vector_score if vector_scale and hit.vector_score is not None else hit.score
+    weighted = weighted_score(base, primary_priority_weight(hit, priority_cfg, cleaned_keys))
+    return -weighted, -base, -hit.score
+
+
+def rank_primary_hits(hits, priority_cfg=None, cleaned_keys=None, *, mode: str = "hybrid"):
+    """Sort non-reranked hits with primary-source four-tier priority weighting."""
+    if not hits or not getattr(priority_cfg, "enabled", False):
+        return list(hits)
+    vector = _vector_scale(hits, mode)
+    return sorted(hits, key=lambda h: (*_recall_key(h, vector, priority_cfg, cleaned_keys),
+                                       h.doc_id, h.chunk_index))
+
+
+def merge_recall(theory, primary, top_k, mode, priority_cfg, cleaned_keys):
+    """Interleave both lists without changing their within-library order or the public scores."""
+    if not primary or not theory:
+        return (primary or theory)[:top_k]
+    if not getattr(priority_cfg, "enabled", False):
+        return sorted([*theory, *primary], key=lambda h: -h.score)[:top_k]
+    # A hybrid search can be vector-only in one library. Compare heads on a common scale.
+    vector = _vector_scale([*theory, *primary], mode)
+
+    def key(hit):
+        return _recall_key(hit, vector, priority_cfg, cleaned_keys)
+
+    result = []
+    i = j = 0
+    while i < len(theory) and j < len(primary) and len(result) < top_k:
+        if key(theory[i]) <= key(primary[j]):
+            result.append(theory[i])
+            i += 1
+        else:
+            result.append(primary[j])
+            j += 1
+    return (result + theory[i:] + primary[j:])[:top_k]
 
 
 def combine(pools, top_k, *, priority_cfg=None, cleaned_keys=None):

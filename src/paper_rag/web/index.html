@@ -95,7 +95,7 @@
           </div>
 
           <div class="project-selector-row">
-            <select id="primary-project-select" class="project-select" aria-label="选择一手资料论文项目"></select>
+            <select id="primary-project-select" class="project-select" aria-label="选择一手资料项目"></select>
             <div class="project-menu-wrap">
               <button type="button" class="icon-btn" id="btn-project-menu" title="项目操作（新建 / 重命名 / 挂载 / 删除）" aria-label="项目操作菜单" aria-haspopup="menu" aria-expanded="false">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -105,7 +105,7 @@
                 </svg>
               </button>
               <div id="project-menu-popover" class="sidebar-popover hidden" role="menu">
-                <button type="button" class="popover-item" id="btn-new-project" role="menuitem">新建论文项目</button>
+                <button type="button" class="popover-item" id="btn-new-project" role="menuitem">新建项目</button>
                 <button type="button" class="popover-item" id="btn-rename-project" role="menuitem">重命名当前项目</button>
                 <button type="button" class="popover-item" id="btn-mount-project" role="menuitem">只读挂载外部目录</button>
                 <div class="popover-divider" role="separator"></div>
@@ -324,6 +324,17 @@
               <option value="verified">已核验</option>
               <option value="not_needed">无需清洗</option>
             </select>
+            <select id="filter-sort" class="select-sm" aria-label="文献排序方式" title="切换文献列表排序方式">
+              <option value="default">默认顺序</option>
+              <option value="mtime_desc">最近修改优先</option>
+              <option value="mtime_asc">最早修改优先</option>
+              <option value="year_desc">年份/日期：新→旧</option>
+              <option value="year_asc">年份/日期：旧→新</option>
+              <option value="title_asc">标题：A→Z</option>
+              <option value="title_desc">标题：Z→A</option>
+              <option value="author_asc">作者：A→Z</option>
+              <option value="author_desc">作者：Z→A</option>
+            </select>
             <button type="button" class="btn btn-sm btn-secondary hidden" id="btn-batch-ocr">批量离线 OCR</button>
             <button type="button" class="btn btn-sm btn-secondary" id="btn-batch-summary" disabled>批量 AI 摘要</button>
             <span class="table-count" id="table-count-label">0 份资料</span>
@@ -333,12 +344,12 @@
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>文献 / 资料标题</th>
-                  <th style="width: 110px" id="th-subkb-col">所属子库</th>
-                  <th style="width: 92px">年份/日期</th>
-                  <th style="width: 120px" id="th-author-col">作者</th>
+                  <th data-sort-th="title" aria-sort="none"><button type="button" class="th-sort-btn" data-sort-col="title" title="点击按标题排序"><span>文献 / 资料标题</span><span class="th-sort-ind" aria-hidden="true"></span></button></th>
+                  <th style="width: 110px" id="th-subkb-col" data-sort-th="subkb" aria-sort="none"><button type="button" class="th-sort-btn" data-sort-col="subkb" title="点击按所属子库排序"><span>所属子库</span><span class="th-sort-ind" aria-hidden="true"></span></button></th>
+                  <th style="width: 92px" data-sort-th="year" aria-sort="none"><button type="button" class="th-sort-btn" data-sort-col="year" title="点击按年份/日期排序"><span>年份/日期</span><span class="th-sort-ind" aria-hidden="true"></span></button></th>
+                  <th style="width: 120px" id="th-author-col" data-sort-th="author" aria-sort="none"><button type="button" class="th-sort-btn" data-sort-col="author" title="点击按作者排序"><span id="th-author-label">作者</span><span class="th-sort-ind" aria-hidden="true"></span></button></th>
                   <th style="width: 150px">标签</th>
-                  <th style="width: 92px" id="th-clean-col" class="hidden">清洗状态</th>
+                  <th style="width: 92px" id="th-clean-col" class="hidden" data-sort-th="clean" aria-sort="none"><button type="button" class="th-sort-btn" data-sort-col="clean" title="点击按清洗状态排序"><span>清洗状态</span><span class="th-sort-ind" aria-hidden="true"></span></button></th>
                   <th style="width: 108px">操作</th>
                 </tr>
               </thead>
@@ -432,7 +443,7 @@
             <button type="button" class="btn btn-primary hidden" id="review-transcribe">录音转写</button>
             <button type="button" class="btn btn-ghost" id="review-glossary">词表</button>
             <div class="rv-menu-wrap">
-              <button type="button" class="icon-btn rv-more-btn" id="review-more-btn" title="更多操作（导入、导出、核验与工作台清洗）" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false">
+              <button type="button" class="icon-btn rv-more-btn" id="review-more-btn" title="更多操作（批量发布、导入、导出与核验）" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <circle cx="5" cy="12" r="1.5" fill="currentColor" />
                   <circle cx="12" cy="12" r="1.5" fill="currentColor" />
@@ -441,6 +452,7 @@
               </button>
               <div id="review-more-menu" class="sidebar-popover rv-more-menu hidden" role="menu" aria-label="一手资料清洗更多操作">
                 <div class="rv-menu-group-label">文稿管理</div>
+                <button type="button" class="popover-item" id="review-publish" role="menuitem" disabled>批量确认发布校对稿</button>
                 <button type="button" class="popover-item hidden" id="review-import" role="menuitem">导入访谈稿</button>
                 <button type="button" class="popover-item" id="review-export" role="menuitem" disabled>导出文稿与记录</button>
                 <button type="button" class="popover-item hidden" id="review-classify" role="menuitem">更改所属子库</button>
@@ -470,6 +482,9 @@
           <audio id="review-audio" preload="metadata"></audio>
           <input type="file" id="review-audio-file" accept=".mp3,.wav,.m4a,audio/mpeg,audio/wav,audio/mp4" hidden />
           <button type="button" class="btn btn-sm btn-secondary" id="review-link-audio">关联录音</button>
+          <span class="review-caption hidden" id="review-binding-status" role="status"></span>
+          <button type="button" class="btn btn-xs btn-secondary hidden" id="review-binding-retry">重试</button>
+          <button type="button" class="icon-btn hidden" id="review-binding-dismiss" aria-label="关闭录音关联提示">✕</button>
           <span class="review-caption" id="review-audio-note">支持本地 MP3、WAV、M4A 回听。</span>
           <div id="review-playback" class="hidden">
             <button type="button" class="btn btn-xs btn-ghost" id="review-back" aria-label="后退五秒">−5 秒</button>

@@ -884,6 +884,49 @@ def test_project_hotwords_authorization_isolation_and_payload(review, monkeypatc
         rec.pcm.close()
 
 
+def test_recording_folder_picker_to_default_preview(review, monkeypatch, tmp_path):
+    """Exercise the button endpoint with the real OS picker's keyword-only signature."""
+    from unittest.mock import create_autospec
+    from paper_rag import web_server
+
+    folder = tmp_path / "录音 样本"
+    nested = folder / "第二天"
+    nested.mkdir(parents=True)
+    (folder / "甲.wav").write_bytes(recording(2))
+    (nested / "乙.WAV").write_bytes(recording(2, freq=520))
+    (folder / ".隐藏.wav").write_bytes(recording(2))
+    (folder / "笔记.txt").write_text("跳过非录音文件", encoding="utf8")
+    picker = create_autospec(web_server.pick_local_directory_native,
+                             side_effect=[None, RuntimeError("private-chooser-error"), folder])
+    monkeypatch.setattr(web_server, "pick_local_directory_native", picker)
+    with session(review) as client:
+        assert client.post(BASE + "pick-folder", json={"project": "外部"}).is_error
+        picker.assert_not_called()
+
+        def select():
+            return client.post(BASE + "pick-folder", json={"project": "甲"})
+
+        cancelled = select()
+        assert cancelled.status_code == 200 and cancelled.json()["cancelled"] is True
+        error = select()
+        assert error.status_code == 400 and "选择文件夹" in error.json()["user_message"]
+        assert "private-chooser-error" not in error.text and "导入中断" not in error.text
+        picked = select()
+        assert picked.status_code == 200 and picked.json()["path"] == str(folder)
+        assert picker.call_args.kwargs["prompt"] == "选择包含访谈录音的文件夹"
+        response = client.post(BASE + "folder-preview", json={
+            "project": "甲", "source_dir": picked.json()["path"], "engine": "filetrans",
+            "mode": "speakers", "folder": "01_访谈转录", "workspace": "", "hotwords": [],
+        })
+        assert response.status_code == 200, response.text
+        plan = response.json()
+        assert plan["runnable_count"] == plan["total_files"] == 2
+        assert {item["name"] for item in plan["items"]} == {"甲.wav", "第二天/乙.WAV"}
+        assert not client.get("/api/tasks").json()["active"]
+        assert client.post(BASE + "cancel-preview", json={"token": plan["token"]}).is_success
+        assert not list(review.engine.config.primary_dir.rglob("*转录稿*.json"))
+
+
 def test_batch_folder_import_failure_resume_and_multifile_upload(review, monkeypatch, tmp_path):
     monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
     folder = tmp_path / "田野录音夹"
@@ -1716,6 +1759,58 @@ def test_serial_queue_continues_after_preceding_failure(review, monkeypatch):
         assert calls == [1, 2]
 
 
+@pytest.mark.parametrize("batch", [False, True])
+def test_saved_transcript_warns_if_playback_missing_without_resubmitting(review, monkeypatch, tmp_path, batch):
+    calls = []
+    original = recording(2)
+    folder = tmp_path / "原音"
+    folder.mkdir()
+    source = folder / "甲.wav"
+    source.write_bytes(original)
+
+    async def fake_flash(*args, **kwargs):
+        calls.append(1)
+        return dict(usage={}, text="合成访谈。", turns=[
+            dict(start_ms=0, end_ms=900, text="合成访谈。", timing="sentence", speaker="", clip=1),
+        ])
+
+    def no_space(*args, **kwargs):
+        raise OSError("synthetic-private")
+
+    monkeypatch.setattr(qwen, "recognize", fake_flash)
+    with session(review) as client, monkeypatch.context() as patch:
+        if batch:
+            pv = client.post(BASE + "folder-preview", json=dict(
+                project="甲", source_dir=str(folder), engine="flash", mode="dialect",
+                folder="01_访谈转录", workspace="ws-1", hotwords=[])).json()
+            # Replacement after confirmation preview must never be bound to the original transcript.
+            source.write_bytes(recording(2, freq=720))
+            run = client.post(BASE + "batch-start", json=dict(
+                project="甲", token=pv["token"], confirmed=True, key="test_key_batch")).json()
+        else:
+            patch.setattr(service, "_persist_audio_binding", no_space)
+            run = start(client, preview(client, wav=original).json()["token"]).json()
+        task = wait(client, run["task_id"])
+        meta = task["meta"]
+        assert task["status"] == "attention" and "录音待关联" in task["summary"]
+        assert "可回听" not in task["summary"] and "synthetic-private" not in str(task)
+        assert meta["issues"][0]["file"] == meta["path"]
+        assert "无需重新转写" in meta["issues"][0]["reason"]
+        if batch:
+            assert meta["done_count"] == 1 and not meta["failed_count"]
+        else:
+            assert meta["searchable"] and not meta["audio_bound"]
+        scope = dict(project="甲", rel_path=meta["path"])
+        opened = client.post("/api/review/open", json=scope).json()
+        assert not opened["bound_audio"]["available"] and opened["bound_audio"]["audio_sha256"]
+        patch.undo()
+        rebound = client.post(BASE + "bind-audio", data=scope,
+                              files={"recording": ("恢复.wav", original, "audio/wav")}).json()
+        assert rebound["matched"] and rebound["bound_audio"]["available"]
+        assert not client.post(BASE + "list", json={"project": "甲"}).json()["batches"]
+        assert calls == [1]
+
+
 def test_persistent_bound_audio_playback_retranscribe_folder_and_unbind(review, monkeypatch, tmp_path):
     """Transcribed recordings auto-bind in #review-player, support Range streaming, segment re-transcribe, folder zero-copy, and unbind/rebind."""
     monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
@@ -1796,7 +1891,19 @@ def test_persistent_bound_audio_playback_retranscribe_folder_and_unbind(review, 
             json={"project": "甲", "rel_path": rel},
         ).json()
         assert after_unbind["bound_audio"]["available"] is False
-        assert after_unbind["bound_audio"]["audio_sha256"]
+        assert after_unbind["bound_audio"]["unlinked"]
+        sha = after_unbind["bound_audio"]["audio_sha256"]
+        meta_path = service._audio_meta_path(root, sha)
+        assert json.loads(meta_path.read_bytes()) == {"sha256": sha, "unlinked_paths": [rel]}
+        assert not (meta_path.parent / (sha + ".wav")).exists()
+
+        # Using the same recording with a different draft must not undo an explicit unlink.
+        other = "另一版.json"
+        (root / other).write_bytes((root / rel).read_bytes())
+        assert client.post(BASE + "bind-audio", data={"project": "甲", "rel_path": other},
+                           files={"recording": ("同一原音.wav", wav_single, "audio/wav")}).json()["bound"]
+        assert client.get(BASE + "bound-audio", params=dict(project="甲", rel_path=rel, lib=lib)).status_code == 404
+        assert client.get(BASE + "bound-audio", params=dict(project="甲", rel_path=other, lib=lib)).content == wav_single
 
         wrong_bind = client.post(
             BASE + "bind-audio",
@@ -1812,6 +1919,12 @@ def test_persistent_bound_audio_playback_retranscribe_folder_and_unbind(review, 
         ).json()
         assert ok_bind["bound"] is True and ok_bind["bound_audio"]["available"] is True
         assert ok_bind["bound_audio"]["name"] == "原音回绑.wav"
+        # A damaged copy with a valid-looking filename must not survive a verified rebind.
+        cached = root / service.CACHE / service.AUDIO_CACHE / (ok_bind["bound_audio"]["audio_sha256"] + ".wav")
+        cached.write_bytes(b"truncated")
+        rebound = client.post(BASE + "bind-audio", data={"project": "甲", "rel_path": rel},
+                              files={"recording": ("原音回绑.wav", wav_single, "audio/wav")})
+        assert rebound.json()["bound"] and cached.read_bytes() == wav_single
 
         # 6. Folder batch binds zero-copy via source_path without duplicating audio into cache dir
         folder_dir = tmp_path / "田野原音"
@@ -1928,6 +2041,88 @@ def test_transcript_file_preview_defaults_to_readable_edition_and_allows_origina
         assert raw["preview_edition"] == "original"
         assert "开弦工村" in raw["preview_text"]
         assert "嗯嗯。" in raw["preview_text"]
+
+
+def test_manual_binding_checks_source_and_survives_nested_rename_and_restore(review, tmp_path):
+    root = review.engine.config.primary_dir / "甲"
+    old = "A/子库/访谈.txt"
+    new = "B/子库/访谈.txt"
+    other = "AA/访谈.txt"
+    wav = recording(1)
+    for rel in (old, other):
+        (root / rel).parent.mkdir(parents=True)
+        (root / rel).write_text("说话人 1 00:00:00\n合成访谈。", encoding="utf8")
+    with TestClient(create_app(engine=review.engine, trash_dir_override=tmp_path / "trash"),
+                    headers={"X-PaperRAG-Library": backup.workspace(review.engine.config)}) as client:
+        def opened(rel):
+            return client.post("/api/review/open", json=dict(project="甲", rel_path=rel)).json()["bound_audio"]
+
+        def stream(rel):
+            return client.get(BASE + "bound-audio", params=dict(project="甲", rel_path=rel,
+                                                               lib=client.headers["X-PaperRAG-Library"]))
+        for rel in (old, other):
+            assert not opened(rel)["available"]
+            assert client.post(BASE+"bind-audio", data=dict(project="甲", rel_path=rel),
+                               files={"recording": ("样本.wav", wav, "audio/wav")}).json()["bound"]
+        args = dict(kb="primary", project="甲")
+        assert client.post("/api/subkb/rename", json=dict(**args, old_sub_kb="A", new_sub_kb="B")).is_success
+        assert opened(new)["available"] and opened(other)["available"]
+        assert stream(new).content == wav
+        (root / old).parent.mkdir(parents=True)
+        (root / old).write_text("说话人 1 00:00:00\n不同的人。", encoding="utf8")
+        assert not opened(old)["available"] and stream(old).status_code == 404
+        assert client.post(BASE+"unbind-audio", json=dict(project="甲", rel_path=other)).is_success
+        assert stream(new).content == wav and not opened(other)["available"]
+        original = (root / new).read_bytes()
+        (root / new).write_text("说话人 2 00:00:00\n同路径替换。", encoding="utf8")
+        assert not opened(new)["available"] and stream(new).status_code == 404
+        (root / new).write_bytes(original)
+        assert stream(new).content == wav
+        assert client.post("/api/file/trash", json=dict(**args, rel_path=new)).is_success
+        assert stream(new).status_code == 404
+        (root / new).write_bytes(original)
+        assert opened(new)["available"] and stream(new).content == wav
+        assert client.post(BASE+"unbind-audio", json=dict(project="甲", rel_path=new)).is_success
+        assert not list((root / service.CACHE / service.AUDIO_CACHE).glob("*.wav"))
+        (root/"空子库").mkdir()
+        assert client.post("/api/subkb/delete", json=dict(**args, sub_kb="空子库")).is_success
+        assert client.post("/api/subkb/delete", json=dict(**args, sub_kb="B")).status_code == 409
+
+
+def test_legacy_audio_link_requires_reselection_and_stale_pending_bind_is_rejected(review):
+    root = review.engine.config.primary_dir / "甲"
+    rel = "演示.txt"
+    target = root / rel
+    target.write_text("说话人 1 00:00:00\n原来如此。", encoding="utf8")
+    scope = dict(project="甲", rel_path=rel)
+    wav = recording(1)
+    with session(review) as client:
+        opened = client.post("/api/review/open", json=scope).json()
+        operation = dict(scope, audio_epoch=opened["audio_epoch"], audio_writer="a"*32,
+                         version=opened["version"], source_digest=opened["source_digest"])
+
+        def bind(n, content=wav):
+            return client.post(BASE+"bind-audio", data=dict(operation, audio_order=n),
+                               files={"recording": ("音频.wav", content, "audio/wav")})
+
+        first = bind(1).json()["bound_audio"]
+        link = service._manual_binding_path(root, rel)
+        link.write_text(json.dumps(dict(audio_sha256=first["audio_sha256"], rel_path=rel)), encoding="utf8")
+        reopened = client.post("/api/review/open", json=scope).json()
+        assert reopened["bound_audio"] == {"available": False, "needs_rebind": True}
+        assert link.is_file() and bind(2).json()["bound"]
+        assert client.post(BASE+"unbind-audio", json=dict(operation, audio_order=4)).is_success
+        assert not bind(3).is_success
+        assert not client.post("/api/review/open", json=scope).json()["bound_audio"]["available"]
+        second = bind(6, recording(1, freq=660)).json()["bound_audio"]
+        assert not bind(5).is_success and second["audio_sha256"] != first["audio_sha256"]
+        assert client.post("/api/review/open", json=scope).json()["bound_audio"] == second
+        target.write_text("说话人 2 00:00:00\n替换版本。", encoding="utf8")
+        assert not bind(7).is_success
+    target.write_text("说话人 1 00:00:00\n原来如此。", encoding="utf8")
+    with session(review) as client:
+        assert not bind(8).is_success
+        assert client.post("/api/review/open", json=scope).json()["bound_audio"] == second
 
 
 def test_external_imported_transcript_persistent_audio_bind_move_and_unbind(review, tmp_path):

@@ -16,6 +16,7 @@ from paper_rag.config import set_llm_config
 from paper_rag.evidence_routes import Evidence
 from paper_rag.review_core import ReviewCore
 from paper_rag.web_server import create_app
+from tests.browser_menus import evidence_action, review_action
 from tests.test_review_pipeline import _write_test_config, make_engine
 
 PASSWORD = "synthetic-password"
@@ -53,7 +54,7 @@ def run(page, base, root, received, channel):
     page.goto(base, wait_until="domcontentloaded")
     loc("#nav-cleaning").click()
     loc(f'#review-files [data-file="{FIRST}"]').click()
-    loc("#review-privacy").click()
+    review_action(page, "privacy")
     loc("#pr-mode").select_option("password")
     loc("#pr-secret").fill(PASSWORD)
     loc("#pr-again").fill(PASSWORD)
@@ -112,7 +113,7 @@ def run(page, base, root, received, channel):
     expect(button("again")).to_be_visible()
     shot("history")
     page.keyboard.press("Escape")
-    expect(loc("#review-privacy")).to_be_focused()
+    expect(loc("#review-more-btn")).to_be_focused()
     loc("#nav-evidence").click()
     loc(".ev-entry button").filter(has_text="600元").first.click()
     loc("#ev-privacy-here").click()
@@ -121,8 +122,7 @@ def run(page, base, root, received, channel):
     assert loc("#pr-text").evaluate("e=>e.value.slice(e.selectionStart,e.selectionEnd)") == "600元"
     expect(loc("#pr-copy")).not_to_contain_text("江墨兰")
     page.keyboard.press("Escape")
-    loc("#ev-more-btn").click()
-    loc("#ev-privacy").click()
+    evidence_action(page, "privacy")
     expect(loc("#pr-secret")).to_be_visible()
     page.keyboard.press("Escape")
     # The coding view must return to the same quotation, without inheriting a vault session.

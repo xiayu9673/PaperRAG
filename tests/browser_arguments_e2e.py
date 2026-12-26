@@ -6,6 +6,7 @@ from pathlib import Path
 import httpx
 from playwright.sync_api import expect
 
+from tests.browser_menus import select_panel
 from tests.browser_research_e2e import main
 from tests.test_qualitative_ai import Assistant, reply
 from tests.test_qualitative_curation import Tidy, rounds, seed
@@ -23,7 +24,7 @@ def exercise(page, engine, base, requests):
         return loc(f'[data-qa="{name}"]')
 
     def tab(name):
-        loc(f'[data-panel="{name}"]').click()
+        select_panel(page, name)
 
     def inp(name):
         return loc(f'dialog[open] [name="{name}"]').last

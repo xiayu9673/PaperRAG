@@ -18,13 +18,13 @@
   const policyPath = path => formatSubKbName(path).split("/").slice(0,-1).some(s=>s.trim()==="政策与档案");
   const supports = path => !policyPath(path) && /\.(txt|md|markdown|docx|srt|vtt|json)$/i.test(path) && !/\.(snapshot|ocr|oxr)\.md$/i.test(path);
   const compact = (s, n=110) => s?.length > n ? s.slice(0,n) + "…" : s || "";
-  const post = (action, body) => api("/api/review/" + action, {
+  const post = (action, body, progress=null) => api("/api/review/" + action, {
     method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body),
-  });
+  }, progress);
   const error = msg => new StudioProblem(msg);
   const byId = id => doc?.segments.find(s => s.id === id);
   const PAGE_SIZE = 40;
-  let project="", rel="", files=[], doc=null, view="original", target="", selected="";
+  let project="", projectIdentity, rel="", files=[], doc=null, view="original", target="", selected="";
   let filter="pending", type="", queueHidden=false, turnFilter="all", generation=0, saving=false;
   let requested=null, search="", panels=null, compactFiles=false;
   let policyCount=0;
@@ -51,6 +51,7 @@
     const canWrite = writable();
     hide("review-import", !canWrite);
     $("review-export").disabled = !hasDoc;
+    $("review-publish").disabled = !project;
     const classifyBtn = $("review-classify");
     if (classifyBtn) {
       classifyBtn.classList.toggle("hidden", !hasDoc || !canWrite);
@@ -91,7 +92,9 @@
   const projectInfo=()=>state.overview?.primary?.projects?.find(p=>p.project===project);
   const writable=()=>!!projectInfo() && !projectInfo().read_only;
   const scope = () => ({project, rel_path:rel, version:doc?.version});
-  const current = n => generation===n && state.activeView==="cleaning";
+  const current = n => generation===n && state.activeView==="cleaning" && state.selectedProject===project;
+  const sameDraft = base => base.project===project && project===state.selectedProject &&
+    base.rel_path===rel && !!doc && base.version===doc.version && state.activeView==="cleaning";
   const query = (root, selector) => root.querySelector(selector);
   const row = (title, value) => `<dt>${esc(title)}</dt><dd>${esc(value)}</dd>`;
   const closeBtn = `<button class="btn btn-ghost" type="button" onclick="closeModal()">关闭</button>`;
@@ -119,6 +122,7 @@
   const modal = (title, body, setup, wide=false) =>
     openModal(title,`<form class="modal-form rv-form">${body}</form>`, root => {
       const form = query(root, ".rv-form");
+      form.reviewScope = scope();
       form.onsubmit = e => e.preventDefault();
       setup(form);
     },{wide});
@@ -141,6 +145,7 @@
     window.ReviewEvaluation?.leave();
     selectionButton.classList.add("hidden");
     generation++;
+    watchSeq++;
     clearTimeout(pollTimer);
     stopPlayer();
     requested=null;
@@ -148,22 +153,30 @@
   }
   window.openReview = (projectName,path,segmentId,comparison=null) => {
     if (!projectName) return;
+    if (state.overview && !getPrimaryProjectObj(projectName))
+      return toast("这份访谈的项目已移走或改名，请重新选择。","error");
     closeDocDrawer();
     state.selectedProject = projectName;
     localStorage.setItem(SAVED_PROJECT_KEY, projectName);
-    requested = {path,segmentId,comparison};
+    requested = {project:projectName,path,segmentId,comparison};
     switchView("cleaning");
   };
 
   async function refresh() {
     const gen=++generation;
-    const desired=requested;
+    const desired=requested?.project===state.selectedProject ? requested : null;
     requested=null;
-    if (project !== state.selectedProject) {
+    if (project !== state.selectedProject || projectIdentity !== projectRef(state.selectedProject)) {
       project=state.selectedProject;
+      projectIdentity=projectRef(project);
       rel="";
       search="";
+      policyCount=0;
+      recentEdit=null;
+      watchSeq++;
+      clearTimeout(pollTimer);
       resetDoc();
+      empty("正在读取访谈稿列表…");
       files=[];
       $("review-files").innerHTML="";
       setJob(null);
@@ -210,6 +223,8 @@
     window.ReviewEvaluation?.leave();
     stopPlayer();
     doc=null; target=""; selected="";
+    turns.replaceChildren();
+    selectionButton.classList.add("hidden");
     view="original"; filter="pending"; type=""; queueHidden=false; turnFilter="all";
     queue.innerHTML="";
     hide("review-queue");
@@ -229,7 +244,7 @@
     const fileTitle=f=>counts.get(f.title)>1 ? f.rel_path.split("/").pop() : f.title || displayPath(f.rel_path);
     const list=files.map(f=>`<button type="button" data-file="${esc(f.rel_path)}" ${[f.title,f.rel_path].join(" ").toLowerCase().includes(search.toLowerCase())?"":"hidden"} aria-pressed="${rel===f.rel_path}" title="${esc(displayPath(f.rel_path))}">
       <strong>${esc(fileTitle(f))}</strong><small>${esc(formatSubKbName(f.rel_path.split("/").slice(0,-1).join("/")) || "未归类")}</small>
-      <small class="rv-indicator">${f.stale ? "原件已变更" : f.pending ? `${f.pending} 条待核对` : f.confirmed ? "已确认" : f.total ? `已检查 ${f.checked}/${f.total} 段` : "未开始"}</small></button>`).join("");
+      <small class="rv-indicator">${f.stale ? "原件已变更" : f.pending ? `${f.confirmed?"已确认 · ":""}${f.pending} 条待核对` : f.confirmed ? "已确认" : f.total ? `已检查 ${f.checked}/${f.total} 段` : "未开始"}</small></button>`).join("");
     box.innerHTML = `<div class="rv-line"><strong>访谈稿 · ${files.length}</strong><button type="button" class="icon-btn" aria-label="收起访谈稿" data-hide-files>✕</button></div>
       ${files.length>5?`<input type="search" placeholder="查找文件" aria-label="查找访谈稿" value="${esc(search)}" />`:""}
       <div class="rv-file-list">${list || '<small>未找到访谈稿</small>'}</div>`;
@@ -330,6 +345,9 @@
   }
 
   async function mutate(action, values={}, focus={}, container=null) {
+    if (container && (!container.isConnected || (container.reviewScope && !sameDraft(container.reviewScope)))) {
+      return report(error("文稿已切换，请在原稿中重新核对。"),container);
+    }
     if (!doc || saving) return;
     const gen=generation;
     const button=container?.querySelector('[type="submit"]');
@@ -541,7 +559,7 @@
       ${d.layers.length?`<small>同时加入词表　${d.layers.map(k=>layerNames[k]).join("、")}</small>`:""}
       <div class="rv-line"><strong data-picked></strong><span>${shortBtn("data-check-all",pre.items.length>80?"全选已显示位置":"全选可用位置")}${shortBtn("data-check-none","清空")}</span></div>
       <div class="rv-edit-list"></div>
-      <small>不会覆盖已有决定。各稿件仍需分别确认校对稿后才更新研究检索。</small>
+      <small>不会覆盖已有决定。确认校对稿后才更新研究检索，也可在「⋯」中批量确认发布。</small>
       <div class="modal-footer">${closeBtn}${shortBtn("data-return-edit","返回修改")}
         <button type="submit" id="review-bulk-apply" class="btn btn-primary">应用所选修改</button></div>`,form=>{
       const host=query(form,".rv-edit-list"),submit=query(form,"#review-bulk-apply");
@@ -1026,6 +1044,9 @@
     if("markHere" in b) return markHere(s);
     if("retranscribe" in b) {
       const file=links.get(currentAudioKey);
+      const source=scope();
+      const proposeHere=(values,focus,form)=>sameDraft(source)
+        ? mutate("propose",values,focus,form) : report(error("文稿已切换，请重新打开原稿核对。"),form);
       const useBoundAudio=!file && Boolean(boundAudioUrl);
       if(!file && !useBoundAudio) return notice("请先在上方重新关联本机录音。");
       const idx=doc.segments.findIndex(item=>item.id===s.id);
@@ -1041,7 +1062,7 @@
         contextBefore,
         contextAfter,
         onApplyProposal: (suggestion, rangeLabel, meta, formEl) =>
-          mutate("propose", {
+          proposeHere({
             segment_id: s.id,
             type: "text",
             target: "corrected",
@@ -1051,7 +1072,7 @@
             evidence: `${meta.model}${meta.hotwords?.length ? ` · 热词 ${meta.hotwords.length} 个` : ""}`,
           }, {target: s.id, filter: "pending"}, formEl),
         onAddListenNote: (text, rangeLabel, meta, formEl) =>
-          mutate("propose", {
+          proposeHere({
             segment_id: s.id,
             type: "listen",
             reason: `${meta.crosscheck ? "多模型核验" : "局部重转"}（${rangeLabel}）：${text}`,
@@ -1138,6 +1159,7 @@
       const c=stats.counts;
       const impact=await window.EvidenceUI?.impact(proj);
       host.innerHTML=`<p class="review-caption">本机另有 ${c.annotations} 条标注、${c.gaps} 条缺口、${c.reports} 份报告、${c.rules} 条词条及 ${c.proposals} 条校对记录。</p>
+        ${impact?.notebooks?'<p class="review-caption">还会清除 '+impact.notebooks+' 个论文研究本及其决定与接续记录。请先在研究证据中导出或备份。</p>':""}
         ${impact?.total?'<p class="review-caption">另将清除 '+impact.total+' 条研究摘录、'+impact.topics+' 个问题或论点及 '+impact.uses+' 条用途。项目记录导出不含研究证据，需要保留时请先备份。</p>':""}
         ${impact?.codes?'<p class="review-caption">还会清除本项目的 '+impact.codes+' 个编码和 '+impact.marks+' 份赋码记录及其历史。项目记录导出不包含这些内容，请先备份。</p>':""}
         ${impact?.cases||impact?.notes?'<p class="review-caption">将清除 '+impact.cases+' 个案例及属性、'+impact.notes+' 篇研究备忘和格内概括，包括归档与历史。项目记录导出不包含这些内容，需保留时请先备份。</p>':""}
@@ -1402,8 +1424,11 @@
       });
   }
 
-  // Keep only a File in memory. Across page reloads remember its hashed identity for reconnection.
+  // Playback uses a local File immediately. Durable changes are scoped to the open transcript.
   const links=new Map();
+  const audioChanges=new Map();
+  const audioWriter=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,"0")).join("");
+  let audioOrder=0, pickingOrder=0;
   const audioNote=$("review-audio-note");
   const audioHint=audioNote.textContent;
   const linkBtn=$("review-link-audio");
@@ -1449,7 +1474,19 @@
   }
   async function restoreAudio() {
     const key=audioKey();
+    renderBindingState();
+    if(audioChanges.get(key)?.removing)return;
     if(links.has(key)) return attach(links.get(key),key);
+    if(doc.bound_audio?.needs_rebind){
+      linkBtn.textContent="重新关联录音";
+      audioNote.textContent="无法核对原来的录音与这份稿件是否对应。请重新选择录音。";
+      return;
+    }
+    if(doc.bound_audio?.unlinked)return;
+    if(doc.bound_audio?.audio_sha256 && !doc.bound_audio.available){
+      audioNote.textContent="本机未找到对应录音。点「关联录音」选择原文件，无需重新转写。";
+      return;
+    }
     const original=window.TranscriptionUI?.takeFile(project,rel,doc.source_digest);
     if(original){
       attach(original,key);
@@ -1499,11 +1536,78 @@
     linkBtn.textContent="更换录音";
     audioNote.textContent="正在读取录音…";
   }
+  function renderBindingState(){
+    const change=doc && audioChanges.get(audioKey());
+    const label=$("review-binding-status"),retry=$("review-binding-retry");
+    const dismiss=$("review-binding-dismiss");
+    label.textContent=change?.error || (change ? (change.removing?"正在解除关联…":"正在保存本机关联…") : "");
+    hide(label.id,!label.textContent);
+    hide(retry.id,!change?.error);
+    hide(dismiss.id,!change?.error);
+    dismiss.onclick=change?.error ? ()=>{
+      if(doc && audioChanges.get(audioKey())===change){
+        audioChanges.delete(audioKey());
+        renderBindingState();
+      }
+    } : null;
+    retry.textContent=change?.removing?"重试解除":"重试关联";
+    retry.onclick=change?.error ? ()=>{
+      if(doc && !doc.stale && writable() && audioChanges.get(audioKey())===change)
+        saveAudioChoice(change.file);
+    } : null;
+  }
+  async function saveAudioChoice(file){
+    const key=audioKey(), removing=!file;
+    const change={file,removing};
+    audioChanges.set(key,change);
+    const fields={...scope(), source_digest:doc.source_digest, audio_epoch:doc.audio_epoch,
+      audio_writer:audioWriter, audio_order:++audioOrder};
+    renderBindingState();
+    try{
+      let result;
+      if(removing){
+        result=await api("/api/transcription/unbind-audio",{method:"POST",keepalive:true,
+          headers:{"Content-Type":"application/json"},body:JSON.stringify(fields)});
+      }else{
+        const body=new FormData();
+        for(const [name,value] of Object.entries(fields))body.append(name,value);
+        body.append("recording",file);
+        result=await api("/api/transcription/bind-audio",{method:"POST",body});
+      }
+      if(audioChanges.get(key)!==change)return;
+      if(removing && !result.ok)throw error("请稍后重试解除关联。");
+      if(!removing && (!result.bound || !result.bound_audio?.available)){
+        if(result.matched===false){
+          links.delete(key);
+          audioChanges.delete(key);
+          if(doc && audioKey()===key){
+            stopPlayer();
+            restoreAudio();
+            notice("这份录音与转写时使用的录音不一致。请重新选择原录音。");
+          }
+          return;
+        }
+        throw error("还无法保存关联，请核对文件后重试。");
+      }
+      audioChanges.delete(key);
+      if(doc && audioKey()===key){
+        doc.bound_audio=removing ? {available:false} : result.bound_audio;
+        renderBindingState();
+      }
+    }catch(err){
+      if(audioChanges.get(key)!==change)return;
+      change.error=removing ? "还不能确认录音已解除关联。" : "录音关联未能保存。";
+      change.error+=" "+issueMessage(err);
+      if(doc && audioKey()===key && state.activeView==="cleaning")renderBindingState();
+      else toast(change.error,"error");
+    }
+  }
   let pickingKey;
   linkBtn.onclick=()=>{pickingKey=audioKey();picker.click();};
   picker.oncancel=()=>{pendingTurn=null;pickingKey=null;};
   picker.onchange=async()=>{
     const key=pickingKey || audioKey(),file=picker.files[0];
+    const choice=++pickingOrder;
     pickingKey=null;picker.value="";
     if (!file || key!==audioKey() || !doc) return;
     if (!/\.(mp3|wav|m4a)$/i.test(file.name)) return notice("请选择 MP3、WAV 或 M4A 录音。");
@@ -1511,23 +1615,17 @@
       const ident=await storageKey(key),name=await audioHash(file);
       const known=localStorage.getItem(ident);
       if (known && known!==name && !await confirmAction("录音与上次不同","这份访谈已有其他录音记录。请确认新录音和当前转录稿对应，原录音不会被改写。","更换录音")) return;
-      if(key!==audioKey() || state.activeView!=="cleaning")return;
+      if(choice!==pickingOrder || key!==audioKey() || state.activeView!=="cleaning")return;
       localStorage.setItem(ident,name);
     } catch { /* Still usable without persistent browser storage. */ }
+    if(choice!==pickingOrder || !doc || doc.stale || key!==audioKey() || state.activeView!=="cleaning")return;
     attach(file,key);
-    // Persist local playback binding in writable projects (both PaperRAG transcripts and externally imported files).
-    if (writable() && !doc.stale) {
-      const bindProject=project, bindRel=rel, bindDoc=doc;
-      const body=new FormData();
-      body.append("project",bindProject);
-      body.append("rel_path",bindRel);
-      body.append("recording",file);
-      api("/api/transcription/bind-audio",{method:"POST",body}).then(res=>{
-        if(res?.bound && bindDoc===doc && res.bound_audio) bindDoc.bound_audio=res.bound_audio;
-      }).catch(()=>{});
-    }
+    if(writable())saveAudioChoice(file);
   };
   function forgetProject(proj) {
+    const run=publications.get(proj);
+    if (run) {run.stopping=true;publications.delete(proj);clearClientTaskState(run.id);}
+    for(const key of audioChanges.keys())if(JSON.parse(key)[0]===proj)audioChanges.delete(key);
     for (const [id, record] of state.tasks.reviewJobs) {
       if (record.project===proj) {
         state.tasks.reviewJobs.delete(id);
@@ -1544,19 +1642,13 @@
     if(project===proj) stopPlayer();
   }
   $("review-unlink").onclick=()=>{
-    const wasBound=Boolean(boundAudioUrl || doc?.bound_audio?.available);
-    const unbindProject=project, unbindRel=rel;
-    if (doc?.bound_audio) doc.bound_audio={available:false, audio_sha256:doc.bound_audio.audio_sha256 || ""};
-    links.delete(currentAudioKey);
-    storageKey(currentAudioKey).then(id=>localStorage.removeItem(id)).catch(()=>{});
+    if(!doc || doc.stale || currentAudioKey!==audioKey())return;
+    ++pickingOrder;
+    const key=audioKey();
+    links.delete(key);
+    storageKey(key).then(id=>localStorage.removeItem(id)).catch(()=>{});
     stopPlayer();
-    if (wasBound && unbindProject && unbindRel) {
-      api("/api/transcription/unbind-audio",{
-        method:"POST",
-        headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({project:unbindProject, rel_path:unbindRel}),
-      }).catch(()=>{});
-    }
+    if(writable())saveAudioChoice(null);
   };
   audio.onloadedmetadata=()=>{
     const src=activeAudioSrc();
@@ -2326,7 +2418,7 @@
     if(!writable())return;
     const proj=project;
     openMaterialImport({kb:"primary",project:proj,sub_kb:"",autoSync:true,onSaved:path=>{
-      if(project===proj && state.activeView==="cleaning")requested={path};
+      if(project===proj && state.activeView==="cleaning")requested={project:proj,path};
     }});
   };
   $("review-classify")?.addEventListener("click",()=>{
@@ -2348,16 +2440,21 @@
       syncMoreMenuState();
     });
   });
-  $("review-privacy")?.addEventListener("click",()=>{
+  function closeToolMenu(){
     setMoreMenuOpen(false);
+    // A dialog can only restore focus to a visible launcher, including in WebKit.
+    moreBtn?.focus({preventScroll:true});
+  }
+  $("review-privacy")?.addEventListener("click",()=>{
+    closeToolMenu();
     if(doc) window.PrivacyUI?.open(project,rel);
   });
   $("review-consistency")?.addEventListener("click",()=>{
-    setMoreMenuOpen(false);
+    closeToolMenu();
     if(doc) window.ConsistencyUI?.open(project,rel);
   });
   $("review-evaluate")?.addEventListener("click",()=>{
-    setMoreMenuOpen(false);
+    closeToolMenu();
     if(!doc || doc.stale) return;
     window.ReviewEvaluation?.open({
       scope:scope(), doc, download, locate(p,action) {
@@ -2383,5 +2480,205 @@
   $("review-start").onclick=()=>{setMoreMenuOpen(false);startDialog();};
   $("review-glossary").onclick=()=>{setMoreMenuOpen(false);glossary();};
   $("review-export").onclick=()=>{setMoreMenuOpen(false);exportDialog();};
-  window.ReviewUI={position:()=>({path:rel,segmentId:target}),refresh,leave,settings,forgetProject,prepareRemoval,supports,taskCard,taskAction,refreshNotifications,computeEstimatedTimes};
+  // Keep the queue in this window. Each item goes through the library gate, so
+  // hiding the dialog is safe and an interrupted run can be re-planned from disk.
+  const publications = new Map();
+  const publishButton = $("review-publish");
+  const publishLabel = "批量确认发布校对稿";
+  const outputRow = (item, text) => `<div class="rv-publish-result"><span>${esc(displayPath(item.rel_path))}</span><small>${esc(text)}</small></div>`;
+
+  function publicationDialog(proj, run=null) {
+    const previous = document.activeElement;
+    openModal(publishLabel+" · "+formatProjectName(proj),
+      `<form class="modal-form rv-form rv-publish" aria-label="${publishLabel}"></form>`, root=>{
+        const form = query(root,".rv-publish");
+        form.onsubmit=e=>e.preventDefault();
+        if (run) {
+          run.form=form;
+          if (run.active) showPublishing(run);
+          else showPublished(run);
+        } else previewPublication(form,proj);
+      }, {wide:true, onClose:()=>{
+        if (previous?.isConnected && previous.offsetWidth) previous.focus({preventScroll:true});
+        else if (state.activeView==="cleaning") moreBtn?.focus({preventScroll:true});
+      }});
+  }
+
+  async function previewPublication(form,proj) {
+    form.innerHTML=`<div role="status">正在核对原件、校对记录和检索状态…</div>
+      <div class="modal-footer">${closeBtn}</div>`;
+    query(form,"button").focus();
+    let items;
+    try {
+      ({items}=await post("publish_preview",{project:proj}));
+    } catch(err) {
+      if (!form.isConnected) return;
+      form.innerHTML=`<div role="alert">${esc(issueMessage(err))}</div>
+        <div class="modal-footer">${closeBtn}${shortBtn("data-recheck","重新检查")}</div>`;
+      query(form,"[data-recheck]").onclick=()=>previewPublication(form,proj);
+      query(form,"[data-recheck]").focus();
+      return;
+    }
+    if (!form.isConnected) return;
+    const selectable=items.filter(i=>i.stamp || i.repair_id);
+    const skipped=items.filter(i=>i.reason);
+    const mounted=getPrimaryProjectObj(proj)?.read_only;
+    const description = i => i.repair_id ? "仅补建检索" :
+      [i.published?"更新确认稿":"首次发布",i.pending?`待核对 ${i.pending} 条`:`已检查 ${i.checked}/${i.total} 段`].join(" · ");
+    form.innerHTML=`
+      ${mounted?"<small>外部只读挂载 · 只更新工作台中的校对记录和检索，原件受保护。</small>":""}
+      ${selectable.length?`
+        <div class="rv-line"><label class="inline-check"><input type="checkbox" id="rv-publish-all">全选可处理稿件</label>
+          <strong class="rv-publish-summary" role="status"></strong></div>
+        <small>有待核对建议的草稿默认不选。只发布已接受的忠实校对内容，保留待核对项。原件不变，旧版 AI 摘要移入修改记录。</small>`:
+        `<strong>${items.length?"没有需要批量发布或补建检索的稿件。":"还没有校对记录。请先打开访谈稿核对内容。"}</strong>`}
+      <div class="rv-publish-list">
+        ${selectable.map((item,i)=>`<label class="rv-publish-row">
+          <input type="checkbox" data-pick="${i}" ${!item.pending||item.repair_id?"checked":""}>
+          <span>${esc(displayPath(item.rel_path))}</span><small>${esc(description(item))}</small>
+        </label>`).join("")}
+        ${skipped.length?`<details ${selectable.length?"":"open"}><summary>已跳过 ${skipped.length} 份</summary>
+          ${skipped.map(i=>outputRow(i,i.reason)).join("")}</details>`:""}
+      </div>
+      <div class="modal-footer">${closeBtn}${selectable.length?`<button type="button" class="btn btn-primary" id="rv-publish-go"></button>`:""}</div>`;
+    if (!selectable.length) { query(form,"button").focus(); return; }
+    const all=query(form,"#rv-publish-all"), go=query(form,"#rv-publish-go");
+    const checks=Array.from(form.querySelectorAll("[data-pick]"));
+    const chosen=()=>checks.filter(c=>c.checked).map(c=>selectable[Number(c.dataset.pick)]);
+    const update=()=>{
+      const rows=chosen(), repairs=rows.filter(i=>i.repair_id).length;
+      const pending=rows.reduce((sum,i)=>sum+(i.stamp?i.pending:0),0);
+      all.checked=rows.length===checks.length;
+      all.indeterminate=!!rows.length && !all.checked;
+      query(form,".rv-publish-summary").textContent=`已选 ${rows.length}/${checks.length} 份`+
+        (pending?` · 保留 ${pending} 条待核对`:"")+(repairs?` · 仅补检索 ${repairs} 份`:"");
+      go.disabled=!rows.length;
+      go.textContent=repairs===rows.length && repairs ? `补建检索 ${repairs} 份` :
+        `确认发布 ${rows.length-repairs} 份`+(repairs?"并补建检索":"");
+    };
+    all.onchange=()=>{ for (const c of checks) c.checked=all.checked; };
+    form.onchange=update;
+    update();
+    all.focus();
+    go.onclick=()=>{
+      if (go.disabled || publications.get(proj)?.active) return;
+      const rows=chosen();
+      if (!rows.length) return;
+      form.onchange=null;
+      const run={proj,form,rows,skipped:items.length-rows.length,id:"publish-"+proj};
+      publications.set(proj,run);
+      publishQueue(run,rows);
+    };
+  }
+
+  function showPublishing(run) {
+    const form=run.form;
+    if (!form?.isConnected) return;
+    form.innerHTML=`<strong role="status"></strong><progress aria-label="批量发布进度"></progress>
+      <div data-current></div><small>可收起后继续使用工作台。请保持窗口打开。停止后会完成当前稿件，已保存的结果保留。</small>
+      <div class="modal-footer">${shortBtn("data-stop","停止后续处理")}
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">收起</button></div>`;
+    const stop=query(form,"[data-stop]");
+    stop.disabled=run.stopping;
+    stop.onclick=()=>{run.stopping=true;stop.disabled=true;updatePublication(run);};
+    query(form,".btn-secondary").focus();
+    updatePublication(run);
+  }
+
+  function updatePublication(run) {
+    const {form,current,total,proj}=run;
+    const label=run.stopping?"完成当前稿件后停止":"正在更新工作台检索";
+    const detail=run.parts ? `本稿已处理 ${run.parts.done}/${run.parts.total} 个片段` : "";
+    const value=current+(run.parts?run.parts.done/run.parts.total:0);
+    if (form?.isConnected) {
+      query(form,"strong").textContent=`${label} · 已处理 ${current}/${total} 份`;
+      const bar=query(form,"progress");
+      bar.max=total; bar.value=value;
+      query(form,"[data-current]").textContent=[displayPath(run.path),detail].filter(Boolean).join(" · ");
+    }
+    setClientTaskState(run.id,{kind:"review_publish",title:publishLabel+" · "+proj,stage_label:label,
+      status:"running",current,total,percent:100*value/total,detail:detail||"可在此查看进度或停止",meta:{project:proj}});
+  }
+
+  async function publishQueue(run,rows) {
+    if (run.active || !rows.length) return;
+    Object.assign(run,{active:true,stopping:false,total:rows.length,current:0,path:rows[0].rel_path,parts:null});
+    showPublishing(run);
+    for (const item of rows) {
+      if (run.stopping) break;
+      run.path=item.rel_path;
+      run.parts=null;
+      updatePublication(run);
+      const body={project:run.proj,rel_path:item.rel_path,confirmed:true,progressive:true};
+      if (item.repair_id) body.repair_id=item.repair_id;
+      else Object.assign(body,{stamp:item.stamp,include_pending:!!item.pending});
+      try {
+        const result=await post("publish_item",body,frame=>{
+          if (frame.total && publications.get(run.proj)===run) {
+            run.parts=frame;
+            updatePublication(run);
+          }
+        });
+        item.repair_id=result.published_id;
+        item.status=result.indexed?"ready":"repair";
+        item.message=result.indexed?"已发布，可检索":"已保存，检索待更新";
+        if (project===run.proj) {
+          const file=files.find(f=>f.rel_path===item.rel_path);
+          if (file) file.confirmed=true;
+        }
+      } catch(err) {
+        item.status="error";
+        item.message=issueMessage(err);
+        // A dropped response may follow a commit. Recheck on disk before sending anything else.
+        if (item.message===uncertainMessage) run.stopping=true;
+      }
+      invalidateFrontendSearchCache();
+      run.current++;
+    }
+    run.active=false;
+    if (publications.get(run.proj)!==run) return;
+    showPublished(run);
+    if (project===run.proj && state.activeView==="cleaning") {
+      const file=files.find(f=>f.rel_path===rel);
+      if (file && !saving && rows.some(i=>i.rel_path===rel && i.status)) await openFile(file,target);
+      else renderFiles();
+    }
+  }
+
+  function showPublished(run) {
+    const {form,rows,proj}=run;
+    const ready=rows.filter(i=>i.status==="ready").length;
+    const repairs=rows.filter(i=>i.status==="repair");
+    const errors=rows.filter(i=>i.status==="error").length;
+    const remaining=rows.length-ready-repairs.length-errors;
+    const summary=[`已发布且可检索 ${ready} 份`, repairs.length && `已保存待补检索 ${repairs.length} 份`,
+      errors && `需检查 ${errors} 份`, remaining && `未开始 ${remaining} 份`, run.skipped && `跳过或未选 ${run.skipped} 份`].filter(Boolean).join(" · ");
+    const done=ready===rows.length;
+    setClientTaskState(run.id,{kind:"review_publish",title:publishLabel+" · "+proj,
+      status:done?"done":"attention",stage_label:done?"工作台检索已更新":"请核对批量发布结果",
+      detail:summary,summary,current:ready,total:rows.length,percent:100*ready/rows.length,meta:{project:proj}});
+    if (!form?.isConnected) return;
+    form.innerHTML=`<strong class="rv-publish-summary" role="status">${esc(summary)}</strong>
+      ${repairs.length?"<small>检查原件和本机检索模型后重试。只补建已保存版本的检索，不会重复发布。</small>":""}
+      ${errors||remaining?"<small>请重新检查范围，核对未完成的稿件后再发布。</small>":""}
+      <div class="rv-publish-list">${rows.map(i=>outputRow(i,i.message||"未开始")).join("")}</div>
+      <div class="modal-footer">${closeBtn}${shortBtn("data-recheck","重新检查范围")}
+      ${repairs.length?`<button type="button" class="btn btn-primary" data-repair>重试检索更新 ${repairs.length} 份</button>`:""}</div>`;
+    query(form,"[data-recheck]").onclick=()=>previewPublication(form,proj);
+    const retry=query(form,"[data-repair]");
+    if (retry) retry.onclick=()=>publishQueue(run,repairs);
+    (retry||query(form,"button")).focus();
+  }
+
+  publishButton.onclick=()=>{
+    closeToolMenu();
+    const run=publications.get(project);
+    publicationDialog(project,run?.active?run:null);
+  };
+  function showPublicationTask(proj) {
+    const run=publications.get(proj);
+    if (run) publicationDialog(proj,run);
+  }
+
+  window.ReviewUI={position:()=>({path:rel,segmentId:target}),refresh,leave,settings,forgetProject,prepareRemoval,supports,taskCard,taskAction,refreshNotifications,computeEstimatedTimes,showPublicationTask};
 })();

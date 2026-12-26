@@ -7,6 +7,7 @@ document annotations, or future primary-source cleaning audit records.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -17,11 +18,70 @@ from pathlib import Path
 from typing import Any
 
 from paper_rag import evidence_store, qualitative
+from paper_rag.platform_utils import check_unlinked
 
 VALID_READ_STATUSES = ("unread", "reading", "read", "core", "counterexample")
 VALID_CLEAN_STATUSES = ("raw", "needs_review", "cleaned", "verified")
 VALID_GAP_STATUSES = ("open", "done")
 VALID_GAP_SOURCES = ("human", "ai")
+VALID_READER_TABS = ("preview", "ocr", "chunks")
+
+
+def _normalize_reading_position(raw: Any) -> dict[str, Any] | None:
+    """Validate and normalize a persisted reader position payload."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("reading_position must be a JSON object")
+    if not raw:
+        return None
+    page_raw = raw.get("page", 0)
+    if isinstance(page_raw, bool) or not isinstance(page_raw, (int, float)):
+        raise ValueError("reading_position.page must be an integer")
+    page = max(0, min(100000, int(page_raw)))
+    scroll_raw = raw.get("scroll", 0.0)
+    if isinstance(scroll_raw, bool) or not isinstance(scroll_raw, (int, float)):
+        raise ValueError("reading_position.scroll must be a number")
+    scroll_f = float(scroll_raw)
+    if scroll_f != scroll_f or scroll_f < 0.0 or scroll_f > 1.0:
+        scroll_f = max(0.0, min(1.0, 0.0 if scroll_f != scroll_f else scroll_f))
+    scroll = round(scroll_f, 4)
+    tab_raw = str(raw.get("tab") or "preview").strip()
+    tab = tab_raw if tab_raw in VALID_READER_TABS else "preview"
+    full = bool(raw.get("full", False))
+    updated_raw = raw.get("updated_at", 0)
+    if isinstance(updated_raw, bool) or not isinstance(updated_raw, (int, float)):
+        updated_at = 0
+    else:
+        updated_at = max(0, int(updated_raw))
+    # Browser text offsets use UTF-16 units. Store numbers only, never words from the page.
+    offset, inset = raw.get("offset"), raw.get("inset", 0)
+    anchor = {}
+    if offset is not None:
+        if (type(offset) is not int or not 0 <= offset <= 4_000_000
+                or type(inset) is not int or not -256 <= inset <= 512):
+            raise ValueError("invalid reading anchor")
+        anchor = {"offset": offset, "inset": inset}
+    if page <= 0 and scroll <= 0.0 and not anchor:
+        return None
+    return {
+        "page": page,
+        "scroll": scroll,
+        "tab": tab,
+        "full": full,
+        "updated_at": updated_at,
+        **anchor,
+    }
+
+
+def _decode_reading_position(raw: str) -> dict[str, Any] | None:
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+        return _normalize_reading_position(parsed)
+    except Exception:
+        return None
 
 THEORY_STARTER_SUBKBS = [
     ("01_核心理论", "核心理论框架、经典原著与奠基性文献", 0),
@@ -52,6 +112,26 @@ def is_fieldnotes_path(relative_path: str) -> bool:
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _automatic_stamp(year: str, author: str, updated: str) -> str:
+    """Recognize unchanged automatic metadata even when an older client edits this library."""
+    payload = json.dumps([year, author, updated], ensure_ascii=False)
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _definitely_absent(root: Path, rel: str) -> bool:
+    """An unavailable directory, link, or permission error does not establish deletion."""
+    if not rel or Path(rel).is_absolute() or ".." in Path(rel).parts:
+        return False
+    try:
+        target = check_unlinked(root / rel, root)
+        target.lstat()
+    except FileNotFoundError:
+        return root.is_dir()
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return False
 
 
 def normalize_relative_path(raw: str) -> str:
@@ -153,10 +233,13 @@ class StudioStore:
                     clean_status TEXT NOT NULL DEFAULT 'raw',
                     note TEXT NOT NULL DEFAULT '',
                     reading_note TEXT NOT NULL DEFAULT '',
+                    reading_position_json TEXT NOT NULL DEFAULT '',
+                    page_ocr_json TEXT NOT NULL DEFAULT '',
                     ai_summary TEXT NOT NULL DEFAULT '',
                     ai_summary_model TEXT NOT NULL DEFAULT '',
                     ai_summary_updated_at TEXT NOT NULL DEFAULT '',
                     metadata_probed INTEGER NOT NULL DEFAULT 0,
+                    metadata_auto TEXT NOT NULL DEFAULT '',
                     material_kind TEXT NOT NULL DEFAULT '',
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (kb, project, relative_path)
@@ -238,6 +321,8 @@ class StudioStore:
             )
             self._conn.executescript(evidence_store.SCHEMA)
             self._conn.executescript(qualitative.SCHEMA)
+            from paper_rag.research.ledger import SCHEMA as research_schema
+            self._conn.executescript(research_schema)
             # Studio and MCP can open the same legacy database at the same time.
             self._conn.execute("BEGIN IMMEDIATE")
             try:
@@ -245,7 +330,7 @@ class StudioStore:
                     str(r["name"])
                     for r in self._conn.execute("PRAGMA table_info(doc_annotations)").fetchall()
                 }
-                for col_name in ("title", "reading_note", "ai_summary", "ai_summary_model", "ai_summary_updated_at"):
+                for col_name in ("title", "reading_note", "reading_position_json", "page_ocr_json", "ai_summary", "ai_summary_model", "ai_summary_updated_at", "metadata_auto"):
                     if col_name not in cols:
                         self._conn.execute(
                             f"ALTER TABLE doc_annotations ADD COLUMN {col_name} TEXT NOT NULL DEFAULT ''"
@@ -718,6 +803,11 @@ class StudioStore:
         gap.pop("import_key", None)
         return gap
 
+    def get_gap(self, gap_id: int) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM gap_items WHERE id = ?", (gap_id,)).fetchone()
+            return self._decode_gap(row) if row else None
+
     def list_gaps(
         self,
         *,
@@ -841,6 +931,8 @@ class StudioStore:
     def _decode_annotation(self, row: sqlite3.Row) -> dict[str, Any]:
         keys = set(row.keys())
         return {
+            "page_revision": (hashlib.sha256(row["page_ocr_json"].encode()).hexdigest()
+                              if "page_ocr_json" in keys and row["page_ocr_json"] else ""),
             "kb": str(row["kb"]),
             "project": str(row["project"]),
             "relative_path": str(row["relative_path"]),
@@ -854,12 +946,23 @@ class StudioStore:
                              else str(row["clean_status"])),
             "note": str(row["note"]),
             "reading_note": str(row["reading_note"]) if "reading_note" in keys else "",
+            "reading_position": _decode_reading_position(
+                str(row["reading_position_json"]) if "reading_position_json" in keys else ""
+            ),
             "ai_summary": str(row["ai_summary"]) if "ai_summary" in keys else "",
             "ai_summary_model": str(row["ai_summary_model"]) if "ai_summary_model" in keys else "",
             "ai_summary_updated_at": str(row["ai_summary_updated_at"]) if "ai_summary_updated_at" in keys else "",
             "metadata_probed": bool(int(row["metadata_probed"])) if "metadata_probed" in keys else False,
             "updated_at": str(row["updated_at"]),
         }
+
+    def page_ocr_record(self, kb, project, rel):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT page_ocr_json FROM doc_annotations WHERE kb=? AND project=? AND relative_path=?",
+                (kb, project, normalize_relative_path(rel)),
+            ).fetchone()
+            return row[0] if row else ""
 
     def get_annotation(
         self, kb: str, relative_path: str, project: str = ""
@@ -888,6 +991,8 @@ class StudioStore:
                     "clean_status": "verified" if kb == "primary" and is_policy_path(norm_rel) else "raw",
                     "note": "",
                     "reading_note": "",
+                    "reading_position": None,
+                    "page_revision": "",
                     "ai_summary": "",
                     "ai_summary_model": "",
                     "ai_summary_updated_at": "",
@@ -929,10 +1034,12 @@ class StudioStore:
         clean_status: str | None = None,
         note: str | None = None,
         reading_note: str | None = None,
+        reading_position: dict[str, Any] | None = None,
         ai_summary: str | None = None,
         ai_summary_model: str | None = None,
         ai_summary_updated_at: str | None = None,
         metadata_probed: bool | None = None,
+        _from_indexer: bool = False,
     ) -> dict[str, Any]:
         if kb not in {"theory", "primary"}:
             raise ValueError("kb must be 'theory' or 'primary'")
@@ -991,6 +1098,20 @@ class StudioStore:
                 new_clean = stored[0] if stored else "raw"
             new_note = note if note is not None else cur_val["note"]
             new_reading_note = reading_note if reading_note is not None else cur_val.get("reading_note", "")
+            if reading_position is not None:
+                norm_pos = _normalize_reading_position(reading_position)
+                new_reading_pos_json = (
+                    json.dumps(norm_pos, ensure_ascii=False, separators=(",", ":"))
+                    if norm_pos
+                    else ""
+                )
+            else:
+                cur_pos = cur_val.get("reading_position")
+                new_reading_pos_json = (
+                    json.dumps(cur_pos, ensure_ascii=False, separators=(",", ":"))
+                    if cur_pos
+                    else ""
+                )
             new_ai_summary = ai_summary if ai_summary is not None else cur_val["ai_summary"]
             new_ai_model = (
                 ai_summary_model if ai_summary_model is not None else cur_val["ai_summary_model"]
@@ -1006,14 +1127,17 @@ class StudioStore:
                 else int(bool(cur_val.get("metadata_probed", False)))
             )
             now = _utc_now()
+            # An unmarked (legacy or manually edited) annotation never becomes disposable.
+            stamp = _automatic_stamp(new_year, new_author, now) if _from_indexer else ""
+            previous = _automatic_stamp(cur_val["year_or_date"], cur_val["author_or_role"], cur_val["updated_at"])
             self._conn.execute(
                 """
                 INSERT INTO doc_annotations(
                     kb, project, relative_path, title, year_or_date, author_or_role,
                     tags_json, read_status, clean_status, note, reading_note,
-                    ai_summary, ai_summary_model, ai_summary_updated_at,
-                    metadata_probed, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    reading_position_json, ai_summary, ai_summary_model, ai_summary_updated_at,
+                    metadata_probed, updated_at, metadata_auto
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(kb, project, relative_path) DO UPDATE SET
                     title = excluded.title,
                     year_or_date = excluded.year_or_date,
@@ -1023,10 +1147,13 @@ class StudioStore:
                     clean_status = excluded.clean_status,
                     note = excluded.note,
                     reading_note = excluded.reading_note,
+                    reading_position_json = excluded.reading_position_json,
                     ai_summary = excluded.ai_summary,
                     ai_summary_model = excluded.ai_summary_model,
                     ai_summary_updated_at = excluded.ai_summary_updated_at,
                     metadata_probed = excluded.metadata_probed,
+                    metadata_auto = CASE WHEN doc_annotations.metadata_auto = ?
+                                         THEN excluded.metadata_auto ELSE '' END,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -1041,11 +1168,14 @@ class StudioStore:
                     new_clean,
                     new_note,
                     new_reading_note,
+                    new_reading_pos_json,
                     new_ai_summary,
                     new_ai_model,
                     new_ai_updated,
                     new_probed,
                     now,
+                    stamp,
+                    previous,
                 ),
             )
             self._conn.commit()
@@ -1066,12 +1196,12 @@ class StudioStore:
                 self._conn.execute(
                     """
                     INSERT INTO doc_annotations(
-                        kb, project, relative_path, metadata_probed, updated_at
-                    ) VALUES (?, ?, ?, 1, '')
+                        kb, project, relative_path, metadata_probed, updated_at, metadata_auto
+                    ) VALUES (?, ?, ?, 1, '', ?)
                     ON CONFLICT(kb, project, relative_path) DO UPDATE SET
                         metadata_probed = 1
                     """,
-                    (kb, eff_project, norm_rel),
+                    (kb, eff_project, norm_rel, _automatic_stamp("", "", "")),
                 )
             else:
                 self._conn.execute(
@@ -1083,6 +1213,84 @@ class StudioStore:
                     (kb, eff_project, norm_rel),
                 )
             self._conn.commit()
+
+    def prune_automatic_metadata(self, kb: str, roots: dict[str, Path], seen: set[str]) -> int:
+        """Only drop proven cache rows for missing files in successfully scanned roots."""
+        removed = 0
+        with self._lock, self._conn:
+            candidates = self._conn.execute(
+                """SELECT project,relative_path FROM doc_annotations
+                   WHERE kb=? AND metadata_auto!=''""", (kb,)
+            ).fetchall()
+            for project, rel in candidates:
+                root = roots.get(project)
+                if not root or str(root / rel) in seen or not _definitely_absent(root, rel):
+                    continue
+                if not self._conn.in_transaction:
+                    self._conn.execute("BEGIN IMMEDIATE")
+                key = kb, project, rel
+                row = self._conn.execute(
+                    """SELECT * FROM doc_annotations WHERE kb=? AND project=? AND relative_path=?
+                       AND title='' AND tags_json='[]' AND note='' AND reading_note=''
+                       AND reading_position_json='' AND page_ocr_json='' AND material_kind=''
+                       AND ai_summary='' AND ai_summary_model='' AND ai_summary_updated_at=''
+                       AND read_status='unread' AND clean_status='raw'""", key,
+                ).fetchone()
+                if not row or row["metadata_auto"] != _automatic_stamp(
+                    row["year_or_date"], row["author_or_role"], row["updated_at"]
+                ):
+                    continue
+                if any(self._conn.execute(
+                    f"SELECT 1 FROM {table} WHERE kb=? AND project=? AND relative_path=? LIMIT 1", key,
+                ).fetchone() for table in ("scan_citations", "scan_page_cache")):
+                    continue
+                if kb == "primary" and any(self._conn.execute(
+                    f"SELECT 1 FROM {table} WHERE project=? AND relative_path=? LIMIT 1", (project, rel),
+                ).fetchone() for table in ("review_documents", "review_trash", "cleaning_proposals", "cleaning_rules")):
+                    continue
+                if self._conn.execute(
+                    """SELECT 1 FROM evidence_sources e JOIN evidence_spaces s ON s.id=e.space_id
+                       WHERE e.kb=? AND (e.kb='theory' OR s.project=?) AND e.relative_path=? LIMIT 1""", key,
+                ).fetchone():
+                    continue
+                if _definitely_absent(root, rel):
+                    removed += self._conn.execute(
+                        "DELETE FROM doc_annotations WHERE kb=? AND project=? AND relative_path=?", key
+                    ).rowcount
+        return removed
+
+    def prune_unused_templates(self, primary_dir: Path, projects: set[str]) -> int:
+        """A vanished, otherwise empty project can only lose its exact built-in defaults."""
+        removed = 0
+        known = {unicodedata.normalize("NFC", name).casefold() for name in projects}
+        with self._lock, self._conn:
+            names = self._conn.execute(
+                "SELECT DISTINCT project FROM sub_kb_settings WHERE kb='primary' AND project!=''"
+            ).fetchall()
+            for (name,) in names:
+                if (unicodedata.normalize("NFC", name).casefold() in known or Path(name).name != name
+                        or not _definitely_absent(primary_dir, name)):
+                    continue
+                if not self._conn.in_transaction:
+                    self._conn.execute("BEGIN IMMEDIATE")
+                settings = self._conn.execute(
+                    """SELECT sub_kb,description,target_count FROM sub_kb_settings
+                       WHERE kb='primary' AND project=?""", (name,)
+                )
+                if sorted(map(tuple, settings)) != sorted(PRIMARY_STARTER_SUBKBS):
+                    continue
+                tables = ("doc_annotations", "gap_items", "ai_reports", "cleaning_rules", "cleaning_proposals",
+                          "review_documents", "review_trash", "scan_citations", "scan_page_cache", "evidence_spaces")
+                if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_jobs'").fetchone():
+                    tables += ("review_jobs",)
+                if any(self._conn.execute(f"SELECT 1 FROM {t} WHERE project=? LIMIT 1", (name,)).fetchone()
+                       for t in tables):
+                    continue
+                if _definitely_absent(primary_dir, name):
+                    removed += self._conn.execute(
+                        "DELETE FROM sub_kb_settings WHERE kb='primary' AND project=?", (name,)
+                    ).rowcount
+        return removed
 
     def _write_kind(self, project: str, rel: str, kind: str) -> None:
         self._conn.execute(

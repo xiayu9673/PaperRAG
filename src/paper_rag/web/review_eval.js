@@ -49,7 +49,7 @@
       clearTimeout(timer);
       if(current===dialog) {
         current=null;
-        $("review-evaluate")?.focus({preventScroll:true});
+        $("review-more-btn")?.focus({preventScroll:true});
       }
       dialog.remove();
     },{once:true});

@@ -23,7 +23,8 @@ def exercise_gap_checklist(page, engine):
     sub = "01_核心理论"
     engine.studio_store.save_ai_report(
         kb="theory", sub_kb=sub,
-        gaps=[{"kb": "theory", "title": "历史建议", "note": "保留理由", "priority": "high"}],
+        gaps=[{"kb": "theory", "title": "历史建议", "note": "保留理由", "priority": "high",
+               "sub_kb": sub + "/建议分类"}],
     )
     submitted = []
     def record_gap(request):
@@ -55,7 +56,15 @@ def exercise_gap_checklist(page, engine):
     page.locator("#btn-browser-ai-analyze").click()
     report = page.locator("#ai-gap-report-area")
     expect(report).to_contain_text("保留理由")
+    expect(report.locator("[data-gap-target]")).to_have_text("「建议分类」未建，将归入「核心理论」")
+    viewport = page.viewport_size
+    for width, height in [(1360, 900), (1024, 820), (940, 820), (850, 760)]:
+        page.set_viewport_size(dict(width=width, height=height))
+        assert report.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    page.set_viewport_size(viewport)
     page.locator("#btn-ai-import-gaps").click()
+    expect(report.locator("[data-gap-target]")).to_have_text("核心理论")
+    assert not (engine.config.theory_dir / sub / "建议分类").exists()
     expect(titles).to_have_text(["历史建议", "补充综述", "核对年鉴"])
     expect(listing).to_contain_text("AI 建议")
     expect(page.locator("#browser-gap-count")).to_have_text("2")
@@ -174,7 +183,7 @@ def exercise(page, engine, base, requests):
     copy = page.locator("#btn-copy-mcp")
     expect(copy).to_be_hidden()
     text = prompt.input_value()
-    assert "个人rag知识库" in text and "MCP" in text and "12 个工具" in text
+    assert "个人rag知识库" in text and "MCP" in text and "20 个工具" in text
     assert "PAPER_RAG_MCP_READ_ONLY=0" in text and "PAPER_RAG_MCP_READ_ONLY=1" not in text
     assert "PAPER_RAG_CONFIG" not in text and "sync_knowledge_base" in text and "add_kb_gap" in text
     page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=base)
@@ -294,6 +303,8 @@ def exercise(page, engine, base, requests):
     page.keyboard.press("Escape")
     page.locator("#btn-drawer-close").click()
     exercise_diagnosis_and_citations(page, engine, requests)
+    exercise_project_gaps(page, engine, base, requests)
+    exercise_theory_maintenance(page, engine, base, requests)
 
 
 def exercise_diagnosis_and_citations(page, engine, requests):
@@ -414,6 +425,125 @@ def exercise_diagnosis_and_citations(page, engine, requests):
     print("PASS: notification center opens the completed diagnosis without a new model request",flush=True)
     print("PASS: scope, explicit preflight, interrupted analysis, confirmed retry, project routing, quick sample")
 
+
+def exercise_project_gaps(page, engine, base, requests):
+    """Legacy global suggestions, late responses and new drafts stay in the right project."""
+    first, second = "甲项目", "乙项目"
+    for name in (first, second):
+        engine.seed_primary_project_templates(name)
+    (engine.config.primary_dir / second / "03_政策与档案" / "乡镇年鉴").mkdir(parents=True)
+    store = engine.studio_store
+    store.add_gap(kb="primary", project=first, title="甲的访谈", sub_kb="01_访谈转录")
+    finished = store.add_gap(kb="primary", project=first, title="甲已完成")
+    store.update_gap(finished["id"], status="done")
+    store.save_ai_report(kb="all", gaps=[
+        {"kb": "primary", "title": "无归属的旧建议", "sub_kb": "03_政策与档案/乡镇年鉴"},
+        {"kb": "primary", "project": second, "title": "模型推荐的项目", "sub_kb": "01_访谈转录"},
+    ])
+    prior = len(requests)
+    loc = page.locator
+    page.goto(base, wait_until="domcontentloaded")
+    page.evaluate("localStorage.setItem('paper_rag_research_topic', '旧版全局选题')")
+    select = loc("#primary-project-select")
+    titles = loc("#browser-gap-list .gap-title")
+    draft = loc("#input-quick-gap-title")
+    count = loc("#browser-gap-count")
+    select.select_option(first)
+    loc('.tree-item[data-kb="primary"][data-sub=""]').click()
+    expect(titles).to_have_text(["甲的访谈"])
+    draft.fill("甲未发送")
+    loc("#chk-show-done-gaps").check()
+    expect(titles).to_have_text(["甲的访谈", "甲已完成"])
+    select.select_option(second)
+    expect(count).to_have_text("0")
+    expect(titles).to_have_count(0)
+    expect(draft).to_have_value("")
+    draft.fill("乙未发送")
+    loc("#btn-browser-ai-analyze").click()
+    expect(loc("#ai-gap-topic")).to_have_value("")
+    page.keyboard.press("Escape")
+
+    pending = []
+    page.route("**/api/gaps?kb=primary*", lambda route: pending.append(route), times=1)
+    select.select_option(first)
+    expect(draft).to_have_value("甲未发送")
+    page.wait_for_function("document.querySelector('#browser-gap-count').textContent === '…'")
+    select.select_option(second)
+    expect(count).to_have_text("0")
+    assert len(pending) == 1
+    pending[0].continue_()
+    expect(draft).to_have_value("乙未发送")
+    expect(titles).to_have_count(0)
+    loc("#nav-dashboard").click()
+    loc("#btn-dash-ai-analyze").click()
+    choices = loc("[data-project-for]")
+    expect(choices).to_have_count(2)
+    for i in range(2):
+        expect(choices.nth(i)).to_have_value("")
+    loc("#btn-ai-import-gaps").click()
+    expect(loc(".gap-import-result")).to_contain_text("选择归属项目")
+    assert not store.list_gaps(kb="primary", project=second)
+    choices.first.select_option(second)
+    expect(loc('[data-gap-target="0"]')).to_have_text("政策与档案/乡镇年鉴")
+    choices.first.select_option(first)
+    expect(loc('[data-gap-target="0"]')).to_contain_text("未建，将归入「政策与档案」")
+    choices.last.select_option(second)
+    loc("#btn-ai-import-gaps").click()
+    expect(loc(".gap-import-result")).to_contain_text("已加入 2 条")
+    page.keyboard.press("Escape")
+    loc("#btn-dash-ai-analyze").click()
+    choices.first.select_option(second)
+    loc(".ai-gap-chk").last.uncheck()
+    loc("#btn-ai-import-gaps").click()
+    expect(loc(".ai-gap-list")).to_contain_text("已在「甲项目」")
+    expect(loc(".gap-import-result")).to_contain_text("归属未变")
+    page.keyboard.press("Escape")
+    expect(loc("#dash-gap-list")).to_contain_text("无归属的旧建议")
+    loc('.tree-item[data-kb="primary"][data-sub=""]').click()
+    expect(titles).to_have_text(["模型推荐的项目"])
+    expect(draft).to_have_value("乙未发送")
+    select.select_option(first)
+    expect(count).to_have_text("2")
+    expect(titles).to_have_text(["无归属的旧建议", "甲的访谈", "甲已完成"])
+    loc('.tree-item[data-kb="primary"][data-sub="03_政策与档案"]').click()
+    expect(titles).to_have_text(["无归属的旧建议"])
+    expect(draft).to_have_value("")
+    select.select_option(second)
+    expect(titles).to_have_text(["模型推荐的项目"])
+    assert len(requests) == prior
+    print("PASS: project-specific gaps, drafts, delayed responses and global import routing")
+
+
+def exercise_theory_maintenance(page, engine, base, requests):
+    """Keep an uncreated folder's gap accessible without creating a directory."""
+    previous = len(requests)
+    sub = "01_核心理论/拟设子库"
+    store = engine.studio_store
+    gap = store.add_gap(kb="theory", title="待补资料演练", sub_kb=sub, source="ai")
+    page.goto(base, wait_until="domcontentloaded")
+    loc = page.locator
+    expect(loc("#dash-gap-list")).to_contain_text(gap["title"])
+    loc("#btn-global-search").click()
+    loc("#global-search-input").fill(gap["title"])
+    loc(".gsearch-item").filter(has_text="理论缺口").first.click()
+    expect(loc("#browser-title")).to_have_text("全部理论文献")
+    expect(loc(f'#browser-gap-list [data-gap-id="{gap["id"]}"]')).to_be_in_viewport()
+    assert not (engine.config.theory_dir / sub).exists()
+    assert store.list_gaps(kb="theory", sub_kb=sub) == [gap]
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((72, 72), "Repeated upload fixture for a folder with examples.")
+        data = pdf.tobytes()
+    loc("#chk-auto-sync").uncheck()
+    with page.expect_response("**/api/file/upload") as response:
+        loc("#file-upload-input").set_input_files([
+            {"name":f"示例{n}.pdf", "mimeType":"application/pdf", "buffer":data} for n in (1, 2)
+        ])
+    result = response.value.json()
+    assert result["saved"] == result["skipped_duplicates"] == ["示例1.pdf"]
+    expect(loc("#toast-container")).to_contain_text("同一目录已有 1 份")
+    assert not (engine.config.theory_dir / "示例2.pdf").exists()
+    assert len(requests) == previous
+    print("PASS: missing suggested folder keeps gap reachable; repeated PDF uploaded once")
 
 
 def main(checks=exercise):

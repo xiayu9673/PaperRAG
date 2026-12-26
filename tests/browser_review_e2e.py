@@ -8,6 +8,7 @@ import httpx
 from unittest.mock import patch
 
 from playwright.sync_api import expect
+from tests.browser_menus import monitor_audio_transfers, review_action, turn_action
 from tests.browser_research_e2e import main
 from paper_rag.config import set_llm_config
 
@@ -116,9 +117,7 @@ def exercise(page, engine, base, requests):
     loc = page.locator
     page.context.grant_permissions(["clipboard-read", "clipboard-write"])
     page.set_viewport_size({"width": 1440, "height": 886})
-    uploads = []
-    page.on("request", lambda r: uploads.append(r.url) if r.method == "POST" and
-            ("multipart" in r.headers.get("content-type","") or not r.url.startswith(base)) else None)
+    bindings, uploads = monitor_audio_transfers(page, base)
     page.goto(base, wait_until="domcontentloaded")
     loc("#nav-cleaning").click()
     loc(f'#review-files [data-file="{sample.name}"]').click()
@@ -131,7 +130,7 @@ def exercise(page, engine, base, requests):
     loc("#review-term-save").click()
     expect(loc(".rv-terms")).to_contain_text("青河村")
     page.keyboard.press("Escape")
-    loc("#review-start").click()
+    review_action(page, "start")
     expect(loc(".rv-options label")).to_have_text(["智能助手", "本机检查", "外部 API"])
     expect(loc("[name=review-method][value=local]")).to_be_checked()
     expect(loc("#review-preview")).to_have_text("开始检查")
@@ -181,9 +180,9 @@ def exercise(page, engine, base, requests):
     playback_ready()
     loc("#review-repeat").click()
     loc("#review-play").click()
-    assert not uploads
+    assert len(bindings) == 1 and not uploads
     screenshot(page,"校对工作台")
-    print("PASS: single-file scope, pricing gate, 60-minute WAV playback, seek, rate and loop without upload", flush=True)
+    print("PASS: single-file scope, pricing gate, 60-minute WAV playback, seek, rate and loop with local binding only", flush=True)
 
     page.set_viewport_size({"width":1024,"height":768})
     loc(".rv-proposal").first.evaluate("""el=>{
@@ -229,7 +228,7 @@ def exercise(page, engine, base, requests):
     print("PASS: publish, corrected retrieval, both citations, exact turn and local recording restored", flush=True)
     check_notification_layout(page)
     page.set_viewport_size({"width": 1024,"height": 768})
-    loc("#review-history").click()
+    review_action(page, "history")
     loc("[data-record]").first.click()
     expect(loc(".rv-records")).to_contain_text("本机检查完成")
     page.keyboard.press("Escape")
@@ -237,7 +236,7 @@ def exercise(page, engine, base, requests):
              dict(model="test-large",efforts=["medium","high"],default="medium")]
     with patch("paper_rag.review_agent._cli",return_value="mock"), patch(
             "paper_rag.review_agent.codex_models",return_value=catalog):
-        loc("#review-start").click()
+        review_action(page, "start")
         loc("[name=review-method][value=agent]").check()
         loc("#review-launch").check()
         expect(loc("#review-web")).not_to_be_checked()
@@ -266,7 +265,7 @@ def exercise(page, engine, base, requests):
     with patch("paper_rag.review_agent._cli",return_value="mock"), patch(
             "paper_rag.review_agent.codex_models",return_value=catalog), patch(
             "paper_rag.review_agent.launch",fake_reader), patch("paper_rag.review_web.verify",fake_search):
-        loc("#review-start").click()
+        review_action(page, "start")
         loc("[name=review-method][value=agent]").check()
         loc("#review-launch").check()
         loc("#review-web").check()
@@ -297,7 +296,7 @@ def exercise(page, engine, base, requests):
         expect(loc("#notification-center")).to_be_hidden()
         expect(loc("#review-history")).to_contain_text("待确认")
         print("PASS: review progress, proposals and reported usage survive navigation and reload without duplicate cards",flush=True)
-        loc("#review-history").click()
+        review_action(page, "history")
         loc("[data-record]").first.click()
         loc("[data-check-items]").click()
         expect(loc("[data-pick]")).not_to_be_checked()
@@ -316,13 +315,13 @@ def exercise(page, engine, base, requests):
         loc("#review-search-send").click()
         expect(loc("#review-search-send")).to_have_count(0)
         page.wait_for_function("() => !document.querySelector('#review-history').textContent.includes('待确认')")
-        loc("#review-history").click()
+        review_action(page, "history")
         loc("[data-record]").first.click()
         expect(loc(".rv-records")).to_contain_text("模拟政策公告")
         assert sent == ["试点政策 实施范围"]
         page.keyboard.press("Escape")
     print("PASS: unfilled automatic discovery, local evidence, no search before separate approval, edited words only",flush=True)
-    loc("#review-start").click()
+    review_action(page, "start")
     loc("[name=review-method][value=agent]").check()
     loc("#review-agent").select_option("workbuddy")
     expect(loc("#review-launch")).to_be_disabled()
@@ -368,7 +367,7 @@ def exercise(page, engine, base, requests):
     print("PASS: clearing finished notifications preserves active tasks, pending suggestions and history, stop remains available",flush=True)
     page.keyboard.press("Escape")
     expect(loc("#notification-center")).to_be_hidden()
-    assert not requests and not uploads
+    assert len(bindings) == 1 and not requests and not uploads
     assert sample.read_bytes() == raw
     print("PASS: agent handoff, scope consent and immediate revocation without extra price prompts", flush=True)
 
@@ -388,7 +387,7 @@ def exercise_archive(page, engine, base, requests):
     loc("#nav-cleaning").click()
     loc('#review-files [data-file="示例访谈.txt"]').click()
     expect(loc('#review-files [data-file*="政策与档案"]')).to_have_count(0)
-    loc("#review-classify").click()
+    review_action(page, "classify")
     expect(loc('[name=target_sub_kb]')).to_have_value("01_访谈转录")
     loc("#btn-move-file-submit").click()
     expect(loc('#review-files [data-file="01_访谈转录/示例访谈.txt"]')).to_have_attribute("aria-pressed","true")
@@ -397,12 +396,12 @@ def exercise_archive(page, engine, base, requests):
     page.reload(wait_until="domcontentloaded")
     expect(loc('#review-files [data-file="01_访谈转录/示例访谈.txt"]')).to_have_attribute("aria-pressed","true")
     assert page.evaluate("history.state") is None
-    loc(".rv-turn [data-evidence]").first.click()
+    turn_action(loc(".rv-turn").first, "evidence")
     loc(".rv-form [name=query]").fill("水利建设补贴")
     loc(".rv-form [type=submit]").click()
     expect(loc(".rv-evidence article").first).to_contain_text("已核验 · 政策与档案")
     page.keyboard.press("Escape")
-    loc("#review-start").click()
+    review_action(page, "start")
     expect(loc(".batch-list")).not_to_contain_text("项目公告")
     expect(loc(".batch-list")).not_to_contain_text("01_访谈转录")
     expect(loc(".batch-list")).to_contain_text("访谈转录 / 示例访谈.txt")
@@ -420,7 +419,7 @@ def exercise_archive(page, engine, base, requests):
         loc("#review-term-import").click()
     chooser.value.set_files([])
     page.keyboard.press("Escape")
-    loc("#review-import").click()
+    review_action(page, "import")
     note = dict(name="村务观察.md",mimeType="text/markdown",buffer="# 田野笔记\n现场观察。".encode())
     talk = dict(name="新访谈.txt",mimeType="text/plain",buffer=raw)
     loc("#review-upload").set_input_files([talk,note])
@@ -440,7 +439,7 @@ def exercise_archive(page, engine, base, requests):
     screenshot(page,"本机识别与确认")
     page.keyboard.press("Escape")
     assert not (root/"01_访谈转录/新访谈.txt").exists()
-    loc("#review-import").click()
+    review_action(page, "import")
     loc("#review-upload").set_input_files([talk,note])
     loc("[data-material-kind]").first.select_option("interview")
     loc("#confirm-material-import").click()

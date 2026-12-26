@@ -10,6 +10,7 @@ from playwright.sync_api import expect
 
 from paper_rag.config import set_llm_config
 from paper_rag.feedback import InputProblem
+from tests.browser_menus import review_action, turn_action
 from tests.browser_research_e2e import main
 
 
@@ -34,9 +35,15 @@ def exercise(page, engine, base, requests):
     set_llm_config(engine.config.config_path, provider="openai_compatible",
                    api_key="synthetic-token", base_url="https://sample.test/v1", model="example")
     page.set_viewport_size({"width": 1024, "height": 768})
+    # Exercise navigation before the first library response, even on fast machines.
+    loading = []
+    page.route("**/api/overview", lambda route: loading.append(route), times=1)
     page.goto(base, wait_until="domcontentloaded")
     loc = page.locator
     loc("#nav-cleaning").click()
+    expect(loc("#review-segments")).to_contain_text("正在读取资料列表")
+    assert len(loading) == 1
+    loading[0].continue_()
     loc("#review-files-toggle").click()
     loc('#review-files [data-file="双溪.txt"]').click()
     expect(loc(".rv-turn")).to_have_count(4)
@@ -48,7 +55,7 @@ def exercise(page, engine, base, requests):
     expect(loc(".rv-terms")).to_contain_text("青河村")
     page.keyboard.press("Escape")
 
-    loc("[data-edit]").first.click()
+    turn_action(loc(".rv-turn").first, "edit")
     field = loc(".rv-form [name=original]")
     field.fill("青何村")
     expect(loc("#review-which")).to_be_visible()
@@ -68,7 +75,7 @@ def exercise(page, engine, base, requests):
     loc("[data-hide-queue]").click()
     print("PASS: CSV import, repeated substring choice, approval, undo and reapproval", flush=True)
 
-    loc(".rv-turn [data-evidence]").nth(1).click()
+    turn_action(loc(".rv-turn").nth(1), "evidence")
     loc(".rv-form [name=query]").fill("沟渠")
     loc(".rv-form [type=submit]").click()
     hit = loc(".rv-evidence article").filter(has_text="合成公告").first
@@ -79,12 +86,12 @@ def exercise(page, engine, base, requests):
     loc("[data-decision=approved]").click()
     expect(loc(".rv-turn .rv-footnote")).to_contain_text("合成公告")
     expect(loc(".rv-body").nth(1)).to_contain_text("我记不准了")
-    loc("#review-export").click()
+    review_action(page, "export")
     loc(".rv-form [name=target]").select_option("corrected")
     path = download(page, loc(".rv-form [type=submit]"))
     text = "\n".join(p.text for p in Document(str(path)).paragraphs)
     assert "青何村，青河村" in text and "合成公告" in text and "我记不准了" in text
-    loc("#review-export").click()
+    review_action(page, "export")
     loc(".rv-form [name=target]").select_option("history")
     loc(".rv-form [name=format]").select_option("md")
     md = download(page, loc(".rv-form [type=submit]")).read_text(encoding="utf-8")
@@ -116,7 +123,7 @@ def exercise(page, engine, base, requests):
     skill = download(page, loc("#review-agent-settings [data-skill]"))
     assert "paper-rag-review" in skill.read_text(encoding="utf-8")
     page.keyboard.press("Escape")
-    loc("#review-start").click()
+    review_action(page, "start")
     loc('[name="review-method"][value="api"]').check()
     loc("#review-select-all").click()
     loc("#review-preview").click()
@@ -180,7 +187,7 @@ def exercise(page, engine, base, requests):
     draft.write_bytes(content.encode())
     page.evaluate("openReview('default','整理测试.txt')")
     expect(loc(".rv-turn")).to_have_count(3)
-    loc("#review-start").click()
+    review_action(page, "start")
     loc("#review-preview").click()
     loc("[data-preview-format]").click()
     expect(loc(".rv-form .rv-diff")).to_have_count(2)

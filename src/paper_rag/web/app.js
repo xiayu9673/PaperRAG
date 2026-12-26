@@ -12,6 +12,53 @@ const recoveredId = document.documentElement?.dataset?.recovered;
 const librarySuffix = recoveredId ? ":" + recoveredId : "";
 const SAVED_PROJECT_KEY = "paper_rag_selected_project" + librarySuffix;
 const EXPANDED_SUBKBS_KEY = "paper_rag_expanded_subkbs" + librarySuffix;
+const SAVED_SORT_KEY = "paper_rag_browser_sort" + librarySuffix;
+// A window keeps its original library identity even if another window restores a backup.
+const READER_LIBRARY = document.documentElement?.dataset?.library || "";
+const READER_POS_KEY = "paper_rag_reader_pos:" + READER_LIBRARY;
+const READER_POS_MAX_ENTRIES = 400;
+const VALID_BROWSER_SORTS = new Set([
+  "default",
+  "mtime_desc",
+  "mtime_asc",
+  "year_desc",
+  "year_asc",
+  "title_asc",
+  "title_desc",
+  "author_asc",
+  "author_desc",
+  "subkb_asc",
+  "subkb_desc",
+  "clean_asc",
+  "clean_desc",
+]);
+const BROWSER_SORT_COLLATOR =
+  typeof Intl !== "undefined" && typeof Intl.Collator === "function"
+    ? new Intl.Collator("zh-CN", { numeric: true, sensitivity: "base" })
+    : { compare: (a, b) => String(a || "").localeCompare(String(b || "")) };
+
+function loadSavedBrowserSort() {
+  try {
+    const raw = localStorage.getItem(SAVED_SORT_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    const out = { theory: "default", primary: "default" };
+    if (parsed && typeof parsed === "object") {
+      if (VALID_BROWSER_SORTS.has(parsed.theory)) out.theory = parsed.theory;
+      if (VALID_BROWSER_SORTS.has(parsed.primary)) out.primary = parsed.primary;
+    }
+    return out;
+  } catch {
+    return { theory: "default", primary: "default" };
+  }
+}
+
+function saveBrowserSortMap(map) {
+  try {
+    localStorage.setItem(SAVED_SORT_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 function loadExpandedSubKbs() {
   try {
@@ -25,6 +72,7 @@ function loadExpandedSubKbs() {
 
 const state = {
   overview: null,
+  overviewReqSeq: 0,
   activeView: "dashboard", // 'dashboard' | 'browser' | 'search' | 'cleaning'
   selectedProject: localStorage.getItem(SAVED_PROJECT_KEY) || "default",
   expandedSubKbs: loadExpandedSubKbs(),
@@ -35,6 +83,9 @@ const state = {
   },
   browserFiles: [],
   browserGaps: [],
+  quickGapDrafts: new Map(),
+  quickGapScope: JSON.stringify(["theory", "", ""]),
+  browserSort: loadSavedBrowserSort(),
   browserReqSeq: 0,
   loadedBrowserScope: null,
   allOpenGaps: [],
@@ -52,6 +103,14 @@ const state = {
   drawerInspectorOpen: false,
   drawerActiveTab: "preview",
   drawerHideEvidence: false,
+  drawerOpenedFromHit: false,
+  drawerReaderTouched: false,
+  drawerRestoredHintPending: "",
+  readerPosTimer: null,
+  readerPosPending: null,
+  readerPosLastSent: new Map(),
+  readerPosWrites: new Map(),
+  readerLibraryChanged: false,
   fsHintTimer: null,
   readingNoteDirty: false,
   readingNoteTimer: null,
@@ -60,6 +119,7 @@ const state = {
   navIndex: -1,
   isNavigatingHistory: false,
   allFilesCache: null,
+  filesCacheEpoch: 0,
   gsearch: {
     open: false,
     items: [],
@@ -158,6 +218,7 @@ function toast(msg, kind = "info", durationMs = 3000) {
     : String(msg).includes("已保存") ? "已保存" : "新通知";
   flashNotification(label, kind, msg, durationMs);
   renderTaskDock();
+  return el;
 }
 
 class StudioProblem extends Error {}
@@ -625,6 +686,7 @@ function renderTaskDock() {
             ${t.title && t.stage_label ? `<div class="tiny-meta" style="margin-bottom:3px;color:var(--ink-muted)">${esc(t.title)}</div>` : ""}
             ${renderTaskProgressHtml(t, { compact: true, showSteps: t.status === "running", isQueued: queued })}
             ${t.kind === "transcription" ? window.TranscriptionUI?.buttons(t) || "" : ""}
+            ${t.kind === "review_publish" ? '<button type="button" class="btn btn-xs btn-secondary review-publish-open">查看批量发布</button>' : ""}
             ${t.kind === "summary_batch" ? batchTaskActions(t) : ""}
             ${t.kind === "local_ocr_batch" ? ocrBatchTaskActions(t) : ""}
             ${t.kind === "gap_analysis" ? `
@@ -656,6 +718,10 @@ function renderTaskDock() {
   dock.querySelectorAll?.("[data-transcription]").forEach(btn => btn.onclick = () => {
     const task = state.tasks.dockMap?.get(btn.closest(".task-card").dataset.taskId);
     if (task) window.TranscriptionUI.action(task, btn);
+  });
+  dock.querySelectorAll?.(".review-publish-open").forEach(btn => btn.onclick = () => {
+    const task = state.tasks.dockMap?.get(btn.closest(".task-card").dataset.taskId);
+    if (task) window.ReviewUI.showPublicationTask(task.meta.project);
   });
   dock.querySelectorAll?.(".batch-stop").forEach((btn) => btn.addEventListener("click", async () => {
     btn.disabled = true;
@@ -754,7 +820,7 @@ function applyTaskSnapshot(snap) {
   const latestBatch = recent.find(t => t.kind === "summary_batch");
   if (latestBatch && latestBatch.task_id !== state.lastSummaryBatch) {
     state.lastSummaryBatch = latestBatch.task_id;
-    state.allFilesCache = null;
+    invalidateFrontendSearchCache();
     if (state.activeView === "browser") refreshBrowserView({ propagate: false });
   }
   const latestOcrBatch = recent.find(t => t.kind === "local_ocr_batch");
@@ -1039,6 +1105,7 @@ function attachModalTaskProgress(root, taskId, initialTitle, cancelBtn, initialD
 }
 
 function invalidateFrontendSearchCache() {
+  state.filesCacheEpoch++;
   state.allFilesCache = null;
   state.searchResultsStale = true;
   state.gsearch.fulltextHits = null;
@@ -1056,11 +1123,11 @@ function invalidateFrontendSearchCache() {
 function getPrimaryProjectObj(projectName = "") {
   if (!state.overview) return null;
   const list = state.overview.primary?.projects || [];
-  if (projectName) {
-    const exact = list.find((p) => p.project === projectName);
-    if (exact) return exact;
-  }
-  return list.find((p) => p.project === state.selectedProject) || list[0] || null;
+  return list.find(p => p.project === (projectName || state.selectedProject)) || null;
+}
+
+function projectRef(project) {
+  return project ? getPrimaryProjectObj(project)?.project_ref : undefined;
 }
 
 function getSelectedPrimaryProjectObj() {
@@ -1121,7 +1188,7 @@ function getPlatformUi() {
 }
 
 function selectPrimaryProject(projectName, opts = {}) {
-  if (!projectName) return;
+  if (!projectName || !getPrimaryProjectObj(projectName)) return;
   const changed = state.selectedProject !== projectName;
   state.selectedProject = projectName;
   localStorage.setItem(SAVED_PROJECT_KEY, state.selectedProject);
@@ -1137,6 +1204,7 @@ function selectPrimaryProject(projectName, opts = {}) {
     window.EvidenceUI?.enter();
     if (changed && opts.recordHistory !== false) pushNavHistory();
   } else if (state.activeView === "cleaning") {
+    if (changed) window.EvidenceUI?.switchTo("cleaning");
     refreshCleaningView();
     if (changed && opts.recordHistory !== false) pushNavHistory();
   } else if (state.activeView === "search" && state.searchKb === "primary" && changed) {
@@ -1149,12 +1217,23 @@ function selectPrimaryProject(projectName, opts = {}) {
    Bootstrap & Refresh
    ========================================================================= */
 async function refreshOverview() {
+  const seq = ++state.overviewReqSeq;
   invalidateFrontendSearchCache();
   const [ov, gapResp] = await Promise.all([
     api("/api/overview"),
     api("/api/gaps?status=open"),
   ]);
+  if (seq !== state.overviewReqSeq) return;
+  const previousProject = state.selectedProject;
+  const previousRef = projectRef(previousProject);
+  const previousProjects = state.overview?.primary?.projects || [];
   state.overview = ov;
+  for (const old of previousProjects) {
+    if (!old.project_ref || old.project_ref === projectRef(old.project)) continue;
+    moveGapDrafts(old.project);
+    if (state.quickGapScope && JSON.parse(state.quickGapScope)[1] === old.project) state.quickGapScope = null;
+    if (state.searchSidebarProject === old.project) state.searchSidebarProject = null;
+  }
   const conflict = ov.primary?.mount_conflict;
   const issue = $("mount-issue");
   issue.classList.toggle("hidden", !conflict);
@@ -1185,6 +1264,16 @@ async function refreshOverview() {
     }
   }
 
+  // Never leave the previous dataset under a fallback project selected by a refresh.
+  if (state.activeView === "browser" && state.browserScope.kb === "primary" &&
+      (state.browserScope.project !== state.selectedProject ||
+       (previousRef && previousRef !== projectRef(previousProject)))) {
+    state.browserReqSeq++;
+    state.loadedBrowserScope = null;
+    state.browserScope = {kb:"primary", project:state.selectedProject, sub_kb:""};
+    resetBrowserFilters();
+    if (!state.selectedProject) switchView("dashboard", {recordHistory:false});
+  }
   renderSidebar();
   renderSyncBanner();
 
@@ -1193,7 +1282,7 @@ async function refreshOverview() {
   } else if (state.activeView === "browser") {
     await refreshBrowserView();
   } else if (state.activeView === "search") {
-    syncSearchSelectors();
+    if (syncSearchSelectors()) handleSearchScopeChange();
   } else if (state.activeView === "evidence") {
     await window.EvidenceUI?.enter();
   } else if (state.activeView === "cleaning") {
@@ -1500,6 +1589,7 @@ function renderSidebar() {
   $("nav-search").classList.toggle("active", state.activeView === "search");
   $("nav-cleaning")?.classList.toggle("active", state.activeView === "cleaning");
   window.EvidenceUI?.updateNav();
+  if (!ov) return;
 
   // Theory tree
   const tTree = $("theory-tree");
@@ -1814,6 +1904,11 @@ async function navigateHistory(delta) {
   const targetIdx = state.navIndex + delta;
   if (targetIdx < 0 || targetIdx >= state.navHistory.length) return;
   const snap = state.navHistory[targetIdx];
+  if (snap.view === "browser" && snap.browserScope?.kb === "primary" &&
+      !getPrimaryProjectObj(snap.browserScope.project)) {
+    toast("原项目已不可用，请从左侧重新选择。","error");
+    return;
+  }
   state.navIndex = targetIdx;
   state.isNavigatingHistory = true;
   try {
@@ -1864,6 +1959,12 @@ function switchView(viewName, opts = {}) {
   });
   renderSidebar();
 
+  // Navigation is wired before the initial overview resolves. refreshOverview will
+  // render the user's latest selection once, with the actual project list.
+  if (!state.overview) {
+    if (viewName === "cleaning") $("review-segments").textContent = "正在读取资料列表…";
+    return;
+  }
   if (viewName === "dashboard") {
     renderDashboard();
   } else if (viewName === "search") {
@@ -1885,6 +1986,10 @@ function switchView(viewName, opts = {}) {
 }
 
 async function openBrowserScope(kb, project, sub_kb, opts = {}) {
+  if (kb === "primary" && (!project || (state.overview && !getPrimaryProjectObj(project)))) {
+    toast("原项目已不可用，请刷新后重新选择。","error");
+    return;
+  }
   state.browserScope = { kb, project: kb === "primary" ? project : "", sub_kb };
   expandSubKbAncestors(kb, kb === "primary" ? project : "", sub_kb);
   if (kb === "primary" && project) {
@@ -1944,7 +2049,7 @@ function renderDashboard() {
     <div class="kpi-card">
       <div class="kpi-label">一手资料库（全部项目）</div>
       <div class="kpi-value" style="color:var(--primary)">${s.primary_file_count}</div>
-      <div class="kpi-sub">${ov.primary.project_count} 个论文项目分区</div>
+      <div class="kpi-sub">${ov.primary.project_count} 个一手资料项目</div>
     </div>
     <div class="kpi-card">
       <div class="kpi-label">待补资料缺口</div>
@@ -2057,16 +2162,30 @@ async function refreshBrowserView({ propagate = true } = {}) {
 
   // Table column visibility
   $("th-subkb-col")?.classList.toggle("hidden", isSpecificSub);
-  $("th-author-col").textContent = kb === "theory" ? "作者" : "受访者/来源";
+  const authorLabel = kb === "theory" ? "作者" : "受访者/来源";
+  const authorLabelEl = $("th-author-label") || $("th-author-col");
+  if (authorLabelEl) authorLabelEl.textContent = authorLabel;
+  const authorSortBtn = $("th-author-col")?.querySelector?.(".th-sort-btn");
+  if (authorSortBtn) authorSortBtn.title = `点击按${authorLabel}排序`;
   $("th-clean-col").classList.toggle("hidden", kb !== "primary");
   $("filter-clean-status").classList.toggle("hidden", kb !== "primary");
+  syncBrowserSortControls(kb, isSpecificSub);
 
   // A failed library switch must not leave the previous project's actions under the new heading.
   const scopeKey = JSON.stringify([kb, project, sub_kb]);
+  const gapInput = $("input-quick-gap-title");
+  if (gapInput && state.quickGapScope !== scopeKey) {
+    state.quickGapScope = scopeKey;
+    gapInput.value = state.quickGapDrafts.get(scopeKey) || "";
+    gapInput.placeholder = kb === "primary"
+      ? `记一条「${formatProjectName(project)}」的资料缺口…` : "记一条待补文献…";
+  }
   if (state.loadedBrowserScope !== scopeKey) {
+    state.loadedBrowserScope = null;
     state.browserFiles = [];
     state.browserGaps = [];
     state.summaryCandidates = [];
+    state.ocrCandidates = [];
     $("file-table-body").innerHTML = "";
     $("file-empty-state").classList.add("hidden");
     $("browser-gap-list").innerHTML = "";
@@ -2095,8 +2214,16 @@ async function refreshBrowserView({ propagate = true } = {}) {
       api(`/api/gaps?${qsGaps}`),
     ]);
     if (reqSeq !== state.browserReqSeq) return;
-    state.browserFiles = filesResp.files || [];
-    state.browserGaps = gapsResp.gaps || [];
+    if ((filesResp.kb && filesResp.kb !== kb) ||
+        (kb === "primary" && filesResp.project != null && filesResp.project !== project)) {
+      throw new StudioProblem("资料项目已变化，请刷新后重新选择。");
+    }
+    state.browserFiles = (filesResp.files || []).filter(f =>
+      (!f.kb || f.kb === kb) && (kb !== "primary" || f.project === project));
+    // A project list must never render global or other-project rows, even on a stale response.
+    state.browserGaps = (gapsResp.gaps || []).filter(g => kb === "primary"
+      ? project && g.kb === "primary" && g.project === project
+      : g.kb !== "primary");
 
     state.loadedBrowserScope = scopeKey;
     renderBrowserGaps();
@@ -2207,37 +2334,202 @@ function renderBrowserGaps() {
   bindGapEvents(box);
 }
 
+function parseYearDateSortKey(raw) {
+  const s = String(raw || "").trim();
+  if (!s || s === "—" || s === "-") return null;
+  const full = /(\d{4})\s*[-/.年]\s*(\d{1,2})(?:\s*[-/.月]\s*(\d{1,2}))?/.exec(s);
+  if (full) {
+    const y = Number.parseInt(full[1], 10);
+    const m = Math.max(0, Math.min(12, Number.parseInt(full[2], 10) || 0));
+    const d = Math.max(0, Math.min(31, Number.parseInt(full[3], 10) || 0));
+    return y * 10000 + m * 100 + d;
+  }
+  const compact = /^(\d{4})(\d{2})(\d{2})$/.exec(s);
+  if (compact) {
+    const y = Number.parseInt(compact[1], 10);
+    const m = Math.max(0, Math.min(12, Number.parseInt(compact[2], 10) || 0));
+    const d = Math.max(0, Math.min(31, Number.parseInt(compact[3], 10) || 0));
+    return y * 10000 + m * 100 + d;
+  }
+  const yr = /(1\d{3}|2\d{3})/.exec(s);
+  if (yr) {
+    return Number.parseInt(yr[1], 10) * 10000;
+  }
+  return null;
+}
+
+function getEffectiveBrowserSort(kb, isSpecificSub) {
+  const saved = (state.browserSort && state.browserSort[kb]) || "default";
+  if (!VALID_BROWSER_SORTS.has(saved)) return "default";
+  if (kb !== "primary" && saved.startsWith("clean_")) return "default";
+  if (isSpecificSub && saved.startsWith("subkb_")) return "default";
+  return saved;
+}
+
+function syncBrowserSortControls(kb, isSpecificSub) {
+  const activeSort = getEffectiveBrowserSort(kb, isSpecificSub);
+  const sortSel = $("filter-sort");
+  if (sortSel) {
+    const authorLabel = kb === "theory" ? "作者" : "受访者/来源";
+    const opts = [
+      ["default", "默认顺序"],
+      ["mtime_desc", "最近修改优先"],
+      ["mtime_asc", "最早修改优先"],
+      ["year_desc", "年份/日期：新→旧"],
+      ["year_asc", "年份/日期：旧→新"],
+      ["title_asc", "标题：A→Z"],
+      ["title_desc", "标题：Z→A"],
+      ["author_asc", `${authorLabel}：A→Z`],
+      ["author_desc", `${authorLabel}：Z→A`],
+    ];
+    if (!isSpecificSub) {
+      opts.push(["subkb_asc", "所属子库：A→Z"], ["subkb_desc", "所属子库：Z→A"]);
+    }
+    if (kb === "primary") {
+      opts.push(["clean_asc", "清洗状态：待洗优先"], ["clean_desc", "清洗状态：已核优先"]);
+    }
+    const optsKey = `${kb}|${isSpecificSub ? "1" : "0"}`;
+    if (sortSel.dataset && sortSel.dataset.optsKey !== optsKey) {
+      sortSel.innerHTML = opts
+        .map(([val, label]) => `<option value="${esc(val)}">${esc(label)}</option>`)
+        .join("");
+      sortSel.dataset.optsKey = optsKey;
+    }
+    sortSel.value = activeSort;
+  }
+
+  const [activeCol, activeDir] = activeSort === "default" ? ["", ""] : activeSort.split("_");
+  document.querySelectorAll?.("#view-browser .data-table th[data-sort-th]")?.forEach?.((th) => {
+    const col = th.dataset?.sortTh || "";
+    const isHit = Boolean(activeCol && col === activeCol);
+    th.setAttribute?.("aria-sort", isHit ? (activeDir === "asc" ? "ascending" : "descending") : "none");
+    const btn = th.querySelector?.(".th-sort-btn");
+    btn?.classList?.toggle("is-sorted", isHit);
+    const ind = th.querySelector?.(".th-sort-ind");
+    if (ind) {
+      ind.textContent = isHit ? (activeDir === "asc" ? "↑" : "↓") : "↕";
+    }
+  });
+}
+
+function setBrowserSort(sortKey) {
+  const kb = state.browserScope.kb === "primary" ? "primary" : "theory";
+  const next = VALID_BROWSER_SORTS.has(sortKey) ? sortKey : "default";
+  if (!state.browserSort) state.browserSort = { theory: "default", primary: "default" };
+  state.browserSort[kb] = next;
+  saveBrowserSortMap(state.browserSort);
+  renderFileTable();
+}
+
+function toggleBrowserSortColumn(col) {
+  const kb = state.browserScope.kb === "primary" ? "primary" : "theory";
+  const isSpecificSub = Boolean(state.browserScope.sub_kb && state.browserScope.sub_kb !== "__root__");
+  const cur = getEffectiveBrowserSort(kb, isSpecificSub);
+  const firstDir = col === "year" ? "desc" : "asc";
+  const secondDir = firstDir === "asc" ? "desc" : "asc";
+  let next;
+  if (cur === `${col}_${firstDir}`) {
+    next = `${col}_${secondDir}`;
+  } else if (cur === `${col}_${secondDir}`) {
+    next = "default";
+  } else {
+    next = `${col}_${firstDir}`;
+  }
+  setBrowserSort(next);
+}
+
+function sortBrowserFiles(files, kb, sortKey) {
+  if (!sortKey || sortKey === "default" || files.length <= 1) return files;
+  const cleanRank = { raw: 0, needs_review: 1, cleaned: 2, verified: 3 };
+  const compareTie = (a, b) => {
+    const t = BROWSER_SORT_COLLATOR.compare(String(a.title || a.filename || ""), String(b.title || b.filename || ""));
+    if (t !== 0) return t;
+    return BROWSER_SORT_COLLATOR.compare(String(a.relative_path || ""), String(b.relative_path || ""));
+  };
+  const compareNullable = (va, vb, cmp, desc) => {
+    const aEmpty = va === null || va === undefined || va === "";
+    const bEmpty = vb === null || vb === undefined || vb === "";
+    if (aEmpty && bEmpty) return 0;
+    if (aEmpty) return 1;
+    if (bEmpty) return -1;
+    return cmp(va, vb) * (desc ? -1 : 1);
+  };
+  const [col, dir] = sortKey.split("_");
+  const desc = dir === "desc";
+  return [...files].sort((a, b) => {
+    let diff = 0;
+    if (col === "title") {
+      diff = BROWSER_SORT_COLLATOR.compare(String(a.title || a.filename || ""), String(b.title || b.filename || "")) * (desc ? -1 : 1);
+    } else if (col === "year") {
+      diff = compareNullable(
+        parseYearDateSortKey(a.year_or_date),
+        parseYearDateSortKey(b.year_or_date),
+        (x, y) => x - y,
+        desc
+      );
+    } else if (col === "author") {
+      const aa = String(a.author || a.author_or_role || "").trim();
+      const ba = String(b.author || b.author_or_role || "").trim();
+      diff = compareNullable(aa, ba, (x, y) => BROWSER_SORT_COLLATOR.compare(x, y), desc);
+    } else if (col === "mtime") {
+      const am = Number(a.mtime) > 0 ? Number(a.mtime) : null;
+      const bm = Number(b.mtime) > 0 ? Number(b.mtime) : null;
+      diff = compareNullable(am, bm, (x, y) => x - y, desc);
+    } else if (col === "subkb") {
+      const as = a.sub_kb ? formatSubKbName(a.sub_kb) : "";
+      const bs = b.sub_kb ? formatSubKbName(b.sub_kb) : "";
+      diff = compareNullable(as, bs, (x, y) => BROWSER_SORT_COLLATOR.compare(x, y), desc);
+    } else if (col === "clean" && kb === "primary") {
+      const rankOf = (f) => {
+        const noClean = policyFolder(f.sub_kb) || Boolean(f.material_kind && f.material_kind !== "interview");
+        if (noClean) return null;
+        return cleanRank[f.clean_status] ?? 0;
+      };
+      diff = compareNullable(rankOf(a), rankOf(b), (x, y) => x - y, desc);
+    }
+    return diff !== 0 ? diff : compareTie(a, b);
+  });
+}
+
 function renderFileTable() {
   const { kb, project } = state.browserScope;
+  const originalRef = projectRef(project);
   const ov = state.overview;
   const curProj =
     kb === "primary"
       ? (ov.primary.projects || []).find((p) => p.project === project)
       : null;
   const isReadOnly = Boolean(curProj && curProj.read_only);
+  const isSpecificSub = Boolean(state.browserScope.sub_kb && state.browserScope.sub_kb !== "__root__");
 
   const q = $("filter-search").value.trim().toLowerCase();
   const statusF = $("filter-status").value;
   const cleanF = $("filter-clean-status").value;
+  syncBrowserSortControls(kb, isSpecificSub);
+  const sortKey = getEffectiveBrowserSort(kb, isSpecificSub);
 
-  const filtered = state.browserFiles.filter((f) => {
-    if (q) {
-      const hay = `${f.title} ${f.filename} ${f.author || ""} ${f.author_or_role || ""} ${(f.tags || []).join(" ")} ${f.year_or_date} ${f.note}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    if (statusF === "pending" && f.sync_status === "synced") return false;
-    if (statusF === "warning" && !f.has_warning) return false;
-    if (statusF === "summary" && !f.has_ai_summary) return false;
-    if (kb === "primary" && cleanF !== "all") {
-      const noClean = policyFolder(f.sub_kb) || Boolean(f.material_kind && f.material_kind !== "interview");
-      if (cleanF === "not_needed") {
-        if (!noClean) return false;
-      } else if (noClean || f.clean_status !== cleanF) {
-        return false;
+  const filtered = sortBrowserFiles(
+    state.browserFiles.filter((f) => {
+      if (q) {
+        const hay = `${f.title} ${f.filename} ${f.author || ""} ${f.author_or_role || ""} ${(f.tags || []).join(" ")} ${f.year_or_date} ${f.note}`.toLowerCase();
+        if (!hay.includes(q)) return false;
       }
-    }
-    return true;
-  });
+      if (statusF === "pending" && f.sync_status === "synced") return false;
+      if (statusF === "warning" && !f.has_warning) return false;
+      if (statusF === "summary" && !f.has_ai_summary) return false;
+      if (kb === "primary" && cleanF !== "all") {
+        const noClean = policyFolder(f.sub_kb) || Boolean(f.material_kind && f.material_kind !== "interview");
+        if (cleanF === "not_needed") {
+          if (!noClean) return false;
+        } else if (noClean || f.clean_status !== cleanF) {
+          return false;
+        }
+      }
+      return true;
+    }),
+    kb,
+    sortKey
+  );
 
   $("table-count-label").textContent = `${filtered.length} / ${state.browserFiles.length} 份资料`;
   state.summaryCandidates = filtered;
@@ -2270,8 +2562,6 @@ function renderFileTable() {
         `当前子库还没有资料。拖入文件，或在${getPlatformUi().file_manager}中放入文件后点击同步。`;
     }
   }
-
-  const isSpecificSub = Boolean(state.browserScope.sub_kb && state.browserScope.sub_kb !== "__root__");
 
   tbody.innerHTML = filtered
     .map((f) => {
@@ -2390,7 +2680,7 @@ function renderFileTable() {
         const resp = await api("/api/file/trash", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ kb, project, rel_path: rel }),
+          body: JSON.stringify({ kb, project, project_ref: originalRef, rel_path: rel }),
         });
         invalidateFrontendSearchCache();
         toast(resp.message || `已移入${trashName}`, "success");
@@ -2596,7 +2886,275 @@ function renderFocus(pane, doc, hit) {
   });
 }
 
+function readerPosDocKey(doc) {
+  if (!doc || !doc.kb || !doc.relative_path) return "";
+  const proj = doc.kb === "primary" ? String(doc.project || "") : "";
+  const base = `${doc.kb}|${proj}|${doc.relative_path}`;
+  return doc.project_ref ? JSON.stringify([doc.project_ref, base]) : base;
+}
+
+function normalizeClientReadingPos(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const page = Number.isFinite(Number(raw.page)) ? Math.max(0, Math.floor(Number(raw.page))) : 0;
+  const scrollRaw = Number(raw.scroll);
+  const scroll = Number.isFinite(scrollRaw)
+    ? Math.round(Math.max(0, Math.min(1, scrollRaw)) * 10000) / 10000
+    : 0;
+  const tab = raw.tab === "ocr" || raw.tab === "chunks" ? raw.tab : "preview";
+  const full = Boolean(raw.full);
+  const updated_at = Number.isFinite(Number(raw.updated_at)) ? Math.max(0, Math.floor(Number(raw.updated_at))) : 0;
+  const anchor = Number.isInteger(raw.offset) && raw.offset >= 0 && raw.offset <= 4000000 &&
+    Number.isInteger(raw.inset) && raw.inset >= -256 && raw.inset <= 512
+    ? {offset: raw.offset, inset: raw.inset} : {};
+  if (page <= 0 && scroll <= 0 && anchor.offset == null) return null;
+  return { page, scroll, tab, full, updated_at, ...anchor };
+}
+
+function readAllLocalReadingPos() {
+  try {
+    const raw = localStorage.getItem(READER_POS_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function readLocalReadingPos(key) {
+  if (!key) return null;
+  const all = readAllLocalReadingPos();
+  return normalizeClientReadingPos(all[key]);
+}
+
+function writeLocalReadingPos(key, pos) {
+  if (!key) return;
+  try {
+    const all = readAllLocalReadingPos();
+    if (!pos) {
+      delete all[key];
+    } else {
+      all[key] = pos;
+      const entries = Object.entries(all);
+      if (entries.length > READER_POS_MAX_ENTRIES) {
+        entries.sort((a, b) => Number(b[1]?.updated_at || 0) - Number(a[1]?.updated_at || 0));
+        const trimmed = {};
+        for (const [k, v] of entries.slice(0, READER_POS_MAX_ENTRIES)) trimmed[k] = v;
+        localStorage.setItem(READER_POS_KEY, JSON.stringify(trimmed));
+        return;
+      }
+    }
+    localStorage.setItem(READER_POS_KEY, JSON.stringify(all));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function resolveSavedReadingPos(doc) {
+  const key = readerPosDocKey(doc);
+  const dbPos = normalizeClientReadingPos(doc?.annotation?.reading_position);
+  const localPos = readLocalReadingPos(key);
+  if (dbPos && localPos) {
+    return localPos.updated_at > dbPos.updated_at ? localPos : dbPos;
+  }
+  return dbPos || localPos || null;
+}
+
+function readingPosSignature(pos) {
+  if (!pos) return "";
+  return `${pos.page || 0}|${pos.scroll || 0}|${pos.tab || "preview"}|${pos.full ? 1 : 0}|${pos.offset ?? ""}|${pos.inset ?? ""}`;
+}
+
+function getActiveTextScrollRatio(tab = state.drawerActiveTab) {
+  const pane = $(`drawer-tab-${tab || "preview"}`);
+  if (!pane) return null;
+  const maxScroll = Math.max(0, (pane.scrollHeight || 0) - (pane.clientHeight || 0));
+  if (maxScroll <= 0) return 0;
+  return Math.round(Math.max(0, Math.min(1, (pane.scrollTop || 0) / maxScroll)) * 10000) / 10000;
+}
+
+function textTab(doc, tab) {
+  return tab === "ocr" || tab === "chunks" || (tab === "preview" && doc.preview_kind === "text");
+}
+
+function needsFullText(doc, tab) {
+  return !doc.preview_full && ((tab === "preview" && doc.preview_kind === "text" && doc.preview_truncated)
+    || (tab === "ocr" && doc.derived_preview_truncated));
+}
+
+function pdfReadingPosition(doc, page) {
+  const saved = resolveSavedReadingPos(doc);
+  // The PDF and its OCR transcript share a record, not a scroll coordinate.
+  if (saved?.tab === "ocr") return { ...saved, page };
+  return { page, scroll: 0, tab: "preview", full: false };
+}
+
+function textReadingPosition(doc, tab) {
+  const pane = $(`drawer-tab-${tab}`);
+  if (!pane || !textTab(doc, tab) || doc._snapshotEmbed || doc.focus) return null;
+  // A layout change alone must not shift the anchor a little further on every reopen.
+  const restored = doc._restoredText;
+  if (restored?.tab === tab && Math.abs(pane.scrollTop - restored.top) <= 1) return restored.pos;
+  const scroll = getActiveTextScrollRatio(tab);
+  if (scroll === null || pane.scrollHeight <= pane.clientHeight) return null;
+  const saved = resolveSavedReadingPos(doc);
+  const page = doc.preview_kind === "pdf" ? Number(saved?.page || 0) : 0;
+  const anchor = scroll > 0 && scroll < 1 ? window.PaperReader?.captureTextAnchor?.(pane) : null;
+  return { page, scroll, tab, full: Boolean(doc.preview_full), ...anchor };
+}
+
+function savedTextPosition(doc, tab) {
+  if (state.drawerOpenedFromHit || doc.focus) return null;
+  const saved = resolveSavedReadingPos(doc);
+  return saved?.tab === tab && (saved.scroll || saved.offset != null) ? saved : null;
+}
+
+function restoreTextPosition(doc, tab, pos) {
+  if (!pos || state.drawerDoc !== doc || state.drawerActiveTab !== tab || doc._snapshotEmbed) return;
+  const pane = $(`drawer-tab-${tab}`);
+  if (!pane || (pos.full && needsFullText(doc, tab))) return;
+  const fullscreen = state.drawerFullscreen;
+  const apply = () => {
+    if (!window.PaperReader?.restoreTextAnchor?.(pane, pos)) {
+      const extent = Math.max(0, pane.scrollHeight - pane.clientHeight);
+      pane.scrollTop = Math.round(pos.scroll * extent);
+    }
+    doc._restoredText = { tab, top: pane.scrollTop, pos };
+  };
+  apply();
+  const restored = doc._restoredText;
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => {
+      if (state.drawerDoc === doc && state.drawerActiveTab === tab && state.drawerFullscreen === fullscreen
+          && doc._restoredText === restored && Math.abs(pane.scrollTop - restored.top) <= 1) apply();
+    });
+  }
+}
+
+function resumeTextTab(doc, tab, position = savedTextPosition(doc, tab)) {
+  if (!textTab(doc, tab) || doc.focus) return;
+  if (needsFullText(doc, tab) && state.drawerFullscreen) {
+    loadFullDocumentPreview(doc);
+  }
+  restoreTextPosition(doc, tab, position);
+}
+
+function persistReadingPositionToBackend(doc, pos, { keepalive = false } = {}) {
+  const key = readerPosDocKey(doc);
+  if (!key || !READER_LIBRARY || state.readerLibraryChanged) return;
+  const sig = readingPosSignature(pos);
+  const pending = state.readerPosWrites.get(key);
+  if (pending) {
+    pending.next = pending.sig === sig ? null : {doc, pos, keepalive};
+    return;
+  }
+  if (state.readerPosLastSent.get(key) === sig) return;
+  const write = {sig, next: null};
+  state.readerPosWrites.set(key, write);
+  const payload = JSON.stringify({
+    kb: doc.kb,
+    project: doc.kb === "primary" ? doc.project || "" : "",
+    project_ref: doc.project_ref,
+    relative_path: doc.relative_path,
+    reading_position: pos || {},
+  });
+  async function save() {
+    try {
+      const res = await fetch("/api/annotations", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", "X-PaperRAG-Library": READER_LIBRARY },
+        body: payload,
+        keepalive: Boolean(keepalive),
+      });
+      const result = await res.json();
+      if (result.library_changed) {
+        state.readerLibraryChanged = true;
+        toast("已切换资料库，阅读进度没有写入新库。请刷新窗口。", "error");
+        return;
+      }
+      if (!res.ok || !result.ok) throw new Error();
+      state.readerPosLastSent.set(key, sig);
+      if (doc._positionWarning) {
+        doc._positionWarning.remove();
+        doc._positionWarning = null;
+        renderTaskDock();
+      }
+    } catch {
+      if (!doc._positionWarning) {
+        doc._positionWarning = toast("阅读进度还没写入资料库。请稍后重新打开文档，核对位置后再关闭。", "error");
+      }
+    } finally {
+      state.readerPosWrites.delete(key);
+      if (write.next) persistReadingPositionToBackend(write.next.doc, write.next.pos, write.next);
+    }
+  }
+  void save();
+}
+
+function scheduleReadingPositionSave(doc, patch, { immediate = false, keepalive = false } = {}) {
+  const key = readerPosDocKey(doc);
+  if (!key) return;
+  const pos = normalizeClientReadingPos({
+    ...patch,
+    updated_at: Date.now(),
+  });
+  const hadSaved = Boolean(readLocalReadingPos(key) || doc?.annotation?.reading_position);
+  if (!pos && !hadSaved) return;
+  writeLocalReadingPos(key, pos);
+  doc._lastReadingPosition = pos;
+  if (doc.annotation) doc.annotation.reading_position = pos;
+  if (state.readerPosTimer) {
+    clearTimeout(state.readerPosTimer);
+    state.readerPosTimer = null;
+  }
+  if (immediate) {
+    state.readerPosPending = null;
+    persistReadingPositionToBackend(doc, pos, { keepalive });
+    return;
+  }
+  state.readerPosPending = { doc, pos };
+  state.readerPosTimer = setTimeout(() => {
+    state.readerPosTimer = null;
+    const pending = state.readerPosPending;
+    state.readerPosPending = null;
+    if (pending) {
+      persistReadingPositionToBackend(pending.doc, pending.pos, { keepalive: false });
+    }
+  }, 800);
+}
+
+function captureAndFlushReadingPosition({ keepalive = false } = {}) {
+  if (state.readerPosTimer) clearTimeout(state.readerPosTimer);
+  state.readerPosTimer = null;
+  const doc = state.drawerDoc;
+  const tab = state.drawerActiveTab;
+  const pending = state.readerPosPending;
+  state.readerPosPending = null;
+  if (doc && (!state.drawerOpenedFromHit || state.drawerReaderTouched)) {
+    if (doc.preview_kind === "pdf" && tab === "preview") {
+      const rs = window.PaperReader?.getReadingState?.();
+      if ((state.drawerFullscreen || state.drawerReaderTouched) && rs?.kind === "pdf" && rs.ready && rs.page >= 1) {
+        scheduleReadingPositionSave(doc, pdfReadingPosition(doc, rs.page), {immediate:true, keepalive});
+        return;
+      }
+    } else if (state.drawerFullscreen && !doc._loadingFull && !needsFullText(doc, tab)) {
+      const pos = textReadingPosition(doc, tab);
+      if (pos && (pos.scroll > 0 || state.drawerReaderTouched || savedTextPosition(doc, tab))) {
+        scheduleReadingPositionSave(doc, pos, {immediate:true, keepalive});
+        return;
+      }
+    }
+  }
+  // Closing the narrow drawer after leaving fullscreen must not remeasure the reflowed page.
+  // Retry the last real position if the server had not acknowledged it.
+  if (pending) persistReadingPositionToBackend(pending.doc, pending.pos, {keepalive});
+  else if (doc && doc._lastReadingPosition !== undefined)
+    persistReadingPositionToBackend(doc, doc._lastReadingPosition, {keepalive});
+}
+
 async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfPage = 0, hit = null, options = null) {
+  if (state.drawerDoc) {
+    captureAndFlushReadingPosition({ keepalive: false });
+  }
   if (state.readingNoteDirty && state.drawerDoc) {
     saveReadingNoteNow({ silent: true });
   } else if (state.readingNoteTimer) {
@@ -2604,9 +3162,13 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
     state.readingNoteTimer = null;
   }
   const reqSeq = ++state.drawerReqSeq;
+  const expectedProject = projectRef(project);
   window.EvidenceUI?.detach();
   window.PaperReader?.destroy?.();
   state.drawerHideEvidence = Boolean(options?.record);
+  state.drawerOpenedFromHit = Boolean((Number.isInteger(pdfPage) && pdfPage > 0) || hit || options?.record);
+  state.drawerReaderTouched = false;
+  state.drawerRestoredHintPending = "";
   const insertPageBtn = $("btn-insert-note-page");
   if (insertPageBtn) insertPageBtn.classList.add("hidden");
   const noteStatus = $("reading-note-status");
@@ -2631,6 +3193,15 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
   if (initAiSlot) initAiSlot.innerHTML = "";
   const fallbackName = String(rel_path || "").split("/").pop() || "文档详情";
   state.drawerDoc = null;
+  for (const id of ["ann-year", "ann-author", "ann-tags", "ann-note", "ann-reading-note", "ann-clean-status"]) {
+    const field = $(id);
+    if (field) { field.value = ""; field.disabled = true; }
+  }
+  const save = $("btn-save-annotation");
+  if (save) { save.disabled = true; save.textContent = "保存标注"; }
+  $("drawer-title").title = "";
+  $("drawer-path").title = "";
+  $("ann-clean-wrap")?.classList.add("hidden");
   $("drawer-title").textContent = fallbackName;
   const inspector = document.querySelector?.(".drawer-inspector");
   if (inspector) inspector.scrollTop = 0;
@@ -2664,6 +3235,10 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
     const qs = new URLSearchParams({ kb, project, rel_path });
     const doc = await api(hit ? focusedUrl(hit) : `/api/file/preview?${qs}`);
     if (reqSeq !== state.drawerReqSeq) return;
+    if (doc.kb !== kb || (kb === "primary" && (doc.project !== project ||
+        (expectedProject && doc.project_ref !== expectedProject)))) {
+      throw new StudioProblem("资料项目已变化，请刷新后重新打开。");
+    }
     state.drawerDoc = doc;
     const reviewBtn = $("btn-drawer-clean");
     const materialKind=doc.annotation?.material_kind;
@@ -2709,17 +3284,15 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
       const derivedRel =
         doc.derived_text_rel_path || doc.oxr_derived_rel_path || doc.ocr_derived_rel_path;
       const derivedName = derivedRel ? derivedRel.split("/").pop() : "";
-      const localOcrEngine = String(doc.local_ocr_engine || "").trim();
-      const localOcrLabel = localOcrEngine
-        ? `纯本地离线 OCR（${localOcrEngine}）`
-        : "纯本地离线 OCR";
+      const managed = Boolean(doc.page_ocr?.total);
       const actionsHtml = `
         <div class="drawer-oxr-actions">
+          ${doc.doc_id ? `<button type="button" class="btn btn-xs btn-secondary" id="btn-page-ocr">按页补扫</button>` : ""}
           ${
             doc.vision_ocr_available
-              ? `<button type="button" class="btn btn-xs btn-secondary" id="btn-trigger-local-ocr" ${
+              ? `<button type="button" class="btn btn-xs btn-secondary" id="btn-trigger-local-ocr" aria-label="整本纯本地离线 OCR${doc.local_ocr_engine ? '（' + esc(doc.local_ocr_engine) + '）' : ''}" ${
                   doc.read_only ? 'disabled title="只读项目无法保存识别稿。请把有权处理的副本导入可写子库。"' : ""
-                }>🔒 本地离线 OCR</button>`
+                }>整本离线 OCR</button>`
               : ""
           }
           <button type="button" class="btn btn-xs ${hasWarn ? "btn-amber" : "btn-ghost"}" id="btn-trigger-oxr" ${
@@ -2734,18 +3307,16 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
         !doc.oxr_derived_rel_path &&
         (doc.derived_text_kind === "ocr" || /\.ocr\.md$/i.test(derivedRel))
       );
-      if (hasWarn || derivedRel) {
+      if (hasWarn || derivedRel || managed) {
         oxrBar.innerHTML = `
           <span${derivedRel && derivedName ? ` title="派生文本：${esc(derivedName)}"` : ""}>${
             derivedRel
               ? derivedIsLocalOcr
                 ? "✦ 已由本地离线 OCR 识别（原扫描 PDF 保持只读）· 竖排/双栏/复杂表可改用云端 OXR 覆盖"
                 : "✦ 已完成文字识别（原扫描 PDF 保持只读）"
-              : doc.read_only
-                ? "疑似扫描件。当前项目只读，如需文字识别，请将获准处理的副本导入可写子库。"
-                : doc.vision_ocr_available
-                  ? `疑似扫描件。单栏印刷/一手资料可用${esc(localOcrLabel)}，竖排/双栏/复杂表建议云端 OXR。`
-                  : "疑似扫描件。本地识别暂不可用，选择云端识别会上传这份 PDF。"
+              : doc.read_only ? "当前项目只读，可查看疑似扫描页。"
+              : managed ? `已补扫 ${doc.page_ocr.done} 页 · 无需识别 ${doc.page_ocr.ignored} 页`
+              : "可先核对疑似扫描页，只识别选中的页面。"
           }</span>
           ${actionsHtml}
         `;
@@ -2760,6 +3331,7 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
           </details>
         `;
       }
+      $("btn-page-ocr")?.addEventListener("click", e => window.PageOCR.open(doc, e.currentTarget));
       $("btn-trigger-local-ocr")?.addEventListener("click", () => {
         openLocalOcrModal(doc);
       });
@@ -2772,6 +3344,10 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
     }
 
     // Fill annotation form
+    for (const id of ["ann-year", "ann-author", "ann-tags", "ann-note", "ann-reading-note"]) {
+      if ($(id)) $(id).disabled = false;
+    }
+    if (save) save.disabled = false;
     const ann = doc.annotation || {};
     $("ann-year").value = ann.year_or_date || "";
     $("ann-author").value = ann.author_or_role || "";
@@ -2793,10 +3369,26 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
 
     // Preview Pane
     const prevPane = $("drawer-tab-preview");
+    const dbSavedPos = normalizeClientReadingPos(doc?.annotation?.reading_position);
+    const savedKey = readerPosDocKey(doc);
+    if (savedKey) {
+      state.readerPosLastSent.set(savedKey, readingPosSignature(dbSavedPos));
+    }
+    const savedPos = !state.drawerOpenedFromHit ? resolveSavedReadingPos(doc) : null;
     if (doc.preview_kind === "pdf") {
-      if (Number.isInteger(pdfPage) && pdfPage > 0) doc.raw_url += "#page=" + pdfPage;
+      let restoredPage =
+        !state.drawerOpenedFromHit && savedPos && Number(savedPos.page) > 1
+          ? Math.floor(Number(savedPos.page))
+          : 0;
+      if (restoredPage > 1 && Number(doc.page_count) > 0) {
+        restoredPage = Math.min(restoredPage, Math.floor(Number(doc.page_count)));
+      }
+      const initPg = Number.isInteger(pdfPage) && pdfPage > 0 ? pdfPage : restoredPage || 1;
+      if (restoredPage > 1 && !(Number.isInteger(pdfPage) && pdfPage > 0)) {
+        state.drawerRestoredHintPending = `已回到上次阅读的第 ${restoredPage} 页`;
+      }
+      if (initPg > 1) doc.raw_url = String(doc.raw_url || "").split("#")[0] + "#page=" + initPg;
       if (window.PaperReader?.mountPdf) {
-        const initPg = Number.isInteger(pdfPage) && pdfPage > 0 ? pdfPage : 1;
         const insertBtn = $("btn-insert-note-page");
         if (insertBtn) {
           insertBtn.textContent = `+ p.${initPg}`;
@@ -2817,9 +3409,18 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
           onCaptureExcerpt: () => window.EvidenceUI?.captureCurrent?.(false),
           onCaptureCode: () => window.EvidenceUI?.captureCurrent?.(true),
           onSwitchTab: (t) => setDrawerTab(t),
-          onPageChange: (page, _total, label) => {
+          onPageChange: (page, _total, label, meta) => {
             const btn = $("btn-insert-note-page");
             if (btn) btn.textContent = `+ p.${label || page}`;
+            if (
+              meta?.ready &&
+              meta?.source === "user" &&
+              state.drawerDoc === doc &&
+              state.drawerActiveTab === "preview" && (state.drawerFullscreen || !state.drawerOpenedFromHit)
+            ) {
+              state.drawerReaderTouched = true;
+              scheduleReadingPositionSave(doc, pdfReadingPosition(doc, page));
+            }
           },
         });
       } else {
@@ -2859,7 +3460,7 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
         if (!btn || btn.disabled) return;
         try {
           await runSync(kb, project, { triggerBtn: btn });
-          await openDocDrawer(kb, project, rel_path, "chunks");
+          if (state.drawerDoc === doc) await openDocDrawer(kb, project, rel_path, "chunks");
         } catch (err) {
           toast(issueMessage(err), "error");
         }
@@ -2955,6 +3556,7 @@ function renderDerivedOcrPane(ocrPane, doc) {
 
 async function loadFullDocumentPreview(doc, triggerBtn = null) {
   if (!doc || doc.preview_full || doc._loadingFull) return;
+  const loadingTab = state.drawerActiveTab;
   doc._loadingFull = true;
   if (triggerBtn) {
     triggerBtn.disabled = true;
@@ -2970,6 +3572,8 @@ async function loadFullDocumentPreview(doc, triggerBtn = null) {
     if (doc.preview_edition) qs.set("edition", doc.preview_edition);
     const fullDoc = await api(`/api/file/preview?${qs.toString()}`);
     if (state.drawerDoc !== doc) return;
+    const saved = savedTextPosition(doc, loadingTab);
+    const restoreAfterLoad = saved?.full ? saved : textReadingPosition(doc, loadingTab) || saved;
     doc.preview_text = fullDoc.preview_text;
     doc.preview_truncated = Boolean(fullDoc.preview_truncated);
     doc.preview_total_chars = fullDoc.preview_total_chars;
@@ -2981,18 +3585,16 @@ async function loadFullDocumentPreview(doc, triggerBtn = null) {
       doc.derived_total_chars = fullDoc.derived_total_chars;
     }
     const prevPane = $("drawer-tab-preview");
-    if (doc.preview_kind === "text" && prevPane) {
-      const top = prevPane.scrollTop;
-      renderTextPreviewPane(prevPane, doc);
-      prevPane.scrollTop = top;
-    }
+    if (doc.preview_kind === "text" && prevPane) renderTextPreviewPane(prevPane, doc);
     const ocrPane = $("drawer-tab-ocr");
-    if (doc.extension === ".pdf" && doc.derived_preview_text && ocrPane) {
-      const top = ocrPane.scrollTop;
-      renderDerivedOcrPane(ocrPane, doc);
-      ocrPane.scrollTop = top;
-    }
+    if (doc.extension === ".pdf" && doc.derived_preview_text && ocrPane) renderDerivedOcrPane(ocrPane, doc);
     if (state.drawerFullscreen) syncDocFullscreenUi();
+    if (state.drawerActiveTab === loadingTab) {
+      restoreTextPosition(doc, loadingTab, restoreAfterLoad);
+      if (state.drawerFullscreen && restoreAfterLoad?.full && restoreAfterLoad.scroll) {
+        showFullscreenEscHint(`已回到上次阅读位置（约 ${Math.round(restoreAfterLoad.scroll * 100)}%）`);
+      }
+    }
   } catch (err) {
     if (triggerBtn && triggerBtn.isConnected) {
       triggerBtn.disabled = false;
@@ -3049,10 +3651,15 @@ function syncDocFullscreenUi() {
   window.PaperReader?.setFullscreenState?.(isFs, isIns);
 }
 
-function showFullscreenEscHint() {
+function showFullscreenEscHint(prefixText = "") {
   const hint = $("fs-esc-hint");
   if (!hint) return;
   if (state.fsHintTimer) clearTimeout(state.fsHintTimer);
+  const baseHtml =
+    '<span>按 <kbd>Esc</kbd> 退出全屏</span><span class="fs-hint-sep">·</span><span><kbd>↑</kbd><kbd>↓</kbd> 翻页</span><span class="fs-hint-sep">·</span><span><kbd>←</kbd><kbd>→</kbd> 侧栏</span>';
+  hint.innerHTML = prefixText
+    ? `<span>${esc(prefixText)}</span><span class="fs-hint-sep">·</span>${baseHtml}`
+    : baseHtml;
   hint.classList.remove("hidden");
   if (typeof requestAnimationFrame === "function") {
     requestAnimationFrame(() => hint.classList.add("visible"));
@@ -3065,7 +3672,7 @@ function showFullscreenEscHint() {
       hint.classList.add("hidden");
       state.fsHintTimer = null;
     }, 200);
-  }, 3000);
+  }, prefixText ? 3600 : 3000);
 }
 
 function hideFullscreenEscHint() {
@@ -3083,6 +3690,16 @@ function hideFullscreenEscHint() {
 function setDocFullscreen(open) {
   const next = Boolean(open);
   const entering = next && !state.drawerFullscreen;
+  const exiting = !next && state.drawerFullscreen;
+  const doc = state.drawerDoc;
+  const tab = state.drawerActiveTab;
+  let position = null;
+  if (doc && textTab(doc, tab) && !state.drawerOpenedFromHit && (entering || exiting)) {
+    const saved = savedTextPosition(doc, tab);
+    const visible = textReadingPosition(doc, tab);
+    position = saved?.full && needsFullText(doc, tab) ? saved : visible || saved;
+  }
+  if (exiting && doc) captureAndFlushReadingPosition({keepalive: true});
   state.drawerFullscreen = next;
   if (!state.drawerFullscreen) {
     if (state.readingNoteDirty && state.drawerDoc) {
@@ -3094,14 +3711,16 @@ function setDocFullscreen(open) {
   }
   syncDocFullscreenUi();
   if (entering) {
-    showFullscreenEscHint();
-    const doc = state.drawerDoc;
-    if (doc && !doc.preview_full && !doc._loadingFull) {
-      if ((state.drawerActiveTab === "preview" && doc.preview_kind === "text" && doc.preview_truncated)
-          || (state.drawerActiveTab === "ocr" && doc.derived_preview_truncated)) {
-        loadFullDocumentPreview(doc);
-      }
+    let hint = tab === "preview" ? state.drawerRestoredHintPending : "";
+    if (position?.scroll && savedTextPosition(doc, tab) && !needsFullText(doc, tab) && !doc._textHintShown) {
+      hint = `已回到上次阅读位置（约 ${Math.round(position.scroll * 100)}%）`;
+      doc._textHintShown = true;
     }
+    state.drawerRestoredHintPending = "";
+    showFullscreenEscHint(hint);
+    if (doc) resumeTextTab(doc, tab, position);
+  } else if (exiting && doc) {
+    restoreTextPosition(doc, tab, position);
   }
 }
 
@@ -3189,6 +3808,7 @@ async function saveReadingNoteNow({ silent = true } = {}) {
       body: JSON.stringify({
         kb: doc.kb,
         project: doc.project,
+        project_ref: doc.project_ref,
         relative_path: doc.relative_path,
         reading_note: val,
       }),
@@ -3213,6 +3833,9 @@ async function saveReadingNoteNow({ silent = true } = {}) {
 }
 
 function closeDocDrawer() {
+  if (state.drawerDoc) {
+    captureAndFlushReadingPosition({ keepalive: true });
+  }
   if (state.readingNoteDirty && state.drawerDoc) {
     saveReadingNoteNow({ silent: true });
   }
@@ -3224,6 +3847,9 @@ function closeDocDrawer() {
   state.drawerReqSeq += 1;
   state.drawerReturnHit = null;
   state.drawerFullscreen = false;
+  state.drawerOpenedFromHit = false;
+  state.drawerReaderTouched = false;
+  state.drawerRestoredHintPending = "";
   state.drawerInspectorOpen = false;
   state.drawerHideEvidence = false;
   hideFullscreenEscHint();
@@ -3239,6 +3865,8 @@ function closeDocDrawer() {
 }
 
 function setDrawerTab(tab) {
+  const doc = state.drawerDoc;
+  if (doc && state.drawerFullscreen && state.drawerActiveTab !== tab) captureAndFlushReadingPosition();
   state.drawerActiveTab = tab;
   document.querySelectorAll(".drawer-tab").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === tab);
@@ -3248,6 +3876,7 @@ function setDrawerTab(tab) {
   $("drawer-tab-chunks").classList.toggle("hidden", tab !== "chunks");
   syncDocFullscreenUi();
   if (tab === "preview") window.PaperReader?.relayout?.();
+  if (doc) resumeTextTab(doc, tab);
 }
 
 /* =========================================================================
@@ -3274,8 +3903,11 @@ function syncSearchSelectors({ forceProject = null } = {}) {
   } else if (isPrimary) {
     const projects = ov.primary.projects || [];
     const hasOptions = projSel.options.length > 0;
-    const rawCur = forceProject !== null ? forceProject : hasOptions ? projSel.value : state.selectedProject;
-    const curVal = rawCur && projects.some((p) => p.project === rawCur) ? rawCur : "";
+    const old = projSel.value;
+    const changed = state.searchSidebarProject !== state.selectedProject;
+    const rawCur = forceProject ?? (hasOptions && !changed ? old : state.selectedProject);
+    const curVal = rawCur && !projects.some(p => p.project === rawCur) ? state.selectedProject : rawCur;
+    state.searchSidebarProject = state.selectedProject;
     projSel.innerHTML =
       `<option value="" ${curVal === "" ? "selected" : ""}>全部项目</option>` +
       projects
@@ -3286,10 +3918,13 @@ function syncSearchSelectors({ forceProject = null } = {}) {
         .join("");
     const activeProj = projects.find((p) => p.project === projSel.value);
     const subs = activeProj ? activeProj.sub_kbs : [];
-    const keepSub = subs.some((s) => s.sub_kb === prevSub) ? prevSub : "";
+    const keepSub = !changed && old === curVal && subs.some((s) => s.sub_kb === prevSub) ? prevSub : "";
     subSel.innerHTML =
       `<option value="">全部一手子库</option>` +
       subs.map((s) => `<option value="${esc(s.sub_kb)}" ${s.sub_kb === keepSub ? "selected" : ""}>${esc(formatSubKbName(s.sub_kb))}</option>`).join("");
+    const scopeChanged = changed || old !== curVal || keepSub !== prevSub;
+    if (scopeChanged) state.searchResultsStale = true;
+    return scopeChanged;
   } else {
     const subs = ov.theory.sub_kbs || [];
     const keepSub = subs.some((s) => s.sub_kb === prevSub) ? prevSub : "";
@@ -3634,6 +4269,7 @@ function openOxrConfirmModal(doc) {
             body: JSON.stringify({
               kb: doc.kb,
               project: doc.project,
+              project_ref: doc.project_ref,
               rel_path: doc.relative_path,
               retry_unavailable: fd.has("retry_unavailable"),
               batch_pages: fd.has("page_precision") ? 1 : Number(fd.get("batch_pages") || defaultBatch),
@@ -3647,7 +4283,7 @@ function openOxrConfirmModal(doc) {
             "success"
           );
           await refreshAfterChange();
-          await openDocDrawer(doc.kb, doc.project, doc.relative_path, "ocr");
+          if (state.drawerDoc === doc) await openDocDrawer(doc.kb, doc.project, doc.relative_path, "ocr");
         } catch (err) {
           showTaskFailure(e.target, taskId, err, doc);
           if (e.target.isConnected) {
@@ -3733,6 +4369,7 @@ function openLocalOcrModal(doc) {
             body: JSON.stringify({
               kb: doc.kb,
               project: doc.project,
+              project_ref: doc.project_ref,
               rel_path: doc.relative_path,
               batch_pages: Number(fd.get("batch_pages") || 10),
               dpi: Number(fd.get("dpi") || 200),
@@ -3746,7 +4383,7 @@ function openLocalOcrModal(doc) {
             "success"
           );
           await refreshAfterChange();
-          await openDocDrawer(doc.kb, doc.project, doc.relative_path, "ocr");
+          if (state.drawerDoc === doc) await openDocDrawer(doc.kb, doc.project, doc.relative_path, "ocr");
         } catch (err) {
           showTaskFailure(e.target, taskId, err);
           if (e.target.isConnected) {
@@ -4676,6 +5313,8 @@ function openCreateSubKbModal(kb, project = "") {
         state.selectedProject
       : "";
   const projObj = kb === "primary" ? getPrimaryProjectObj(scopedProject) : null;
+  if (kb === "primary" && (!projObj || projObj.read_only))
+    return toast("请先选择可写的一手资料项目。","error");
   const targetProject = kb === "primary" ? projObj?.project || scopedProject : "";
   const subs =
     kb === "theory"
@@ -4730,6 +5369,7 @@ function openCreateSubKbModal(kb, project = "") {
             body: JSON.stringify({
               kb,
               project: targetProject,
+              project_ref: projObj?.project_ref,
               sub_kb: fullSub,
               description: String(fd.get("description") || ""),
             }),
@@ -4753,7 +5393,7 @@ function openCreateSubKbModal(kb, project = "") {
 
 function openCreateProjectModal() {
   openModal(
-    "新建论文项目（一手资料库分区）",
+    "新建一手资料项目",
     `
     <form class="modal-form" id="modal-proj-form">
       <label>
@@ -4950,7 +5590,7 @@ function openRenameProjectModal(targetProject = state.selectedProject) {
           const resp = await api("/api/project/rename", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ old_project: proj.project, new_project }),
+            body: JSON.stringify({ old_project: proj.project, new_project, project_ref: proj.project_ref }),
           });
           state.selectedProject = resp.new_project;
           localStorage.setItem(SAVED_PROJECT_KEY, resp.new_project);
@@ -4958,6 +5598,7 @@ function openRenameProjectModal(targetProject = state.selectedProject) {
             state.browserScope.project = resp.new_project;
           }
           updateNavHistoryForProjectRename(proj.project, resp.new_project);
+          moveGapDrafts(proj.project, resp.new_project);
           invalidateFrontendSearchCache();
           closeModal();
           toast(
@@ -5022,7 +5663,7 @@ function openDeleteProjectModal(targetProject = state.selectedProject) {
           const resp = await api("/api/project/delete", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ project: proj.project }),
+            body: JSON.stringify({ project: proj.project, project_ref: proj.project_ref }),
           });
           if (localStorage.getItem(SAVED_PROJECT_KEY) === proj.project) {
             localStorage.removeItem(SAVED_PROJECT_KEY);
@@ -5030,6 +5671,7 @@ function openDeleteProjectModal(targetProject = state.selectedProject) {
           invalidateFrontendSearchCache();
           closeModal();
           window.ReviewUI?.forgetProject(proj.project);
+          moveGapDrafts(proj.project);
           toast(resp.message || "已删除一手资料项目", "success");
           await refreshAfterChange();
           pruneNavHistoryForProjectDelete(proj.project, state.selectedProject);
@@ -5207,6 +5849,7 @@ function renderDrawerAiSummary(doc, expanded = false) {
         body: JSON.stringify({
           kb: doc.kb,
           project: doc.project || "",
+          project_ref: doc.project_ref,
           rel_path: doc.relative_path,
           confirm_primary: doc.kb === "primary",
         }),
@@ -5258,6 +5901,7 @@ function openBatchSummary() {
   }
   const hasActiveSummary = state.tasks.active.some(t => t.kind === "summary_batch");
   const { kb, project, sub_kb } = state.browserScope;
+  const originalRef = projectRef(project);
   const files = state.browserFiles.slice();
   const filtered = new Set(state.summaryCandidates || files);
   const name = (kb === "primary" ? "一手资料 · " + formatProjectName(project) : "理论文献")
@@ -5266,7 +5910,7 @@ function openBatchSummary() {
   openModal("批量生成 AI 摘要", `
     <form class="modal-form" id="batch-form">
       <div class="batch-context"><strong>${esc(name)}</strong>
-        <span>将逐份发送题录和正文节选至 ${esc(destination)}。在线服务可能计费，停止后已发送的请求仍可能完成。${hasActiveSummary ? "当前已有批量摘要运行中，本次提交将自动排队衔接执行。" : ""}</span>
+        <span>将逐份发送题录和正文节选至 ${esc(destination)}。资料发生变化时会暂停本批后续请求。在线服务可能计费，已发出的请求仍可能完成。${hasActiveSummary ? "本次提交将自动排队。" : ""}</span>
       </div>
       <div class="batch-row">
         <button type="button" class="btn btn-xs btn-secondary" id="batch-all">${sub_kb ? "全选本子库" : "全部选择"}（${files.length}）</button>
@@ -5329,12 +5973,13 @@ function openBatchSummary() {
           && !await confirmAction("重新生成摘要", "只有成功生成的新摘要会替换已有内容。", "重新生成")) return;
       form.dataset.busy = "1";
       start.disabled = true;
-      start.textContent = "正在提交…";
+      start.textContent = "正在核对所选资料…";
       try {
         const res = await api("/api/ai/summarize-batch", {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            kb, project, sub_kb, paths: docs.map(f => f.relative_path),
+            kb, project, project_ref: originalRef, sub_kb, paths: docs.map(f => f.relative_path),
+            revisions: Object.fromEntries(docs.map(f => [f.relative_path, f.summary_revision])),
             concurrency: Number(form.querySelector("#batch-concurrency").value),
             overwrite: overwrite.checked, confirm_primary: consent?.checked === true,
             destination: {provider: llm.provider, base_url: llm.base_url, model: llm.model},
@@ -5369,6 +6014,7 @@ function openBatchLocalOcr() {
   }
   const hasActiveOcr = state.tasks.active.some(t => t.kind === "local_ocr_batch");
   const { kb, project, sub_kb } = state.browserScope;
+  const originalRef = projectRef(project);
   const candidates = (state.ocrCandidates || []).slice();
   if (!candidates.length) {
     toast("当前范围没有待识别的扫描 PDF", "info");
@@ -5383,7 +6029,7 @@ function openBatchLocalOcr() {
   openModal("批量本地离线 OCR", `
     <form class="modal-form" id="batch-ocr-form">
       <div class="batch-context"><strong>${esc(scopeName)}</strong>
-        <span>使用 ${esc(engineLabel)} 逐份本机离线识别（免费、不联网、不修改原 PDF），识别后自动入库。${hasActiveOcr ? "当前已有离线 OCR 批量任务进行中，本次提交将自动排队衔接执行。" : ""}</span>
+        <span>使用 ${esc(engineLabel)} 在本机逐份识别，免费且不修改原 PDF。结果自动入库，已变更的资料需重新选择。${hasActiveOcr ? "本批将自动排队。" : ""}</span>
       </div>
       <div class="ocr-choice-tip">
         <div><strong>选型提示：</strong>单栏印刷件与一手资料优先用本地离线 OCR；竖排、双栏或复杂表格建议跑完抽查，效果不佳或未识别出正文的可对单篇改用云端 OXR 覆盖。</div>
@@ -5432,12 +6078,13 @@ function openBatchLocalOcr() {
       if (!docs.length) return;
       form.dataset.busy = "1";
       start.disabled = true;
-      start.textContent = "正在启动…";
+      start.textContent = "正在核对所选 PDF…";
       try {
         const res = await api("/api/ocr/batch", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ kb, project, paths: docs.map(f => f.relative_path) }),
+          body: JSON.stringify({ kb, project, project_ref: originalRef, paths: docs.map(f => f.relative_path),
+            revisions: Object.fromEntries(docs.map(f => [f.relative_path, f.summary_revision])) }),
         });
         if (form.isConnected) closeModal();
         toast(res.queued ? `已加入离线 OCR 后台队列（${res.total} 份），前序完成后自动衔接，进度见通知中心。` : `已排队 ${res.total} 份离线 OCR，进度见通知中心，可随时停止。`, "success");
@@ -5458,14 +6105,17 @@ function openLlmSettingsModal() {
 
 function mcpAgentPrompt(connection) {
   const paragraphs = [
-    "我的电脑里有个叫「个人rag知识库」（PaperRAG）的软件。请帮我通过 MCP 接入它，启用全部 12 个工具，方便我查文献、读资料、核对出处、同步知识库和添加缺口。",
+    "我的电脑里有个叫「个人rag知识库」（PaperRAG）的软件。请帮我通过 MCP 接入它，启用全部 20 个工具，方便我查文献、读目录与正文、核对原话与题录、复核稿件、维护研究本、同步知识库和管理缺口。",
     "请检查 paper-rag 服务。若未接入，请找到软件自带的 paper-rag-mcp 并配置。若已接入，请确认使用完整模式（PAPER_RAG_MCP_READ_ONLY=0）。保留其他服务的设置。需要授权或重启时请提醒我。",
     [
       "先核对以下工具，等我明确要求后再读取、同步或写入。",
       "search_theory、search_primary、get_chunk_context",
-      "read_document_excerpt、list_theory_sources、list_primary_sources",
-      "list_primary_projects、list_kb_overview、list_kb_gaps",
-      "kb_status、sync_knowledge_base、add_kb_gap",
+      "read_document_excerpt、get_document_outline、list_theory_sources",
+      "list_primary_sources、list_primary_projects、list_kb_overview",
+      "list_kb_gaps、add_kb_gap、update_kb_gap",
+      "verify_quotes、get_project_glossary、get_bibliography",
+      "get_research_brief、save_research_entry、audit_manuscript_citations",
+      "kb_status、sync_knowledge_base",
     ].join("\n"),
   ];
   if (connection) {
@@ -5640,7 +6290,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
     <div class="settings-pane ${validTab === "mcp" ? "" : "hidden"}" data-settings-pane="mcp">
       <details class="settings-card" open>
         <summary class="settings-card-title">用自然语言接入</summary>
-        <p class="settings-note">在支持本机 MCP 的 AI 助手（如 Claude Desktop、Codex、WorkBuddy 等）中新建对话，粘贴并发送下面的指令。默认请求全部 12 个工具，包括同步和添加缺口。仅需查询可使用下方手动配置。</p>
+        <p class="settings-note">在支持本机 MCP 的 AI 助手（如 Claude Desktop、Codex、WorkBuddy 等）中新建对话，粘贴并发送下面的指令。默认请求全部 20 个工具，包括检索、目录精读、原话核验、研究本候选、稿件复核、同步和缺口管理。仅需查询可使用下方手动配置。</p>
         <textarea id="mcp-prompt" readonly aria-label="自然语言接入指令" spellcheck="false" rows="6">${esc(mcpAgentPrompt())}</textarea>
         <div class="settings-status-row">
           <label class="inline-check"><input type="checkbox" id="mcp-include-paths" disabled />附上本机路径</label>
@@ -5656,14 +6306,14 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
             <option value="json">Claude Desktop 等 · JSON</option>
           </select>
           <select id="mcp-mode" aria-label="MCP 权限" class="select-sm">
-            <option value="read">只读检索 · 10 个工具</option>
-            <option value="full">允许同步和添加缺口 · 12 个工具</option>
+            <option value="read">只读检索与核验 · 16 个工具</option>
+            <option value="full">完整模式（含同步、缺口与研究候选） · 20 个工具</option>
           </select>
         </div>
         <p class="settings-note" id="mcp-help"></p>
         <textarea id="mcp-preview" readonly aria-label="本机 MCP 配置" spellcheck="false" rows="11" wrap="soft"></textarea>
         <div class="settings-status-row">
-          <span class="settings-note">只读模式仍可返回原文。默认读取原件，指定 edition="confirmed" 可优先检索已确认的忠实校对稿。复制的配置含本机路径，不含模型密钥。</span>
+          <span class="settings-note">只读模式仍可返回原文。默认按 edition="auto" 优先检索已确认的忠实校对稿并标注版本，指定 edition="original" 读取原件，edition="confirmed" 仅检确认稿。复制的配置含本机路径，不含模型密钥。</span>
           <button type="button" id="btn-copy-mcp" class="btn btn-primary" disabled>复制本机配置</button>
         </div>
       </details>
@@ -6020,17 +6670,22 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
   }
 
   const scope = {kb, project, sub_kb};
+  const parentView = state.activeView;
+  const parentScope = state.browserScope;
+  const originalRef = projectRef(project);
   const subLabel = sub_kb === "__root__" ? "未归类" : (formatSubKbName(sub_kb) || "全部子库");
   const scopeTitle = kb === "all" ? "双库全局（理论文献库 + 一手资料库）" :
     (kb === "theory" ? "理论文献库" : "一手资料库 / " + formatProjectName(project)) + " / " + subLabel;
   const latestUrl = "/api/ai/latest-report?" + new URLSearchParams(scope);
   let initial = {};
   try { initial = await api(latestUrl); } catch (err) { toast(issueMessage(err), "error"); return; }
+  if (state.activeView !== parentView || (parentView === "browser" && parentScope !== state.browserScope) ||
+      originalRef !== projectRef(project)) return;
   let latestReport = initial.report;
-  const topicKey = RESEARCH_TOPIC_KEY + ":" + JSON.stringify(scope);
+  const topicKey = RESEARCH_TOPIC_KEY + ":" + JSON.stringify({...scope, project_ref:originalRef});
   const savedTopic =
     localStorage.getItem(topicKey) ||
-    initial.pending?.research_topic || latestReport?.research_topic || localStorage.getItem(RESEARCH_TOPIC_KEY) ||
+    initial.pending?.research_topic || latestReport?.research_topic || (kb === "all" && localStorage.getItem(RESEARCH_TOPIC_KEY)) ||
     "";
 
   const title = "✦ AI 缺口诊断与写作建议";
@@ -6044,7 +6699,7 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
       </div>
       <label>
         <span>当前论文选题 / 核心研究问题（可选，有助于 AI 给出更聚焦的建议）</span>
-        <input name="research_topic" id="ai-gap-topic" value="${esc(savedTopic)}" placeholder="如：党建引领与乡村片区化发展的内生动力机制研究" />
+        <input name="research_topic" id="ai-gap-topic" value="${esc(savedTopic)}" placeholder="填写本次诊断的研究问题" />
       </label>
       <label>诊断方式
         <select id="gap-mode">
@@ -6082,13 +6737,27 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
       const pending = root.querySelector("#gap-pending");
       const stop = root.querySelector("#stop-diagnosis");
       const projects = (state.overview.primary?.projects || []).map(p => p.project);
+      const refs = new Map(projects.map(p => [p, projectRef(p)]));
+      const suggestedSub = g => sub_kb === "__root__" ? "" : (g.sub_kb || (g.kb === kb ? sub_kb : "") || "");
+      const destinationLabel = (g, selectedProject) => {
+        const suggested = suggestedSub(g);
+        if (!suggested) return "";
+        if (g.kb === "primary" && !selectedProject) return "建议归入「" + formatSubKbName(suggested) + "」";
+        const library = g.kb === "primary" ? getPrimaryProjectObj(selectedProject) : state.overview.theory;
+        const known = new Set(library?.sub_kbs?.map(s => s.sub_kb));
+        if (known.has(suggested)) return formatSubKbName(suggested);
+        const parent = suggested.split("/")[0];
+        const target = known.has(parent) ? formatSubKbName(parent) : "根目录";
+        return "「" + formatSubKbName(suggested.split("/").pop()) + "」未建，将归入「" + target + "」";
+      };
       const projectChoice = (g, idx) => {
         if (g.kb !== "primary") return "";
-        const target = project || g.project;
+        // A global diagnosis can cover different projects. Treat model routing as a hint.
+        const target = project || (projects.length === 1 ? g.project : "");
         return `<select data-project-for="${idx}" aria-label="核对归属项目">
           <option value="">请选择归属项目</option>
           ${projects.filter(p => !project || p === project).map(p =>
-            `<option value="${esc(p)}" ${p === target ? "selected" : ""}>${esc(formatProjectName(p))}</option>`
+            `<option value="${esc(p)}" ${p === target ? "selected" : ""}>${esc(formatProjectName(p))}${!target && p === g.project ? "（AI 建议）" : ""}</option>`
           ).join("")}</select>`;
       };
       const reviewSettings = () => openSettingsModal("llm", (saved) => {
@@ -6133,7 +6802,7 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
                           <div style="flex:1;min-width:0">
                             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px;font-weight:600">
                               <span class="badge ${g.kb === "primary" ? "badge-primary" : "badge-theory"}">${g.kb === "primary" ? "一手" : "理论"}</span>
-                              ${g.sub_kb ? `<span class="badge badge-neutral">${esc(formatSubKbName(g.sub_kb))}</span>` : ""}
+                              ${suggestedSub(g) ? `<span class="badge badge-neutral" data-gap-target="${idx}"></span>` : ""}
                               <span>${esc(g.title)}</span>
                             </div>
                             ${projectChoice(g, idx)}
@@ -6154,6 +6823,13 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
           </div>
         `;
 
+        reportArea.querySelectorAll("[data-gap-target]").forEach(label => {
+          const idx = label.dataset.gapTarget;
+          const select = reportArea.querySelector(`[data-project-for="${idx}"]`);
+          const update = () => { label.textContent = destinationLabel(gaps[idx], select?.value); };
+          select?.addEventListener("change", update);
+          update();
+        });
         reportArea.querySelector("#btn-ai-copy-advice")?.addEventListener("click", () => {
           copyPlainText(rep.writing_advice || "", "写作建议已复制");
         });
@@ -6183,30 +6859,45 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
           notice.textContent = "";
           let added = 0;
           let existing = 0;
+          let elsewhere = 0;
           try {
             for (const chk of chosen) {
               const idx = Number(chk.dataset.idx);
               const g = gaps[idx];
+              const requestedProject = destination(chk)?.value || "";
               const result = await api("/api/gaps", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                   kb: g.kb || (kb === "primary" ? "primary" : "theory"),
-                  project: destination(chk)?.value || "",
-                  sub_kb: sub_kb === "__root__" ? "" : (g.sub_kb || sub_kb || ""),
+                  project: requestedProject,
+                  project_ref: refs.get(requestedProject),
+                  sub_kb: suggestedSub(g),
                   title: g.title, note: g.note || "", source: "ai",
                   suggestion_id: `${rep.id}-${idx}`,
                 }),
               });
-              if (result.item?.already_added) existing++;
+              const savedProject = result.item?.project || "";
+              const otherProject = result.item?.already_added && savedProject !== requestedProject;
+              if (otherProject) elsewhere++;
+              else if (result.item?.already_added) existing++;
               else added++;
               chk.checked = false;
               chk.dataset.saved = "1";
-              chk.closest("label").insertAdjacentHTML("beforeend", '<span class="badge badge-success">已加入</span>');
+              const label = reportArea.querySelector(`[data-gap-target="${idx}"]`);
+              if (label) label.textContent = formatSubKbName(result.item.sub_kb) || "根目录";
+              if (otherProject) {
+                if (destination(chk)) destination(chk).value = savedProject;
+                const where = savedProject ? `「${formatProjectName(savedProject)}」` : "其他清单";
+                chk.closest("label").insertAdjacentHTML("beforeend",
+                  `<span class="badge badge-neutral">已在${esc(where)}，未重复加入</span>`);
+              } else {
+                chk.closest("label").insertAdjacentHTML("beforeend", '<span class="badge badge-success">已加入</span>');
+              }
             }
-            notice.textContent = `已加入 ${added} 条${existing ? `，已有 ${existing} 条` : ""}。`;
+            notice.textContent = `已加入 ${added} 条${existing ? `，已有 ${existing} 条` : ""}${elsewhere ? `，另有 ${elsewhere} 条已在其他项目，归属未变` : ""}。`;
           } catch {
-            const confirmed = added + existing;
+            const confirmed = added + existing + elsewhere;
             notice.textContent = `已确认 ${confirmed} 条，另有 ${chosen.length - confirmed} 条未确认。请检查工作台连接后重试，已加入的建议不会重复添加。`;
           } finally {
             inputs.forEach(chk => {
@@ -6215,8 +6906,8 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
             });
             const remaining = Array.from(inputs).some(chk => !chk.disabled);
             importBtn.disabled = !remaining;
-            importBtn.textContent = !remaining ? "已全部加入" :
-              added + existing < chosen.length ? "重试未确认的建议" : "将已选缺口加入待补清单";
+            importBtn.textContent = !remaining ? (elsewhere ? "已核对归属" : "已全部加入") :
+              added + existing + elsewhere < chosen.length ? "重试未确认的建议" : "将已选缺口加入待补清单";
             runBtn.disabled = false;
             if (added + existing) await refreshAfterChange("已加入的缺口已保存，请刷新清单。");
           }
@@ -6300,6 +6991,7 @@ async function openAiGapAnalysisModal({ kb = "all", project = "", sub_kb = "" } 
           };
           if (!retry) localStorage.setItem(topicKey, payload.research_topic);
           noteEl.textContent = "正在本机核对题录和请求次数…";
+          if (originalRef) payload.project_ref = originalRef;
           const preview = await post("/preview", payload);
           if (!form.isConnected || !await confirmDiagnosis(scopeTitle, preview, retry)) {
             noteEl.textContent = "已取消，未发送请求。";
@@ -6346,7 +7038,8 @@ function openMoveFileModal(kb, project, rel_path, onMoved=null) {
     subList.unshift({sub_kb:"01_访谈转录",create:true});
   const current=rel_path.split("/").slice(0,-1).join("/");
   const typeable=kb==="primary" && isTextMaterial(rel_path);
-  const known=typeable ? (onMoved ? "interview" : state.browserFiles?.find(f=>f.relative_path===rel_path)?.material_kind || "") : "";
+  const known=typeable ? (onMoved ? "interview" : state.browserFiles?.find(f=>
+    f.kb===kb && f.project===targetProject && f.relative_path===rel_path)?.material_kind || "") : "";
   openModal(
     kb === "primary"
       ? `移动归类到「${formatProjectName(targetProject)}」其他子库`
@@ -6421,7 +7114,8 @@ function openMoveFileModal(kb, project, rel_path, onMoved=null) {
           const moved=await api("/api/file/move", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ kb, project: targetProject, rel_path, target_sub_kb, material_kind, ticket }),
+            body: JSON.stringify({ kb, project: targetProject, project_ref: projObj?.project_ref,
+                                   rel_path, target_sub_kb, material_kind, ticket }),
           });
           invalidateFrontendSearchCache();
           closeModal();
@@ -6440,6 +7134,16 @@ function openMoveFileModal(kb, project, rel_path, onMoved=null) {
   );
 }
 
+function moveGapDrafts(oldProject, newProject = "") {
+  if (oldProject === newProject) return;
+  for (const [key, draft] of state.quickGapDrafts) {
+    const [kb, project, sub] = JSON.parse(key);
+    if (kb !== "primary" || project !== oldProject) continue;
+    state.quickGapDrafts.delete(key);
+    if (newProject) state.quickGapDrafts.set(JSON.stringify([kb, newProject, sub]), draft);
+  }
+}
+
 function openAddGlobalGapModal() {
   const projects = state.overview.primary.projects || [];
   openModal(
@@ -6454,7 +7158,7 @@ function openAddGlobalGapModal() {
         </select>
       </label>
       <label id="mg-proj-wrap" class="hidden">
-        <span>一手论文项目</span>
+        <span>一手资料项目</span>
         <select name="project" id="mg-proj">
           ${projects.map((p) => `<option value="${esc(p.project)}" ${p.project === state.selectedProject ? "selected" : ""}>${esc(formatProjectName(p.project))}</option>`).join("")}
         </select>
@@ -6513,6 +7217,7 @@ function openAddGlobalGapModal() {
             body: JSON.stringify({
               kb,
               project: kb === "primary" ? String(fd.get("project") || "") : "",
+              project_ref: kb === "primary" ? projects.find(p=>p.project===projSel.value)?.project_ref : undefined,
               sub_kb: String(fd.get("sub_kb") || ""),
               title: String(fd.get("title") || ""),
               note: String(fd.get("note") || ""),
@@ -6670,6 +7375,7 @@ function openMaterialImport(destination, initialFiles=null) {
   const {project, sub_kb="", autoSync=true}=destination;
   const current=()=>state.overview?.primary?.projects?.find(p=>p.project===project);
   if(!current() || current().read_only)return toast("请先选择可写的一手资料项目。","error");
+  const originalRef = current().project_ref;
   const paths=(current().sub_kbs||[]).map(s=>s.sub_kb).filter(Boolean);
   const fixed=sub_kb==="__root__"?"":sub_kb;
   openModal("识别与确认归类 · "+formatProjectName(project),`
@@ -6760,7 +7466,7 @@ function openMaterialImport(destination, initialFiles=null) {
     form.onsubmit=e=>{
       e.preventDefault();
       if(busy || confirm.disabled)return;
-      if(!current() || current().read_only || state.selectedProject!==project)
+      if(!current() || current().read_only || state.selectedProject!==project || current().project_ref!==originalRef)
         return fieldIssue(form,new StudioProblem("当前项目已变化，请重新选择文件。"));
       const kept=[],decisions=[];
       let i=0;
@@ -6779,7 +7485,7 @@ function openMaterialImport(destination, initialFiles=null) {
       }
       if(!kept.length)return;
       busy=true;confirm.disabled=true;closeModal();
-      uploadFiles(kept,{...destination,decisions});
+      uploadFiles(kept,{...destination,decisions,project_ref:originalRef});
     };
     if(initialFiles)preview(initialFiles);
     else form.querySelector("#review-upload").onchange=e=>preview(e.target.files);
@@ -6788,6 +7494,7 @@ function openMaterialImport(destination, initialFiles=null) {
 
 async function uploadFiles(fileList, destination=null) {
   if (!fileList || !fileList.length) return;
+  const originalScope = state.browserScope;
   const allFiles = Array.from(fileList);
   const risFiles = allFiles.filter((f) => /\.ris$/i.test(f.name));
   const docFiles = allFiles.filter((f) => !/\.ris$/i.test(f.name));
@@ -6798,6 +7505,8 @@ async function uploadFiles(fileList, destination=null) {
     const fd = new FormData();
     fd.append("kb", kb);
     fd.append("project", project);
+    const ref = destination?.project_ref ?? projectRef(project);
+    if (kb === "primary" && ref) fd.append("project_ref", ref);
     const folder = !destination && kb==="primary" && (!sub_kb || sub_kb==="__root__")
       ? $("primary-upload-folder")?.value || "" : sub_kb;
     if (!destination && kb==="primary" && docFiles.some(f=>isTextMaterial(f.name))) {
@@ -6864,11 +7573,13 @@ async function uploadFiles(fileList, destination=null) {
       });
       invalidateFrontendSearchCache();
       const batchNote = formatBatchedSummary(resp.sync_report);
+      const duplicates = resp.skipped_duplicates?.length || 0;
       const msg =
         `成功导入 ${resp.saved.length} 个文件` +
+        (duplicates ? `，同一目录已有 ${duplicates} 份，已跳过` : "") +
         (resp.rejected.length ? `，跳过 ${resp.rejected.length} 个不支持格式` : "") +
         batchNote;
-      if (!showTaskIssues(resp)) toast(msg, resp.saved.length ? "success" : "error");
+      if (!showTaskIssues(resp)) toast(msg, resp.saved.length || duplicates ? "success" : "error");
       if(destination?.onSaved && resp.interviews?.length)destination.onSaved(resp.interviews[0]);
       await refreshAfterChange();
     } catch (err) {
@@ -6887,6 +7598,11 @@ async function uploadFiles(fileList, destination=null) {
     if (risFiles.length > 1) {
       toast(`检测到 ${risFiles.length} 个 .ris 文件，将优先预览第一个：${risFiles[0].name}`);
     }
+    if (state.browserScope !== originalScope ||
+        (destination && (destination.kb !== originalScope.kb || destination.project !== originalScope.project))) {
+      toast("导入位置已切换，请在目标子库重新选择 RIS 文件。","error");
+      return;
+    }
     openRisImportModal(risFiles[0]);
   }
 }
@@ -6898,7 +7614,9 @@ async function ensureAllFilesLoaded() {
   if (Array.isArray(state.allFilesCache)) {
     return state.allFilesCache;
   }
+  const epoch = state.filesCacheEpoch;
   const resp = await api("/api/files?kb=all");
+  if (epoch !== state.filesCacheEpoch) return state.allFilesCache || [];
   state.allFilesCache = resp.files || [];
   return state.allFilesCache;
 }
@@ -7265,7 +7983,11 @@ async function executeGlobalSearchItem(idx) {
   if (item.kind === "file") {
     const f = item.payload;
     const relPath = f.relative_path || f.rel_path;
-    await openBrowserScope(f.kb, f.project || "", f.sub_kb || "__root__");
+    const loading = openBrowserScope(f.kb, f.project || "", f.sub_kb || "__root__");
+    const scope = state.browserScope;
+    await loading;
+    if (state.activeView !== "browser" || scope !== state.browserScope || scope.kb !== f.kb ||
+        scope.project !== (f.project || "") || !state.loadedBrowserScope) return;
     await openDocDrawer(f.kb, f.project || "", relPath, "preview");
   } else if (item.kind === "scope") {
     const s = item.payload;
@@ -7273,7 +7995,14 @@ async function executeGlobalSearchItem(idx) {
   } else if (item.kind === "gap") {
     const g = item.payload;
     if (g.sub_kb) {
-      await openBrowserScope(g.kb, g.project || "", g.sub_kb);
+      // A diagnostic can suggest a folder that does not exist yet.
+      const library = g.kb === "primary" ? getPrimaryProjectObj(g.project) : state.overview?.theory;
+      const known = library?.sub_kbs?.some(s => s.sub_kb === g.sub_kb);
+      await openBrowserScope(g.kb, g.project || "", known ? g.sub_kb : "");
+      if (state.activeView === "browser" && state.browserScope.kb === g.kb &&
+          state.browserScope.project === (g.project || "")) {
+        $("browser-gap-list")?.querySelector(`[data-gap-id="${Number(g.id)}"]`)?.scrollIntoView({block:"center"});
+      }
     } else {
       if (g.kb === "primary" && g.project) {
         selectPrimaryProject(g.project, { recordHistory: false });
@@ -7481,6 +8210,7 @@ function wireEvents() {
     const btn = e.currentTarget;
     if (btn.disabled) return;
     const { kb, project, sub_kb } = state.browserScope;
+    const originalRef = projectRef(project);
     const next = await confirmAction("重命名子库", "请填写新名称。二级子库使用上级名称和斜线分隔。", "保存名称", sub_kb);
     const trimmed = next ? next.trim() : "";
     if (!trimmed || trimmed === sub_kb) return;
@@ -7489,7 +8219,7 @@ function wireEvents() {
       await api("/api/subkb/rename", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kb, project, old_sub_kb: sub_kb, new_sub_kb: trimmed }),
+        body: JSON.stringify({ kb, project, project_ref: originalRef, old_sub_kb: sub_kb, new_sub_kb: trimmed }),
       });
       updateNavHistoryForSubKbRename(kb, project, sub_kb, trimmed);
       invalidateFrontendSearchCache();
@@ -7507,6 +8237,7 @@ function wireEvents() {
     const btn = e.currentTarget;
     if (btn.disabled) return;
     const { kb, project, sub_kb } = state.browserScope;
+    const originalRef = projectRef(project);
     const subLabel = formatSubKbName(sub_kb);
     if (!await confirmAction("删除空子库", `确定删除「${subLabel}」？有资料的子库不会被删除。`, "删除空子库")) return;
     btn.disabled = true;
@@ -7514,7 +8245,7 @@ function wireEvents() {
       await api("/api/subkb/delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kb, project, sub_kb }),
+        body: JSON.stringify({ kb, project, project_ref: originalRef, sub_kb }),
       });
       pruneNavHistoryForSubKbDelete(kb, project, sub_kb);
       invalidateFrontendSearchCache();
@@ -7546,14 +8277,22 @@ function wireEvents() {
   });
 
   // Quick gap form in browser view
+  $("input-quick-gap-title").addEventListener("input", e => {
+    const key = state.quickGapScope;
+    if (e.target.value) state.quickGapDrafts.set(key, e.target.value);
+    else state.quickGapDrafts.delete(key);
+  });
   $("form-quick-gap").addEventListener("submit", async (e) => {
     e.preventDefault();
     const form = e.currentTarget;
     const submitBtn = form.querySelector('button[type="submit"]');
     if (submitBtn?.disabled) return;
-    const title = $("input-quick-gap-title").value.trim();
+    const input = $("input-quick-gap-title");
+    const title = input.value.trim();
     if (!title) return;
     const { kb, project, sub_kb } = state.browserScope;
+    const key = JSON.stringify([kb, project, sub_kb]);
+    if (state.quickGapScope !== key || (kb === "primary" && !project)) return;
     if (submitBtn) submitBtn.disabled = true;
     try {
       await api("/api/gaps", {
@@ -7562,11 +8301,13 @@ function wireEvents() {
         body: JSON.stringify({
           kb,
           project: kb === "primary" ? project : "",
+          project_ref: projectRef(project),
           sub_kb: sub_kb === "__root__" ? "" : sub_kb,
           title,
         }),
       });
-      $("input-quick-gap-title").value = "";
+      if (state.quickGapDrafts.get(key)?.trim() === title) state.quickGapDrafts.delete(key);
+      if (state.quickGapScope === key && input.value.trim() === title) input.value = "";
       if (await refreshAfterChange("缺口已记录，清单还没有刷新。")) toast("已记录缺口条目", "success");
     } catch (err) {
       toast(issueMessage(err), "error");
@@ -7586,6 +8327,21 @@ function wireEvents() {
   const dz = $("upload-dropzone");
   const dzTrigger = $("dropzone-trigger");
   const fileIn = $("file-upload-input");
+  function captureTarget() {
+    const scope = state.browserScope;
+    const chooseFolder = scope.kb === "primary" && (!scope.sub_kb || scope.sub_kb === "__root__");
+    return {scope, ref: projectRef(scope.project), folder: chooseFolder ? $("primary-upload-folder")?.value : null};
+  }
+  function stillAtTarget(target) {
+    const now = captureTarget();
+    if (state.activeView === "browser" && now.scope === target.scope && now.ref === target.ref &&
+        now.folder === target.folder && (now.scope.kb !== "primary" || now.scope.project === state.selectedProject)) return true;
+    toast("导入位置已切换，未导入文件。请在目标子库重新选择。", "error");
+    return false;
+  }
+  let pickedAt = null;
+  fileIn.addEventListener("click", () => { pickedAt = captureTarget(); });
+  fileIn.addEventListener("cancel", () => { pickedAt = null; });
   $("btn-pick-files").addEventListener("click", () => fileIn.click());
   dzTrigger?.addEventListener("click", () => fileIn.click());
   dzTrigger?.addEventListener("keydown", (e) => {
@@ -7597,7 +8353,8 @@ function wireEvents() {
   $("btn-ris-import")?.addEventListener("click", () => openRisImportModal());
   $("btn-pdf-slice-import")?.addEventListener("click", openPdfSliceModal);
   fileIn.addEventListener("change", () => {
-    uploadFiles(fileIn.files);
+    if (stillAtTarget(pickedAt || captureTarget())) uploadFiles(fileIn.files);
+    pickedAt = null;
     fileIn.value = "";
   });
   dz.addEventListener("dragover", (e) => {
@@ -7609,7 +8366,9 @@ function wireEvents() {
     e.preventDefault();
     dz.classList.remove("dragover");
     try {
+      const droppedAt = captureTarget();
       const dropped = await extractDroppedFiles(e.dataTransfer);
+      if (!stillAtTarget(droppedAt)) return;
       const bundle = buildRisFolderBundle(dropped);
       if (bundle && bundle.availableRelPaths.length > 0) {
         openRisImportModal(bundle);
@@ -7621,10 +8380,19 @@ function wireEvents() {
     }
   });
 
-  // Table filters
+  // Table filters & sorting
   $("filter-search").addEventListener("input", renderFileTable);
   $("filter-status").addEventListener("change", renderFileTable);
   $("filter-clean-status").addEventListener("change", renderFileTable);
+  $("filter-sort")?.addEventListener("change", (e) => {
+    setBrowserSort(e.currentTarget?.value || "default");
+  });
+  document.querySelectorAll?.("#view-browser .data-table .th-sort-btn")?.forEach?.((btn) => {
+    btn.addEventListener("click", () => {
+      const col = btn.dataset?.sortCol;
+      if (col) toggleBrowserSortColumn(col);
+    });
+  });
 
   // Search view
   $("search-kb-toggle").querySelectorAll(".toggle-btn").forEach((btn) => {
@@ -7638,6 +8406,11 @@ function wireEvents() {
     });
   });
   $("search-project").addEventListener("change", () => {
+    const chosen = $("search-project").value;
+    if (chosen && chosen !== state.selectedProject) {
+      selectPrimaryProject(chosen);
+      return;
+    }
     syncSearchSelectors();
     handleSearchScopeChange();
   });
@@ -7663,6 +8436,37 @@ function wireEvents() {
   $("btn-drawer-close").addEventListener("click", closeDocDrawer);
   $("btn-drawer-fullscreen")?.addEventListener("click", () => {
     setDocFullscreen(!state.drawerFullscreen);
+  });
+  let textScrollSaveTimer = null;
+  for (const paneTab of ["preview", "ocr", "chunks"]) {
+    $(`drawer-tab-${paneTab}`)?.addEventListener(
+      "scroll",
+      () => {
+        const doc = state.drawerDoc;
+        if (!doc || state.drawerActiveTab !== paneTab) return;
+        if (doc.preview_kind === "pdf" && paneTab === "preview") return;
+        if (!state.drawerFullscreen || state.drawerOpenedFromHit || doc._loadingFull || needsFullText(doc, paneTab)) return;
+        if (textScrollSaveTimer) clearTimeout(textScrollSaveTimer);
+        textScrollSaveTimer = setTimeout(() => {
+          textScrollSaveTimer = null;
+          if (state.drawerDoc !== doc || state.drawerActiveTab !== paneTab || !state.drawerFullscreen
+              || doc._loadingFull || needsFullText(doc, paneTab)) return;
+          const pos = textReadingPosition(doc, paneTab);
+          if (!pos) return;
+          const restored = doc._restoredText;
+          if (restored?.tab === paneTab && Math.abs($(`drawer-tab-${paneTab}`).scrollTop - restored.top) <= 1) return;
+          state.drawerReaderTouched = true;
+          scheduleReadingPositionSave(doc, pos);
+        }, 240);
+      },
+      { passive: true }
+    );
+  }
+  window.addEventListener?.("pagehide", () => {
+    if (state.drawerDoc) captureAndFlushReadingPosition({ keepalive: true });
+  });
+  window.addEventListener?.("beforeunload", () => {
+    if (state.drawerDoc) captureAndFlushReadingPosition({ keepalive: true });
   });
   $("btn-inspector-collapse")?.addEventListener("click", () => {
     setDocInspector(false);
@@ -7775,6 +8579,8 @@ function wireEvents() {
     e.preventDefault();
     const saveBtn = $("btn-save-annotation");
     if (!state.drawerDoc || saveBtn?.disabled) return;
+    const doc = state.drawerDoc;
+    const note = $("ann-reading-note")?.value;
     const origText = saveBtn ? saveBtn.textContent : "";
     const tags = $("ann-tags")
       .value.split(/[,，]/)
@@ -7789,30 +8595,31 @@ function wireEvents() {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          kb: state.drawerDoc.kb,
-          project: state.drawerDoc.project,
-          relative_path: state.drawerDoc.relative_path,
+          kb: doc.kb,
+          project: doc.project,
+          project_ref: doc.project_ref,
+          relative_path: doc.relative_path,
           year_or_date: $("ann-year").value,
           author_or_role: $("ann-author").value,
           tags,
           clean_status: $("ann-clean-status").disabled ? undefined : $("ann-clean-status").value,
           note: $("ann-note").value,
-          reading_note: $("ann-reading-note") ? $("ann-reading-note").value : undefined,
+          reading_note: note,
         }),
       });
-      if ($("ann-reading-note")) {
-        state.readingNoteLastSaved = $("ann-reading-note").value;
-        state.readingNoteDirty = false;
+      if (state.drawerDoc === doc && $("ann-reading-note")) {
+        state.readingNoteLastSaved = note;
+        state.readingNoteDirty = $("ann-reading-note").value !== note;
         const rnSt = $("reading-note-status");
-        if (rnSt) rnSt.textContent = "已保存";
+        if (rnSt) rnSt.textContent = state.readingNoteDirty ? "未保存…" : "已保存";
       }
       invalidateFrontendSearchCache();
-      toast("标注已保存（AI 检索已同步可见）", "success");
+      if (state.drawerDoc === doc) toast("标注已保存（AI 检索已同步可见）", "success");
       await refreshAfterChange();
     } catch (err) {
       toast(issueMessage(err), "error");
     } finally {
-      if (saveBtn) {
+      if (saveBtn && state.drawerDoc === doc) {
         saveBtn.disabled = false;
         saveBtn.textContent = origText;
       }
@@ -8062,6 +8869,10 @@ window.closeModal = closeModal;
 
 // Keep only navigation coordinates across a native reload. No text or audio is serialized.
 window.prepareStudioReload = () => {
+  if (Array.from(state.tasks.clientUploads.values()).some(t=>t.kind==="review_publish" && t.status==="running")) {
+    toast("正在批量发布校对稿。请等待完成，或在通知中心停止后续处理后再重新载入。","error");
+    return false;
+  }
   if (isModalOpen() || isDocDrawerOpen() || document.querySelector("dialog[open],.rv-form")) {
     toast("请先保存或关闭编辑窗口，再重新载入。","error");
     return false;

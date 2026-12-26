@@ -10,6 +10,7 @@ from playwright.sync_api import expect
 from paper_rag.config import set_llm_config
 from paper_rag.consistency.offline import restore
 from paper_rag.review_core import ReviewCore
+from tests.browser_menus import evidence_action, review_action
 from tests.browser_research_e2e import main
 
 
@@ -54,7 +55,11 @@ def exercise(page, engine, base, requests):
 
     loc("#nav-cleaning").click()
     loc(f'#review-files [data-file="{first}"]').click()
-    loc("#review-consistency").click()
+    review_action(page, "consistency")
+    expect(loc("dialog.cx[open]")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(loc("#review-more-btn")).to_be_focused()
+    review_action(page, "consistency")
     expect(loc("#cx-selected")).to_contain_text("已选 1 份")
     expect(loc('[data-cross="create"]')).to_be_disabled()
     expect(loc(".cx-file").filter(has_text=second).locator(".cx-config")).to_be_hidden()
@@ -107,7 +112,7 @@ def exercise(page, engine, base, requests):
     side.locator('[data-cross="locate"]').click()
     expect(loc(".rv-active .rv-body mark")).to_have_text("2021年")
     expect(loc("#review-consistency")).to_have_text("返回跨访谈核对")
-    loc("#review-consistency").click()
+    review_action(page, "consistency")
     with page.expect_file_chooser(timeout=4500) as chooser:
         side.locator('[data-cross="listen"]').click()
     audio = engine.config.config_path.parent / "合成无声录音.wav"
@@ -124,7 +129,7 @@ def exercise(page, engine, base, requests):
     )
     loc("#review-audio").evaluate("a=>a.pause()")
     expect(loc(".rv-active .rv-body mark")).to_have_text("2021年", timeout=1500)
-    loc("#review-consistency").click()
+    review_action(page, "consistency")
     click("attach")
     loc("#cx-doc2").select_option(label=first)
     loc("#cx-unit2").select_option(index=1)
@@ -146,7 +151,7 @@ def exercise(page, engine, base, requests):
         shot(f"basis-{w}")
     click("ref-locate")
     expect(loc(".rv-active .rv-body mark")).to_have_text(quote)
-    loc("#review-consistency").click()
+    review_action(page, "consistency")
     expect(loc("[data-dep]")).to_be_checked()
     page.set_viewport_size(dict(width=1280, height=860))
     loc("#cx-choice").select_option("conflict")
@@ -184,8 +189,7 @@ def exercise(page, engine, base, requests):
     loc("#ev-comparisons button").first.click()
     expect(loc(".cx-basis")).to_contain_text(quote)
     page.keyboard.press("Escape")
-    loc("#ev-more-btn").click()
-    loc("#ev-consistency").click()
+    evidence_action(page, "consistency")
     expect(loc("#cx-detail")).to_contain_text("保留分歧")
     click("export")
     expect(loc("#cx-with-support")).not_to_be_checked()
@@ -254,8 +258,7 @@ def exercise(page, engine, base, requests):
     assert len(requests) == 1 and "其他段落" not in str(requests)
     page.keyboard.press("Escape")
     expect(loc("#ev-more-btn")).to_be_focused()
-    loc("#ev-more-btn").click()
-    loc("#ev-consistency").click()
+    evidence_action(page, "consistency")
     click("manual")
     loc("#cx-doc1").select_option("S3")
     loc("#cx-kind").select_option("R")
@@ -266,8 +269,7 @@ def exercise(page, engine, base, requests):
     page.keyboard.press("Escape")
     expect(loc("#ev-more-btn")).to_be_visible()
     c.handle("unconfirm", scope)
-    loc("#ev-more-btn").click()
-    loc("#ev-consistency").click()
+    evidence_action(page, "consistency")
     loc("#cx-filter").select_option("stale")
     expect(loc("#cx-detail")).to_contain_text("来源已变化")
     expect(loc("[data-cross='promote']")).to_have_count(0)

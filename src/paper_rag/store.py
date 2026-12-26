@@ -9,6 +9,7 @@ SQLite `PRAGMA data_version`.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -159,6 +160,8 @@ class KnowledgeBaseStore:
         self._lock = threading.RLock()
         self._local_epoch = 0
         self._cache: _VectorCache | None = None
+        self._pdf_group_version: tuple[int, int] | None = None
+        self._pdf_groups: list[list[int]] = []
 
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = self._open_connection()
@@ -333,6 +336,20 @@ class KnowledgeBaseStore:
         with self._lock:
             row = self._conn.execute("SELECT * FROM documents WHERE source_path=?", (source_path,)).fetchone()
             return dict(row) if row else None
+
+    def has_search_rows(self, doc_id: int, version: str) -> bool:
+        """Verify the current document's chunk, full-text and vector rows together."""
+        with self._lock:
+            dim = int(self.get_meta("embedding_dim") or 0)
+            row = self._conn.execute(
+                """SELECT d.chunk_count, count(c.chunk_id), count(f.rowid),
+                          sum(length(c.embedding) = ?)
+                     FROM documents d LEFT JOIN chunks c ON c.doc_id=d.doc_id
+                     LEFT JOIN chunks_fts f ON f.rowid=c.chunk_id
+                    WHERE d.doc_id=? AND d.file_hash=? GROUP BY d.doc_id""",
+                (dim * 4, doc_id, version),
+            ).fetchone()
+            return bool(dim > 0 and row and row[0] > 0 and row[0] == row[1] == row[2] == row[3])
 
     def get_indexed_documents(self, project: str | None = None) -> dict[str, dict[str, Any]]:
         """Return mapping source_path -> document record dict."""
@@ -686,6 +703,54 @@ class KnowledgeBaseStore:
                     self._conn.rollback()
                 raise
 
+    def append_pdf_pages(self, studio, record, before, after, warnings, chunks, vectors, verify):
+        """Commit page decisions, FTS and vectors together without renumbering native passages."""
+        doc_id = record["doc_id"]
+        scope = self.kb_type, record["project"], record["relative_path"]
+        if len(chunks) != len(vectors):
+            raise ValueError("补扫文字未能完整入库，请重试。")
+        with self._lock, studio._lock:
+            db = self._conn
+            db.execute("ATTACH DATABASE ? AS page_studio", (str(studio.db_path),))
+            try:
+                with self._write_tx():
+                    live = db.execute("SELECT * FROM documents WHERE doc_id=?", (doc_id,)).fetchone()
+                    old = db.execute(
+                        "SELECT page_ocr_json FROM page_studio.doc_annotations "
+                        "WHERE kb=? AND project=? AND relative_path=?", scope,
+                    ).fetchone()
+                    if (not live or any(live[k] != record[k] for k in
+                            ("file_hash", "source_path", "project", "relative_path", "chunk_count", "indexed_at"))
+                            or (old[0] if old else "") != before):
+                        raise ValueError("资料或核对记录已变化。请重新打开文件后再试。")
+                    for index, (chunk, vector) in enumerate(zip(chunks, vectors, strict=True), live["chunk_count"]):
+                        vec = np.asarray(vector, dtype=np.float32)
+                        if vec.ndim != 1 or len(vec) != int(self.get_meta("embedding_dim")) or not np.isfinite(vec).all():
+                            raise ValueError("补扫文字暂时无法入库，请检查本机检索模型。")
+                        row = db.execute(
+                            "INSERT INTO chunks(doc_id,chunk_index,content,section,location,page_start,page_end,embedding)"
+                            " VALUES (?,?,?,?,?,?,?,?)",
+                            (doc_id, index, chunk.content, chunk.section, chunk.location,
+                             chunk.page_start, chunk.page_end, vec.tobytes()),
+                        )
+                        tokenized = tokenize_for_fts(f"{live['title']} {chunk.section} {chunk.content}")
+                        db.execute("INSERT INTO chunks_fts(rowid,tokenized_content) VALUES(?,?)",
+                                   (row.lastrowid, tokenized))
+                    db.execute("UPDATE documents SET warnings_json=?,chunk_count=chunk_count+? WHERE doc_id=?",
+                               (json.dumps(warnings, ensure_ascii=False), len(chunks), doc_id))
+                    db.execute(
+                        "INSERT INTO page_studio.doc_annotations(kb,project,relative_path,page_ocr_json,updated_at)"
+                        " VALUES(?,?,?,?,?) ON CONFLICT(kb,project,relative_path) DO UPDATE SET"
+                        " page_ocr_json=excluded.page_ocr_json,updated_at=excluded.updated_at",
+                        (*scope, after, datetime.now(timezone.utc).isoformat()),
+                    )
+                    verify()
+                if chunks:
+                    self._cache = None
+                    self._local_epoch += 1
+            finally:
+                db.execute("DETACH DATABASE page_studio")
+
     def _current_data_version(self) -> int:
         row = self._conn.execute("PRAGMA data_version").fetchone()
         return int(row[0]) if row else 0
@@ -757,6 +822,7 @@ class KnowledgeBaseStore:
         topic: str | None = None,
         sub_kb: str | None = None,
         doc_filter: str | None = None,
+        exclude_doc_filter: str | None = None,
         exact_phrase: str | None = None,
         allowed_doc_keys: set[tuple[str, str]] | None = None,
     ) -> tuple[str, list[Any]]:
@@ -781,6 +847,14 @@ class KnowledgeBaseStore:
             )
             needle = f"%{_escape_like(normalize_nfc(doc_filter).lower())}%"
             params.extend([needle, needle])
+        if exclude_doc_filter:
+            tokens = [t.strip() for t in re.split(r"[,，]", exclude_doc_filter) if t.strip()]
+            for tok in tokens:
+                clauses.append(
+                    "NOT (LOWER(d.relative_path) LIKE ? ESCAPE '\\' OR LOWER(d.title) LIKE ? ESCAPE '\\')"
+                )
+                needle = f"%{_escape_like(normalize_nfc(tok).lower())}%"
+                params.extend([needle, needle])
         if exact_phrase and exact_phrase.isascii():
             clauses.append("INSTR(LOWER(c.content), LOWER(?)) > 0")
             params.append(exact_phrase)
@@ -805,6 +879,73 @@ class KnowledgeBaseStore:
         where_sql = (" AND ".join(clauses)) if clauses else "1=1"
         return where_sql, params
 
+    def _matching_theory_pdfs(self) -> list[list[int]]:
+        """Cache only IDs. Match complete native text with the same page and chunk boundaries."""
+        version = (self._local_epoch, self._current_data_version())
+        if self._pdf_group_version == version:
+            return self._pdf_groups
+        candidates: dict[tuple, list[int]] = {}
+        for doc_id, pages, count, first in self._conn.execute(
+            """SELECT d.doc_id,d.page_count,d.chunk_count,c.content
+               FROM documents d JOIN chunks c ON c.doc_id=d.doc_id AND c.chunk_index=0
+               WHERE d.page_count>0 AND d.chunk_count>0 AND d.warnings_json='[]'
+                 AND lower(substr(d.relative_path,-4))='.pdf'"""
+        ):
+            key = (pages, count, hashlib.sha256(first.encode()).digest())
+            candidates.setdefault(key, []).append(doc_id)
+
+        groups = []
+        for (pages, count, _), ids in candidates.items():
+            if len(ids) < 2:
+                continue
+            by_text: dict[bytes, list[int]] = {}
+            for doc_id in ids:
+                digest = hashlib.sha256()
+                through_page = 0
+                chunks = self._conn.execute(
+                    """SELECT chunk_index,content,section,location,page_start,page_end,line_start,line_end
+                       FROM chunks WHERE doc_id=? ORDER BY chunk_index""", (doc_id,))
+                n = 0
+                for row in chunks:
+                    start, end = row[4], row[5]
+                    if (row[0] != n or not start or not end or start > through_page + 1
+                            or not 1 <= start <= end <= pages):
+                        break
+                    digest.update(json.dumps(tuple(row), ensure_ascii=False).encode())
+                    through_page = max(through_page, end)
+                    n += 1
+                # Sparse or partly scanned documents may share only their cover or running headers.
+                if n == count and through_page == pages:
+                    by_text.setdefault(digest.digest(), []).append(doc_id)
+            groups.extend(group for group in by_text.values() if len(group) > 1)
+        self._pdf_group_version = version
+        self._pdf_groups = groups
+        return groups
+
+    def _redundant_theory_ids(self, query, where_sql, params):
+        """Choose among eligible copies only. Scoped searches can still reach every original."""
+        groups = self._matching_theory_pdfs()
+        if not groups:
+            return []
+        ids = [doc_id for group in groups for doc_id in group]
+        docs = {r["doc_id"]: r for r in self._conn.execute(
+            f"""SELECT DISTINCT d.doc_id,d.relative_path,d.title FROM documents d
+                JOIN chunks c ON c.doc_id=d.doc_id
+                WHERE d.doc_id IN (SELECT value FROM json_each(?)) AND {where_sql}""",
+            [json.dumps(ids), *params],
+        )}
+        phrase = query.strip().casefold()
+
+        def priority(doc_id):
+            title = docs[doc_id]["title"].casefold()
+            return phrase not in title, -len(title), docs[doc_id]["relative_path"]
+
+        hidden = []
+        for group in groups:
+            choices = sorted((doc_id for doc_id in group if doc_id in docs), key=priority)
+            hidden.extend(choices[1:])
+        return hidden
+
     def search(
         self,
         query: str,
@@ -815,6 +956,7 @@ class KnowledgeBaseStore:
         topic: str | None = None,
         sub_kb: str | None = None,
         doc_filter: str | None = None,
+        exclude_doc_filter: str | None = None,
         exact_phrase: str | None = None,
         allowed_doc_keys: set[tuple[str, str]] | None = None,
         mode: str = "hybrid",
@@ -836,9 +978,16 @@ class KnowledgeBaseStore:
                 topic=topic,
                 sub_kb=sub_kb,
                 doc_filter=doc_filter,
+                exclude_doc_filter=exclude_doc_filter,
                 exact_phrase=exact_phrase,
                 allowed_doc_keys=allowed_doc_keys,
             )
+            redundant = []
+            if self.kb_type == "theory":
+                redundant = self._redundant_theory_ids(query, where_sql, where_params)
+                if redundant:
+                    where_sql += " AND d.doc_id NOT IN (SELECT value FROM json_each(?))"
+                    where_params.append(json.dumps(redundant))
 
             # Determine eligible chunk IDs when exact_phrase or SQL filters apply
             py_exact_needle = (
@@ -854,6 +1003,7 @@ class KnowledgeBaseStore:
                 or topic
                 or sub_kb
                 or doc_filter
+                or exclude_doc_filter
                 or allowed_doc_keys is not None
             ):
                 if py_exact_needle is not None:
@@ -927,6 +1077,12 @@ class KnowledgeBaseStore:
 
                         if sub_mat.shape[0] > 0:
                             sims = sub_mat @ q_vec
+                            if redundant and eligible_ids is None:
+                                # Keep the unfiltered matrix cached. Only focus needs a sliced copy.
+                                mask = ~np.isin(cache.doc_ids, redundant)
+                                sub_ids, sims = sub_ids[mask], sims[mask]
+                                if focus is not None:
+                                    sub_mat = sub_mat[mask]
                             if focus is not None:
                                 if exact_phrase:
                                     return []

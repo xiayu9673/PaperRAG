@@ -116,6 +116,16 @@ def test_full_cross_install_restart_switch_back_and_formal_quote(library, tmp_pa
                                              token=verified["token"])).json()["citation"]["page"] == 2
             assert other.post("/api/gaps", headers={"X-PaperRAG-Library":backup.workspace(old)},
                               json={"title":"旧窗口的写入"}).status_code == 409
+            # A delayed pagehide write must not reach the same relative path in a restored library.
+            record = dict(kb="theory", relative_path="县志.pdf", reading_position={"page": 3})
+            active = {"X-PaperRAG-Library": backup.workspace(load_config(cfg))}
+            assert other.put("/api/annotations", json=record, headers=active).is_success
+            for headers in ({}, {"X-PaperRAG-Library": backup.workspace(old)}):
+                for pos in ({"page": 2}, {}):
+                    res = other.put("/api/annotations", json=dict(record, reading_position=pos), headers=headers)
+                    assert res.status_code == 409
+            restored = other.get("/api/file/preview", params=dict(kb="theory", rel_path="县志.pdf")).json()
+            assert restored["annotation"]["reading_position"]["page"] == 3
             with pytest.raises(OperationProblem):
                 mcp_server.get_engine()
         rebooted = make_engine(cfg)

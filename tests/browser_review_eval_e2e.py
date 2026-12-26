@@ -9,6 +9,7 @@ from playwright.sync_api import expect
 from paper_rag.config import set_llm_config
 from paper_rag.review_core import ReviewCore
 from paper_rag.review_eval.offline import restore
+from tests.browser_menus import review_action
 from tests.browser_research_e2e import main
 
 
@@ -58,7 +59,7 @@ def exercise(page, engine, base, requests):
     page.goto(base, wait_until="domcontentloaded")
     loc("#nav-cleaning").click()
     loc(f'#review-files [data-file="{file.name}"]').click()
-    loc("#review-evaluate").click()
+    review_action(page, "evaluate")
     expect(loc("#qe-edition")).to_have_value("draft")
     shot("start")
     blank = [json.loads(line) for line in download("template").splitlines()]
@@ -99,7 +100,7 @@ def exercise(page, engine, base, requests):
     button("locate").click()
     expect(loc(".rv-active .rv-body mark")).to_have_text("吗")
     expect(loc("#review-evaluate")).to_have_text("返回质量评测")
-    loc("#review-evaluate").click()
+    review_action(page, "evaluate")
     expect(loc("#qe-filter")).to_have_value("M")
     expect(loc("#qe-detail p.qe-record")).to_contain_text("待确认语气")
     button("stats").click()
@@ -138,12 +139,12 @@ def exercise(page, engine, base, requests):
     loc(".rv-form [name=suggestion]").fill("新乔村")
     loc(".rv-form [type=submit]").click()
     expect(loc(".rv-form")).to_have_count(0)
-    loc("#review-evaluate").click()
+    review_action(page, "evaluate")
     expect(loc("#qe-main")).to_contain_text("历史快照")
     expect(button("revise")).to_have_count(0)
     page.keyboard.press("Escape")
     expect(loc("dialog.qe")).to_have_count(0)
-    expect(loc("#review-evaluate")).to_be_focused()
+    expect(loc("#review-more-btn")).to_be_focused()
     after = core.handle("open", scope)
     assert file.read_bytes() == initial and not after["confirmed"] and after["pending"] == 1
     print("PASS: independent scores, replay, consent, failure, return to original and manual proposal")

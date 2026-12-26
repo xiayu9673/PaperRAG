@@ -384,6 +384,7 @@ def parse_pdf_with_local_ocr(
     printed_page_start: int | None = None,
     progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ocr_images_fn: Callable[[list[Path]], list[str]] | None = None,
+    validate_output: Callable[[Path, int], None] | None = None,
 ) -> LocalOcrResult:
     """Run offline macOS Vision OCR on a PDF and write sibling `<stem>.ocr.md`.
 
@@ -534,7 +535,10 @@ def parse_pdf_with_local_ocr(
     )
     full_markdown = header + "\n\n".join(page_sections).strip() + "\n"
 
-    write_recognition(output_md, full_markdown)
+    write_recognition(
+        output_md, full_markdown,
+        before_replace=(lambda staged: validate_output(staged, total_pages)) if validate_output else None,
+    )
 
     return LocalOcrResult(
         source_pdf=entry_path,

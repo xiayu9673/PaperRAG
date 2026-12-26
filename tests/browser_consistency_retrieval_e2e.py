@@ -14,6 +14,7 @@ from paper_rag.consistency import scope
 from paper_rag.consistency.ledger import Ledger
 from paper_rag.privacy.service import Board
 from paper_rag.review_core import ReviewCore
+from tests.browser_menus import evidence_action, review_action
 from tests import browser_research_e2e as harness
 from tests.test_privacy import SECRET, Work
 
@@ -143,7 +144,7 @@ def exercise(page, engine, base, _):
 
     loc("#nav-cleaning").click()
     loc('#review-files [data-file="稿0.txt"]').click()
-    loc("#review-consistency").click()
+    review_action(page, "consistency")
     expect(loc("#cx-detail")).to_contain_text("石潮码头")
     loc("#cx-fact-open summary").focus()
     page.keyboard.press("Enter")
@@ -193,7 +194,7 @@ def exercise(page, engine, base, _):
     assert len(messages) == 2
     page.keyboard.press("Escape")
     loc("#nav-evidence").click()
-    loc("#ev-consistency").click()
+    evidence_action(page, "consistency")
     expect(loc("#cx-detail")).to_contain_text("复核范围与回执 · 2 次")
     loc("#cx-fact-open summary").click()
     expect(loc("#cx-fact-body")).to_contain_text("已核实")

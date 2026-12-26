@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+from starlette.testclient import TestClient
 
 from paper_rag.config import PrimaryPriorityConfig, RetrievalConfig, load_config
 from paper_rag.indexer import DualKnowledgeEngine
@@ -19,6 +20,7 @@ from paper_rag.ranking import (
 )
 from paper_rag.store import SearchHit
 from paper_rag.studio_db import StudioStore, is_fieldnotes_path, is_policy_path
+from paper_rag.web_server import create_app
 
 
 class _ConstantEmbedder:
@@ -300,6 +302,33 @@ raw_transcript_weight = 1.00
                 # 2. Without reranker (RRF / hybrid recall path)
                 hits_no_rr = engine.search_primary("江村水系生态治理", project="江村", top_k=4, rerank=False)
                 self.assertEqual([h.relative_path for h in hits_no_rr], expected_order)
+
+                with TestClient(create_app(engine=engine)) as client:
+                    def search(kb, mode):
+                        response = client.post("/api/search", json=dict(
+                            kb=kb, query="江村水系生态治理", project="江村", mode=mode, top_k=8, rerank=False,
+                        ))
+                        self.assertEqual(response.status_code, 200)
+                        return [(h["kb"], h["relative_path"], h["score"]) for h in response.json()["hits"]]
+
+                    for mode in ("hybrid", "semantic", "keyword"):
+                        self.assertEqual(search("all", mode), search("primary", mode))
+                        self.assertEqual([h[1] for h in search("all", mode)], expected_order)
+                    for n in (1, 2):
+                        (cfg.theory_dir / f"理论{n}.txt").write_text(body, encoding="utf8")
+                    engine.sync_theory()
+                    for enabled in (True, False):
+                        if not enabled:
+                            cfg_file.write_text(cfg_file.read_text("utf8").replace("enabled = true", "enabled = false"),
+                                                encoding="utf8")
+                            engine.reload_config_if_changed()
+                            self.assertFalse(engine.config.retrieval.primary_priority.enabled)
+                        for mode in ("hybrid", "semantic", "keyword"):
+                            combined = search("all", mode)
+                            for kb in ("theory", "primary"):
+                                self.assertEqual([h for h in combined if h[0] == kb], search(kb, mode))
+                            if not enabled:
+                                self.assertEqual(combined, sorted(combined, key=lambda h: -h[2]))
             finally:
                 engine.close()
 

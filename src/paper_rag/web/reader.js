@@ -225,11 +225,30 @@
       }
       prev.renderTasks.clear();
     }
-    if (prev.loadingTask) {
-      try { prev.loadingTask.destroy(); } catch (_) {}
-    }
-    if (prev.pdfDoc) {
-      try { prev.pdfDoc.destroy(); } catch (_) {}
+    // PDFDocumentProxy.destroy delegates to the same loading task. Close once,
+    // after invalidating this view, and observe asynchronous teardown failures.
+    const resource = prev.loadingTask || prev.pdfDoc;
+    if (resource) {
+      const release = async () => {
+        // PDF.js can still be constructing its worker transport. Terminating
+        // between its Ready and GetDoc messages rejects inside the worker.
+        // Detach the view immediately, then release once loading settles.
+        if (prev.loadingTask && !prev.pdfDoc) {
+          let cutoff;
+          try {
+            await Promise.race([
+              prev.loadingTask.promise,
+              new Promise(resolve => { cutoff = setTimeout(resolve, 10000); }),
+            ]);
+          } catch (_) {
+            // A failed load is already handled by the original viewer.
+          } finally {
+            clearTimeout(cutoff);
+          }
+        }
+        await resource.destroy();
+      };
+      release().catch(err => console.warn("关闭上一个 PDF 时未完成资源回收", err?.name));
     }
   }
 
@@ -244,7 +263,7 @@
     }
   }
 
-  function updatePageUi(ctx) {
+  function updatePageUi(ctx, source = "user") {
     if (!ctx || ctx.destroyed) return;
     const total = ctx.totalPages || 0;
     const page = Math.max(1, Math.min(total || 1, ctx.currentPage || 1));
@@ -274,7 +293,10 @@
         item.el.classList.toggle("active", item === best);
       });
     }
-    ctx.opts.onPageChange?.(page, total, label);
+    ctx.opts.onPageChange?.(page, total, label, {
+      ready: Boolean(ctx.initialReady && ctx.pdfDoc && total > 0),
+      source,
+    });
     syncFrameSrc(ctx);
   }
 
@@ -536,12 +558,12 @@
       sizeSlot(ctx, pageNum);
     }
     if (keepPage) {
-      scrollToPage(ctx, anchorPage, { behavior: "auto" });
+      scrollToPage(ctx, anchorPage, { behavior: "auto", source: "relayout" });
     }
     renderVisibleRange(ctx);
   }
 
-  function scrollToPage(ctx, pageNum, { behavior = "auto" } = {}) {
+  function scrollToPage(ctx, pageNum, { behavior = "auto", source = "user" } = {}) {
     if (!ctx || ctx.destroyed) return;
     const total = ctx.totalPages || 0;
     if (!total) {
@@ -552,7 +574,7 @@
     }
     const target = Math.max(1, Math.min(total, Number(pageNum) || 1));
     ctx.currentPage = target;
-    updatePageUi(ctx);
+    updatePageUi(ctx, source);
     const slot = ctx.slots.get(target);
     if (slot && ctx.stageEl) {
       ctx.programmaticScrollUntil = Date.now() + 350;
@@ -587,7 +609,7 @@
     }
     if (bestPage !== ctx.currentPage) {
       ctx.currentPage = bestPage;
-      updatePageUi(ctx);
+      updatePageUi(ctx, "user");
       renderVisibleRange(ctx);
     }
   }
@@ -680,7 +702,7 @@
     await walk(raw, 0);
     if (ctx.destroyed) return;
     ctx.outlineBody.replaceChildren(frag);
-    updatePageUi(ctx);
+    updatePageUi(ctx, "outline");
   }
 
   function setOutlineOpen(ctx, open) {
@@ -966,6 +988,7 @@
       totalPages: 0,
       currentPage: initialPage,
       pendingPage: initialPage,
+      initialReady: false,
       pageLabels: null,
       defaultDims: { width: 595, height: 842 },
       pageDims: new Map(),
@@ -1011,9 +1034,9 @@
     const commitPageJump = () => {
       const target = parsePageJump(ctx, ctx.pageInput.value);
       if (target) {
-        scrollToPage(ctx, target, { behavior: "auto" });
+        scrollToPage(ctx, target, { behavior: "auto", source: "user" });
       } else {
-        updatePageUi(ctx);
+        updatePageUi(ctx, "sync");
       }
     };
     ctx.pageInput?.addEventListener("focus", () => ctx.pageInput.select());
@@ -1024,7 +1047,7 @@
         ctx.pageInput.blur();
       } else if (e.key === "Escape") {
         e.stopPropagation();
-        updatePageUi(ctx);
+        updatePageUi(ctx, "sync");
         ctx.pageInput.blur();
       }
     });
@@ -1103,10 +1126,7 @@
         });
         ctx.loadingTask = loadingTask;
         const pdfDoc = await loadingTask.promise;
-        if (ctx.destroyed) {
-          try { pdfDoc.destroy(); } catch (_) {}
-          return;
-        }
+        if (ctx.destroyed) return;
         ctx.pdfDoc = pdfDoc;
         ctx.totalPages = pdfDoc.numPages || 0;
 
@@ -1114,6 +1134,7 @@
         let labels = null;
         try {
           const rawLabels = await pdfDoc.getPageLabels();
+          if (ctx.destroyed) return;
           if (Array.isArray(rawLabels) && rawLabels.length === ctx.totalPages &&
               rawLabels.some((lbl, idx) => lbl && String(lbl) !== String(idx + 1))) {
             labels = {};
@@ -1169,7 +1190,8 @@
         }
 
         const startPage = Math.max(1, Math.min(ctx.totalPages, ctx.pendingPage || initialPage));
-        scrollToPage(ctx, startPage, { behavior: "auto" });
+        ctx.initialReady = true;
+        scrollToPage(ctx, startPage, { behavior: "auto", source: "init" });
         ctx.vscroll?.sync(false);
         buildOutline(ctx);
       } catch (err) {
@@ -1207,7 +1229,7 @@
     if (ctx.findCountEl) ctx.findCountEl.textContent = "";
   }
 
-  function extractTextOutlineFromString(text, seedItems = []) {
+  function extractTextOutlineFromString(text, seedItems = [], limit = 400) {
     const merged = [];
     const seenOffsets = [];
     const pushItem = (title, offset, level) => {
@@ -1218,10 +1240,17 @@
       merged.push({ title: clean, offset, level: Math.max(0, Math.min(2, Number(level) || 0)) });
     };
 
+    // Server offsets count Unicode code points, DOM ranges count UTF-16 code units.
+    // Walk the ordered outline once, including supplementary Chinese characters and emoji.
+    let point = 0, unit = 0;
     for (const item of Array.isArray(seedItems) ? seedItems : []) {
-      if (typeof item?.offset === "number" && item.offset >= 0 && item.offset < text.length) {
-        pushItem(item.title, item.offset, item.level || 0);
+      if (!Number.isInteger(item?.offset) || item.offset < point) continue;
+      while (point < item.offset && unit < text.length) {
+        unit += text.codePointAt(unit) > 0xffff ? 2 : 1;
+        point++;
       }
+      if (unit < text.length) pushItem(item.title, unit, item.level || 0);
+      if (merged.length >= limit) break;
     }
 
     const lines = text.split("\n");
@@ -1266,14 +1295,39 @@
         }
       }
       offset += lineLen + 1;
-      if (merged.length >= 400) break;
+      if (merged.length >= limit) break;
     }
 
     merged.sort((a, b) => a.offset - b.offset);
-    return merged.slice(0, 400);
+    return merged.slice(0, limit);
   }
 
-  function scrollPreToCharOffset(pane, pre, targetOffset) {
+  function captureTextAnchor(pane) {
+    const pre = pane?.querySelector?.(".text-preview");
+    if (!pre || !pane.scrollTop || typeof document.createRange !== "function") return null;
+    const box = pane.getBoundingClientRect();
+    const page = pre.getBoundingClientRect();
+    const x = page.left + parseFloat(getComputedStyle(pre).paddingLeft) + 5;
+    const y = box.top + 36;
+    const caret = document.caretPositionFromPoint?.(x, y);
+    const range = caret ? document.createRange() : document.caretRangeFromPoint?.(x, y);
+    if (!range) return null;
+    if (caret) range.setStart(caret.offsetNode, caret.offset);
+    const node = range.startContainer;
+    if (node.nodeType !== Node.TEXT_NODE || !pre.contains(node) || !node.length) return null;
+    const index = Math.min(range.startOffset, node.length - 1);
+    range.setStart(node, index);
+    range.setEnd(node, index + 1);
+    const inset = Math.round(range.getBoundingClientRect().top - box.top);
+    if (inset < -256 || inset > 512) return null;
+    // Search highlights can split a single paragraph into many text nodes.
+    const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
+    let offset = index, part;
+    while ((part = walker.nextNode()) && part !== node) offset += part.length;
+    return part && offset <= 4000000 ? {offset, inset} : null;
+  }
+
+  function scrollPreToCharOffset(pane, pre, targetOffset, inset = 24, behavior = "smooth") {
     if (!pane || !pre || typeof document.createTreeWalker !== "function") return;
     const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
     let pos = 0;
@@ -1282,7 +1336,7 @@
     let node;
     while ((node = walker.nextNode())) {
       const len = node.nodeValue ? node.nodeValue.length : 0;
-      if (pos + len >= targetOffset) {
+      if (pos + len > targetOffset) {
         foundNode = node;
         localOffset = Math.max(0, Math.min(len, targetOffset - pos));
         break;
@@ -1297,8 +1351,9 @@
     const rect = range.getBoundingClientRect();
     const paneRect = pane.getBoundingClientRect();
     if (rect && paneRect) {
-      const targetTop = pane.scrollTop + (rect.top - paneRect.top) - 24;
-      pane.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
+      const targetTop = pane.scrollTop + (rect.top - paneRect.top) - inset;
+      pane.scrollTo({ top: Math.max(0, targetTop), behavior });
+      return true;
     }
   }
 
@@ -1317,7 +1372,7 @@
       const pre = pres[0];
       const text = textOrigMap.has(pre) ? textOrigMap.get(pre) : (pre.textContent || "");
       const seed = ctx.activeTab === "preview" ? (ctx.doc?.preview_outline || []) : [];
-      items = extractTextOutlineFromString(text, seed);
+      items = extractTextOutlineFromString(text, seed, ctx.doc?.preview_full ? 1200 : 400);
     }
 
     ctx.outlineItems = items;
@@ -1655,6 +1710,12 @@
 
   window.PaperReader = {
     mountPdf,
+    captureTextAnchor,
+    restoreTextAnchor(pane, pos) {
+      const pre = pane?.querySelector?.(".text-preview");
+      return Boolean(pre && Number.isInteger(pos.offset)
+        && scrollPreToCharOffset(pane, pre, pos.offset, pos.inset, "auto"));
+    },
     mountTextFullscreenBar,
     cleanupTextMode,
     destroy() {
@@ -1672,6 +1733,20 @@
     getCurrentPage() {
       if (!active || active.destroyed || active.kind !== "pdf") return 0;
       return active.currentPage || 1;
+    },
+    getReadingState() {
+      if (active && !active.destroyed && active.kind === "pdf") {
+        if (active.pdfDoc && active.totalPages > 0) {
+          detectCurrentPageFromScroll(active);
+        }
+        return {
+          kind: "pdf",
+          page: Math.max(1, active.currentPage || 1),
+          totalPages: active.totalPages || 0,
+          ready: Boolean(active.initialReady && active.pdfDoc && active.totalPages > 0),
+        };
+      }
+      return { kind: "none", page: 0, totalPages: 0, ready: false };
     },
     getSelectionText() {
       if (!active || active.destroyed || !active.stageEl) return "";

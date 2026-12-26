@@ -13,31 +13,97 @@ import pytest
 import uvicorn
 
 from paper_rag.web_server import create_app
+from tests.test_page_ocr import NAME, mixed
 from tests.test_rag_pipeline import _write_test_config
 from tests.test_review_pipeline import make_engine
 
 SCRIPT = """
-const wait = async (selector, text='')=>{
-  for (let i=0;i<100;i++) {
-    const el=document.querySelector(selector);
-    if(el&&!el.disabled&&el.textContent.includes(text))return el;
-    await new Promise(r=>setTimeout(r,60));
+// Timer polling is throttled in an offscreen WebKit view. Watch the actual DOM
+// transition, with the same six-second deadline and the same assertions.
+const until = (read, label, timeout=6000)=>new Promise((resolve,reject)=>{
+  // Let promise continuations finish attaching the controls' event handlers.
+  const channel=new MessageChannel();
+  let scheduled=false;
+  const schedule=()=>{
+    if(!scheduled){scheduled=true;channel.port2.postMessage(null);}
+  };
+  const observer=new MutationObserver(schedule);
+  const timer=setTimeout(()=>{
+    cleanup();
+    reject(new Error('Timed out '+label+' '+document.querySelector('.ev-error')?.textContent));
+  },timeout);
+  function cleanup(){
+    clearTimeout(timer);
+    observer.disconnect();
+    document.removeEventListener('focusin',schedule);
+    channel.port1.close();
+    channel.port2.close();
   }
-  throw new Error('Timed out '+selector+' '+document.querySelector('.ev-error')?.textContent);
-};
+  function check(){
+    scheduled=false;
+    const result=read();
+    if(result){cleanup();resolve(result);}
+  }
+  observer.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true});
+  channel.port1.onmessage=check;
+  document.addEventListener('focusin',schedule);
+  schedule();
+});
+const wait = (selector, text='')=>until(()=>{
+  const el=document.querySelector(selector);
+  return el&&!el.disabled&&el.textContent.includes(text)&&el;
+},selector);
 await wait('#primary-project-select option[value="default"]');
+(await wait('#theory-tree [data-sub=""]')).click();
+(await wait('#file-table-body tr[data-rel="田野手册.pdf"]')).click();
+(await wait('#btn-page-ocr')).click();
+await wait('#po-image img');
+const choice=await wait('.po-row input[aria-label="选择第 2 页"]');
+choice.click();
+(await wait('#po-recognize')).click();
+await wait('#po-message','已识别 1 页');
+const edited=await wait('#po-text');
+if(!edited.value.includes('河岸'))return 'page OCR not ready';
+edited.value='河岸校验原句';edited.dispatchEvent(new Event('input'));
+(await wait('#po-save')).click();
+(await wait('dialog.action-dialog [value="ok"]')).click();
+await wait('#po-message','已补入 1 页');
+if(document.querySelector('.page-ocr').scrollWidth>document.querySelector('.page-ocr').clientWidth+1)
+  return 'page picker overflow';
+(await wait('#po-done')).click();
+(await wait('#btn-drawer-close')).click();
 (await wait('#nav-cleaning')).click();
+await wait('#review-files-toggle');
+if (!document.querySelector('#review-files').offsetWidth) (await wait('#review-files-toggle')).click();
 (await wait('[data-file="试验.txt"]')).click();
+(await wait('#review-more-btn')).click();
 await wait('#review-consistency');
 await wait('#review-evaluate');
 await wait('#review-privacy');
+(await wait('#review-privacy')).click();
+(await wait('dialog.prv[open] [data-pr="close"]')).click();
+await until(()=>document.activeElement?.id==='review-more-btn','privacy focus',2400);
+if(document.activeElement?.id!=='review-more-btn')return 'privacy focus not restored';
+(await wait('[data-turn-more]')).click();
 (await wait('[data-qualify]')).click();
 (await wait('#ev-all')).click();
 (await wait('[data-qa="literal"]')).click();
 if((await wait('.qa-picker input[name="name"]')).value!=='这次有人代送。')return 'selection lost';
 (await wait('#ev-save')).click();
-for (let i=0;document.querySelector('#ev-save')&&i<50;i++)await new Promise(r=>setTimeout(r,60));
+await until(()=>!document.querySelector('#ev-save'),'save excerpt',3000);
 (await wait('#nav-evidence')).click();
+await wait('#ev-research');
+(await wait('#ev-more-btn')).click();
+(await wait('#ev-research')).click();
+(await wait('#paper-name')).value='研究接续试验';
+(await wait('#paper-question')).value='是否发生代送？';
+(await wait('#paper-create')).click();
+await wait('#paper-book','研究接续试验');
+(await wait('#paper-access summary')).click();
+await wait('#paper-settings');
+if(document.querySelector('.paper-research').scrollWidth>document.querySelector('.paper-research').clientWidth+1)return 'research overflow';
+(await wait('#paper-close')).click();
+await until(()=>!document.querySelector('.paper-research'),'close notebook');
 (await wait('#ev-qa')).click();
 (await wait('[data-qa="steps"]')).click();
 await wait('.qw-step','从原句开始');
@@ -90,6 +156,7 @@ await wait('.qc-quote','这次有人代送。');
 (await wait('.qc-dialog textarea[name="body"]')).value='已见代送';
 (await wait('[data-qa="save-summary"]')).click();
 await wait('.qc-evidence .qc-note-text','已见代送');
+(await wait('#qc-more-btn')).click();
 (await wait('[data-panel="event"]')).click();
 (await wait('[data-qa="new-record"]','新建事件')).click();
 (await wait('.qc-dialog input[name="title"]')).value='原生核对事件';
@@ -99,6 +166,7 @@ await wait('.qc-evidence .qc-note-text','已见代送');
 (await wait('[data-qa="attach"]')).click();
 (await wait('[data-qa="save-process"]')).click();
 await wait('.qp-when','2019');
+(await wait('#qc-more-btn')).click();
 (await wait('[data-panel="contest"]')).click();
 (await wait('[data-qa="new-record"]','比较解释')).click();
 (await wait('.qc-dialog input[name="title"]')).value='为什么少跑';
@@ -112,6 +180,7 @@ await wait('.qv-editor','来自竞争性解释');
 (await wait('.action-dialog [value="ok"]')).click();
 await wait('.qv-board','流程简化');
 if(document.querySelectorAll('.qv-board .qv-point').length!==2)return 'assertions missing';
+(await wait('#qc-more-btn')).click();
 (await wait('[data-panel="diagram"]')).click();
 await wait('.qd-board');
 (await wait('[data-qa="new-record"]','新建图')).click();
@@ -124,6 +193,7 @@ endNode.value='custom';endNode.dispatchEvent(new Event('change'));
 (await wait('[data-qa="save-map"]')).click();
 (await wait('.action-dialog [value="ok"]')).click();
 await wait('.qd-figure','出行负担');
+(await wait('#qc-more-btn')).click();
 (await wait('[data-panel="ai"]')).click();
 await wait('.qai-layout');
 const bridge=async(tool,fields={})=>{
@@ -168,6 +238,7 @@ focusFilter.dispatchEvent(new Event('change'));
 (await wait('[data-qa="pick-all"]')).click();
 await wait('.qv-count','已选 1 处');
 document.querySelector('.qv-focus').close();
+(await wait('#qc-more-btn')).click();
 (await wait('[data-panel="exchange"]')).click();
 (await wait('[data-qa="qdc"]')).click();
 (await wait('.qs-dialog [data-qa="preview"]')).click();
@@ -231,10 +302,13 @@ def test_coding_in_native_webkit(tmp_path):
         folder.mkdir()
         (folder / "试验.txt").write_text("说话人 1 00:01:00\n这次有人代送。", "utf8")
         assert not engine.sync_primary().errors
+        mixed(engine.config.theory_dir / NAME)
+        assert not engine.sync_theory().errors
         sock.bind(("127.0.0.1", 0))
         base = f"http://127.0.0.1:{sock.getsockname()[1]}/"
         server = uvicorn.Server(
-            uvicorn.Config(create_app(engine=engine, privacy_root_override=tmp_path / "vault"), log_level="warning")
+            uvicorn.Config(create_app(engine=engine, privacy_root_override=tmp_path / "vault",
+                                      local_ocr_override=lambda images: ["河岸"] * len(images)), log_level="warning")
         )
         thread = threading.Thread(
             target=server.run, kwargs={"sockets": [sock]}, daemon=True
@@ -254,6 +328,7 @@ def test_coding_in_native_webkit(tmp_path):
                 text=True,
             )
             assert "PASS: manual coding in WKWebView" in result.stdout
+            assert engine.search_theory("河岸校验原句", mode="keyword", rerank=False)[0].location == "p.2 · 按页补扫"
             from docx import Document
 
             text = "\n".join(

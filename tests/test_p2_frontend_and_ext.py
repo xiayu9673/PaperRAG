@@ -1354,12 +1354,20 @@ def test_warning_banner_shows_distribution_cycles_scopes_and_toggles_batch_ocr(t
                 files: isPrimary
                   ? [
                       {
+                        kb: 'primary', project: '江村',
                         relative_path: 'book1.pdf', title: '江村书1', filename: 'book1.pdf',
                         extension: '.pdf', sync_status: 'synced', has_warning: true, warning_kind: '扫描件',
                         warnings: ['疑似扫描件'], page_count: 120, tags: [], year_or_date: '', author: '', note: '',
                       },
                       {
+                        kb: 'primary', project: '江村',
                         relative_path: 'book2.pdf', title: '江村书2', filename: 'book2.pdf',
+                        extension: '.pdf', sync_status: 'synced', has_warning: true, warning_kind: '扫描件',
+                        warnings: ['疑似扫描件'], page_count: 80, tags: [], year_or_date: '', author: '', note: '',
+                      },
+                      {
+                        kb: 'primary', project: '另一项目',
+                        relative_path: 'book2.pdf', title: '同名异项目', filename: 'book2.pdf',
                         extension: '.pdf', sync_status: 'synced', has_warning: true, warning_kind: '扫描件',
                         warnings: ['疑似扫描件'], page_count: 80, tags: [], year_or_date: '', author: '', note: '',
                       },

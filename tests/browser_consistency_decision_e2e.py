@@ -16,6 +16,7 @@ from paper_rag.config import set_llm_config
 from paper_rag.consistency import scope
 from paper_rag.consistency.ledger import Ledger
 from paper_rag.review_core import ReviewCore
+from tests.browser_menus import evidence_action, review_action
 from tests import browser_research_e2e as harness
 
 messages = []
@@ -196,7 +197,7 @@ def exercise(page, engine, base, _):
     # 1. Open from Cleaning workbench -> verify Pair 1 conditions, identity-unknown notice, and jump-back.
     loc("#nav-cleaning").click()
     loc('#review-files [data-file="稿0.txt"]').click()
-    loc("#review-consistency").click()
+    review_action(page, "consistency")
     loc(f'#cx-list button[data-pair="{p1}"]').click()
     expect(loc(".cx-basis")).to_contain_text("独立任职")
     expect(loc(".cx-basis")).to_contain_text("人物身份尚未确定")
@@ -244,7 +245,7 @@ def exercise(page, engine, base, _):
     # 4. Close and reopen from Research Evidence entrance -> exact same result shared, promote gated by decision!
     page.keyboard.press("Escape")
     loc("#nav-evidence").click()
-    loc("#ev-consistency").click()
+    evidence_action(page, "consistency")
     loc(f'#cx-list button[data-pair="{p2}"]').click()
     expect(loc("#cx-detail")).to_contain_text("独立复核与首次意见不一致")
     expect(loc('[data-cross="promote"]')).to_have_count(0)

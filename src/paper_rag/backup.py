@@ -29,6 +29,9 @@ from paper_rag.feedback import InputProblem
 from paper_rag.indexer import DualKnowledgeEngine, source_stamp, compute_file_sha256
 from paper_rag.platform_utils import check_unlinked
 
+from paper_rag.research import ledger as research_ledger
+
+PAPER_FORMAT = "PaperRAG/12"
 FORMAT = "PaperRAG/11"
 VISUAL_FORMAT = "PaperRAG/10"
 VERIFICATION_FORMAT = "PaperRAG/9"
@@ -73,7 +76,8 @@ TABLES_V8 = {**TABLES,"studio": STUDIO_V8}
 TABLES_V9 = {**TABLES,"studio": STUDIO_V9}
 TABLES_V10 = {**TABLES,"studio": STUDIO_V10}
 SCHEMAS = {LEGACY: TABLES_V1, EVIDENCE_FORMAT: TABLES_V2, CODING_FORMAT: TABLES_V3,
-           FIELD_FORMAT: TABLES_V4, FINDING_FORMAT: TABLES_V5, TASK_FORMAT: TABLES_V6, SYNTHESIS_FORMAT: TABLES_V7, CURATION_FORMAT: TABLES_V8, VERIFICATION_FORMAT: TABLES_V9, VISUAL_FORMAT: TABLES_V10, FORMAT: TABLES}
+           FIELD_FORMAT: TABLES_V4, FINDING_FORMAT: TABLES_V5, TASK_FORMAT: TABLES_V6, SYNTHESIS_FORMAT: TABLES_V7, CURATION_FORMAT: TABLES_V8, VERIFICATION_FORMAT: TABLES_V9, VISUAL_FORMAT: TABLES_V10, FORMAT: TABLES,
+           PAPER_FORMAT: {**TABLES, "studio": STUDIO + research_ledger.TABLES}}
 PATHS = ("theory_dir", "primary_dir", "index_dir")
 
 
@@ -230,6 +234,9 @@ def _records(db, table, allowed, files, mounts, counts):
     fields = "rowid,*" if table == "chunks_fts" else "*"
     for row in db.execute(f"SELECT {fields} FROM {table}"):
         record = dict(row)
+        if table == "doc_annotations":
+            # Deletion eligibility is local. Older backup readers need only the user fields.
+            record.pop("metadata_auto", None)
         if table == "documents":
             proj, rel = record["project"], _safe(record["relative_path"])
             if proj in mounts:
@@ -249,7 +256,7 @@ def _records(db, table, allowed, files, mounts, counts):
             continue
         if table == "evidence_spaces":
             record["binding"] = ""
-        if table in evidence_store.TABLES + qualitative.TABLES:
+        if table in evidence_store.TABLES + qualitative.TABLES + research_ledger.TABLES:
             counts[table] += 1
         if table in ("documents", "scan_citations", "doc_annotations", "review_documents", "gap_items"):
             counts[table] += 1
@@ -342,7 +349,8 @@ def create(cfg, directory, progress, *, light=False, include=(), audio=None, aut
             exchange_records=stores["studio"].execute(
                 """SELECT 1 FROM qa_refi_codes UNION ALL SELECT 1 FROM qa_refi_imports
                 UNION ALL SELECT 1 FROM qa_panels LIMIT 1""").fetchone()
-            fmt = (FORMAT if exchange_records else VISUAL_FORMAT if exploration else VERIFICATION_FORMAT if advanced else CURATION_FORMAT if has_curation else SYNTHESIS_FORMAT if has_insights else
+            papers = stores["studio"].execute("SELECT 1 FROM research_notebooks LIMIT 1").fetchone()
+            fmt = (PAPER_FORMAT if papers else FORMAT if exchange_records else VISUAL_FORMAT if exploration else VERIFICATION_FORMAT if advanced else CURATION_FORMAT if has_curation else SYNTHESIS_FORMAT if has_insights else
                    TASK_FORMAT if has_tasks else FINDING_FORMAT if has_findings else FIELD_FORMAT if has_research else
                    CODING_FORMAT if has_codes else EVIDENCE_FORMAT)
             counts.update(dict.fromkeys(SCHEMAS[fmt]["studio"][len(STUDIO_V2):], 0))
@@ -478,8 +486,12 @@ def _import_table(z, name, table, db, cfg, m, skip_index, rehearsal):
             if skip_index:
                 continue
             row = json.loads(line)
-            if isinstance(row, dict) and table == "doc_annotations" and "reading_note" in fields and "reading_note" not in row:
-                row["reading_note"] = ""
+            if isinstance(row, dict) and table == "doc_annotations":
+                for compat_col in ("reading_note", "reading_position_json", "page_ocr_json"):
+                    if compat_col in fields and compat_col not in row:
+                        row[compat_col] = ""
+                if "metadata_auto" in fields:
+                    row["metadata_auto"] = ""
             _check(isinstance(row, dict) and set(row) == set(fields))
             if row.get("relative_path"):
                 _safe(row["relative_path"])
@@ -587,7 +599,7 @@ def populate(path, digest, engine, progress, *, rehearsal=False):
                     db.execute("DELETE FROM meta")
                 for table in tables:
                     _import_table(z, f"records/{key}/{table}", table, db, engine.config, m, skip, rehearsal)
-                    if table in evidence_store.TABLES + qualitative.TABLES or table in ("review_documents", "doc_annotations", "gap_items", "scan_citations"):
+                    if table in evidence_store.TABLES + qualitative.TABLES + research_ledger.TABLES or table in ("review_documents", "doc_annotations", "gap_items", "scan_citations"):
                         _check(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == m["counts"][table])
                     if table == "meta":
                         _check(store.get_meta("kb_type") == key)
@@ -598,31 +610,33 @@ def populate(path, digest, engine, progress, *, rehearsal=False):
                             skipped.append(key)
                 if key == "studio" and m["format"] != LEGACY:
                     evidence_store.validate_restore(db, engine.config, m["projects"], rehearsal)
-                    if m["format"] in (CODING_FORMAT, FIELD_FORMAT, FINDING_FORMAT, TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT):
+                    if m["format"] in (CODING_FORMAT, FIELD_FORMAT, FINDING_FORMAT, TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT, PAPER_FORMAT):
                         from paper_rag.qualitative.service import validate_restore
                         validate_restore(db)
-                    if m["format"] in (FIELD_FORMAT, FINDING_FORMAT, TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT):
+                    if m["format"] in (FIELD_FORMAT, FINDING_FORMAT, TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT, PAPER_FORMAT):
                         from paper_rag.qualitative.research import validate_research
                         validate_research(db)
-                    if m["format"] in (FINDING_FORMAT, TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT):
+                    if m["format"] in (FINDING_FORMAT, TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT, PAPER_FORMAT):
                         from paper_rag.qualitative.findings import validate_findings
                         validate_findings(db)
-                    if m["format"] in (TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT):
+                    if m["format"] in (TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT, PAPER_FORMAT):
                         if m["format"] == TASK_FORMAT:
                             _check(not db.execute("SELECT 1 FROM qa_tasks WHERE json_array_length(plan,'$.goals')>0").fetchone())
                         from paper_rag.qualitative.analysis_ledger import validate_tasks
                         validate_tasks(db)
-                    if m["format"] in (CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT):
+                    if m["format"] in (CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT, PAPER_FORMAT):
                         from paper_rag.qualitative.curation import validate_curation
                         validate_curation(db)
-                    if m["format"] in (VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT):
+                    if m["format"] in (VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT, PAPER_FORMAT):
                         from paper_rag.qualitative import arguments
                         arguments.validate(db)
-                    if m["format"] in (VISUAL_FORMAT, FORMAT):
+                    if m["format"] in (VISUAL_FORMAT, FORMAT, PAPER_FORMAT):
                         from paper_rag.qualitative import diagrams, explore
                         explore.validate(db)
                         diagrams.validate(db)
-                    if m["format"]==FORMAT:
+                    if m["format"] == PAPER_FORMAT:
+                        research_ledger.validate_restore(db)
+                    if m["format"] in (FORMAT, PAPER_FORMAT):
                         from paper_rag.qualitative import exchange, panel
                         exchange.validate(db)
                         panel.validate(db)
