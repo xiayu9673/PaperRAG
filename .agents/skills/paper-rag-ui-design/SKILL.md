@@ -8,7 +8,7 @@ description: >-
 
 本 Skill 将三类能力熔炼为面向 **PaperRAG（零构建原生 HTML/CSS/JS 桌面学术工作台）** 的可执行界面工程规范：
 
-1. **项目宪法**：严格服从 [DESIGN_PRINCIPLES.md](../../../docs/DESIGN_PRINCIPLES.md) 的 13 条产品极简设计原则与 13 问自检清单。
+1. **项目宪法**：严格服从 [DESIGN_PRINCIPLES.md](../../../docs/DESIGN_PRINCIPLES.md) 的 14 条产品极简设计原则与 14 问自检清单。
 2. **GitHub 与设计工程社区精华**：吸收 `pbakaus/impeccable`（精准操控动词 + 确定性规则审计）、Vercel Web Interface Guidelines（零悬停字重抖动、`tabular-nums`、显式焦点环、克制边框与层级）、Linear/Raycast/Obsidian/Zotero/Primer（高密度桌面知识库渐进披露、双层环境阴影、语义 Token 单一事实来源）。
 3. **三视角分工精髓**（提炼自「UI 设计全栈专家团」，剔除冗余中转仪式与 React/Next.js 错配栈）：以「视觉与减法架构 → 体验与全状态架构 → 零构建前端落地与验证」三阶段把关，要求量化数值、明确「避免清单」、不得擅自偏离已定契约。
 
@@ -33,7 +33,7 @@ description: >-
 | 模式 | 目标 | 适用场景 |
 |---|---|---|
 | **`audit`** | 量化体检，按 **P0（阻塞/违背原则/对比度不及格）→ P3（微精修）** 分级列清单 | 优化前摸底、合并前验收 |
-| **`critique`** | 按 13 原则 × Nielsen 10 启发式评估信息架构与操作阻力，找出最高杠杆改动 | 功能膨胀、用户觉得「乱/不好找」 |
+| **`critique`** | 按 14 原则 × Nielsen 10 启发式评估信息架构与操作阻力，找出最高杠杆改动 | 功能膨胀、用户觉得「乱/不好找」 |
 | **`quieter`** | **做减法**：砍同义标签、收敛按钮墙、合并多余分割线、隐藏低频项进 `⋯` 或设置 | 工具栏拥挤、卡片噪音高、告警泛滥 |
 | **`layout`** | 重排主次空间、三栏/抽屉/弹窗比例、渐进披露与 `850/940/1024/1360px` 窄窗适配 | 清洗页挤占、总览/检索栏过重、弹窗溢出 |
 | **`typeset`** | 收敛字号阶梯、强化中文长文行高与列宽、`tabular-nums` 对齐数字、消除 hover 抖动 | 表格/卡片层级模糊、字号散乱、数字跳动 |
@@ -88,7 +88,7 @@ python3 .agents/skills/paper-rag-ui-design/scripts/audit_ui_css.py
    - **静态审计复跑**：再次运行 `python3 .agents/skills/paper-rag-ui-design/scripts/audit_ui_css.py`，确认零新增 P0/P1 违规，硬编码与字号债务净减少。
    - **自动化回归**：运行前端与相关测试（如 `.venv/bin/pytest tests/test_p1_frontend_and_ext.py tests/test_p2_frontend_and_ext.py tests/test_opt_frontend.py tests/test_feedback.py`；涉及关键流程时跑对应 `tests/browser_*_e2e.py`）。
    - **多视口真实渲染核查**：在真实浏览器或 Playwright 中核查 `1360×900`、`1024×820`、`940×820`、`850×760` 视口——确认左侧栏在 `820px` 高时零滚动全显、无横向溢出、弹窗按钮不掉出屏幕、左下角双入口等宽且字全显。
-   - **原则 11 与 13 问终审**：逐条过完 `docs/DESIGN_PRINCIPLES.md` 的 13 问清单；若改动了按钮名称、入口位置或默认行为，同步核对软件内文案、工作日志与 README/使用指南。
+   - **原则 11 与 14 问终审**：逐条过完 `docs/DESIGN_PRINCIPLES.md` 的 14 问清单；若改动了按钮名称、入口位置或默认行为，同步核对软件内文案、工作日志与 README/使用指南。
 
 ---
 
