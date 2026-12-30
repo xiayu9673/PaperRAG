@@ -157,8 +157,8 @@
       <div id="mount-issue" class="model-issue hidden" role="alert"></div>
       <div id="refresh-issue" class="model-issue hidden" role="alert"></div>
       <div id="pending-banner" class="alert-banner hidden">
-        <span id="pending-banner-text">检测到本地文件有新增或变动，尚未更新检索索引。</span>
-        <button class="btn btn-sm btn-amber" id="btn-banner-sync" data-mode="sync">立即同步索引</button>
+        <span id="pending-banner-text">有资料需要检查，点开资料可以查看原因和处理办法。</span>
+        <button class="btn btn-sm btn-amber" id="btn-banner-sync" data-mode="warning">查看需检查的资料</button>
         <button class="icon-btn" type="button" id="dismiss-pending" aria-label="关闭本次提醒">✕</button>
       </div>
 
@@ -238,9 +238,6 @@
         </header>
 
         <!-- Upload Dropzone OR Read-only Shield -->
-        <label class="inline-check hidden" id="primary-upload-target">文件导入位置
-          <select id="primary-upload-folder" class="select-sm"></select>
-        </label>
         <div id="upload-dropzone" class="dropzone">
           <input type="file" id="file-upload-input" multiple accept=".pdf,.docx,.md,.markdown,.txt,.srt,.vtt,.json,.ris" hidden />
           <div class="dropzone-inner">

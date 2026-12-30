@@ -1714,28 +1714,14 @@ html, body {
   min-width: 150px;
 }
 
-#primary-upload-target {
-  gap: 8px;
-  margin-bottom: 10px;
-  max-width: 100%;
-  flex-wrap: wrap;
-}
-
-#primary-upload-folder {
-  min-width: 148px;
-  max-width: 100%;
-}
-
 .table-toolbar .search-input,
 .table-toolbar .select-sm,
-.table-toolbar .btn-sm,
-#primary-upload-folder {
+.table-toolbar .btn-sm {
   height: 34px;
   box-sizing: border-box;
 }
 
-.table-toolbar .select-sm,
-#primary-upload-folder {
+.table-toolbar .select-sm {
   padding-top: 0;
   padding-bottom: 0;
   line-height: 32px;

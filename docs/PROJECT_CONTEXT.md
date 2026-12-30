@@ -39,7 +39,7 @@
   - `review_agent.py` 和 `review_mcp.py` 对接清洗助手，支持 Codex、Claude Code、Antigravity、WorkBuddy、DeepSeek Harness、Trae、Qwen Code、Kimi Code、Cursor 及其他标准 MCP 智能助手（其中 Codex / Claude Code / Antigravity 支持隔离权限的命令行直连，DeepSeek Harness 提供专属 `@deepseek-ai/dsh-mcp-client` YAML 配置）。`paper-rag-review` 单独提供 7 个工具，不能批准建议或访问未授权的其他项目。`web/review.js` 仅在浏览器端播放录音。
   - `pdf_layout.py` 保留阅读顺序与未旋转的原页坐标，`pdf_structure.py` 将标题位置交给切片、目录和精读。书签优先，推测的跨页标题不写回正文。`table_layout.py` 和 `table_review.py` 保留表头层级、单位和原页依据。旧 PDF 需要在相关库或项目增量同步，`documents.native_layout` 按文件标记进度。
   - `research/word_delivery.py` 生成可编辑的 DOCX 及原生脚注或尾注，`research/paper_links.py` 在本机保存已确认稿件位置与可分享说明。恢复支持 PaperRAG/15，临时授权不转移。详见[稿件交付和按次授权](../USAGE.md#paper-word-v27)。
-  - `mcp_server.py` 和 `research/` 负责主连接的检索、精读、批量核引和研究本。v2.6.0 全库模式提供 20 个工具，只读模式提供 16 个。客户端白名单可能进一步限制可用工具，接入时核对实际发现结果。`edition="auto"` 优先使用已确认且有效的忠实校对稿，缺少有效确认稿时回退原稿。需要原始转录时用 `edition="original"`。只读请求也可能返回原文。
+  - `mcp_server.py` 和 `research/` 负责主连接的检索、精读、批量核引和研究本。v2.7.0 全库模式提供 20 个工具，只读模式提供 16 个。客户端白名单可能进一步限制可用工具，接入时核对实际发现结果。`edition="auto"` 优先使用已确认且有效的忠实校对稿，缺少有效确认稿时回退原稿。需要原始转录时用 `edition="original"`。只读请求也可能返回原文。
   - `web_server.py` 和 `web/` 提供本地工作台。扩展与设置含浏览器文献采集、AI 模型接口、检索精排和 MCP 接入。2026-12-19 完成检索页单行筛选、卡片单入口「查看原文」、抽屉顶栏 `✦ 生成 AI 摘要` / 同行双栏元数据瘦身、标签栏右侧 `← 返回命中原文`、派生后缀收敛为「识别全文」，以及切换检索库/项目/子库/版本/模式时的自动刷新与 `AbortController` / `searchReqSeq` 防过期覆写。
 - **自动化测试**：`tests/test_rag_pipeline.py`、`tests/test_studio_and_v2.py`、`tests/test_model_cache.py`、`tests/test_p1_*.py`、`tests/test_p2_*.py`、`tests/test_opt_*.py`、`tests/test_audit_repairs.py`、`tests/test_transcript_formats_and_alignment.py`、`tests/test_mcp_confirmed_edition.py`、`tests/test_citation_pages.py`、`tests/test_review_*.py`、`tests/browser_*_e2e.py`、`tests/test_release_copy.py`
 - **打包与发布脚本**：`scripts/build_macos_app.py`（生成桌面与 `/Applications` 或 `~/Applications` 下的 `个人rag知识库.app` 及含 Homebrew 路径的 LaunchAgent）、`scripts/build_windows_app.py`（构建 WebView2 原生窗口、Edge/Chrome 兼容启动器、桌面及开始菜单快捷方式和独立的后台自启项，兼容 OneDrive 桌面）、`scripts/pack_macos_lite.py`（一键打纯净 macOS Lite / Full 完整离线安装包）、`scripts/pack_windows_lite.py`（一键打纯净 Windows Lite / Full 完整离线安装包）、`scripts/build_extension_icons.py`、`install.sh`、`install.ps1`、`双击安装.command`、`双击安装_Windows.bat`、`.github/workflows/ci.yml`（含双平台打包完整性、权限/编码与零隐私泄露护栏）、`.github/workflows/release.yml`（推送 `v*` 标签后对该提交调用双平台 CI，通过后才进入打包和发布）
@@ -87,6 +87,8 @@
 ---
 
 ## 四、历史版本与专项验证
+
+- **[v2.7.0](CHANGELOG_2026-12-30_v2.7.0.md)**　研究本与历史底稿、Word 脚注和改稿核对、引语优先、PDF 目录、原图查表与水印折叠。见[使用指南](../USAGE.md#research-v27)。
 
 - **[v2.6.0](CHANGELOG_2026-12-26_v2.6.0.md)**　主连接研究协作、混合图文 PDF 按页补扫和批量发布校对稿。[v2.5.1](CHANGELOG_2026-12-25_v2.5.1.md) · [v2.5.0](CHANGELOG_2026-12-23_v2.5.0.md) · [v2.4.0](CHANGELOG_2026-12-22_v2.4.0.md)
 - **[v2.3.0](CHANGELOG_2026-12-20_v2.3.0.md)**　质性分析、跨访谈核对、单稿评测、半自动脱敏和语音转录整合发布。[合成研究验收](qualitative_v23/closing/REPORT.md) · [跨访谈补证方案](CROSS_INTERVIEW_RETRIEVAL.md) · [R3 技术验收](CROSS_INTERVIEW_R3.md)

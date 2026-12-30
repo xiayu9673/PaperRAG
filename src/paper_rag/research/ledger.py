@@ -638,9 +638,9 @@ class Notebook:
         src = result.get("source", {})
         locs = []
         for source in rows:
-            if not source.get("text") or source.get("unavailable"):
+            if not (source.get("text") or source.get("segments")) or source.get("unavailable"):
                 continue
-            locs.append(dict(
+            origin = dict(
                 relative_path=source.get("relative_path",src.get("relative_path")),
                 kb=source.get("kb",src.get("kb")),
                 edition=source.get("edition",src.get("edition")),
@@ -648,9 +648,14 @@ class Notebook:
                 revision=source.get("revision",src.get("revision")),
                 chunk=source.get("chunk_index"),
                 page=source.get("page_start"),
-                offset=source.get("offset",0),
-                length=len(source["text"]),
-            ))
+            )
+            if "segments" in source:
+                locs.extend(dict(origin, offset=pos, length=len(text)) for pos, text in source["segments"])
+            else:
+                if source.get("layer") == "page_ocr":
+                    origin["layer"] = "page_ocr"
+                locs.append(dict(origin, offset=source.get("page_offset", 0) + source.get("offset", 0),
+                                 length=len(source["text"])))
             # Only positions actually sent count as deliveries. Do not inherit
             # the lead position, nor capture the excerpt itself or pending ids.
             for part in source.get("additional_hits", ()):

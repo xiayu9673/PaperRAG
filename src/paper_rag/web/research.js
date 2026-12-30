@@ -698,10 +698,74 @@
       });
       show();
     }
+    function quotesView(){
+      if(!(report.quotes?.length||report.quote_count))return "";
+      return `<details id="paper-quotes"><summary>查看引语及其依据</summary>
+        <div class="paper-tools">
+          <select id="paper-quote-view" aria-label="引语核对范围和顺序">
+            ${option("priority","引语优先 · 按线索强弱")}${option("likely","全部疑似引语 · 按稿序")}${option("all","所有引号 · 按稿序")}
+          </select>
+          ${button("prev-quote","上一页","ghost")}<span id="paper-quote-count" role="status"></span>${button("next-quote","下一页","ghost")}
+        </div>
+        <p class="paper-hint" id="paper-quote-hint"></p>
+        <div id="paper-quote-rows"></div></details>`;
+    }
+    function quoteRow(q){
+      const status=q.status==="short_term" ? "未查库，请按语境判断是否要核对"
+        : q.source_match && q.in_ledger ? "研究记录有同文，请核对稿中出处"
+        : q.status==="binding_review" ? "本处依据待核，请回看已登记位置，不要用其他同文替代"
+        : q.status==="kb_exact_match" ? "库内有同文，尚未登记入研究本，请核对出处与发言人"
+        : q.status==="kb_original_only" ? "仅原始转录命中，请确认校对稿"
+        : q.status==="draft_only" ? "仅命中未发布清洗草稿，定稿前须发布"
+        : (q.status==="ambiguous" || q.status==="kb_ambiguous") ? "多处可能对应，请核对"
+        : q.status==="not_found_in_kb" ? "双库未检索到精确原话，请核查是否转述或改写"
+        : q.note||"需要核对来源或版本";
+      const where=join(["第 "+q.paragraph+" 段",q.note_kind && (q.note_kind==="footnote"?"脚注 ":"尾注 ")+q.note_id,
+        Number.isInteger(q.offset) && "第 "+(q.offset+1)+" 字",q.priority_reason]);
+      return `<article><b>${where}</b><p>${esc(q.quote)}</p>
+        <p class="paper-hint">${join([status,q.relative_path,q.location,q.speaker])}</p>
+        ${q.candidates?.length?`<details><summary>查看候选出处</summary>${q.candidates.map(x=>
+          `<p>${join([x.kb==="primary"?"一手资料":"理论文献",x.relative_path,edition(x)])}</p>`).join("")}</details>`:""}</article>`;
+    }
+    function bindQuotes(){
+      const picker=el("quote-view");
+      if(!picker)return;
+      const rows=report.quotes||[],limit=12;
+      const levels=["bound","strong","possible","concept"];
+      // Older reports do not have per-occurrence priority. Keep all their
+      // candidates accessible, including terms the old check skipped.
+      const level=q=>levels.includes(q.quote_priority)?q.quote_priority
+        :q.in_ledger?"bound":q.status==="short_term"?"concept":"possible";
+      const likely=rows.filter(q=>level(q)!=="concept");
+      const priority=[...likely].sort((a,b)=>levels.indexOf(level(a))-levels.indexOf(level(b)));
+      const count=report.quote_summary;
+      const partial=report.quote_count>rows.length;
+      let start=0;
+      function show(){
+        const list=picker.value==="all"?rows:picker.value==="likely"?likely:priority;
+        const end=Math.min(list.length,start+limit);
+        el("prev-quote").hidden=el("next-quote").hidden=list.length<=limit;
+        el("prev-quote").disabled=start===0;
+        el("next-quote").disabled=end>=list.length;
+        el("quote-count").textContent=list.length?(start+1)+"–"+end+" / "+list.length:"此范围暂无引语";
+        const hint=partial?[`仅收到 ${rows.length} / ${report.quote_count} 处，请重新核对稿件。`]:[];
+        if(count)hint.push(`研究记录 ${count.bound} 处，发言或引注线索 ${count.strong} 处，其他疑似引语 ${count.possible} 处。`);
+        if(rows.length>likely.length)hint.push(picker.value==="all"
+          ?`疑似概念或短语 ${rows.length-likely.length} 处。`
+          :`另有 ${rows.length-likely.length} 处疑似概念或短语，可选「所有引号」查看。`);
+        el("quote-hint").textContent=hint.join(" ");
+        el("quote-rows").innerHTML=list.slice(start,end).map(quoteRow).join("");
+      }
+      picker.onchange=()=>{start=0;show();};
+      for(const [key,delta] of [["prev-quote",-limit],["next-quote",limit]]){
+        el(key).onclick=()=>{start+=delta;show();picker.scrollIntoView({block:"nearest"});};
+      }
+      show();
+    }
     function auditView(){
       if(!report)return "";
       const summary=report;
-      return `<h3>核对结果</h3><p>引语 ${summary.quote_count} 处，待核段落 ${summary.changes.length} 处，需复核的依据 ${summary.affected.length} 项。</p>
+      return `<h3>核对结果</h3><p>识别到 ${summary.quote_count} 处引号，待核段落 ${summary.changes.length} 处，需复核的依据 ${summary.affected.length} 项。</p>
         <p class="paper-hint">${esc(summary.note)} ${summary.baseline?"":"未选对照稿，已列出全部段落。"}</p>
         ${summary.reference_review_count?`<p class="paper-hint">有 ${summary.reference_review_count} 段引注需要人工核对，请查看下方的出处提示。</p>`:""}
         ${summary.masked?.length?`<p>已遮蔽敏感写法　段落 ${esc(summary.masked.join("、"))}</p>`:""}
@@ -714,17 +778,7 @@
         ${summary.affected.map(x=>`<p>需重核　${esc(x.title)}　${esc(x.work)} ${esc(x.paragraph)}</p>
           ${x.positions?.map(y=>`<p class="paper-hint">${y.paragraph?position(y):"位置待核"}　${label(y.status)}</p>`).join("")||""}
           ${x.more_positions?'<p class="paper-hint">更多位置请查上方稿件关联。</p>':""}${issueNotes(x.issues)}`).join("")}
-        <details><summary>查看引语及其依据</summary>${summary.quotes.filter(q=>q.status!=="short_term").map(q=>
-          `<p>第 ${q.paragraph} 段${q.note_kind ? " · "+(q.note_kind==="footnote"?"脚注":"尾注")+" "+esc(q.note_id) : ""}　${esc(q.quote)}<br>${
-            q.source_match && q.in_ledger ? "已匹配研究记录，请核稿中出处"
-            : q.status==="binding_review" ? "本处依据待核，请回看已登记位置，不要用其他同文替代"
-            : q.status==="kb_exact_match" ? "知识库已匹配（尚未登记入研究本）"
-            : q.status==="kb_original_only" ? "仅原始转录命中，请确认校对稿"
-            : q.status==="draft_only" ? "仅命中未发布清洗草稿，定稿前须发布"
-            : (q.status==="ambiguous" || q.status==="kb_ambiguous") ? "多处可能对应，请核对"
-            : q.status==="not_found_in_kb" ? "双库未检索到精确原话，请核查是否转述或改写"
-            : "需要核对来源或版本"
-          }　${esc(q.relative_path||"")} ${esc(q.location||"")}</p>`).join("")}</details>
+        ${quotesView()}
         <div class="paper-tools" id="paper-range" hidden>
           ${button("earlier","上一页","ghost")}<span id="paper-range-count" role="status"></span>${button("later","下一页","ghost")}
         </div><div id="paper-passages"></div>`;
@@ -869,6 +923,7 @@
           manuscript:el("share")?.checked?report.version:"",draft:el("draft").value,evidence:el("evidence").value,confirmed:true});
         await load("已授权。请让同一助手继续，原连接已停止。");
       },"正在授权…");
+      bindQuotes();
       bindPassages();
       bindArgument();
       bindRevision();

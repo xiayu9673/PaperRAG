@@ -1447,46 +1447,59 @@ function renderSyncBanner() {
   const s = state.overview.summary;
   const banner = $("pending-banner");
   const bannerBtn = $("btn-banner-sync");
-  const busy = hasRunningTasks();
+  const pendingCount = Number(s.pending_sync_count || 0);
+  const warningCount = Number(s.warning_count || 0);
   let syncStatusText = "双库索引已是最新";
-  if (s.pending_sync_count > 0) {
-    syncStatusText = `${s.pending_sync_count} 份资料待同步`;
-    $("pending-banner-text").textContent = `检测到 ${s.pending_sync_count} 份资料有变动。请点「立即同步索引」更新检索内容。`;
-    if (bannerBtn) {
-      bannerBtn.dataset.mode = "sync";
-      if (!bannerBtn.disabled) bannerBtn.textContent = "立即同步索引";
-    }
-    banner.classList.toggle("hidden", busy);
-  } else if (s.warning_count > 0) {
-    const ocr=ocrNotice(s);
+  let warningNoticeText = "";
+
+  if (warningCount > 0) {
+    const ocr = ocrNotice(s);
     const warnScopes = getWarningScopes(state.overview);
     const breakdown = warnScopes.length
       ? `（${warnScopes.map((sc) => `${sc.label} ${sc.count}`).join(" · ")}）`
       : "";
-    syncStatusText = ocr?.text || `${s.warning_count} 份资料需要检查${breakdown}`;
-    $("pending-banner-text").textContent = ocr?.text || `有 ${s.warning_count} 份资料需要检查${breakdown}。点开资料可以查看原因和处理办法。`;
+    warningNoticeText = ocr?.text || `${warningCount} 份资料需要检查${breakdown}`;
+    $("pending-banner-text").textContent =
+      ocr?.text || `有 ${warningCount} 份资料需要检查${breakdown}。点开资料可以查看原因和处理办法。`;
     if (bannerBtn) {
-      bannerBtn.dataset.mode = ocr?.onlyRunning?"ocr":"warning";
-      if (!bannerBtn.disabled) bannerBtn.textContent = ocr?.onlyRunning?"查看 OCR 进度":ocr?.review?"查看待核对资料":"查看需检查的资料";
+      bannerBtn.dataset.mode = ocr?.onlyRunning ? "ocr" : "warning";
+      if (!bannerBtn.disabled) {
+        bannerBtn.textContent = ocr?.onlyRunning
+          ? "查看 OCR 进度"
+          : ocr?.review
+            ? "查看待核对资料"
+            : "查看需检查的资料";
+      }
     }
     banner.classList.remove("hidden");
   } else {
     if (bannerBtn) {
-      bannerBtn.dataset.mode = "sync";
-      if (!bannerBtn.disabled) bannerBtn.textContent = "立即同步索引";
+      bannerBtn.dataset.mode = "warning";
+      if (!bannerBtn.disabled) bannerBtn.textContent = "查看需检查的资料";
     }
     banner.classList.add("hidden");
   }
 
-  const reminder = `${s.pending_sync_count}:${s.warning_count}` + (s.ocr_items?.length ? syncStatusText : "");
-  state.reminderKey=reminder;
+  if (pendingCount > 0 && warningNoticeText) {
+    syncStatusText = `${pendingCount} 份资料待同步 · ${warningNoticeText}`;
+  } else if (pendingCount > 0) {
+    syncStatusText = `${pendingCount} 份资料待同步`;
+  } else if (warningNoticeText) {
+    syncStatusText = warningNoticeText;
+  }
+
+  const reminder = `${warningCount}:${s.ocr_items?.length ? warningNoticeText : ""}`;
+  state.reminderKey = reminder;
   if (reminder !== state.hiddenReminder) state.hiddenReminder = "";
   if (state.hiddenReminder) banner.classList.add("hidden");
   const emb = state.overview.embedding;
   const rr = state.overview.reranker || { enabled: false, model_name: "", is_loaded_in_memory: false };
   const syncBtn = $("btn-sync-all");
   if (syncBtn) {
-    syncBtn.classList.toggle("has-pending", s.pending_sync_count > 0);
+    syncBtn.classList.toggle("has-pending", pendingCount > 0);
+    if (!syncBtn.disabled) {
+      syncBtn.textContent = pendingCount > 0 ? `立即增量同步双库 (${pendingCount})` : "立即增量同步双库";
+    }
     syncBtn.title = `${syncStatusText}｜本地离线引擎就绪（向量：${emb.model_name}）`;
   }
 
@@ -2208,12 +2221,6 @@ async function refreshBrowserView({ propagate = true } = {}) {
   $("btn-delete-subkb").classList.toggle("hidden", !canManageSub);
 
   // Upload dropzone vs read-only shield
-  const chooseUpload=kb==="primary" && !isSpecificSub && !isReadOnly;
-  $("primary-upload-target")?.classList.toggle("hidden",!chooseUpload);
-  if(chooseUpload && $("primary-upload-folder")){
-    $("primary-upload-folder").innerHTML='<option value="">未归类资料</option>'+subList.map(s=>
-      `<option value="${esc(s.sub_kb)}">${esc(formatSubKbName(s.sub_kb))}</option>`).join("");
-  }
   $("upload-dropzone").classList.toggle("hidden", isReadOnly);
   $("readonly-banner").classList.toggle("hidden", !isReadOnly);
 
@@ -2683,9 +2690,7 @@ function renderFileTable() {
               ${showFilename ? `<span class="doc-filename">${esc(f.filename)}</span>` : ""}
             </div>
           </td>
-          ${isSpecificSub ? "" : `<td>${kb==="primary" && !isReadOnly && !f.sub_kb
-            ? '<button type="button" class="btn btn-xs btn-secondary act-classify">选择子库</button>'
-            : `<span class="badge badge-neutral">${esc(formatSubKbName(f.sub_kb) || "未归类")}</span>`}</td>`}
+          ${isSpecificSub ? "" : `<td><span class="badge badge-neutral">${esc(formatSubKbName(f.sub_kb) || "未归类")}</span></td>`}
           <td class="mono">${esc(f.year_or_date || "—")}</td>
           <td>${esc(f.author || "—")}</td>
           <td><div class="tag-list">${tagsHtml || '<span style="color:var(--ink-muted)">—</span>'}</div></td>
@@ -2728,7 +2733,6 @@ function renderFileTable() {
         if (btn.isConnected) btn.disabled = false;
       }
     });
-    tr.querySelector(".act-classify")?.addEventListener("click", () => openMoveFileModal(kb, project, rel));
     tr.querySelector(".act-move")?.addEventListener("click", () => {
       openMoveFileModal(kb, project, rel);
     });
@@ -4494,6 +4498,7 @@ function openLocalOcrModal(doc) {
 function openPdfSliceModal() {
   const { kb, project, sub_kb } = state.browserScope;
   const kbLabel = kb === "theory" ? "理论文献库" : kb === "primary" ? "一手资料库" : kb;
+  const doAutoSync = $("chk-auto-sync") ? $("chk-auto-sync").checked : true;
   openModal(
     "切分长 PDF / 地方志章节导入",
     `
@@ -4533,14 +4538,10 @@ function openPdfSliceModal() {
         <span>导出文件名（自动补全 .pdf 后缀）</span>
         <input name="output_name" id="slice-output-name" placeholder="如：邓州市志_卷七_农业_p201-250.pdf" required />
       </label>
-      <label class="inline-check" style="flex-direction:row;align-items:center">
-        <input type="checkbox" name="auto_sync" checked />
-        <span>切分导入后自动同步索引</span>
-      </label>
       <div id="modal-task-progress" class="modal-progress-box hidden"></div>
       <div class="modal-footer">
         <button type="button" class="btn btn-ghost" id="btn-slice-cancel" onclick="closeModal()">取消</button>
-        <button type="submit" class="btn btn-primary" id="btn-slice-submit">切分并导入当前子库</button>
+        <button type="submit" class="btn btn-primary" id="btn-slice-submit">${doAutoSync ? "切分导入并同步" : "切分并导入当前子库"}</button>
       </div>
     </form>
     `,
@@ -4672,7 +4673,7 @@ function openPdfSliceModal() {
             src.body.append("page_end", String(fd.get("page_end")));
             src.body.append("output_name", outName);
             if (printedRaw) src.body.append("printed_page_start", printedRaw);
-            src.body.append("auto_sync", fd.get("auto_sync") === "on" ? "true" : "false");
+            src.body.append("auto_sync", doAutoSync ? "true" : "false");
             resp = await xhrPostFormData("/api/pdf/slice-import", src.body, taskId, (evt) => {
               if (evt.lengthComputable && evt.total > 0) {
                 const pct = Math.min(25, (evt.loaded / evt.total) * 25);
@@ -4685,7 +4686,7 @@ function openPdfSliceModal() {
                   steps: [
                     { id: "upload", label: "上传源 PDF", status: "active" },
                     { id: "slice", label: "提取页码与书签", status: "pending" },
-                    ...(fd.get("auto_sync") === "on" ? [{ id: "sync", label: "同步入库", status: "pending" }] : []),
+                    ...(doAutoSync ? [{ id: "sync", label: "同步入库", status: "pending" }] : []),
                   ],
                 });
               }
@@ -4703,7 +4704,7 @@ function openPdfSliceModal() {
                 page_end: Number(fd.get("page_end")),
                 output_name: outName,
                 printed_page_start: printedRaw ? Number(printedRaw) : null,
-                auto_sync: fd.get("auto_sync") === "on",
+                auto_sync: doAutoSync,
               }),
             });
           }
@@ -4920,16 +4921,12 @@ function openRisImportModal(preloaded = null) {
           <input type="checkbox" id="ris-create-cards" checked />
           <span>无本地附件的条目生成题录摘要卡 (.md) 便于检索</span>
         </label>
-        <label class="inline-check" style="flex-direction:row;align-items:center">
-          <input type="checkbox" id="ris-auto-sync" ${defaultAutoSync ? "checked" : ""} />
-          <span>导入后自动同步索引</span>
-        </label>
         <div id="ris-batch-hint" class="hidden" style="font-size:12px;color:#92400e;background:var(--warn-soft);padding:6px 9px;border-radius:6px"></div>
       </div>
       <div id="modal-task-progress" class="modal-progress-box hidden"></div>
       <div class="modal-footer">
         <button type="button" class="btn btn-ghost" id="btn-ris-cancel" onclick="closeModal()">取消</button>
-        <button type="submit" class="btn btn-primary" id="btn-ris-submit" disabled>导入选中条目</button>
+        <button type="submit" class="btn btn-primary" id="btn-ris-submit" disabled>${defaultAutoSync ? "导入并同步选中条目" : "导入选中条目"}</button>
       </div>
     </form>
     `,
@@ -4946,9 +4943,9 @@ function openRisImportModal(preloaded = null) {
       const listEl = root.querySelector("#ris-preview-list");
       const selectAllEl = root.querySelector("#ris-select-all");
       const createCardsEl = root.querySelector("#ris-create-cards");
-      const autoSyncEl = root.querySelector("#ris-auto-sync");
       const batchHintEl = root.querySelector("#ris-batch-hint");
       const submitBtn = root.querySelector("#btn-ris-submit");
+      const getAutoSync = () => ($("chk-auto-sync") ? $("chk-auto-sync").checked : defaultAutoSync);
 
       let activeSource = null;
       if (preloaded) {
@@ -4978,8 +4975,8 @@ function openRisImportModal(preloaded = null) {
       updatePreloadedBanner();
 
       const updateBatchHint = (checkedCount) => {
-        if (checkedCount > 15 && autoSyncEl.checked) {
-          batchHintEl.textContent = `提示：已选 ${checkedCount} 篇文献，同步需要一些时间。若想先保存文件、稍后再同步，可取消勾选「导入后自动同步索引」。`;
+        if (checkedCount > 15 && getAutoSync()) {
+          batchHintEl.textContent = `提示：已选 ${checkedCount} 篇文献，同步需要一些时间。若想先保存文件、稍后再同步，可关闭弹窗并在导入栏取消勾选「自动同步」。`;
           batchHintEl.classList.remove("hidden");
         } else {
           batchHintEl.classList.add("hidden");
@@ -4987,15 +4984,18 @@ function openRisImportModal(preloaded = null) {
       };
 
       const updateSubmitLabel = () => {
+        const willSync = getAutoSync();
         if (!previewData) {
           submitBtn.disabled = true;
-          submitBtn.textContent = "导入选中条目";
+          submitBtn.textContent = willSync ? "导入并同步选中条目" : "导入选中条目";
           updateBatchHint(0);
           return;
         }
         const checkedCount = listEl.querySelectorAll(".ris-item-check:checked").length;
         submitBtn.disabled = checkedCount === 0;
-        submitBtn.textContent = checkedCount > 0 ? `导入选中 (${checkedCount} 条)` : "请至少选 1 条";
+        submitBtn.textContent = checkedCount > 0
+          ? (willSync ? `导入并同步 (${checkedCount} 条)` : `导入选中 (${checkedCount} 条)`)
+          : "请至少选 1 条";
         updateBatchHint(checkedCount);
       };
 
@@ -5203,11 +5203,6 @@ function openRisImportModal(preloaded = null) {
       });
       root.querySelector("#btn-ris-relocate").addEventListener("click", () => runPreview());
 
-      autoSyncEl.addEventListener("change", () => {
-        const checkedCount = listEl.querySelectorAll(".ris-item-check:checked").length;
-        updateBatchHint(checkedCount);
-      });
-
       selectAllEl.addEventListener("change", () => {
         const checked = selectAllEl.checked;
         listEl.querySelectorAll(".ris-item-check").forEach((c) => {
@@ -5225,7 +5220,7 @@ function openRisImportModal(preloaded = null) {
         if (!selected.length) return;
 
         const submittedRevision = previewRevision;
-        const doAutoSync = autoSyncEl.checked;
+        const doAutoSync = getAutoSync();
         const createCards = createCardsEl.checked;
         const baseDirVal = baseDirEl.value.trim();
         const cancelBtn = root.querySelector("#btn-ris-cancel");
@@ -6603,8 +6598,8 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
 
       const chips = root.querySelector("#llm-model-chips");
       const showKeyHint = () => {
-        const same = provider === provSel.value && urlInput.value.trim().replace(/\/+$/, "") === baseUrl.replace(/\/+$/, "");
-        const reuse = same && hasKey;
+        const same = (cur.provider || provider) === provSel.value && urlInput.value.trim().replace(/\/+$/, "") === (cur.base_url || baseUrl).replace(/\/+$/, "");
+        const reuse = same && Boolean(cur.api_key_masked);
         root.querySelector("#llm-key-note").textContent = reuse ? `已保存 ${cur.api_key_masked}` : "";
         keyInput.placeholder = reuse ? "留空保留当前密钥" : "请填写对应接口的密钥";
         form.querySelector(".field-issue")?.remove();
@@ -6684,11 +6679,17 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
       form.addEventListener("submit", async (e) => {
         e.preventDefault();
         if (saveBtn.disabled) return;
+        const priceHost = root.querySelector("#review-price-settings");
+        let pricePlan = null;
+        if (priceHost && typeof priceHost._prepareUnifiedPriceSave === "function") {
+          pricePlan = await priceHost._prepareUnifiedPriceSave();
+          if (pricePlan?.abort) return;
+        }
         saveBtn.disabled = true;
         testBtn.disabled = true;
         saveBtn.textContent = "保存中…";
         try {
-          await api("/api/settings/llm", {
+          const resp = await api("/api/settings/llm", {
             method: "PUT",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -6701,8 +6702,38 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
             }),
           });
           savedModel = true;
+          const savedLlm = resp?.llm || {
+            provider: provSel.value,
+            base_url: urlInput.value.trim(),
+            model: modelInput.value.trim(),
+            configured: !Boolean(clearChk && clearChk.checked),
+          };
+          if (priceHost && typeof priceHost._syncSavedModel === "function") {
+            priceHost._syncSavedModel(savedLlm);
+          }
+          let priceSaved = false;
+          if (pricePlan?.shouldSave && priceHost && typeof priceHost._commitUnifiedPriceSave === "function") {
+            const priceRes = savedLlm.configured && await priceHost._commitUnifiedPriceSave(savedLlm, pricePlan);
+            if (!priceRes?.ok) {
+              cur = savedLlm;
+              const cleared = clearChk?.checked;
+              if (clearChk) clearChk.checked = false;
+              showKeyHint();
+              testBox.className = "llm-test-banner err model-issue";
+              testBox.textContent = savedLlm.configured
+                ? "AI 模型接口已保存，但清洗单价保存失败，请核对后重试。"
+                : `AI 模型接口已保存，密钥${cleared ? "已清空" : "未设置"}，清洗单价未保存。请填写密钥后重试。`;
+              if (!savedLlm.configured) priceHost._setPriceStatus?.("已保留输入的单价，尚未保存。");
+              saveBtn.disabled = false;
+              testBtn.disabled = false;
+              saveBtn.textContent = "保存配置";
+              await refreshAfterChange();
+              return;
+            }
+            priceSaved = true;
+          }
           if (form.isConnected) closeModal();
-          toast("AI 模型接口设置已保存", "success");
+          toast(priceSaved ? "AI 模型接口与清洗单价已保存" : "AI 模型接口设置已保存", "success");
           await refreshAfterChange();
         } catch (err) {
           testBox.className = "llm-test-banner err model-issue";
@@ -7454,7 +7485,7 @@ async function runSync(kb = "all", project = null, { triggerBtn = null } = {}) {
         _syncBtnBusyDepth.delete(btn);
         if (btn.isConnected) {
           btn.disabled = false;
-          if (btn === $("btn-banner-sync") && state.overview) {
+          if ((btn === $("btn-banner-sync") || btn === $("btn-sync-all")) && state.overview) {
             renderSyncBanner();
           } else {
             btn.textContent = origText;
@@ -7631,8 +7662,7 @@ async function uploadFiles(fileList, destination=null) {
     fd.append("project", project);
     const ref = destination?.project_ref ?? projectRef(project);
     if (kb === "primary" && ref) fd.append("project_ref", ref);
-    const folder = !destination && kb==="primary" && (!sub_kb || sub_kb==="__root__")
-      ? $("primary-upload-folder")?.value || "" : sub_kb;
+    const folder = sub_kb === "__root__" ? "" : (sub_kb || "");
     if (!destination && kb==="primary" && docFiles.some(f=>isTextMaterial(f.name))) {
       openMaterialImport({kb,project,sub_kb:folder,autoSync},allFiles);
       return;
@@ -7641,7 +7671,7 @@ async function uploadFiles(fileList, destination=null) {
       fd.append("classifications",JSON.stringify(destination.decisions));
       fd.append("confirmed","true");
     }
-    fd.append("sub_kb", folder === "__root__" ? "" : folder);
+    fd.append("sub_kb", folder);
     fd.append("auto_sync", autoSync ? "true" : "false");
     let totalBytes = 0;
     for (const f of docFiles) {
@@ -8197,19 +8227,11 @@ function wireEvents() {
   $("btn-banner-sync").addEventListener("click", async () => {
     const btn = $("btn-banner-sync");
     if (btn?.dataset?.mode === "ocr") return showNotificationCenter(true);
-    const s = state.overview?.summary || {};
-    const isWarningOnly =
-      btn?.dataset?.mode === "warning" ||
-      ((s.pending_sync_count || 0) === 0 && (s.warning_count || 0) > 0);
-    if (isWarningOnly) {
-      try {
-        await openWarningFilesView();
-      } catch (err) {
-        toast(issueMessage(err), "error");
-      }
-      return;
+    try {
+      await openWarningFilesView();
+    } catch (err) {
+      toast(issueMessage(err), "error");
     }
-    await runSync("all", null, { triggerBtn: btn });
   });
   $("btn-refresh-all").addEventListener("click", async (e) => {
     const btn = e.currentTarget;
@@ -8454,13 +8476,12 @@ function wireEvents() {
   const fileIn = $("file-upload-input");
   function captureTarget() {
     const scope = state.browserScope;
-    const chooseFolder = scope.kb === "primary" && (!scope.sub_kb || scope.sub_kb === "__root__");
-    return {scope, ref: projectRef(scope.project), folder: chooseFolder ? $("primary-upload-folder")?.value : null};
+    return {scope, ref: projectRef(scope.project)};
   }
   function stillAtTarget(target) {
     const now = captureTarget();
     if (state.activeView === "browser" && now.scope === target.scope && now.ref === target.ref &&
-        now.folder === target.folder && (now.scope.kb !== "primary" || now.scope.project === state.selectedProject)) return true;
+        (now.scope.kb !== "primary" || now.scope.project === state.selectedProject)) return true;
     toast("导入位置已切换，未导入文件。请在目标子库重新选择。", "error");
     return false;
   }

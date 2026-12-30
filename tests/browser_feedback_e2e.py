@@ -127,7 +127,9 @@ def exercise(page, engine, base, requests):
     expect(loc("#browser-gap-count")).to_have_text("1")
     print("PASS: 11, 12 — lost acknowledgement, replay and failed refresh after a write", flush=True)
 
+    loc("#chk-auto-sync").uncheck()
     loc("#btn-ris-import").click()
+    expect(loc("#ris-auto-sync")).to_have_count(0)
     loc("#modal-ris-form details summary").click()
     loc("#ris-local-path").fill(str(folder / "synthetic-private.ris"))
     loc("#btn-ris-preview-path").click()
@@ -138,7 +140,6 @@ def exercise(page, engine, base, requests):
     })
     ris_submit = loc("#btn-ris-submit")
     expect(ris_submit).to_be_enabled()
-    loc("#ris-auto-sync").uncheck()
     original = ris_importer.render_ris_markdown_card
 
     def fail_one(rec):
@@ -156,6 +157,7 @@ def exercise(page, engine, base, requests):
     data = event.value.json()
     assert len(data["saved"]) == 1 and not data["skipped_duplicates"] and not data["errors"]
     expect(loc("#modal-backdrop")).to_be_hidden()
+    loc("#chk-auto-sync").check()
     print("PASS: 7, 20 — RIS relocation, failure details and retry only the failed item", flush=True)
 
     with page.expect_response("**/api/file/upload") as event:

@@ -610,7 +610,7 @@ def _detected(cat, info):
     return pdf_outline(cat.s.path(cat.kb, info["relative_path"]), info["source_version"])
 
 
-def _physical_pages(cat, info, first, last, start, limit, *, heading=None):
+def _physical_pages(cat, info, first, last, start, limit, *, heading=None, fold_watermarks=False):
     # A single index chunk can span multiple PDF pages. Reading it back for one
     # selected page would import unrelated words from the next physical page.
     from paper_rag.page_ocr import record
@@ -624,12 +624,20 @@ def _physical_pages(cat, info, first, last, start, limit, *, heading=None):
     first += start
     check(first <= last, MISSING)
     stop = min(last, first + limit)
-    extra = record(cat.s.db.page_ocr_record(cat.kb, cat.project, rel), info["source_version"]).get(
-        "texts", {}
-    )
+    state = record(cat.s.db.page_ocr_record(cat.kb, cat.project, rel), info["source_version"])
+    extra = state.get("texts", {})
+    ignored = set(state.get("ignored", ()))
+    suspects = set()
+    native = dict(enumerate(_page_bodies(path, first, stop, scan_candidates=suspects), first))
+    marks = {}
+    if fold_watermarks:
+        from paper_rag.pdf_watermarks import detect
+
+        marks = detect(path, first, stop, native=native)
     pages = []
-    for p, text in enumerate(_page_bodies(path, first, stop), first):
+    for p, text in native.items():
         supplement = extra.get(str(p))
+        left, right = 0, len(text)
         if heading:
             # Offsets are in the native, immutable reading layer. OCR supplements
             # are separately accessible by physical page, without a section guess.
@@ -637,8 +645,28 @@ def _physical_pages(cat, info, first, last, start, limit, *, heading=None):
             right = heading.get("end_offset", len(text)) if p == heading["page_end"] else len(text)
             check(0 <= left <= right <= len(text), CHANGED)
             text = text[left:right]
-        elif supplement:
-            text = (text + "\n" + supplement).strip()
+        spans = [(a, b) for a, b in marks.get(p, ()) if left <= a < b <= right]
+        flags = {}
+        # A single copy on this page costs less and is clearer in the original.
+        if len(spans) > 1:
+            from .watermark_view import folded_page
+
+            flags = folded_page(native[p], left, right, spans)
+        if supplement and not heading:
+            if flags:
+                # OCR has a separate coordinate system. Never impersonate native text.
+                flags["supplement"] = supplement
+            else:
+                text = (text + "\n" + supplement).strip()
+        if (p in suspects or flags.get("segments") == []) and (not supplement or heading):
+            if p in ignored:
+                flags["page_check"] = "此页已标记无需识别。需要时请回看原图。"
+            elif supplement:
+                flags["page_check"] = "此页另有补扫文字，请按物理页核对。"
+                flags["supplement_missing"] = True
+            else:
+                flags["needs_scan"] = True
+                flags["page_check"] = "本页可能只有水印或少量文字，请核对原图或按页补扫。"
         pages.append(
             dict(
                 chunk_index=None,
@@ -647,6 +675,7 @@ def _physical_pages(cat, info, first, last, start, limit, *, heading=None):
                 location=f"PDF 第 {p} 页",
                 section=heading["section"] if heading else ("含按页补扫" if supplement else "原页"),
                 **({"page_offset": left, "supplement_not_included": bool(supplement)} if heading else {}),
+                **flags,
                 content=text,
                 unavailable=None if text else "本页未提取到文字，请查看影印页",
             )
@@ -682,17 +711,18 @@ def _bookmark_page_range(cat, info, section_filter, *, ranges=None):
     return next(iter(spans), None)
 
 
-def _section_pages(cat, info, section_filter, start, limit):
+def _section_pages(cat, info, section_filter, start, limit, *, fold_watermarks=False):
     bookmarks = _bookmark_ranges(cat, info)
     if bookmarks:
         span = _bookmark_page_range(cat, info, section_filter, ranges=bookmarks)
-        return _physical_pages(cat, info, *span, start, limit) if span else None
+        return _physical_pages(cat, info, *span, start, limit, fold_watermarks=fold_watermarks) if span else None
     needle = _compact_title(section_filter)
     hits = [s for s in _detected(cat, info) if _compact_title(s["section"]) == needle]
     check(len(hits) <= 1, "有同名标题，请按目录中的起止页和页内位置核对。")
     if hits:
         h = hits[0]
-        return _physical_pages(cat, info, h["page_start"], h["page_end"], start, limit, heading=h)
+        return _physical_pages(cat, info, h["page_start"], h["page_end"], start, limit,
+                               heading=h, fold_watermarks=fold_watermarks)
     return None
 
 
@@ -707,6 +737,7 @@ def _read_rows(
     section_filter=None,
     chunk_index=None,
     window=2,
+    fold_watermarks=False,
 ):
     check(
         all(type(n) is int and 0 <= n < 2**31 for n in (start_chunk, limit, window))
@@ -725,10 +756,13 @@ def _read_rows(
         page_start is not None or page_end is not None
     ):
         check(not section_filter, "按物理页精读时请去掉章节筛选。")
-        rows = _physical_pages(cat, info, page_start, page_end, start_chunk, limit)
+        rows = _physical_pages(cat, info, page_start, page_end, start_chunk, limit,
+                               fold_watermarks=fold_watermarks)
     else:
-        rows = _section_pages(cat, info, section_filter, start_chunk, limit) if section_filter and focus is None else None
+        rows = (_section_pages(cat, info, section_filter, start_chunk, limit, fold_watermarks=fold_watermarks)
+                if section_filter and focus is None else None)
     if rows is None:
+        check(not fold_watermarks, "折叠水印请按 PDF 物理页或目录中可定位的章节读取。")
         rows = list(
             _chunks(
                 cat,
@@ -776,7 +810,18 @@ def _read_rows(
         if (info["relative_path"].lower().endswith((".oxr.md", ".ocr.md"))
                 or ch["section"] in ("按页补扫", "含按页补扫")):
             part["page_check"] = "识别文字请对照影印页，已核页码只适用于标注的原句。"
+        for key in ("needs_scan", "page_check", "supplement_missing"):
+            if key in ch:
+                part[key] = ch[key]
+        if "segments" in ch:
+            del part["text"]
+            part.update({key: ch[key] for key in ("segments", "notices", "folded_watermarks")})
         parts.append(part)
+        if "supplement" in ch:
+            parts.append(dict(chunk_index=None, location=ch["location"], section="按页补扫",
+                              page_start=ch["page_start"], page_end=ch["page_end"],
+                              layer="page_ocr", offset=0, text=ch["supplement"], continues=False,
+                              focus=False, page_check=part["page_check"]))
         if not ch["content"]:
             part["unavailable"] = ch.get("unavailable") or "未提取到正文"
             continue
@@ -796,6 +841,10 @@ _BUDGET_ERROR = "本次预算不足，请提高 max_bytes 或减少 ranges 中�
 
 def _fit_part(row, offset, available):
     """Split text on Python character boundaries, accounting for JSON escaping."""
+    if "segments" in row:
+        from .watermark_view import fit_segments
+
+        return fit_segments(row, offset, available, size)
     key = "text" if "text" in row else "verified_quote"
     text = row[key]
     check(offset == 0 or 0 < offset < len(text), _INVALID_CURSOR)
@@ -842,8 +891,10 @@ def _read_page(cat, info, *, layout, cursor, max_bytes, params, range_index=None
         check(start < len(rows) and cursor == _cursor(signature, start, char), _INVALID_CURSOR)
     header = dict(
         offset=start, total=len(rows), next_cursor=None,
-        missing=gaps + sum(bool(x.get("unavailable")) for x in rows),
+        missing=gaps + sum(bool(x.get("unavailable") or x.get("needs_scan") or x.get("supplement_missing")) for x in rows),
     )
+    if params.get("fold_watermarks"):
+        header["fold_watermarks"] = True
     if range_index is None:
         header.update(
             source=source, project=cat.s.project, layout_checked=layout is not None,
@@ -855,10 +906,12 @@ def _read_page(cat, info, *, layout, cursor, max_bytes, params, range_index=None
                    if "chunk_index" in params else "先传 cursor=next_cursor，再按 next_start_chunk 续读。")
             ),
         )
+        if params.get("fold_watermarks"):
+            header["order"] = "保留版本与折叠选项。先续 next_cursor，再读 next_start_chunk。"
     else:
         header["range_index"] = range_index
         if "limit" in params:
-            actual = sum("text" in row for row in rows)
+            actual = sum(("text" in row or "segments" in row) and row.get("layer") != "page_ocr" for row in rows)
             header["missing"] += max(0, params["limit"] - actual)
     # Leave space for the cursor, status, counts and parts envelope.
     left = max_bytes - size(header) - 136
@@ -880,7 +933,9 @@ def _read_page(cat, info, *, layout, cursor, max_bytes, params, range_index=None
         index += 1
     if index < len(rows):
         header["next_cursor"] = _cursor(signature, index, char)
-    header["delivered_chars"] = sum(len(x.get("text", "")) for x in parts)
+    header["delivered_chars"] = sum(
+        len(x.get("text", "")) + sum(len(t) for _, t in x.get("segments", ())) for x in parts
+    )
     header["remaining"] = len(rows) - index
     header["status"] = "partial" if header["remaining"] else "missing" if header["missing"] else "complete"
     return header, parts
@@ -888,7 +943,10 @@ def _read_page(cat, info, *, layout, cursor, max_bytes, params, range_index=None
 
 def read(cat, info, *, layout=None, cursor=None, max_bytes=BUDGET, table_request=None, **params):
     check(type(max_bytes) is int and 1024 <= max_bytes <= 60000, "返回上限应在 1024 至 60000 字节之间。")
+    if not params.get("fold_watermarks"):
+        params.pop("fold_watermarks", None)
     if table_request is not None:
+        check(not params.get("fold_watermarks"), "查表保留原始位置，请关闭折叠水印。")
         from paper_rag.table_review import read_cells
         return read_cells(cat, info, layout, cursor, max_bytes - _RECEIPT_BYTES, table_request, params)
     header, parts = _read_page(
@@ -913,7 +971,8 @@ def _read_range(scope, kb, item, index, budget):
               "焦点范围请只提供 chunk_index 和 window。")
     elif "page_start" in args:
         lo, hi = args["page_start"], args.get("page_end")
-        check(args.keys() == {"page_start", "page_end"} and rel.lower().endswith(".pdf")
+        check(args.keys() <= {"page_start", "page_end", "fold_watermarks"}
+              and type(args.get("fold_watermarks", False)) is bool and rel.lower().endswith(".pdf")
               and type(lo) is int and type(hi) is int and 1 <= lo <= hi < lo + 30,
               "物理页范围请提供 PDF 的 page_start 和 page_end，每段最多 30 页。")
         args["limit"] = hi - lo + 1
@@ -931,7 +990,7 @@ def read_ranges(scope, kb, ranges, max_bytes=BUDGET, **single):
     """Return independent range cursors. Keep flat source-pinned parts for Studio receipts."""
     check(type(max_bytes) is int and 1024 <= max_bytes <= 60000, "返回上限应在 1024 至 60000 字节之间。")
     check(isinstance(ranges, list) and 1 <= len(ranges) <= 8, "每次请提供一至八个阅读区间。")
-    defaults = {"edition": "auto", "start_chunk": 0, "limit": 10}
+    defaults = {"edition": "auto", "start_chunk": 0, "limit": 10, "fold_watermarks": False}
     check(all(value == defaults.get(key) for key, value in single.items()),
           "多段读取请将来源、位置和续读参数分别填入 ranges 各项。")
     data = dict(

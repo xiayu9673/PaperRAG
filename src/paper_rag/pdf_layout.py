@@ -29,6 +29,10 @@ class Line:
     table: bool = False
     baseline: float = 0
     horizontal: bool = True
+    # Optional evidence for non-horizontal lines. These fields never change
+    # reading order. Vertical writing and mixed inks are intentionally unknown.
+    direction: tuple[float, float] | None = None
+    ink: tuple[int, int] | None = None  # RGB, alpha (0..255)
 
 
 def _reading_frame(page, blocks):
@@ -107,6 +111,12 @@ def _observations(page):
                 direction *= upright
                 direction -= pymupdf.Point(0, 0) * upright
             horizontal = not item["wmode"] and direction.x > 0.99
+            slope = ink = None
+            if not horizontal and not item["wmode"]:
+                slope = (direction.x, direction.y)
+                inks = {(s["color"], s.get("alpha", 255)) for s in spans if s["text"].strip()}
+                if len(inks) == 1:
+                    ink = inks.pop()
             lines.append(
                 Line(
                     text,
@@ -116,6 +126,8 @@ def _observations(page):
                     bold=bool(style["flags"] & pymupdf.TEXT_FONT_BOLD),
                     baseline=origin.y if horizontal else rect[1],
                     horizontal=horizontal,
+                    direction=slope,
+                    ink=ink,
                 )
             )
     return lines, rules, width, height, ~upright

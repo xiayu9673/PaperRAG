@@ -515,18 +515,28 @@ def lookup_unregistered_quote(
     scope,
     quote: str,
     *,
+    priority: str | None = None,
     include_unpublished_review: bool = False,
     draft_paths=None,
     snapshot=None,
 ) -> dict:
     """Best-effort read-only KB verification for manuscript quotes not yet in the ledger."""
-    if len(normalized(quote)) < 4:
+    size = len(normalized(quote))
+    if not size or priority == "concept" or (priority is None and size < 4):
         return dict(
             status="short_term",
             verified=False,
             source_match=False,
             in_ledger=False,
-            note="短术语或概念词，跳过原话核验。",
+            note="疑似术语或缺少引语线索，未查库，请按语境判断。",
+        )
+    if len(quote) > 4000:
+        return dict(
+            status="needs_source",
+            verified=False,
+            source_match=False,
+            in_ledger=False,
+            note="引号内超过 4000 字，未查库，请分段核对。",
         )
     if snapshot is not None:
         snapshot.begin(scope)

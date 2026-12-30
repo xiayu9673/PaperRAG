@@ -303,8 +303,8 @@ def _make_app_dom_setup_js() -> str:
       ensureNode('pending-banner').classList.add('hidden');
       ensureNode('gsearch-progress-bar').classList.add('hidden');
       ensureNode('btn-sync-all').textContent = '立即增量同步双库';
-      ensureNode('btn-banner-sync').textContent = '立即同步索引';
-      ensureNode('btn-banner-sync').dataset.mode = 'sync';
+      ensureNode('btn-banner-sync').textContent = '查看需检查的资料';
+      ensureNode('btn-banner-sync').dataset.mode = 'warning';
       ensureNode('filter-search').value = '';
       ensureNode('filter-status').value = 'all';
       ensureNode('filter-clean-status').value = 'all';
@@ -332,8 +332,8 @@ def test_p2_js_syntax_and_p2_18_css_integrity(tmp_path: Path) -> None:
     assert not (used_in_css - defined_vars), f"Undefined CSS vars in styles.css: {used_in_css - defined_vars}"
     assert not (used_in_app - defined_vars), f"Undefined CSS vars in app.js: {used_in_app - defined_vars}"
 
-    # index.html banner button carries default data-mode="sync"
-    assert 'id="btn-banner-sync" data-mode="sync"' in index_html
+    # index.html banner button carries default data-mode="warning" (sync uses sidebar #btn-sync-all)
+    assert 'id="btn-banner-sync" data-mode="warning"' in index_html
 
     # Every $() id in popup.js exists in popup.html
     for dom_id in set(re.findall(r'\$\("([^"]+)"\)', popup_js)):
@@ -427,12 +427,14 @@ def test_p2_15_warning_only_banner_opens_warnings_without_sync(tmp_path: Path) -
         const activeViewAfterClick = state.activeView;
         const scopeAfterClick = { ...state.browserScope };
 
-        // Case 2: Pending sync > 0 -> button reverts to sync mode and calls /api/sync
+        // Case 2: Pending sync > 0 with warning_count === 0 -> banner stays hidden, sidebar sync button shows count and calls /api/sync
+        state.overview.summary.warning_count = 0;
         state.overview.summary.pending_sync_count = 3;
         renderSyncBanner();
-        const syncBtnText = $('btn-banner-sync').textContent;
-        const syncBtnMode = $('btn-banner-sync').dataset.mode;
-        await $('btn-banner-sync').dispatchEvent('click');
+        const bannerHiddenOnPendingOnly = $('pending-banner').classList.contains('hidden');
+        const sidebarSyncText = $('btn-sync-all').textContent;
+        const sidebarHasPending = $('btn-sync-all').classList.contains('has-pending');
+        await $('btn-sync-all').dispatchEvent('click');
         const syncCalledWhenPending = apiCalls.some((c) => c.url === '/api/sync');
 
         __out({
@@ -442,8 +444,9 @@ def test_p2_15_warning_only_banner_opens_warnings_without_sync(tmp_path: Path) -
           filterStatusAfterClick,
           activeViewAfterClick,
           scopeAfterClick,
-          syncBtnText,
-          syncBtnMode,
+          bannerHiddenOnPendingOnly,
+          sidebarSyncText,
+          sidebarHasPending,
           syncCalledWhenPending,
         });
         """,
@@ -457,8 +460,9 @@ def test_p2_15_warning_only_banner_opens_warnings_without_sync(tmp_path: Path) -
     assert res["filterStatusAfterClick"] == "warning"
     assert res["activeViewAfterClick"] == "browser"
     assert res["scopeAfterClick"] == {"kb": "primary", "project": "village_2026", "sub_kb": ""}
-    assert res["syncBtnText"] == "立即同步索引"
-    assert res["syncBtnMode"] == "sync"
+    assert res["bannerHiddenOnPendingOnly"] is True
+    assert res["sidebarSyncText"] == "立即增量同步双库 (3)"
+    assert res["sidebarHasPending"] is True
     assert res["syncCalledWhenPending"] is True
 
 

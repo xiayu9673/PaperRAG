@@ -93,9 +93,18 @@ def _indexed_window(store, context, hit, offset):
 
 
 @pdf_task
-def _page_bodies(path: Path, first: int, last: int) -> list[str]:
+def _page_bodies(path: Path, first: int, last: int, *, scan_candidates: set[int] | None = None) -> list[str]:
+    from paper_rag.parsers import is_scan_page
+
+    result = []
     with pymupdf.open(path) as pdf:
-        return [_pdf_reading_order(pdf[i - 1]) for i in range(first, last + 1)]
+        for i in range(first, last + 1):
+            page = pdf[i - 1]
+            text = _pdf_reading_order(page)
+            if scan_candidates is not None and is_scan_page(page, text):
+                scan_candidates.add(i)
+            result.append(text)
+    return result
 
 
 def focused_reading(store, path: Path, record, params):

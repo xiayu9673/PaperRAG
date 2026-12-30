@@ -12,18 +12,16 @@ from zipfile import ZipFile
 
 from paper_rag.evidence_store import check
 from paper_rag.office_input import validate_package
+from paper_rag.research.word_fields import resolve_fields
 
 NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 NOTES = {"footnoteReference": "footnote", "endnoteReference": "endnote"}
-SKIP = {"del", "moveFrom", "instrText", "delText", "pPr", "rPr", "commentReference"}
+SKIP = {"del", "moveFrom", "delText", "pPr", "rPr", "commentReference"}
 FLAGS = {
     "ins": "有未决修订",
     "del": "有未决修订",
     "moveFrom": "有未决修订",
     "moveTo": "有未决修订",
-    "fldChar": "文献域须人工核对",
-    "fldSimple": "文献域须人工核对",
-    "instrText": "文献域须人工核对",
     "txbxContent": "文本框须人工核对",
 }
 CITE = re.compile(r"[\[［](\d{1,4}(?:\s*[-,，、–]\s*\d{1,4})*)[\]］](?![\s第\d]*号|年|\()")
@@ -39,7 +37,7 @@ def _local(elem):
 
 
 def _paragraph(elem):
-    parts, refs, flags = [], [], set()
+    parts, refs, flags, fields = [], [], set(), []
     pos = 0
 
     def visit(node):
@@ -49,6 +47,17 @@ def _paragraph(elem):
             flags.add(FLAGS[key])
         if key in SKIP or key == "txbxContent":
             return
+        if key == "fldChar":
+            marker = node.get(NS + "fldCharType")
+            fields.append((marker if marker in ("begin", "separate", "end") else "broken", pos, ""))
+            return
+        if key == "instrText":
+            fields.append(("instruction", pos, node.text or ""))
+            return
+        if key == "fldSimple":
+            fields.extend([
+                ("begin", pos, ""), ("instruction", pos, node.get(NS + "instr", "")), ("separate", pos, "")
+            ])
         if key in NOTES:
             refs.append(dict(kind=NOTES[key], id=node.get(NS + "id", ""), offset=pos))
             return
@@ -59,9 +68,11 @@ def _paragraph(elem):
             return
         for sub in node:
             visit(sub)
+        if key == "fldSimple":
+            fields.append(("end", pos, ""))
 
     visit(elem)
-    return dict(text="".join(parts), notes=refs, manual=sorted(flags))
+    return dict(text="".join(parts), notes=refs, manual=sorted(flags), _fields=fields)
 
 
 def _body(node, table=False, pending=False, *, toc_styles=(), heading_styles=(), toc=False):
@@ -71,16 +82,13 @@ def _body(node, table=False, pending=False, *, toc_styles=(), heading_styles=(),
             row = _paragraph(sub)
             style = sub.find(NS + "pPr/" + NS + "pStyle")
             style_id = style.get(NS + "val", "") if style is not None else ""
-            if (
-                toc or style_id in toc_styles or _toc_style(style_id)
-                or any(re.match(r"\s*TOC\b", field.text or "", re.I) for field in sub.iter(NS + "instrText"))
-            ):
+            if toc or style_id in toc_styles or _toc_style(style_id):
                 row["toc"] = True
             if style_id in heading_styles or re.fullmatch(r"(?:Heading|标题)\s*\d+",style_id,re.I):
                 row["heading"] = True
             if pending:
                 row["manual"].append("有未决修订")
-            if row["text"].strip() or row["manual"] or row["notes"]:
+            if row["text"].strip() or row["manual"] or row["notes"] or row["_fields"]:
                 yield dict(row, table=table)
         elif name in ("del", "moveFrom", "altChunk"):
             yield dict(text="", notes=[], manual=["有未决修订或嵌入内容"], table=table)
@@ -95,6 +103,11 @@ def _body(node, table=False, pending=False, *, toc_styles=(), heading_styles=(),
 
 def _toc_style(style):
     return re.fullmatch(r"(?:toc|目录)\s*\d+", style, re.I)
+
+
+def _audit_text(row):
+    # A note may have further paragraphs whose quotation offsets include this one.
+    return "\n" * len(row["text"]) if row.get("toc") else row.get("_audit_text", row["text"])
 
 
 def parse_docx_structured(stream):
@@ -112,6 +125,7 @@ def parse_docx_structured(stream):
                 if name is not None and re.fullmatch(r"(?:heading|标题)\s*\d+",name.get(NS+"val",""),re.I):
                     heading_styles.add(style.get(NS+"styleId"))
         items = list(_body(body, toc_styles=toc_styles,heading_styles=heading_styles))
+        resolve_fields(items)
         notes = {}
         for kind in ("footnote", "endnote"):
             path = "word/" + kind + "s.xml"
@@ -122,9 +136,11 @@ def parse_docx_structured(stream):
                 if node.get(NS + "type", "normal") != "normal" or ident in ("-1", "0"):
                     continue
                 check((kind, ident) not in notes, "文稿的注释编号重复，请核对原件。")
-                sub = list(_body(node))
+                sub = list(_body(node, toc_styles=toc_styles))
+                resolve_fields(sub)
                 notes[kind, ident] = dict(
                     content="\n".join(row["text"] for row in sub),
+                    audit="\n".join(_audit_text(row) for row in sub),
                     manual=sorted({x for row in sub for x in row["manual"]}),
                 )
     unused = set(notes)
@@ -134,15 +150,24 @@ def parse_docx_structured(stream):
             unused.discard(k)
             note = notes.get(k, dict(content="", manual=["未找到注释正文"]))
             ref["content"] = note["content"]
+            if note.get("audit", note["content"]) != note["content"]:
+                ref["_audit_content"] = note["audit"]
             p["manual"].extend(note["manual"])
             pos = ref["offset"]
             ref["context"] = p["text"][max(0, pos - 80) : pos + 30]
     return items, sorted(unused)
 
 
-def _keys(text):
+def _keys(text, *, heading=False, numbers=()):
     for m in CITE.finditer(text):
         inner = m[1].strip()
+        if heading and _PERIOD.fullmatch(inner):
+            # Explicit citation cues or a matching bibliography number take
+            # precedence over an apparent period in a heading.
+            first, last = map(int, re.split("[-–]", inner))
+            cue = re.search(r"(?:文献|参阅|参考|参照|见|据)\s*$", text[max(0, m.start() - 12):m.start()])
+            if not cue and not any(number in numbers for number in range(first, last + 1)):
+                continue
         if re.fullmatch(r"(?:19|20)\d{2}", inner):
             prefix = text[max(0, m.start() - 12) : m.start()]
             if DOC_NO_PREFIX.search(prefix):
@@ -172,7 +197,7 @@ def _heading(text):
 def _bibliography_span(items):
     # A plain-text contents page can repeat the title without a page number.
     # Prefer the later heading, unless the earlier one already starts a list.
-    titles = [_heading(p["text"]) if not p.get("toc") else "" for p in items]
+    titles = [_heading(_audit_text(p)) for p in items]
     start = next((i for i in reversed(range(len(items))) if _BIB_HEADING.fullmatch(titles[i])), None)
     if start is None:
         return len(items), len(items)
@@ -182,7 +207,7 @@ def _bibliography_span(items):
             if titles[i] == titles[start]:
                 break
             if titles[i] == "资料来源" or _BIB_HEADING.fullmatch(titles[i]):
-                if _ENTRY_NUMBER.match(items[i + 1]["text"]) or _BIB_GROUP.fullmatch(titles[i + 1]):
+                if _ENTRY_NUMBER.match(_audit_text(items[i + 1])) or _BIB_GROUP.fullmatch(titles[i + 1]):
                     start = i
                 break
     for i in range(start + 1, len(items)):
@@ -195,7 +220,12 @@ def _bibliography_span(items):
 
 
 _NAME = r"(?:[\u3400-\u9fff·]{1,24}|[A-Za-z][A-Za-z'’-]{1,48})"
-_YEAR = r"(?<!\d)(?:1[6-9]|20)\d{2}[a-zA-Z]?(?!\d)"
+_YEAR_DIGITS = r"(?:1[6-9]|20)\d{2}"
+_YEAR = rf"(?<!\d){_YEAR_DIGITS}[a-zA-Z]?(?!\d)"
+_PERIOD = re.compile(
+    rf"(?<!\d){_YEAR_DIGITS}\s*(?:年\s*)?(?:[-－—–―~～]{{1,2}}|至|到)\s*"
+    rf"(?:{_YEAR_DIGITS}(?![\da-zA-Z])|今|现在)\s*年?"
+)
 _SHORT = re.compile(
     rf"(?P<name>{_NAME})(?:\s*(?:、|和|与|&|and)\s*{_NAME})?(?:等|\s+et al\.?)?"
     rf"(?P<sep>\s*[，,（(]\s*|\s+)(?P<year>{_YEAR})"
@@ -222,16 +252,20 @@ def _author(name):
     return re.sub(r"(?:主编|编著|等|编|著)$", "", name)
 
 
+def _publication_year(value):
+    # Exclude subject periods in both chapter and collection titles.
+    return re.search(_YEAR, _PERIOD.sub(" ", re.sub(r"《[^《》]*》", " ", value)))
+
+
 def _source(text):
     """Use the chapter's first author and title, never the host volume's editor."""
     head = _EDITOR.split(text, maxsplit=1)[0]
     name = re.match(_NAME, head)
     work_type = _WORK_TYPE.search(head)
-    # Years in a title or a chapter's subject period are not publication dates.
     date_text = text[work_type.end():] if work_type else text
-    year = re.search(_YEAR, re.sub(r"《[^《》]*》", "", date_text))
+    year = _publication_year(date_text)
     if not year and work_type:
-        year = re.search(_YEAR, head[:work_type.start()])
+        year = _publication_year(head[:work_type.start()])
     if not name or not year:
         return None
     title = re.search(r"《([^《》]+)》", head)
@@ -250,6 +284,7 @@ def _named_keys(text, note, known):
             if src := _source(part.strip()):
                 yield src
             continue
+        previous_end = None
         for m in _SHORT.finditer(part):
             author = _author(m["name"])
             before = part[m.start() - 1] if m.start() else ""
@@ -258,23 +293,31 @@ def _named_keys(text, note, known):
             if not note and author.casefold() not in known:
                 # Chinese prose can abut a narrative citation. Strip explicit
                 # reporting phrases, never an arbitrary surname prefix.
-                lead = re.search(r"(?:参见|参考|参照|援引|引用|沿用|根据|依据)([^，。]+)$", author)
+                lead = re.search(
+                    r"(?:参见|参考|参照|援引|引用|沿用|根据|依据|借鉴|并据|具体见|^一?如)([^，。]+)$", author
+                )
                 if lead and lead[1].casefold() in known:
                     author = lead[1]
             if not author:
                 continue
             # A date in prose or a fieldwork note does not imply a citation.
             sep = m["sep"].strip()
-            if author.casefold() not in known and (part.startswith("年", m.end()) or not sep):
+            if author.casefold() not in known and (
+                part.startswith("年", m.end()) or not sep or _PERIOD.match(part, m.start("year"))
+            ):
                 continue
-            if not note and sep in ("，", ",", "") and before and before not in "(（ ":
+            grouped = previous_end is not None and previous_end == m.start() - 1 and before in ("，", ",")
+            if not note and sep in ("，", ",", "") and before and before not in "(（ " and not grouped:
                 continue
             title = _TITLE_AFTER_YEAR.match(part, m.end())
             yield _Source(author, m["year"].lower(), title[1].strip() if title else "")
             end = m.end()
             while extra := _NEXT_YEAR.match(part, end):
+                if _PERIOD.match(part, extra.start(1)):
+                    break
                 yield _Source(author, extra[1].lower())
                 end = extra.end()
+            previous_end = end
 
 
 def _audit_references(items, start, stop):
@@ -282,7 +325,7 @@ def _audit_references(items, start, stop):
     entries, numbers = {}, {}
     by_author, editors, by_title = defaultdict(list), defaultdict(list), defaultdict(list)
     for i in range(start + 1, stop):
-        text = items[i]["text"].strip()
+        text = _audit_text(items[i]).strip()
         heading = _heading(text)
         if not text or items[i].get("toc") or _BIB_GROUP.fullmatch(heading) or _BIB_HEADING.fullmatch(heading):
             continue
@@ -307,13 +350,14 @@ def _audit_references(items, start, stop):
         reviewed.add(i)
 
     known = {name for name, _ in by_author}
+    counts = Counter(numbers.values())
     cited, named, unresolved = set(), [], set()
     for i, p in enumerate(items):
         if p["bibliography"] or p.get("toc"):
             continue
         for note in [None, *p["notes"]]:
-            text = note["content"] if note else p["text"]
-            cited.update(_keys(text))
+            text = note.get("_audit_content", note["content"]) if note else _audit_text(p)
+            cited.update(_keys(text, heading=not note and p.get("heading"), numbers=counts))
             keys = list(_named_keys(text, note, known))
             named.extend((i, src, bool(note)) for src in keys)
             if note and not keys and start < stop:
@@ -331,7 +375,6 @@ def _audit_references(items, start, stop):
         if start < stop:
             review(start, "未识别正文或注释的引文体例，书目对应关系待核")
 
-    counts = Counter(numbers.values())
     missing = sorted(cited - counts.keys())
     used = {i for i, number in numbers.items() if number in cited}
     unnumbered = entries.keys() - numbers.keys()
@@ -414,7 +457,7 @@ def parse(raw: bytes, suffix: str):
     )
     start, stop = _bibliography_span(items)
     for n, p in enumerate(items, 1):
-        text = p["text"]
+        text = _audit_text(p)
         if suffix==".md" and re.match(r"^ {0,3}#{1,6}\s+",text):
             p["heading"]=True
         p["paragraph"] = n
@@ -429,7 +472,7 @@ def parse(raw: bytes, suffix: str):
         )
         if not p["bibliography"] and not p.get("toc"):
             for ref in p["notes"]:
-                for m in QUOTE.finditer(ref["content"]):
+                for m in QUOTE.finditer(ref.get("_audit_content", ref["content"])):
                     p["quotes"].append(dict(
                         quote=next(g for g in m.groups() if g), offset=m.start(),
                         note_kind=ref["kind"], note_id=ref["id"], anchor_offset=ref["offset"],
@@ -438,11 +481,16 @@ def parse(raw: bytes, suffix: str):
                 p["manual"].append("手打注号需核对")
             if text.count("“") != text.count("”") or text.count('"') % 2:
                 p["manual"].append("引号不成对或跨段")
+    references = _audit_references(items, start, stop)
+    for p in items:
+        p.pop("_audit_text", None)
+        for ref in p["notes"]:
+            ref.pop("_audit_content", None)
     return dict(
         paragraphs=items,
         suffix=suffix,
         orphan_notes=unused,
-        **_audit_references(items, start, stop),
+        **references,
     )
 
 

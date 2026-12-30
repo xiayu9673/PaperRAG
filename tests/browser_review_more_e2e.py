@@ -234,5 +234,74 @@ def exercise(page, engine, base, requests):
     print("PASS: approval of previewed formatting only, reversible fold, protected short reply, reapproval after edits")
 
 
+    # Separate the model PUT from a price write, including the partial-success retry.
+    writes = []
+    def record_settings(request):
+        if request.url.endswith("/api/review/job_price") or (
+                request.method == "PUT" and request.url.endswith("/api/settings/llm")):
+            writes.append(request.url.rsplit("/", 1)[-1])
+    page.on("request", record_settings)
+
+    def open_price():
+        loc("#btn-open-settings").click()
+        loc('[data-settings-tab="llm"]').click()
+        loc("#review-price-settings summary").click()
+        expect(loc("#review-save-price")).to_be_enabled()
+
+    open_price()
+    unit_in, unit_out = loc("#review-input-price"), loc("#review-output-price")
+    save = loc("#btn-llm-save")
+    unit_in.fill("1000000001")
+    save.click()
+    expect(loc("#review-price-settings [role=status]")).to_contain_text("10 亿")
+    unit_in.fill("0.0000001")
+    loc("#review-save-price").click()
+    expect(loc("#review-price-settings [role=status]")).to_contain_text("六位小数")
+    assert writes == []
+    unit_in.fill("0.000001")
+    unit_out.fill("1000000000")
+    loc("#llm-clear-key").check()
+    save.click()
+    expect(loc("#llm-test-result")).to_contain_text("密钥已清空，清洗单价未保存")
+    expect(loc("#llm-clear-key")).not_to_be_checked()
+    expect(loc("#llm-key-note")).to_be_empty()
+    save.click()
+    expect(loc("#llm-test-result")).to_contain_text("密钥未设置，清洗单价未保存")
+    expect(unit_in).to_have_value("0.000001")
+    expect(unit_out).to_have_value("1000000000")
+    assert writes == ["llm", "llm"]
+    loc("#llm-api-key").fill("synthetic-retry")
+    save.click()
+    expect(save).to_be_hidden()
+    assert writes[-2:] == ["llm", "job_price"]
+
+    open_price()
+    expect(unit_in).to_have_value("0.000001")
+    expect(unit_out).to_have_value("1000000000")
+    unit_in.fill("0")
+    save.click()
+    loc("dialog.action-dialog [value=ok]").click()
+    expect(save).to_be_hidden()
+    open_price()
+    expect(unit_in).to_have_value("0")
+    writes.clear()
+    loc("#llm-model-input").fill("example-second")
+    unit_in.fill("0.0")
+    save.click()
+    loc("dialog.action-dialog [value=cancel]").click()
+    assert writes == []
+    page.keyboard.press("Escape")
+    open_price()
+    loc("#llm-model-input").fill("example-second")
+    save.click()
+    expect(save).to_be_hidden()
+    assert writes == ["llm"]
+    open_price()
+    expect(unit_in).to_be_empty()
+    expect(unit_out).to_be_empty()
+    page.keyboard.press("Escape")
+    print("PASS: price boundaries, missing key retry, free-rate confirmation and model isolation")
+
+
 if __name__ == "__main__":
     main(exercise)

@@ -20,6 +20,7 @@ from paper_rag.recognition_guard import identity
 from . import manuscript, reading, revision, argument
 from .catalog import DENIED, Scope
 from .ledger import Notebook
+from .quote_priority import classify, quote_summary, select_quotes
 from .tools import Local
 from . import anchors, importing, paper_links, collaboration as collab
 from .verification import draft_snapshot, lookup_unregistered_quote, verify
@@ -171,13 +172,16 @@ def manuscript_report(
                     )
                     index.setdefault(ref["quote"], {})[key] = (row["id"], ref)
     results = []
-    # A passage may recur in both text and notes. Keep each location, look it up once per upload.
+    # Classify every location before sharing a lookup. A skipped term must
+    # never suppress a speaker's identical short reply, in either order.
     lookups = {}
     for p in doc["paragraphs"]:
         for q in p["quotes"]:
             refs = list(index.get(q["quote"], {}).values())
             item = dict(**q, paragraph=p["paragraph"], status="needs_source", verified=False, in_ledger=False)
             scoped = paper_links.quote_target(local_positions,p,q,markdown=doc["suffix"]==".md")
+            priority, reason = classify(p, q, binding=scoped is not None, ledger=bool(refs))
+            item.update(quote_priority=priority, priority_reason=reason)
             if scoped is not None:
                 item["in_ledger"]=True
                 if len(scoped)!=1:
@@ -204,15 +208,17 @@ def manuscript_report(
                 item["source_match"] = outcome.get("verified", False)
                 item["location"] = outcome.get("location", "")
             else:
-                if q["quote"] not in lookups:
-                    lookups[q["quote"]] = lookup_unregistered_quote(
+                lookup_key = (q["quote"], priority == "concept")
+                if lookup_key not in lookups:
+                    lookups[lookup_key] = lookup_unregistered_quote(
                         active_scope,
                         q["quote"],
+                        priority=priority,
                         include_unpublished_review=include_unpublished_review,
                         draft_paths=draft_paths,
                         snapshot=snapshot,
                     )
-                item.update(lookups[q["quote"]])
+                item.update(lookups[lookup_key])
             results.append(item)
     focus = string(body.get("focus", ""),1600).strip()
     aliases = argument.terms(body.get("aliases", []))
@@ -262,6 +268,7 @@ def manuscript_report(
         bindings=safe(bindings),
         unbound_count=unbound,
         quote_count=len(results),
+        quote_summary=quote_summary(results),
         counts=dict(Counter(x["status"] for x in results)),
         note="引号提取、研究记录与知识库比对只供定位。请核对稿中标注、转述、语境与论证。",
         **safe(comparison),
@@ -391,9 +398,12 @@ class Session(Local):
                 return argument.result_page(self.report,args)
             check(field in ("changes", "quotes", "affected", "bindings", "revision"), DENIED)
             info = {k: v for k, v in self.report.items() if k not in ("changes", "quotes", "affected", "bindings", "revision", "argument","argument_summary")}
-            return reading.page(
-                info, field, self.report[field], args["max_bytes"], args["cursor"], self.book.book
-            )
+            rows = self.report[field]
+            if field == "quotes":
+                view = args.get("quote_view", "auto")
+                info["quote_view"] = "all" if view == "auto" else view
+                rows = select_quotes(rows, info["quote_view"])
+            return reading.page(info, field, rows, args["max_bytes"], args["cursor"], self.book.book)
         data = super().run(name, args)
         if self.write:
             receipt = self.book.delivered(name, data)

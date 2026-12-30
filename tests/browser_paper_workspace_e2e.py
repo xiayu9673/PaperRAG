@@ -11,6 +11,58 @@ from tests.browser_research_e2e import main
 from tests.test_research_word import sample
 
 
+def exercise_quote_views(page):
+    loc = page.locator
+    loc("#paper-audit summary").first.click()
+    draft = [
+        "所谓“不行”一词。",
+        "“情况还得看下次讨论。”",
+        "他答：“不行”[1]。",
+        "受访者说：“没同意”（访谈编号 A02）。",
+        "“" + "s" * 150 + "。”",
+        *(f"“第{n}次记录。”" for n in range(10)),
+    ]
+    loc("#paper-file").set_input_files(dict(
+        name="合成稿.md", mimeType="text/markdown", buffer="\n".join(draft).encode(),
+    ))
+    loc("#paper-compare").click()
+    loc("#paper-quotes > summary").press("Enter")
+    picker, items = loc("#paper-quote-view"), loc("#paper-quote-rows article")
+    expect(picker).to_have_value("priority")
+    expect(loc("#paper-quote-count")).to_have_text("1–12 / 14")
+    expect(items.nth(0)).to_contain_text("不行")
+    expect(items.nth(1)).to_contain_text("没同意")
+    expect(loc("#paper-quote-rows")).not_to_contain_text("未查库")
+    expect(loc("#paper-quote-hint")).to_contain_text("另有 1 处")
+    loc("#paper-next-quote").click()
+    expect(items.last).to_contain_text("第9次记录")
+    expect(loc("#paper-next-quote")).to_be_disabled()
+    picker.select_option("likely")
+    expect(items.first).to_contain_text("情况还得看下次讨论")
+    expect(loc("#paper-prev-quote")).to_be_disabled()
+    picker.select_option("all")
+    expect(loc("#paper-quote-count")).to_have_text("1–12 / 15")
+    expect(items.first).to_contain_text("未查库")
+    expect(items.nth(2)).not_to_contain_text("未查库")
+    for width in (446, 940):
+        page.set_viewport_size(dict(width=width, height=820))
+        page.wait_for_function("""()=>[...document.querySelectorAll(
+            '#paper-quotes,#paper-quotes .paper-tools,#paper-quote-rows article'
+        )].every(e=>e.scrollWidth<=e.clientWidth+1)""")
+    loc("#paper-file").set_input_files(dict(
+        name="词语.md", mimeType="text/markdown", buffer="“多元共治”和“先整理、后发展”。".encode(),
+    ))
+    expect(loc("#paper-quotes")).to_have_count(0)
+    loc("#paper-compare").click()
+    loc("#paper-quotes > summary").click()
+    expect(loc("#paper-quote-count")).to_have_text("此范围暂无引语")
+    expect(loc("#paper-quote-hint")).to_contain_text("另有 2 处")
+    picker.select_option("all")
+    expect(items).to_have_count(2)
+    expect(items.last).to_contain_text("先整理、后发展")
+    expect(items.last).to_contain_text("未查库")
+
+
 def exercise(page, engine, base, requests):
     page.goto(base, wait_until="domcontentloaded")
     loc = page.locator
@@ -105,6 +157,8 @@ def exercise(page, engine, base, requests):
     loc("#paper-stop").click()
     expect(loc("#paper-message")).to_contain_text("已停止")
     assert req("get_research_brief")["authorized"] is False
+    exercise_quote_views(page)
+    assert not requests
     page.keyboard.press("Escape")
     expect(loc(".paper-research")).to_have_count(0)
 

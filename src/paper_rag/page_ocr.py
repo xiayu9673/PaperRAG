@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import re
 import secrets
 import tempfile
 import threading
@@ -31,8 +32,31 @@ def record(raw, digest):
     return saved if saved.get("hash") == digest else {}
 
 
+def warned_pages(warnings, total):
+    """Use the largest valid count, never sum repeated warnings for one PDF."""
+    counts = []
+    for warning in warnings:
+        match = re.search(r"(\d{1,7})/(\d{1,7}) 页疑似扫描图片", warning)
+        if match and int(match[2]) == total and int(match[1]) <= total:
+            counts.append(int(match[1]))
+    return max(counts, default=None)
+
+
+def review_summary(state, warning_count, page_count):
+    """Stored warnings count unresolved pages, including unconfirmed drafts."""
+    done, ignored = len(state["texts"]), len(state["ignored"])
+    total = min(page_count, max(len(state["pages"]), done + ignored + (warning_count or 0)))
+    result = dict(done=done, ignored=ignored, total=total)
+    if state.get("drafts"):
+        result["drafts"] = len(state["drafts"])
+    return result
+
+
 def pending_warnings(warnings, state, total):
-    remaining = len(state["pages"]) - len(state["ignored"]) - len(state["texts"])
+    # Reindexing can reveal additional image pages previously masked by dense
+    # watermarks. Keep prior manual decisions and count only the unseen pages.
+    count = max(len(state["pages"]), warned_pages(warnings, total) or 0)
+    remaining = count - len(state["ignored"]) - len(state["texts"])
     result = [s for s in warnings if "疑似扫描图片无文字层" not in s and "自动本地 OCR" not in s
               and "未能提取到可检索文本" not in s]
     if remaining:

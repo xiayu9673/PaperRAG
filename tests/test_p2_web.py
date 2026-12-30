@@ -652,6 +652,33 @@ def test_auto_local_ocr_short_scan_success_fallback_and_page_limit(tmp_path: Pat
         assert kind == "扫描件"
         assert "已尝试本地离线 OCR" in msgs[0]
         assert "云端 OXR" in msgs[0]
+
+        # 4. Re-indexing scanned PDFs that ALREADY have valid .ocr.md must NOT emit stale scan warnings
+        #    in report.warnings (notification center), while mismatched/missing sidecars still warn.
+        rep_reindex_t = engine.sync_theory(force_reindex=True)
+        assert not any(w["file"] == "short_ok.pdf" for w in rep_reindex_t.warnings)
+        assert any(w["file"] == "long_scan.pdf" for w in rep_reindex_t.warnings)
+
+        # Tampered/mismatched sidecar hash must NOT suppress warning
+        bad_side = cfg.theory_dir / "long_scan.ocr.md"
+        bad_side.write_text(
+            "> **本地离线 OCR 派生稿**\n> - PaperRAG-PDF-SHA256: " + ("0" * 64) + "\n\n## [第 1 页]\n伪造内容\n",
+            encoding="utf-8",
+        )
+        rep_mismatch = engine.sync_theory(force_reindex=True)
+        assert any(w["file"] == "long_scan.pdf" for w in rep_mismatch.warnings)
+
+        # Primary KB scanned PDF with existing valid .ocr.md also suppresses stale scan warning on reindex
+        proj_dir = cfg.primary_dir / "proj_ocr"
+        proj_dir.mkdir(parents=True, exist_ok=True)
+        p_scan = proj_dir / "field_scan.pdf"
+        p_scan.write_bytes(_make_scanned_pdf_bytes(2))
+        engine._auto_ocr_fn = _good_ocr
+        rep_p1 = engine.sync_primary(project="proj_ocr")
+        assert (proj_dir / "field_scan.ocr.md").is_file()
+        assert not any(w["file"] == "proj_ocr/field_scan.pdf" for w in rep_p1.warnings)
+        rep_p2 = engine.sync_primary(project="proj_ocr", force_reindex=True)
+        assert not any(w["file"] == "proj_ocr/field_scan.pdf" for w in rep_p2.warnings)
     finally:
         engine.close()
 

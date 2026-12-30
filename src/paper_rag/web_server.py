@@ -1303,10 +1303,9 @@ def create_app(
                     saved = page_ocr.record(active_engine.studio_store.page_ocr_record(
                         kb, project if kb == "primary" else "", rel_path), idx_rec["file_hash"])
                     if saved:
-                        page_state = {"done": len(saved["texts"]), "ignored": len(saved["ignored"]),
-                                      "total": len(saved["pages"])}
-                        if saved.get("drafts"):
-                            page_state["drafts"] = len(saved["drafts"])
+                        page_state = page_ocr.review_summary(
+                            saved, page_ocr.warned_pages(raw_warnings, idx_rec["page_count"]), idx_rec["page_count"]
+                        )
                 cand_oxr = target.with_name(f"{target.stem}.oxr.md")
                 if (cand_oxr.exists() and is_path_within(cand_oxr, root)
                         and recognition_guard.matches(cand_oxr, target, active_engine.get_store(kb), project, root)):

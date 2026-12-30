@@ -1528,11 +1528,19 @@ class DualKnowledgeEngine:
                     if d_chunks:
                         report.searchable.add(rel_path)
                         report.searchable.add(d_rel)
-                    eff_warnings, _ = filter_scanned_warnings(warnings, True)
+                    eff_warnings, _ = filter_scanned_warnings(upsert_kwargs["warnings"], True)
                     if eff_warnings:
                         report.warnings.append({"file": rel_path, "warnings": eff_warnings})
-                elif warnings:
-                    report.warnings.append({"file": rel_path, "warnings": warnings})
+                elif upsert_kwargs["warnings"]:
+                    has_derived = (
+                        file_path.suffix.lower() == ".pdf"
+                        and find_valid_derived_text(
+                            file_path, self.config.theory_dir, self.theory_store, ""
+                        ) is not None
+                    )
+                    eff_warnings, _ = filter_scanned_warnings(upsert_kwargs["warnings"], has_derived)
+                    if eff_warnings:
+                        report.warnings.append({"file": rel_path, "warnings": eff_warnings})
 
                 if prev is None:
                     report.added.append(rel_path)
@@ -1944,13 +1952,19 @@ class DualKnowledgeEngine:
                     if d_chunks:
                         report.searchable.add(display_name)
                         report.searchable.add(d_display)
-                    eff_warnings, _ = filter_scanned_warnings(warnings, True)
+                    eff_warnings, _ = filter_scanned_warnings(upsert_kwargs["warnings"], True)
                     if eff_warnings:
                         report.warnings.append({"file": display_name, "warnings": eff_warnings})
-                elif warnings:
-                    report.warnings.append(
-                        {"file": display_name, "warnings": warnings}
+                elif upsert_kwargs["warnings"]:
+                    has_derived = (
+                        file_path.suffix.lower() == ".pdf"
+                        and find_valid_derived_text(
+                            file_path, item_proj_dir, self.primary_store, proj_name
+                        ) is not None
                     )
+                    eff_warnings, _ = filter_scanned_warnings(upsert_kwargs["warnings"], has_derived)
+                    if eff_warnings:
+                        report.warnings.append({"file": display_name, "warnings": eff_warnings})
 
                 if prev is None:
                     report.added.append(display_name)
@@ -2509,15 +2523,15 @@ class DualKnowledgeEngine:
                 warnings, suppressed_warnings = filter_scanned_warnings(
                     raw_warnings, bool(derived_rel)
                 )
-                scan_count = re.search(r"(\d+)/(\d+) 页疑似扫描图片", " ".join(warnings))
-                pending_pages = int(scan_count[1]) if scan_count else None
+                pending_pages = page_ocr.warned_pages(warnings, idx_rec["page_count"] if idx_rec else 0)
                 drafts = 0
                 if idx_rec and ann.get("page_revision") and file_path.suffix.lower() == ".pdf" and sync_status == "synced":
                     saved = page_ocr.record(
                         self.studio_store.page_ocr_record(kb, norm_project, rel), idx_rec["file_hash"])
                     if saved:
-                        drafts = len(saved.get("drafts", {}))
-                        pending_pages = max(0, len(saved["pages"]) - len(saved["ignored"]) - len(saved["texts"]) - drafts)
+                        summary = page_ocr.review_summary(saved, pending_pages, idx_rec["page_count"])
+                        drafts = summary.get("drafts", 0)
+                        pending_pages = max(0, summary["total"] - summary["done"] - summary["ignored"] - drafts)
                 records.append(
                     {
                         "kb": kb,

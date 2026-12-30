@@ -16,6 +16,7 @@ from paper_rag.feedback import InputProblem
 from paper_rag.indexer import gap_destination
 from paper_rag.research import reading
 from paper_rag.research.catalog import DENIED, Scope
+from paper_rag.research.quote_schema import Quotes, QuoteView
 
 KB = Literal["theory", "primary"]
 Edition = Literal["auto", "original", "confirmed"]
@@ -202,12 +203,19 @@ class Local:
                 include_unpublished_review=bool(args.get("include_unpublished_review")),
             )
             section = args.get("section", "all")
+            if section in ("quotes", "all"):
+                from .quote_priority import select_quotes
+
+                view = args.get("quote_view", "auto")
+                if view == "auto":
+                    view = "priority" if section == "all" else "all"
+                report["quote_view"] = view
+                quotes = select_quotes(report["quotes"], view)
             if section == "argument":
                 from .argument import result_page
                 return result_page(report,args)
             if section == "all":
                 # Compact all-in-one summary + paginated quotes/changes when small, or section hint
-                non_short = [q for q in report["quotes"] if q.get("status") != "short_term"]
                 info = {
                     k: v
                     for k, v in report.items()
@@ -216,17 +224,18 @@ class Local:
                 info["affected"] = report["affected"][:20]
                 info["binding_count"] = len(report["bindings"])
                 info["bindings"] = report["bindings"][:3]
-                info["non_short_quote_count"] = len(non_short)
+                info["non_short_quote_count"] = sum(q["status"] != "short_term" for q in report["quotes"])
                 info["change_count"] = len(report["changes"])
                 info["argument_count"] = len(report["argument"])
                 info["changes_preview"] = report["changes"][:10]
                 for key in ("changes_preview", "affected", "bindings"):
                     while info[key] and reading.size(info) > args["max_bytes"] // 2:
                         info[key].pop()
-                return reading.page(info, "quotes", non_short, args["max_bytes"], args["cursor"], report["version"])
+                return reading.page(info, "quotes", quotes, args["max_bytes"], args["cursor"], report["version"])
             check(section in ("changes", "quotes", "affected", "bindings", "revision"), DENIED)
             info = {k: v for k, v in report.items() if k not in ("changes", "quotes", "affected", "bindings", "revision", "argument", "argument_summary")}
-            return reading.page(info, section, report[section], args["max_bytes"], args["cursor"], report["version"])
+            return reading.page(info, section, quotes if section == "quotes" else report[section],
+                                args["max_bytes"], args["cursor"], report["version"])
         if name == "verify_quotes":
             from paper_rag.research.verification import verify
 
@@ -495,6 +504,7 @@ def server(project, dispatch, *, write=False, studio=False):
         layout: str | None = None,
         ranges: list[dict] | None = None,
         table_request: dict | None = None,
+        fold_watermarks: bool = False,
     ) -> str:
         """查 PDF 表格时携带 revision、layout 和 page_start/page_end（最多八页），table_request={"query":"行列词，可留空"}。
         返回 cells，原页选格复算用 table_request={"op":"sum","ids":["首格","次格"]}。另可用 difference、change、compare。
@@ -503,11 +513,13 @@ def server(project, dispatch, *, write=False, studio=False):
         多段只传 kb、project、max_bytes 和 ranges（最多 8 项）。各项含 relative_path、实际 edition、
         revision、layout 及 chunk_index/window、start_chunk/limit 或 PDF 的 page_start/page_end。
         按 range_index 取 parts。missing 为未能交付数，remaining 为待续读数。
-        只重传未完成项，把每项 next_cursor 填入该项 cursor。"""
+        只重传未完成项，把每项 next_cursor 填入该项 cursor。
+        PDF 按页或章节精读可选 fold_watermarks=true，多段按页时填入各项。折叠页以 segments 代替 text，
+        每项为 [原页字符起点,连续原文]。保留使用声明，不能跨段拼引。续读沿用相同模式，核引可关闭折叠重读原页。"""
 
     @register
     def verify_quotes(
-        quotes: list[dict | str],
+        quotes: Quotes,
         kb: KB = "primary",
         project: str | None = None,
         edition: Edition = "auto",
@@ -515,7 +527,8 @@ def server(project, dispatch, *, write=False, studio=False):
         max_bytes: int = 8192,
         cursor: str | None = None,
     ) -> str:
-        """每批最多50条。每项含 quote、relative_path、edition、revision，可附 speaker_hint、segment_id、page、proof。
+        """每批最多50条。示例 quotes=[{"quote":"会上没有通过。","relative_path":"访谈甲.txt","speaker_hint":"说话人 2"}]。
+        建议保留 edition、revision，可附 segment_id、page、proof。字符串只找候选。
         多处同文时返回 choices，核对上下文后保留原 revision 并把所选整项作为 selection 重验。
         缺来源只找候选。草稿、歧义、其他来源、近似、失效均不通过。结果不能证明语境和论证。"""
 
@@ -559,8 +572,10 @@ def server(project, dispatch, *, write=False, studio=False):
             section: Literal["changes", "quotes", "affected", "bindings", "revision", "argument"] = "changes",
             cursor: str | None = None,
             max_bytes: int = 8192,
+            quote_view: QuoteView = "auto",
         ) -> str:
-            """只查本次已获准稿次的变化、引语候选和失效依据。section="bindings" 查段落、注释与依据用途，section="affected" 查依据变化影响的已登记位置。section="revision" 查论点及证据边界变化。另获准后用 section="argument" 查跨段节选。不得据此宣称已完成全文人工复核。"""
+            """只查本次已获准稿次的变化、引语候选和失效依据。section="quotes" 可选 quote_view 为 priority（原话优先）、likely（疑似引语按稿序）、all（默认全部引号）。
+            section="bindings" 查段落、注释与依据用途，section="affected" 查依据变化影响的已登记位置。section="revision" 查论点及证据边界变化。另获准后用 section="argument" 查跨段节选。不得据此宣称已完成全文人工复核。"""
 
         if write:
 
@@ -603,8 +618,10 @@ def server(project, dispatch, *, write=False, studio=False):
             max_bytes: int = 12000,
             focus: str = "",
             aliases: list[str] | None = None,
+            quote_view: QuoteView = "auto",
         ) -> str:
             """只读核对本地 DOCX 或 Markdown 稿件：位置级脚注、顺序引注、改稿差异与引语核验（自动先查研究本再直查双库）。
+            quote_view 可选 priority（疑似原话优先）、likely（疑似引语按稿序）、all（全部引号）。默认综合报告用 priority，section="quotes" 用 all。
             focus 指定对照稿（单稿时为当前稿）的核心原句，aliases 传关联词组，如 ["别称=全称"]。section="argument" 查跨段线索。section="revision" 分页核对论点及证据边界变化，改判由作者决定。"""
 
         if write:

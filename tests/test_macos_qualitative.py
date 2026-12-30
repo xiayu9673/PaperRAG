@@ -292,6 +292,24 @@ await draft('#paper-file','另稿.md','第三稿。');
 await wait('#paper-result','请重新核对稿件');
 if(document.querySelector('#paper-pairs'))return 'stale revision report';
 if((await compareDrafts()).querySelector('select').selectedOptions[0].text!=='待核对')return 'stale author decision';
+// A short refusal matters even in a draft full of labels and dates.
+await draft('#paper-file','复核.md',[
+  claim,'## 验收阶段（2021—2023）','当地称为“协作议事”。',
+  '“仍需核对具体范围。”','受访者说：“没同意”（访谈编号 A02）。'
+].join('\\n'));
+(await wait('#paper-compare')).click();
+(await wait('#paper-quotes > summary')).click();
+const quoteView=await wait('#paper-quote-view');
+if(quoteView.value!=='priority'||!(await wait('#paper-quote-rows article')).textContent.includes('没同意'))
+  return 'short answer lost';
+await resizePaper(446);
+quoteView.value='likely';quoteView.dispatchEvent(new Event('change'));
+await wait('#paper-quote-rows article','仍需核对');
+quoteView.value='all';quoteView.dispatchEvent(new Event('change'));
+const term=await wait('#paper-quote-rows article','协作议事');
+if(!term.textContent.includes('未查库')||paper.scrollWidth>paper.clientWidth+1)
+  return 'quote view overflow or misleading status';
+await resizePaper(940);
 // An unchanged claim loses its exception in a different chapter. The two
 // passages only become connected through the author's local alias.
 const thesis='本文认为送餐上门让银杏村所有老人都能按时吃饭。';

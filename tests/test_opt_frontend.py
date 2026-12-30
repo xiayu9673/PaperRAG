@@ -855,57 +855,59 @@ def test_browser_header_breadcrumb_never_duplicates_title(tmp_path: Path) -> Non
 
 
 def test_sync_banner_waits_until_all_notification_tasks_finish(tmp_path: Path) -> None:
-    """Sync suggestion banner stays hidden while any notification-center task is still running."""
+    """Pending sync count is surfaced on #btn-sync-all without popping a duplicate #pending-banner."""
     res = _run_js(
         """
         state.overview = {
-          summary: { pending_sync_count: 1, warning_count: 0 },
+          summary: { pending_sync_count: 2, warning_count: 0 },
           embedding: { model_name: 'qwen3' },
           reranker: { enabled: false },
           platform: { os: 'macos', file_manager: 'Finder', trash_name: '废纸篓', mod_key: '⌘' },
           primary: { projects: [] },
           theory: { sub_kbs: [] },
         };
-        // No active tasks -> banner shows
         applyTaskSnapshot({ active: [], recent: [] });
-        const hiddenWhenIdle = $('pending-banner').classList.contains('hidden');
+        const hiddenWhenPendingOnly = $('pending-banner').classList.contains('hidden');
+        const syncTextPending = $('btn-sync-all').textContent;
+        const syncHasPending = $('btn-sync-all').classList.contains('has-pending');
 
-        // OCR batch running -> banner stays hidden even when pending_sync_count > 0
-        applyTaskSnapshot({
-          active: [{ task_id: 'ocr-1', kind: 'local_ocr_batch', status: 'running', title: '批量离线 OCR' }],
-          recent: [],
-        });
+        // Warning count > 0 shows top warning banner while keeping pending count on sidebar sync button
+        state.overview.summary.warning_count = 1;
+        state.overview.theory.warning_count = 1;
         renderSyncBanner();
-        const hiddenDuringOcr = $('pending-banner').classList.contains('hidden');
+        const hiddenWhenWarning = $('pending-banner').classList.contains('hidden');
+        const warnBtnMode = $('btn-banner-sync').dataset.mode;
 
-        // OCR finished, another task still running -> banner still hidden
-        applyTaskSnapshot({
-          active: [{ task_id: 'sync-1', kind: 'sync', status: 'running', title: '增量同步双库' }],
-          recent: [{ task_id: 'ocr-1', kind: 'local_ocr_batch', status: 'done', title: '批量离线 OCR' }],
+        // Pending clears -> sidebar button resets cleanly
+        state.overview.summary.pending_sync_count = 0;
+        state.overview.summary.warning_count = 0;
+        state.overview.theory.warning_count = 0;
+        renderSyncBanner();
+        const syncTextClean = $('btn-sync-all').textContent;
+        const hiddenWhenClean = $('pending-banner').classList.contains('hidden');
+
+        __out({
+          hiddenWhenPendingOnly,
+          syncTextPending,
+          syncHasPending,
+          hiddenWhenWarning,
+          warnBtnMode,
+          syncTextClean,
+          hiddenWhenClean,
         });
-        const hiddenWhileAnotherRuns = $('pending-banner').classList.contains('hidden');
-
-        // All notification-center tasks finished -> banner appears
-        applyTaskSnapshot({
-          active: [],
-          recent: [
-            { task_id: 'sync-1', kind: 'sync', status: 'done', title: '增量同步双库' },
-            { task_id: 'ocr-1', kind: 'local_ocr_batch', status: 'done', title: '批量离线 OCR' },
-          ],
-        });
-        const hiddenAfterAllDone = $('pending-banner').classList.contains('hidden');
-
-        __out({ hiddenWhenIdle, hiddenDuringOcr, hiddenWhileAnotherRuns, hiddenAfterAllDone });
         """,
         tmp_path,
         setup_js=_make_dom_setup_js(),
     )
 
     assert res == {
-        "hiddenWhenIdle": False,
-        "hiddenDuringOcr": True,
-        "hiddenWhileAnotherRuns": True,
-        "hiddenAfterAllDone": False,
+        "hiddenWhenPendingOnly": True,
+        "syncTextPending": "立即增量同步双库 (2)",
+        "syncHasPending": True,
+        "hiddenWhenWarning": False,
+        "warnBtnMode": "warning",
+        "syncTextClean": "立即增量同步双库",
+        "hiddenWhenClean": True,
     }
 
 
@@ -1678,4 +1680,160 @@ def test_fullscreen_reading_position_memory_pdf_and_text(tmp_path: Path) -> None
         "pageAfterHitClose": 17,
         "savedTextScroll": 0.5,
         "restoredTextScrollTop": 400,
+    }
+
+
+def test_deduplicated_controls_uncategorized_row_modals_and_llm_price_save(tmp_path: Path) -> None:
+    """Uncategorized rows omit duplicate .act-classify, RIS/PDF slice modals inherit #chk-auto-sync, and LLM save unifies pricing save."""
+    res = _run_js(
+        """
+        const apiCalls = [];
+        globalThis.fetch = async (url, opts = {}) => {
+          const body = opts.body && typeof opts.body === 'string' ? JSON.parse(opts.body) : null;
+          apiCalls.push({ url, method: opts.method || 'GET', body });
+          if (url === '/api/settings/llm' && (!opts.method || opts.method === 'GET')) {
+            return {
+              ok: true, status: 200,
+              json: async () => ({
+                configured: true, provider: 'deepseek', base_url: 'https://api.deepseek.com/v1',
+                model: 'deepseek-chat', api_key_masked: 'sk-***',
+                presets: { deepseek: { label: 'DeepSeek', base_url: 'https://api.deepseek.com/v1', model: 'deepseek-chat' } },
+              }),
+            };
+          }
+          if (url === '/api/settings/llm' && opts.method === 'PUT') {
+            return {
+              ok: true, status: 200,
+              json: async () => ({
+                ok: true,
+                llm: { configured: true, provider: body.provider, base_url: body.base_url, model: body.model },
+              }),
+            };
+          }
+          if (url === '/api/overview') return { ok: true, status: 200, json: async () => state.overview };
+          if (url.startsWith('/api/files')) return { ok: true, status: 200, json: async () => ({ files: state.browserFiles }) };
+          if (url.startsWith('/api/gaps')) return { ok: true, status: 200, json: async () => ({ gaps: [] }) };
+          return { ok: true, status: 200, json: async () => ({}) };
+        };
+
+        state.overview = {
+          summary: { pending_sync_count: 0, warning_count: 0 },
+          embedding: { model_name: 'qwen3' },
+          reranker: { enabled: false },
+          llm: { configured: true, provider: 'deepseek', base_url: 'https://api.deepseek.com/v1', model: 'deepseek-chat', api_key_masked: 'sk-***', presets: { deepseek: { label: 'DeepSeek', base_url: 'https://api.deepseek.com/v1', model: 'deepseek-chat' } } },
+          platform: { os: 'macos', file_manager: 'Finder', trash_name: '废纸篓', mod_key: '⌘' },
+          theory: { file_count: 0, root_file_count: 0, warning_count: 0, sub_kbs: [] },
+          primary: {
+            project_count: 1,
+            projects: [{ project: '示例甲', file_count: 1, root_file_count: 1, warning_count: 0, read_only: false, project_ref: 'ref-1', sub_kbs: [{ sub_kb: '01_访谈转录', file_count: 0 }] }],
+          },
+        };
+        state.selectedProject = '示例甲';
+        state.browserScope = { kb: 'primary', project: '示例甲', sub_kb: '' };
+        state.browserFiles = [{
+          kb: 'primary', project: '示例甲', relative_path: '未归类访谈.txt', filename: '未归类访谈.txt',
+          title: '未归类访谈', sub_kb: '', extension: '.txt', sync_status: 'synced',
+          clean_status: 'raw', tags: [], year_or_date: '', author: '', note: '', warnings: [],
+        }];
+        renderFileTable();
+        const tableHtml = $('file-table-body').innerHTML;
+
+        const modalBody = $('modal-body');
+        modalBody._q = {};
+        const origQs = modalBody.querySelector.bind(modalBody);
+        modalBody.querySelector = (sel) => {
+          const hit = origQs(sel);
+          if (hit) return hit;
+          modalBody._q[sel] = makeNode('', sel.includes('form') ? 'FORM' : 'DIV');
+          return modalBody._q[sel];
+        };
+        modalBody.querySelectorAll = () => [];
+
+        // RIS & PDF slice modals inherit #chk-auto-sync and omit duplicate checkboxes
+        $('chk-auto-sync').checked = false;
+        openPdfSliceModal();
+        const sliceHtmlUnchecked = modalBody.innerHTML;
+        $('chk-auto-sync').checked = true;
+        openPdfSliceModal();
+        const sliceHtmlChecked = modalBody.innerHTML;
+
+        $('chk-auto-sync').checked = true;
+        openRisImportModal();
+        const risHtmlChecked = modalBody.innerHTML;
+        $('chk-auto-sync').checked = false;
+        openRisImportModal();
+        const risHtmlUnchecked = modalBody.innerHTML;
+
+        // LLM Settings unified save: calls price commit hook after PUT /api/settings/llm; aborts if price validation fails
+        const llmForm = makeNode('modal-llm-form', 'FORM');
+        const provSel = makeNode('llm-provider-select', 'SELECT'); provSel.value = 'deepseek';
+        const urlInput = makeNode('llm-base-url', 'INPUT'); urlInput.value = 'https://api.deepseek.com/v1';
+        const modelInput = makeNode('llm-model-input', 'INPUT'); modelInput.value = 'deepseek-reasoner';
+        const keyInput = makeNode('llm-api-key', 'INPUT'); keyInput.value = '';
+        const testBtn = makeNode('btn-llm-test', 'BUTTON');
+        const saveBtn = makeNode('btn-llm-save', 'BUTTON');
+        const priceHost = makeNode('review-price-settings', 'DIV');
+        let committedPrice = null;
+        let syncedModel = null;
+        let shouldAbort = true;
+        priceHost._prepareUnifiedPriceSave = async () => shouldAbort ? { abort: true } : { shouldSave: true, input: 1.5, output: 6, currency: 'CNY' };
+        priceHost._syncSavedModel = (m) => { syncedModel = m; };
+        priceHost._commitUnifiedPriceSave = async (m, p) => { committedPrice = { m, p }; return { ok: true }; };
+        modalBody._q = {
+          '#modal-llm-form': llmForm,
+          '#llm-provider-select': provSel,
+          '#llm-base-url': urlInput,
+          '#llm-model-input': modelInput,
+          '#llm-api-key': keyInput,
+          '#btn-llm-test': testBtn,
+          '#btn-llm-save': saveBtn,
+          '#review-price-settings': priceHost,
+        };
+        await openSettingsModal('llm');
+
+        // 1) Invalid pricing aborts before PUT /api/settings/llm
+        await llmForm.dispatchEvent('submit', { preventDefault() {} });
+        const putsAfterAbort = apiCalls.filter((c) => c.url === '/api/settings/llm' && c.method === 'PUT').length;
+
+        // 2) Valid pricing saves LLM then commits price with saved model identity
+        shouldAbort = false;
+        await llmForm.dispatchEvent('submit', { preventDefault() {} });
+        const putsAfterValid = apiCalls.filter((c) => c.url === '/api/settings/llm' && c.method === 'PUT').length;
+
+        __out({
+          hasActClassify: tableHtml.includes('act-classify'),
+          hasActMove: tableHtml.includes('act-move'),
+          hasUncatBadge: tableHtml.includes('未归类'),
+          sliceHasDuplicateAutoSync: sliceHtmlChecked.includes('name="auto_sync"'),
+          sliceCheckedLabel: sliceHtmlChecked.includes('切分导入并同步'),
+          sliceUncheckedLabel: sliceHtmlUnchecked.includes('切分并导入当前子库'),
+          risHasDuplicateAutoSync: risHtmlChecked.includes('ris-auto-sync'),
+          risCheckedLabel: risHtmlChecked.includes('导入并同步选中条目'),
+          risUncheckedLabel: risHtmlUnchecked.includes('导入选中条目'),
+          putsAfterAbort,
+          putsAfterValid,
+          syncedModelName: syncedModel?.model || '',
+          committedPriceInput: committedPrice?.p?.input,
+          committedPriceModel: committedPrice?.m?.model || '',
+        });
+        """,
+        tmp_path,
+        setup_js=_make_dom_setup_js(),
+    )
+
+    assert res == {
+        "hasActClassify": False,
+        "hasActMove": True,
+        "hasUncatBadge": True,
+        "sliceHasDuplicateAutoSync": False,
+        "sliceCheckedLabel": True,
+        "sliceUncheckedLabel": True,
+        "risHasDuplicateAutoSync": False,
+        "risCheckedLabel": True,
+        "risUncheckedLabel": True,
+        "putsAfterAbort": 0,
+        "putsAfterValid": 1,
+        "syncedModelName": "deepseek-reasoner",
+        "committedPriceInput": 1.5,
+        "committedPriceModel": "deepseek-reasoner",
     }

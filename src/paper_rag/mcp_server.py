@@ -23,6 +23,7 @@ from paper_rag.feedback import InputProblem, explain, OperationProblem
 from paper_rag import scan_pages
 from paper_rag.indexer import DualKnowledgeEngine, gap_destination
 from paper_rag.review_core import ReviewCore
+from paper_rag.research.quote_schema import Quotes, QuoteView
 from paper_rag.review_index import ConfirmedOnly, ReviewIndex, passage
 from paper_rag.store import SearchHit, normalize_nfc
 
@@ -990,6 +991,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         cursor: str | None = None,
         ranges: list[dict] | None = None,
         table_request: dict | None = None,
+        fold_watermarks: bool = False,
     ) -> str:
         """按顺序、物理页或章节读取。查 PDF 表格带 revision、layout、page_start/page_end（最多八页），
         table_request={"query":"行列词，可留空"}。从 cells 选格后以 {"op":"sum","ids":["首格","次格"]} 复算，另有 difference、change、compare。
@@ -999,8 +1001,10 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         多段只传 kb、project、max_bytes 和 ranges（最多 8 项）。各项含 relative_path、实际 edition、
         revision、layout 及 chunk_index/window、start_chunk/limit 或 PDF 的 page_start/page_end。
         按 range_index 取 parts。missing 为未能交付数，remaining 为待续读数。
-        只重传未完成项，把每项 next_cursor 填入该项 cursor。"""
-        structured = relative_path or any(x is not None for x in (
+        只重传未完成项，把每项 next_cursor 填入该项 cursor。
+        PDF 按页或章节精读可选 fold_watermarks=true，多段按页时填入各项。折叠页以 segments 代替 text，
+        每项为 [原页字符起点,连续原文]。保留使用声明，不能跨段拼引。续读沿用相同模式，核引可关闭折叠重读原页。"""
+        structured = fold_watermarks or relative_path or any(x is not None for x in (
             revision, layout, max_bytes, cursor, page_start, page_end, section_filter, ranges, table_request
         ))
         error = _json_error if structured else str
@@ -1015,6 +1019,8 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         try:
             opts = dict(start_chunk=start_chunk, limit=limit, page_start=page_start,
                         page_end=page_end, section_filter=section_filter)
+            if fold_watermarks:
+                opts["fold_watermarks"] = True
             budget = max(2048, min(int(max_chars), 60000)) if max_bytes is None else max_bytes
             if table_request is not None and (ranges is not None or not revision or not layout):
                 return error("请单独查表，携带来源中的 revision 和 layout。")
@@ -1509,7 +1515,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
 
     @mcp.tool(annotations=read_only)
     def verify_quotes(
-        quotes: list[dict | str],
+        quotes: Quotes,
         kb: Literal["theory", "primary"] = "primary",
         project: str | None = None,
         edition: Literal["auto", "original", "confirmed"] = "auto",
@@ -1517,7 +1523,9 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         max_bytes: int = 8192,
         cursor: str | None = None,
     ) -> str:
-        """每批最多 50 条逐字核验原话出处，多处同文时只列 choices 候选。回看语境，保留 revision 并将所选整项作为 selection 重验。发言人错位、近似、草稿和缺失来源均不通过。"""
+        """每批最多 50 条逐字核验。传 project 和 quotes=[{"quote":"会上没有通过。","relative_path":"访谈甲.txt","speaker_hint":"说话人 2"}]。
+        理论文献传 kb="theory"。字符串只找候选。多处同文时回看语境，保留来源、稿本和 revision，将所选 choices 整项作为 selection 重验。
+        发言人错位、近似、草稿和缺失来源均不通过。"""
         try:
             from paper_rag.research import reading
 
@@ -1646,8 +1654,10 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         max_bytes: int = 12000,
         focus: str = "",
         aliases: list[str] | None = None,
+        quote_view: QuoteView = "auto",
     ) -> str:
         """只读核对本地 DOCX 或 Markdown 稿件：位置级脚注、顺序引注、改稿差异与引语核验（先查研究本，未登记者自动直查双库）。
+        quote_view 可选 priority（疑似原话优先）、likely（疑似引语按稿序）、all（全部引号）。默认综合报告用 priority，section="quotes" 用 all。
         focus 指定对照稿（单稿时为当前稿）的核心原句，aliases 传关联词组，如 ["别称=全称"]。section="argument" 查跨段线索。section="revision" 分页核对论点及证据边界变化，改判由作者决定。"""
         try:
             from paper_rag.research import reading
@@ -1668,6 +1678,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
                     include_unpublished_review=include_unpublished_review,
                     mask=mask,
                     section=section,
+                    quote_view=quote_view,
                     cursor=cursor,
                     max_bytes=max_bytes,
                 ),

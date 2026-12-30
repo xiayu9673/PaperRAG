@@ -6,6 +6,7 @@ detects image-only scanned PDFs without mutating source files.
 
 from __future__ import annotations
 
+from collections import Counter
 import gc
 import math
 import re
@@ -577,7 +578,13 @@ def _pdf_reading_order(page: pymupdf.Page) -> str:
 
 def is_scan_page(page: pymupdf.Page, text: str) -> bool:
     """A full-page image can have page numbers or a watermark but no usable text layer."""
-    if len(text) >= 160:
+    # Keep the common long prose path free of image/geometry extraction.
+    # Dense repeated labels alone can otherwise exceed the 160-char threshold.
+    counts = Counter(s for s in map(str.strip, text.splitlines()) if 2 <= len(s) <= 160)
+    repeated = any(n >= 3 for n in counts.values())
+    if len(text) >= 160 and (
+        not repeated or sum(len(s) * n for s, n in counts.items() if n < 3) >= 160
+    ):
         return False
     images = page.get_image_info()
     if not images:
@@ -586,6 +593,14 @@ def is_scan_page(page: pymupdf.Page, text: str) -> bool:
         return True
     area = page.cropbox.get_area()
     coverage = max(pymupdf.Rect(i["bbox"]).get_area() for i in images) / max(1, area)
+    if repeated and coverage >= .15:
+        from paper_rag.pdf_watermarks import scan_body
+
+        body = scan_body(page, text)
+        if body != text and len(body) < 160 and (coverage >= .60 or len(body) < 20):
+            return True
+    if len(text) >= 160:
+        return False
     watermark = re.search(
         r"水印|仅供|扫描全能王|中国知网|万方数据|维普资讯|downloaded (?:by|from)|watermark", text, re.I)
     return bool((watermark and coverage >= .15) or (coverage >= .60 and len(text.splitlines()) <= 3))

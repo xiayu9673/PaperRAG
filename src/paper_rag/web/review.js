@@ -2299,7 +2299,7 @@
     const setting=(title,body)=>`<details class="settings-card rv-settings">
       <summary class="settings-card-title">${title}</summary>${body}<span class="review-caption rv-settings-feedback" role="status"></span></details>`;
     pricing.innerHTML=setting("访谈清洗单价",`
-      <p class="settings-note">Token 是模型处理文字的计量单位。按每百万 Token 填写单价，仅用于估算清洗费用。更换服务或模型，请先保存配置，再设置对应单价。</p>
+      <p class="settings-note">Token 是模型处理文字的计量单位。按每百万 Token 填写单价，仅用于估算清洗费用。可点「保存单价」，或随底部「保存配置」一并保存。</p>
       <span class="review-caption" data-model></span>
       <div class="rv-price">
         <label>输入单价<input type="text" inputmode="decimal" id="review-input-price"/></label>
@@ -2316,42 +2316,109 @@
       <div class="rv-tools"><button type="button" class="btn btn-sm btn-secondary" data-copy disabled>复制专用配置</button>
         <button type="button" class="btn btn-sm btn-ghost" data-skill disabled>下载清洗 Skill</button></div>
       <p class="settings-note">合并配置并重启助手。需要时将 SKILL.md 放入 paper-rag-review 技能目录。返回「一手资料清洗 → ⋯ → 启动工作台清洗 → 智能助手」领取任务。专用配置含本机安装路径，请勿公开。工作台直接启动 Codex 时可选模型、思考强度和自动识别待核验事实。识别完成后，在「执行记录」选定公开关键词并确认才会联网核验。进度及来源见「执行记录」。</p>`);
+    const pricePanel=query(pricing,"details");
+    const priceStatus=query(pricing,"[role=status]");
+    const priceInput=query(pricing,"#review-input-price");
+    const priceOutput=query(pricing,"#review-output-price");
+    const priceCurrency=query(pricing,"#review-currency");
+    const priceSaveBtn=query(pricing,"#review-save-price");
+    let priceDirty=false, loadedPrice=null, currentModelData=null;
+    const isValidRate=v=>/^(?:\d+(?:\.\d{0,6})?|\.\d{1,6})$/.test(v) && Number(v)<=1e9;
+    const rateError="请填写输入、输出单价，范围为 0 至 10 亿，最多六位小数。";
+    const matchesModel=target=>target && $("llm-provider-select").value===target.provider &&
+      $("llm-base-url").value.trim()===target.base_url && $("llm-model-input").value.trim()===target.model;
+    const stampPrice=p=>{
+      loadedPrice=p || null;
+      const savedEl=query(pricing,"[data-saved]");
+      if(savedEl) savedEl.textContent=p?.updated_at ?
+        "更新于 "+new Date(p.updated_at).toLocaleDateString() : "未设置单价";
+    };
+    const markDirty=()=>{ priceDirty=true; };
+    priceInput?.addEventListener("input",markDirty);
+    priceOutput?.addEventListener("input",markDirty);
+    priceCurrency?.addEventListener("change",markDirty);
+    pricing._setPriceStatus=msg=>{ if(priceStatus) priceStatus.textContent=msg || ""; };
+    pricing._syncSavedModel=savedLlm=>{
+      if(!savedLlm) return;
+      if(["provider","base_url","model"].some(k=>currentModelData?.[k]!==savedLlm[k])) stampPrice(null);
+      currentModelData=savedLlm;
+      const modelEl=query(pricing,"[data-model]");
+      if(modelEl && currentModelData.model) modelEl.textContent=currentModelData.model+" · "+currentModelData.base_url;
+      if(priceSaveBtn) priceSaveBtn.disabled=!currentModelData.configured;
+    };
+    pricing._prepareUnifiedPriceSave=async()=>{
+      if(!priceDirty) return {shouldSave:false};
+      const inRaw=(priceInput?.value || "").trim();
+      const outRaw=(priceOutput?.value || "").trim();
+      if(!inRaw && !outRaw) return {shouldSave:false};
+      if(!isValidRate(inRaw) || !isValidRate(outRaw)){
+        if(pricePanel) pricePanel.open=true;
+        if(priceStatus) priceStatus.textContent=rateError;
+        return {abort:true};
+      }
+      const inNum=Number(inRaw), outNum=Number(outRaw), curr=priceCurrency?.value || "CNY";
+      const sameAsSaved=loadedPrice && Number(loadedPrice.input)===inNum && Number(loadedPrice.output)===outNum && (loadedPrice.currency||"CNY")===curr;
+      if(sameAsSaved && matchesModel(currentModelData)) return {shouldSave:false};
+      if((inNum===0 || outNum===0) &&
+          !await confirmAction("核对免费项目","有单价填为 0，请确认相应项目确实免费，以免低估费用。","确认免费")){
+        return {abort:true};
+      }
+      return {shouldSave:true, input:inNum, output:outNum, currency:curr};
+    };
+    pricing._commitUnifiedPriceSave=async(savedLlm, plan)=>{
+      try{
+        const saved=await post("job_price",{provider:savedLlm.provider,base_url:savedLlm.base_url,model:savedLlm.model,
+          input:plan.input,output:plan.output,currency:plan.currency});
+        priceDirty=false;
+        stampPrice(saved.price);
+        if(priceStatus) priceStatus.textContent="已保存当前服务和模型的清洗单价。";
+        return {ok:true, price:saved.price};
+      }catch(err){
+        if(pricePanel) pricePanel.open=true;
+        if(priceStatus) priceStatus.textContent=issueMessage(err);
+        return {ok:false, error:err};
+      }
+    };
     for(const host of [pricing,connect]){
       const panel=query(host,"details");
       const status=query(host,"[role=status]");
       panel.ontoggle=async()=>{
         if (!panel.open) return;
+        if(host===pricing && priceDirty && currentModelData) return;
         status.textContent="正在读取设置…";
         try {
           const data=await post("job_settings",{});
           if (!panel.isConnected)return;
           status.textContent="";
           if(host===pricing){
-            const input=$("review-input-price"),output=$("review-output-price"),currency=$("review-currency"),save=$("review-save-price");
+            currentModelData=data;
+            const input=priceInput,output=priceOutput,currency=priceCurrency,save=priceSaveBtn;
             query(host,"[data-model]").textContent=data.model+" · "+data.base_url;
-            const stamp=p=>query(host,"[data-saved]").textContent=p?.updated_at ?
-              "更新于 "+new Date(p.updated_at).toLocaleDateString() : "未设置单价";
-            stamp(data.price);
-            input.value=data.price?.input ?? "";
-            output.value=data.price?.output ?? "";
-            currency.value=data.price?.currency || "CNY";
+            stampPrice(data.price);
+            if(!priceDirty){
+              input.value=data.price?.input ?? "";
+              output.value=data.price?.output ?? "";
+              currency.value=data.price?.currency || "CNY";
+            }
             save.disabled=!data.configured;
-            if(!data.configured) status.textContent="请先保存模型接口。";
+            if(!data.configured) status.textContent="填好上方模型接口与单价后，可直接点底部「保存配置」一并保存。";
             save.onclick=async()=>{
               save.disabled=true;
               try {
-                if ($("llm-provider-select").value!==data.provider || $("llm-base-url").value.trim()!==data.base_url ||
-                    $("llm-model-input").value.trim()!==data.model) throw error("请先保存模型配置，再为这个模型设置单价。");
-                if (![input,output].every(el=>/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(el.value.trim()) && Number.isFinite(Number(el.value))))
-                  throw error("请填写输入、输出单价，均应为非负数字。");
-                if((Number(input.value)===0 || Number(output.value)===0) &&
+                const target=currentModelData || data;
+                if (!matchesModel(target)) throw error("上方模型配置有改动，请点底部「保存配置」一并保存接口和单价。");
+                const inRaw=input.value.trim(), outRaw=output.value.trim();
+                if (!isValidRate(inRaw) || !isValidRate(outRaw))
+                  throw error(rateError);
+                if((Number(inRaw)===0 || Number(outRaw)===0) &&
                     !await confirmAction("核对免费项目","有单价填为 0，请确认相应项目确实免费，以免低估费用。","确认免费")) return;
-                const saved=await post("job_price",{provider:data.provider,base_url:data.base_url,model:data.model,
-                  input:Number(input.value),output:Number(output.value),currency:currency.value});
-                stamp(saved.price);
+                const saved=await post("job_price",{provider:target.provider,base_url:target.base_url,model:target.model,
+                  input:Number(inRaw),output:Number(outRaw),currency:currency.value});
+                priceDirty=false;
+                stampPrice(saved.price);
                 status.textContent="已保存当前服务和模型的清洗单价。";
               } catch(err) {status.textContent=issueMessage(err);}
-              finally {save.disabled=false;}
+              finally {save.disabled=!(currentModelData||data).configured;}
             };
           }else{
             const client=query(host,"select"),config=query(host,"textarea");
