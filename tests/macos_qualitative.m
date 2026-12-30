@@ -2,12 +2,23 @@
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
 
-@interface Probe : NSObject <WKNavigationDelegate, WKDownloadDelegate>
+@interface Probe : NSObject <WKNavigationDelegate, WKDownloadDelegate, WKScriptMessageHandler>
 @property(copy) NSString *script;
 @property(strong) NSURL *destination;
 @end
 
 @implementation Probe
+// Only the disposable, offscreen smoke-test view registers this handler.
+// Exercise the host viewport, not inline style precedence on a modal dialog.
+- (void)userContentController:(WKUserContentController *)controller
+      didReceiveScriptMessage:(WKScriptMessage *)message {
+    if (!message.frameInfo.isMainFrame || ![message.body isKindOfClass:NSNumber.class]) return;
+    const NSInteger width = [message.body integerValue];
+    if (width != 446 && width != 940) return;
+    [message.webView setFrameSize:NSMakeSize(width, 820)];
+    [message.webView layoutSubtreeIfNeeded];
+}
+
 - (void)webView:(WKWebView *)web decidePolicyForNavigationAction:(WKNavigationAction *)action
       decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
     decide(action.shouldPerformDownload ? WKNavigationActionPolicyDownload : WKNavigationActionPolicyAllow);
@@ -52,8 +63,9 @@ int main(int argc, const char *argv[]) {
         if (@available(macOS 14.0, *)) {
             cfg.preferences.inactiveSchedulingPolicy = WKInactiveSchedulingPolicyNone;
         }
-        WKWebView *view = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 940, 820) configuration:cfg];
         __attribute__((objc_precise_lifetime)) Probe *probe = [Probe new];
+        [cfg.userContentController addScriptMessageHandler:probe name:@"paperViewport"];
+        WKWebView *view = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 940, 820) configuration:cfg];
         probe.script = [NSString stringWithUTF8String:argv[2]];
         probe.destination = [NSURL fileURLWithPath:[NSString stringWithUTF8String:argv[3]]];
         view.navigationDelegate = probe;

@@ -243,25 +243,40 @@ if(!sides[0].textContent.includes('〔已遮蔽〕部分农户可能')||
 const counter=await wait('#paper-pairs article:last-child','但〔已遮蔽〕未参加');
 if(!counter.textContent.includes('反例与分歧')||!counter.textContent.includes('删除或未配对'))
   return 'missing deleted counterexample';
-// The native probe has a fixed viewport. Exercise the dialog's own wrapping.
-const paper=await wait('.paper-research');
-if(sides[1].getBoundingClientRect().left<sides[0].getBoundingClientRect().right)return 'wide revision layout';
-paper.style.width='420px';
-// Wait for the actual dialog resize. WebKit may defer scrollbar layout
-// for an offscreen view. Assert both cards and all original width limits.
-await new Promise(resolve=>{
-  const observer=new ResizeObserver(()=>{
-    if(paper.getBoundingClientRect().width<=420){observer.disconnect();resolve();}
+const paper=core.closest('dialog.paper-research');
+if(!paper || !paper.open)return 'missing current research modal';
+const resizePaper=async width=>{
+  const target=()=>window.innerWidth===width && (width===446 ?
+    paper.getBoundingClientRect().width>0 && paper.getBoundingClientRect().width<=420 :
+    paper.getBoundingClientRect().width>600);
+  await new Promise((resolve,reject)=>{
+    const observer=new ResizeObserver(checkSize);
+    const timer=setTimeout(()=>{
+      if(target())return finish();
+      finish(new Error('Unexpected WKWebView width '+JSON.stringify([
+        width,innerWidth,paper.clientWidth,paper.getBoundingClientRect().width,
+        getComputedStyle(paper).width,document.documentElement.clientWidth
+      ])));
+    },4000);
+    function finish(err){
+      observer.disconnect();clearTimeout(timer);
+      window.removeEventListener('resize', checkSize);
+      if(err)reject(err);else resolve();
+    }
+    function checkSize(){if(target())finish();}
+    window.addEventListener('resize',checkSize);
+    observer.observe(paper);
+    window.webkit.messageHandlers.paperViewport.postMessage(width);
   });
-  observer.observe(paper);
-  setTimeout(()=>{observer.disconnect();resolve();},600);
-});
+};
+if(sides[1].getBoundingClientRect().left<sides[0].getBoundingClientRect().right)return 'wide revision layout';
+await resizePaper(446);
 const narrowAreas=[...paper.querySelectorAll('.ev-dialog-body,#paper-audit,#paper-pairs,.paper-sides,.paper-boundary .paper-tools')];
 const narrowGap=sides[1].getBoundingClientRect().top-sides[0].getBoundingClientRect().bottom;
 if(narrowGap<0 || paper.getBoundingClientRect().width>420 ||
    narrowAreas.some(x=>!x.clientWidth||x.scrollWidth>x.clientWidth+1))
   return 'narrow revision layout '+JSON.stringify([narrowGap,narrowAreas.map(x=>[x.id||x.className,x.clientWidth,x.scrollWidth])]);
-paper.style.removeProperty('width');
+await resizePaper(940);
 const decision=core.querySelector('select[aria-label="作者标记"]'), order=await wait('#paper-order');
 if(decision.selectedOptions[0].text!=='待核对')return 'unexpected automatic decision';
 decision.selectedIndex=[...decision.options].findIndex(x=>x.text==='保留原判断');
@@ -304,11 +319,11 @@ const related=exception.querySelectorAll('.paper-sides > div');
 if(!related[0].textContent.includes('〔已遮蔽〕回访 · 第 4 段')||
    !related[0].textContent.includes('然而配餐服务未能覆盖〔已遮蔽〕的两户。')||
    !related[1].textContent.includes('当前稿未唯一定位'))return 'missing exception from another chapter';
-paper.style.width='420px';
+await resizePaper(446);
 if(related[1].getBoundingClientRect().top<related[0].getBoundingClientRect().bottom||
    [...paper.querySelectorAll('#paper-links,#paper-argument,.paper-strand,#paper-links .paper-tools,#paper-links .paper-sides')]
      .some(x=>!x.clientWidth||x.scrollWidth>x.clientWidth+1))return 'narrow argument layout';
-paper.style.removeProperty('width');
+await resizePaper(940);
 const mark=panel.querySelector('select[aria-label="跨段作者标记"]');
 const reason=panel.querySelector('input[aria-label="跨段复核理由"]');
 if(mark.selectedOptions[0].text!=='待核对'||reason.value)return 'unexpected argument decision';
