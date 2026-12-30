@@ -47,12 +47,20 @@ def exercise(page, engine, base, requests):
     loc("#paper-next-change").click()
     loc("#paper-prev-change").click()
     expect(el).to_have_value("只保存在本次复核单的个人说明")
-    for w, h in ((1360, 900), (940, 820), (850, 760)):
+    for w, h in ((1360, 900), (940, 820), (446, 820), (850, 760)):
         page.set_viewport_size(dict(width=w, height=h))
         pairs.locator("article").first.evaluate('e=>e.scrollIntoView({block:"center"})')
         page.evaluate("()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r())))")
         assert page.evaluate("""()=>[...document.querySelectorAll('.paper-research,.paper-boundary,.paper-research .ev-dialog-body,.paper-boundary .paper-tools,.paper-sides')]
             .every(el=>el.scrollWidth<=el.clientWidth+1)""")
+        page.wait_for_function("""narrow => {
+          const paper = document.querySelector('.paper-research[open]');
+          const cards = paper?.querySelectorAll('#paper-pairs .paper-sides > div');
+          if (!cards?.length) return false;
+          const a=cards[0].getBoundingClientRect(), b=cards[1].getBoundingClientRect();
+          return narrow ? paper.clientWidth <= 420 && b.top >= a.bottom : b.left >= a.right;
+        }""", arg=w == 446)
+        expect(el).to_have_value("只保存在本次复核单的个人说明")
         if folder := os.environ.get("REVISION_SHOTS"):
             page.screenshot(path=str(Path(folder) / f"revision-{w}.png"))
     with page.expect_download() as dl:

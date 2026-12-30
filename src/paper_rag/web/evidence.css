@@ -112,7 +112,16 @@
 }
 
 .ev-dialog.paper-research {
-  width:min(780px,94vw); height:min(680px,90vh); font-size:14px;
+  /* Modal top-layer sizing must not inherit the preferred width of file
+     pickers or a wide comparison. Cap against the live layout viewport. */
+  position:fixed;
+  box-sizing:border-box;
+  min-width:0;
+  width:780px;
+  max-width:min(94%,var(--paper-width-limit,94%));
+  height:min(680px,90vh);
+  font-size:14px;
+  contain:inline-size;
   font-variant-numeric:tabular-nums;
 }
 .paper-research .ev-dialog-body { min-width:0; overflow-y:scroll; overflow-x:hidden; }

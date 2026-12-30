@@ -17,6 +17,11 @@
     if (width != 446 && width != 940) return;
     [message.webView setFrameSize:NSMakeSize(width, 820)];
     [message.webView layoutSubtreeIfNeeded];
+    // An unattached view may otherwise leave a top-layer dialog with no
+    // rendering update until the next navigation. No window or file is created.
+    [message.webView takeSnapshotWithConfiguration:nil completionHandler:^(NSImage *image, NSError *error) {
+        if (error) NSLog(@"Offscreen update: %@", error.localizedDescription);
+    }];
 }
 
 - (void)webView:(WKWebView *)web decidePolicyForNavigationAction:(WKNavigationAction *)action

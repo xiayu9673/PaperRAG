@@ -47,6 +47,20 @@
   function open(scope,title,refreshEvidence){
     const d=window.EvidenceUI.dialog("论文研究 / "+title,"",button("close","关闭","ghost"));
     d.classList.add("paper-research");
+    // Some WebKit versions retain the initial vw size of an already-open
+    // top-layer dialog. Refit without closing the dialog or discarding edits.
+    const fitViewport = () => {
+      const width = Math.min(window.innerWidth, document.documentElement.clientWidth);
+      if (width > 0) d.style.setProperty("--paper-width-limit", Math.floor(width * 0.94) + "px");
+    };
+    fitViewport();
+    window.addEventListener("resize", fitViewport);
+    const viewportObserver = typeof ResizeObserver === "function" ? new ResizeObserver(fitViewport) : null;
+    viewportObserver?.observe(document.documentElement);
+    d.addEventListener("close", () => {
+      window.removeEventListener("resize", fitViewport);
+      viewportObserver?.disconnect();
+    }, {once:true});
     const el=id=>d.querySelector("#paper-"+id);
     const body=d.querySelector(".ev-dialog-body"), error=d.querySelector(".ev-error");
     const send=(name,params={})=>api("/api/evidence/research/"+name,{

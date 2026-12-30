@@ -255,7 +255,9 @@ const resizePaper=async width=>{
       if(target())return finish();
       finish(new Error('Unexpected WKWebView width '+JSON.stringify([
         width,innerWidth,paper.clientWidth,paper.getBoundingClientRect().width,
-        getComputedStyle(paper).width,document.documentElement.clientWidth
+        getComputedStyle(paper).width,document.documentElement.clientWidth,
+        getComputedStyle(paper).minWidth,getComputedStyle(paper).maxWidth,
+        paper.style.getPropertyValue('--paper-width-limit'),paper.open
       ])));
     },4000);
     function finish(err){
