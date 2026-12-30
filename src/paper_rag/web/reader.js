@@ -283,7 +283,7 @@
     if (ctx.prevBtn) ctx.prevBtn.disabled = !total || page <= 1;
     if (ctx.nextBtn) ctx.nextBtn.disabled = !total || page >= total;
     if (ctx.outlineItems?.length) {
-      let best = ctx.outlineItems.find((item) => item.page === page) || null;
+      let best = ctx.anchor?.page === page ? ctx.anchor : ctx.outlineItems.find((item) => item.page === page);
       if (!best) {
         for (const item of ctx.outlineItems) {
           if (item.page < page) best = item;
@@ -558,12 +558,12 @@
       sizeSlot(ctx, pageNum);
     }
     if (keepPage) {
-      scrollToPage(ctx, anchorPage, { behavior: "auto", source: "relayout" });
+      scrollToPage(ctx, anchorPage, { behavior: "auto", source: "relayout", anchor: ctx.anchor });
     }
     renderVisibleRange(ctx);
   }
 
-  function scrollToPage(ctx, pageNum, { behavior = "auto", source = "user" } = {}) {
+  function scrollToPage(ctx, pageNum, { behavior = "auto", source = "user", anchor = null } = {}) {
     if (!ctx || ctx.destroyed) return;
     const total = ctx.totalPages || 0;
     if (!total) {
@@ -574,11 +574,12 @@
     }
     const target = Math.max(1, Math.min(total, Number(pageNum) || 1));
     ctx.currentPage = target;
+    ctx.anchor = anchor?.page === target ? anchor : null;
     updatePageUi(ctx, source);
     const slot = ctx.slots.get(target);
     if (slot && ctx.stageEl) {
       ctx.programmaticScrollUntil = Date.now() + 350;
-      const top = Math.max(0, slot.offsetTop - 16);
+      const top = Math.max(0, slot.offsetTop + (ctx.anchor?.top || 0) * slot.offsetHeight - 16);
       if (typeof ctx.stageEl.scrollTo === "function") {
         ctx.stageEl.scrollTo({ top, behavior });
       } else {
@@ -591,6 +592,7 @@
   function detectCurrentPageFromScroll(ctx) {
     if (!ctx || ctx.destroyed || !ctx.stageEl || !ctx.totalPages) return;
     if (Date.now() < (ctx.programmaticScrollUntil || 0)) return;
+    ctx.anchor = null;
     const pivot = ctx.stageEl.scrollTop + Math.min(180, ctx.stageEl.clientHeight * 0.28);
     let bestPage = ctx.currentPage;
     let bestDist = Infinity;
@@ -633,6 +635,82 @@
     return null;
   }
 
+  function layoutMessage(ctx, text, retry = false) {
+    const message = document.createElement("div");
+    message.className = "pr-outline-empty";
+    message.setAttribute("role", "status");
+    message.textContent = text;
+    ctx.outlineBody.replaceChildren(message);
+    if (retry) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-xs btn-secondary";
+      btn.textContent = "重新识别";
+      btn.onclick = () => readLayout(ctx);
+      ctx.outlineBody.append(btn);
+    }
+  }
+
+  async function readLayout(ctx) {
+    if (ctx.destroyed || !ctx.needsLayout || !ctx.opts.loadLayout) return;
+    ctx.needsLayout = false;
+    layoutMessage(ctx, "正在本机查找章节，可继续阅读…");
+    try {
+      const sections = await ctx.opts.loadLayout();
+      if (ctx.destroyed) return;
+      if (!sections?.length) {
+        layoutMessage(ctx, "没有找到可靠的章节标题，可按页码或查找文字定位。");
+        return;
+      }
+      layoutMessage(ctx, "根据版面识别，请对照原页。");
+      const frag = document.createDocumentFragment();
+      for (const h of sections) {
+        if (!(h.page_start > 0 && h.page_start <= ctx.totalPages)) continue;
+        const end = h.title_end_page > h.page_start ? h.title_end_page : null;
+        frag.append(outlineItem(ctx, h.section, h.level - 1, h.page_start, h.top, end));
+      }
+      ctx.outlineBody.append(frag);
+      updatePageUi(ctx, "outline");
+    } catch (_) {
+      if (ctx.destroyed) return;
+      ctx.needsLayout = true;
+      layoutMessage(ctx, "暂时无法识别目录。如已换稿，请同步后重新打开。", true);
+    }
+  }
+
+  function outlineItem(ctx, title, depth, pageNum, top = 0, end = null) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `pr-toc-item pr-toc-depth-${Math.min(depth, 3)}`;
+    const label = document.createElement("span");
+    label.className = "pr-toc-title";
+    label.textContent = (title || "未命名章节").trim();
+    label.title = label.textContent;
+    btn.append(label);
+    if (pageNum) {
+      const pg = document.createElement("span");
+      pg.className = "pr-toc-page";
+      const pageLabel = n => ctx.pageLabels?.[n] || String(n);
+      pg.textContent = pageLabel(pageNum) + (end ? "–" + pageLabel(end) : "");
+      btn.append(pg);
+      const anchor = {page: pageNum, top, el: btn};
+      btn.onclick = () => {
+        if (ctx.root.clientWidth <= 980) setOutlineOpen(ctx, false);
+        scrollToPage(ctx, pageNum, {behavior: "auto", anchor});
+      };
+      ctx.outlineItems.push(anchor);
+    } else {
+      btn.disabled = true;
+    }
+    return btn;
+  }
+
+  function noBookmarks(ctx) {
+    ctx.needsLayout = Boolean(ctx.opts.loadLayout);
+    if (ctx.outlineOpen && ctx.needsLayout) readLayout(ctx);
+    else layoutMessage(ctx, "此 PDF 未包含可用的书签目录。");
+  }
+
   async function buildOutline(ctx) {
     if (!ctx.pdfDoc || !ctx.outlineBody || !ctx.outlineBtn) return;
     let raw = null;
@@ -645,7 +723,7 @@
     if (!Array.isArray(raw) || !raw.length) {
       ctx.outlineBtn.disabled = false;
       ctx.outlineBtn.title = "展开或收起文献目录 (←)（此 PDF 无书签目录）";
-      ctx.outlineBody.innerHTML = '<div class="pr-outline-empty">此 PDF 未包含书签目录</div>';
+      noBookmarks(ctx);
       return;
     }
     ctx.outlineBtn.disabled = false;
@@ -662,38 +740,15 @@
           if (typeof dest === "string") {
             dest = await ctx.pdfDoc.getDestination(dest);
           }
-          if (Array.isArray(dest) && dest[0]) {
-            const idx = await ctx.pdfDoc.getPageIndex(dest[0]);
-            if (Number.isInteger(idx)) pageNum = idx + 1;
+          if (Array.isArray(dest) && dest[0] != null) {
+            const idx = Number.isInteger(dest[0]) ? dest[0] : await ctx.pdfDoc.getPageIndex(dest[0]);
+            if (Number.isInteger(idx) && idx >= 0 && idx < ctx.totalPages) pageNum = idx + 1;
           }
         } catch (_) {
           pageNum = null;
         }
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = `pr-toc-item pr-toc-depth-${Math.min(depth, 3)}`;
-        const titleSpan = document.createElement("span");
-        titleSpan.className = "pr-toc-title";
-        titleSpan.textContent = (node.title || "未命名章节").trim();
-        titleSpan.title = titleSpan.textContent;
-        btn.appendChild(titleSpan);
-        if (pageNum) {
-          const pgSpan = document.createElement("span");
-          pgSpan.className = "pr-toc-page";
-          pgSpan.textContent = ctx.pageLabels?.[pageNum] || String(pageNum);
-          btn.appendChild(pgSpan);
-          btn.onclick = () => {
-            scrollToPage(ctx, pageNum, { behavior: "smooth" });
-            if (ctx.root.clientWidth <= 980) {
-              setOutlineOpen(ctx, false);
-            }
-          };
-          ctx.outlineItems.push({ page: pageNum, el: btn });
-        } else {
-          btn.disabled = true;
-        }
-        frag.appendChild(btn);
-        if (Array.isArray(node.items) && node.items.length && depth < 3) {
+        frag.append(outlineItem(ctx, node.title, depth, pageNum));
+        if (Array.isArray(node.items) && node.items.length && depth < 32) {
           await walk(node.items, depth + 1);
         }
       }
@@ -701,6 +756,7 @@
 
     await walk(raw, 0);
     if (ctx.destroyed) return;
+    if (!ctx.outlineItems.length) return noBookmarks(ctx);
     ctx.outlineBody.replaceChildren(frag);
     updatePageUi(ctx, "outline");
   }
@@ -715,6 +771,7 @@
     ctx.outlineBtn.setAttribute("aria-pressed", ctx.outlineOpen ? "true" : "false");
     if (changed && ctx.outlineOpen) {
       ctx.opts.onOutlineOpenChange?.(true);
+      readLayout(ctx);
     }
     if (ctx.zoomMode === "fit-width" || ctx.zoomMode === "fit-page") {
       scheduleRelayout(ctx);

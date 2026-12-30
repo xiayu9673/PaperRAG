@@ -6,7 +6,7 @@ from unittest.mock import patch
 from playwright.sync_api import expect
 
 from paper_rag.review_core import ReviewCore
-from tests.browser_menus import review_action
+from tests.browser_menus import check_visible_controls, review_action
 from tests.browser_research_e2e import main
 from tests.test_review_batch import draft
 
@@ -35,12 +35,9 @@ def exercise(page, engine, base, requests):
         assert page.evaluate("""() => {
             const fits=s=>{const el=document.querySelector(s),r=el.getBoundingClientRect();
                 return el.scrollWidth<=el.clientWidth+1 && r.top>=0 && r.bottom<=innerHeight+1;};
-            const bar=document.querySelector('.sidebar');
-            const [a,b]=Array.from(document.querySelectorAll('.footer-actions button'));
-            return ['.modal-dialog','.rv-publish-list','#rv-publish-go','.sidebar','#view-cleaning'].every(fits)
-                && bar.scrollHeight<=bar.clientHeight+1 && Math.abs(a.offsetWidth-b.offsetWidth)<=1
-                && [a,b].every(el=>el.scrollWidth<=el.clientWidth+1);
+            return ['.modal-dialog','.rv-publish-list','#rv-publish-go','.sidebar','#view-cleaning'].every(fits);
         }"""), (w, h)
+        check_visible_controls(page)
         if folder := os.getenv("PAPER_REVIEW_SHOTS"):
             page.screenshot(path=str(Path(folder) / f"publish-{w}.png"))
         page.keyboard.press("Escape")

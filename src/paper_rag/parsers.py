@@ -54,6 +54,8 @@ class ParsedBlock:
     para_start: int | None = None
     para_end: int | None = None
     page_label: str = ""
+    section_spans: tuple[tuple[int, str], ...] = ()
+    starts_section: bool = False
 
 
 _JUNK_AUTHOR_EXACT = {
@@ -448,7 +450,7 @@ def _pdf_front(path: Path) -> tuple[str, list[str]] | None:
                 return None
             author = clean_author_metadata((doc.metadata or {}).get("author") or "")
             for idx in range(min(2, len(doc))):
-                parts.append(doc[idx].get_text("text") or "")
+                parts.append(_pdf_reading_order(doc[idx]))
     except Exception:
         pass  # Preserve any usable metadata from a partially readable document.
     return author, parts
@@ -564,67 +566,13 @@ def iter_indexable_files(root_dir: Path) -> Iterator[Path]:
     yield from sorted(files)
 
 
+def _pdf_ordered_lines(page: pymupdf.Page) -> Iterator[tuple[str, tuple[float, float, float, float] | None]]:
+    from paper_rag.pdf_layout import ordered_lines
+    yield from ordered_lines(page)
+
+
 def _pdf_reading_order(page: pymupdf.Page) -> str:
-    """Order text in horizontal bands. Spanning headings separate two-column sections."""
-    flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
-    blocks = page.get_text("dict", flags=flags, sort=True)["blocks"]
-    # A single MuPDF block can contain both columns. Retain line and paragraph boundaries.
-    lines = []
-    for block_id, block in enumerate(blocks):
-        for line in block.get("lines", []):
-            text = "".join(span["text"] for span in line["spans"]).rstrip()
-            if text.strip():
-                x0, y0, x1, y1 = line["bbox"]
-                lines.append((x0, y0, x1, y1, block_id, text))
-    width = page.cropbox.width
-    ordered = lines
-    if len(lines) >= 4 and width > 0:
-        # Accept a gutter only with repeated starts on both sides at overlapping heights.
-        best, split = 0, None
-        for fraction in (0.50, 0.48, 0.52, 0.46, 0.54, 0.44, 0.56):
-            x = width * fraction
-            left = [l for l in lines if l[2] <= x and l[0] < width * .32]
-            right = [l for l in lines if x < l[0] < x + width * .15]
-            if min(len(left), len(right)) < 2:
-                continue
-            overlap = min(max(l[3] for l in col) for col in (left, right)) - max(
-                min(l[1] for l in col) for col in (left, right))
-            if overlap <= 0 or max(l[2] for l in left) + width * .009 > min(l[0] for l in right):
-                continue
-            score = min(len(left), len(right))
-            if score > best:
-                best, split = score, x
-        if split is not None:
-            ordered = []
-            band = []
-
-            def flush_band():
-                a = [l for l in band if l[2] <= split]
-                b = [l for l in band if l[0] >= split]
-                # Preserve row order for tables and ambiguous, non-overlapping runs.
-                if (a and b and min(a[-1][3], b[-1][3]) > max(a[0][1], b[0][1])
-                        and not any(l[0] > split + width * .20 for l in b)):
-                    ordered.extend(a)
-                    ordered.extend(b)
-                else:
-                    ordered.extend(band)
-                band.clear()
-
-            for line in sorted(lines, key=lambda l: (l[1], l[0])):
-                if line[0] < split < line[2]:
-                    flush_band()
-                    ordered.append(line)
-                else:
-                    band.append(line)
-            flush_band()
-    parts = []
-    previous = None
-    for _, _, _, _, block_id, text in ordered:
-        if previous is not None and block_id != previous:
-            parts.append("")
-        parts.append(text)
-        previous = block_id
-    return "\n".join(parts).strip()
+    return "\n".join(text for text, _ in _pdf_ordered_lines(page)).strip()
 
 
 def is_scan_page(page: pymupdf.Page, text: str) -> bool:
@@ -710,7 +658,7 @@ def _pdf_batches(path: Path, batch_pages: int) -> Iterator[PdfBatchResult]:
         front_parts: list[str] = []
         for idx in range(min(2, page_count)):
             try:
-                front_parts.append(probe[idx].get_text("text") or "")
+                front_parts.append(_pdf_reading_order(probe[idx]))
             except Exception:
                 pass
         front_meta = extract_front_page_metadata("\n".join(front_parts), filename=path.name)
@@ -736,7 +684,8 @@ def _pdf_batches(path: Path, batch_pages: int) -> Iterator[PdfBatchResult]:
         return
 
     total_batches = math.ceil(page_count / batch_pages)
-    current_section = ""
+    from paper_rag.pdf_structure import Structure
+    structure = Structure()
 
     for b_idx in range(total_batches):
         start_idx = b_idx * batch_pages
@@ -752,29 +701,24 @@ def _pdf_batches(path: Path, batch_pages: int) -> Iterator[PdfBatchResult]:
                 page_num = idx + 1
                 try:
                     page = doc[idx]
-                    page_text = _pdf_reading_order(page)
+                    page_text, spans, headings = structure.read(doc, idx)
                     if is_scan_page(page, page_text):
                         batch_scanned_pages += 1
 
                     if not page_text:
                         continue
 
-                    # Update section heading if top lines of page contain a clear heading
-                    for line in page_text.splitlines():
-                        maybe_heading = _detect_heading(line)
-                        if maybe_heading:
-                            current_section = maybe_heading
-                            break
-
                     blocks.append(
                         ParsedBlock(
                             text=page_text,
-                            section=current_section,
+                            section=headings[0].title if headings else structure.section,
+                            section_spans=spans,
+                            starts_section=bool(headings and headings[0].first),
                             page_start=page_num,
                             page_end=page_num,
                         )
                     )
-                except Exception as exc:
+                except Exception:
                     warnings.append(f"第 {page_num} 页解析异常，已跳过。请查看原件。")
 
         try:

@@ -498,11 +498,10 @@ def test_install_ps1_webview2_and_packaging_and_ci_contracts(tmp_path: Path) -> 
         assert "PaperRAG_Windows_Lite/scripts/PaperRAGDesktop.cs" in names
         assert not any(n.lower().endswith((".exe", ".dll", ".vbs")) for n in names)
 
-    # 3. CI workflow includes Windows native compile + --self-test verification and .cs text guardrail
+    # Native desktop source is scanned in the actual ZIP by test_lite_archives_protect_local_data_and_launchers.
     ci_text = (PROJECT_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     parsed = yaml.safe_load(ci_text)
     steps = parsed["jobs"]["test"]["steps"]
-    assert '".cs"' in ci_text
     win_compile_steps = [s for s in steps if "--compile-only" in str(s.get("run", ""))]
     assert len(win_compile_steps) == 1
     assert "--self-test" in str(win_compile_steps[0]["run"])

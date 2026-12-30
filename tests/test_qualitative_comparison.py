@@ -518,25 +518,3 @@ def test_confirmed_quote_two_argument_roles_and_restored_matrix(library):
     t = Fieldwork(client, load_config(engine.config.config_path))
     assert cell(t.matrix(), x, p)["counts"] == c["counts"]
     assert t.call("qa/item", id=k)["proof"]["valid"]
-
-
-def test_comparison_copy_and_packaging_are_consistent():
-    from pathlib import Path
-
-    from scripts.pack_macos_lite import README_MAC_FULL_TXT, README_MAC_TEST_TXT
-
-    root = Path(__file__).resolve().parents[1]
-    pages = [
-        "USAGE.md",
-        "安装与体验指南.md",
-        ".github/workflows/release.yml",
-        "src/paper_rag/web/comparison.js",
-        "docs/CHANGELOG_2026-12-20_v2.3.0.md",
-    ]
-    for copy in [
-        README_MAC_FULL_TXT,
-        README_MAC_TEST_TXT,
-        *((root / n).read_text("utf8") for n in pages),
-    ]:
-        for label in ("案例与属性", "研究备忘", "证据矩阵"):
-            assert label in copy

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from playwright.sync_api import expect
 
-from tests.browser_menus import turn_action
+from tests.browser_menus import check_visible_controls, turn_action
 from tests.browser_research_e2e import main
 
 
@@ -91,9 +91,7 @@ def exercise(page, engine, base, requests):
     for w, h in ((1360, 900), (1024, 820), (940, 820), (850, 760)):
         page.set_viewport_size({"width": w, "height": h})
         check_width()
-        assert page.evaluate("""()=>{const b=document.querySelector('.sidebar-scroll');
-          const a=document.querySelector('#btn-open-settings'),n=document.querySelector('#btn-notifications');
-          return (innerHeight<820||b.scrollHeight<=b.clientHeight+1) && Math.abs(a.offsetWidth-n.offsetWidth)<=1}""")
+        check_visible_controls(page)
         shot(w)
         loc(".qa-entry").first.focus()
         page.keyboard.press("Enter")

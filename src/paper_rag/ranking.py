@@ -13,13 +13,23 @@ class SearchStopped(Exception):
     """A superseded search should not schedule more CPU work."""
 
 
+class _Pending:
+    def __init__(self):
+        self.ready = threading.Event()
+        self.value = None
+
+
 class Memo:
     """Process-local LRU. No document text, query text or result lists are stored."""
 
+    _worker = threading.local()
+
     def __init__(self, capacity, ttl=600):
         self.capacity, self.ttl = capacity, ttl
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.entries = OrderedDict()
+        self._pending = {}
+        self._model = None
 
     def get(self, key):
         with self.lock:
@@ -39,6 +49,59 @@ class Memo:
     def clear(self):
         with self.lock:
             self.entries.clear()
+            self._pending.clear()
+            self._model = None
+
+    def get_or_compute(self, key, model, compute, check=None):
+        """Return (numeric value, reused). Only identical model inputs can wait together."""
+        # A model loading callback can re-enter search while holding a model lock.
+        # Never wait on our own work or a different worker waiting for that lock.
+        if getattr(self._worker, "active", False):
+            if check:
+                check()
+            return compute(), False
+        while True:
+            if check:
+                check()
+            with self.lock:
+                if self._model is not model:
+                    self.clear()
+                    self._model = model
+                value = self.get(key)
+                if value is not None:
+                    return value, True
+                pending = self._pending.get(key)
+                if pending is None:
+                    # Overflow requests can still compute, without growing the map.
+                    if len(self._pending) < self.capacity:
+                        pending = self._pending[key] = _Pending()
+                    break
+            while not pending.ready.wait(0.05 if check else None):
+                check()
+            if pending.value is not None:
+                if check:
+                    check()
+                return pending.value, True
+            # The producer failed. Retry under this request's own cancellation
+            # and progress callbacks. Never retain exceptions or their frames.
+
+        self._worker.active = True
+        try:
+            value = compute()
+        finally:
+            self._worker.active = False
+            if pending is not None:
+                with self.lock:
+                    pending.value = value
+                    pending.ready.set()
+                    # A clear or model replacement detaches old producers.
+                    if self._pending.get(key) is pending:
+                        del self._pending[key]
+                        if value is not None:
+                            self.put(key, value)
+        if check:
+            check()
+        return value, False
 
 
 def digest(text):
@@ -71,7 +134,8 @@ def batches(pool):
 
 def batch_key(model_query, group):
     return model_query, tuple(
-        (hit.kb, digest(hit.project), hit.source_revision, hit.review_version, digest(hit.content))
+        (hit.kb, digest(hit.project), digest(hit.relative_path), hit.chunk_index,
+         hit.source_revision, hit.review_version, digest(hit.content))
         for hit in group
     )
 
@@ -157,13 +221,22 @@ def _recall_key(hit, vector_scale, priority_cfg, cleaned_keys):
     return -weighted, -base, -hit.score
 
 
+def prefer_identifier(hits):
+    """Keep one unambiguous record-number match without fabricating model scores."""
+    matches = [i for i, h in enumerate(hits) if getattr(h, "identifier_match", False)]
+    if len(matches) == 1 and matches[0]:
+        hits.insert(0, hits.pop(matches[0]))
+    return hits
+
+
 def rank_primary_hits(hits, priority_cfg=None, cleaned_keys=None, *, mode: str = "hybrid"):
     """Sort non-reranked hits with primary-source four-tier priority weighting."""
     if not hits or not getattr(priority_cfg, "enabled", False):
         return list(hits)
     vector = _vector_scale(hits, mode)
-    return sorted(hits, key=lambda h: (*_recall_key(h, vector, priority_cfg, cleaned_keys),
-                                       h.doc_id, h.chunk_index))
+    ordered = sorted(hits, key=lambda h: (*_recall_key(h, vector, priority_cfg, cleaned_keys),
+                                          h.doc_id, h.chunk_index))
+    return prefer_identifier(ordered)
 
 
 def merge_recall(theory, primary, top_k, mode, priority_cfg, cleaned_keys):
@@ -171,7 +244,7 @@ def merge_recall(theory, primary, top_k, mode, priority_cfg, cleaned_keys):
     if not primary or not theory:
         return (primary or theory)[:top_k]
     if not getattr(priority_cfg, "enabled", False):
-        return sorted([*theory, *primary], key=lambda h: -h.score)[:top_k]
+        return prefer_identifier(sorted([*theory, *primary], key=lambda h: -h.score))[:top_k]
     # A hybrid search can be vector-only in one library. Compare heads on a common scale.
     vector = _vector_scale([*theory, *primary], mode)
 
@@ -187,7 +260,7 @@ def merge_recall(theory, primary, top_k, mode, priority_cfg, cleaned_keys):
         else:
             result.append(primary[j])
             j += 1
-    return (result + theory[i:] + primary[j:])[:top_k]
+    return prefer_identifier(result + theory[i:] + primary[j:])[:top_k]
 
 
 def combine(pools, top_k, *, priority_cfg=None, cleaned_keys=None):
@@ -206,9 +279,9 @@ def combine(pools, top_k, *, priority_cfg=None, cleaned_keys=None):
                 h.chunk_index,
             )
         )
-        ranked.extend(pool[:top_k])
+        ranked.extend(pool)
     ranked.sort(key=lambda h: -weighted_score(h.rerank_score, _w(h)))
-    return ranked[:top_k]
+    return prefer_identifier(ranked)[:top_k]
 
 
 # One additional native batch per library, only for weak results.
@@ -328,4 +401,4 @@ def finish_weak(ranked, focused, top_k, mode, *, priority_cfg=None, cleaned_keys
                 len(ranked),
             )
             ranked.insert(pos, best)
-    return ranked[:top_k]
+    return prefer_identifier(ranked)[:top_k]

@@ -98,7 +98,8 @@ def test_mcp_explicit_confirmed_edition_full_and_readonly(mcp_env, monkeypatch):
 
     # Before confirm: neither default nor edition='confirmed' exposes draft edits
     assert "青河村" not in ro_tools["search_primary"](query="青河村", project="Alpha", exact_phrase="青河村", edition="confirmed")
-    assert "青何村" in ro_tools["search_primary"](query="青何村", project="Alpha", exact_phrase="青何村", edition="confirmed")
+    assert "未检索到" in ro_tools["search_primary"](query="青何村", project="Alpha", exact_phrase="青何村", edition="confirmed")
+    assert "青何村" in ro_tools["search_primary"](query="青何村", project="Alpha", exact_phrase="青何村", edition="auto")
     listed_before = json.loads(ro_tools["list_primary_sources"](project="Alpha"))
     doc_a = next(d for d in listed_before["documents"] if d["relative_path"] == interview.name)
     assert doc_a["has_confirmed_edition"] is False
@@ -137,8 +138,9 @@ def test_mcp_explicit_confirmed_edition_full_and_readonly(mcp_env, monkeypatch):
         query="试音", project="Alpha", exact_phrase="先试音", edition="confirmed"
     )
     # Unconfirmed file in the same project remains searchable via fallback
+    assert "未检索到" in ro_tools["search_primary"](query="水闸", project="Alpha", exact_phrase="水闸", edition="confirmed")
     fallback = ro_tools["search_primary"](
-        query="水闸", project="Alpha", exact_phrase="水闸", edition="confirmed"
+        query="水闸", project="Alpha", exact_phrase="水闸", edition="auto"
     )
     assert "笔记B.txt" in fallback and "尚无确认校对稿" in fallback
 
@@ -199,8 +201,9 @@ def test_mcp_explicit_confirmed_edition_full_and_readonly(mcp_env, monkeypatch):
     assert "未检索到" in ro_tools["search_primary"](
         query="青河村", project="Alpha", exact_phrase="青河村", edition="confirmed"
     )
+    assert "未检索到" in ro_tools["search_primary"](query="青何村", project="Alpha", exact_phrase="青何村", edition="confirmed")
     assert "青何村" in ro_tools["search_primary"](
-        query="青何村", project="Alpha", exact_phrase="青何村", edition="confirmed"
+        query="青何村", project="Alpha", exact_phrase="青何村", edition="auto"
     )
     assert "没有找到对应的确认校对稿" in ro_tools["get_chunk_context"](
         kb="primary", doc_id=conf_doc_id, chunk_index=conf_chunk, edition="confirmed", review_version=pub_ver
@@ -247,8 +250,9 @@ def test_mcp_confirmed_edition_stale_source_guard(mcp_env, monkeypatch):
     assert "未检索到" in ro_tools["search_primary"](
         query="青河村", project="Alpha", exact_phrase="青河村", edition="confirmed"
     )
+    assert "未检索到" in ro_tools["search_primary"](query="青江村", project="Alpha", exact_phrase="青江村", edition="confirmed")
     fresh = ro_tools["search_primary"](
-        query="青江村", project="Alpha", exact_phrase="青江村", edition="confirmed"
+        query="青江村", project="Alpha", exact_phrase="青江村", edition="auto"
     )
     assert "青江村" in fresh and "原件已更新，旧校对稿待重新核对" in fresh
 

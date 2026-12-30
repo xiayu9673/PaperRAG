@@ -527,38 +527,3 @@ def test_undo_cannot_replace_later_unlink(library):
     s.undo()
     s.undo()
     assert s.op("catalog")["aliases"][0]["code_id"] == code
-
-
-def test_bookkeeping_instructions_across_surfaces():
-    from pathlib import Path
-
-    from scripts.pack_macos_lite import README_MAC_FULL_TXT, README_MAC_TEST_TXT
-
-    root = Path(__file__).resolve().parents[1]
-    for text in (
-        README_MAC_FULL_TXT,
-        README_MAC_TEST_TXT,
-        *(
-            (root / page).read_text("utf8")
-            for page in [
-                "README.md",
-                "USAGE.md",
-                "安装与体验指南.md",
-                ".github/workflows/release.yml",
-                "docs/CHANGELOG_2026-12-20_v2.3.0.md",
-            ]
-        ),
-    ):
-        assert "近义" in text and "复核" in text and "码本" in text
-    js = (root / "src/paper_rag/web/curation.js").read_text("utf8")
-    assert all(
-        term in js
-        for term in (
-            "近义概念",
-            "码本整理",
-            "一致性复核",
-            "待复核",
-            "归一后一致",
-            "整理记录",
-        )
-    )

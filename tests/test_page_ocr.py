@@ -81,7 +81,7 @@ def test_confirm_merge_exact_page_and_undo_skip(book):
     assert not calls
     assert not request(c, "ocr", token=ticket, page=1).is_success
     result = accepted(c, "ocr", token=ticket, page=2)
-    assert len(calls) == 1 and result["text"] == OCR
+    assert len(calls) == 1 and result["text"] == "2025\n" + OCR
     assert not lookup(OCR)
     save = dict(token=ticket, pages=[2], texts={"2": FINAL})
     assert not request(c, "save", **save).is_success
@@ -150,11 +150,13 @@ def test_existing_whole_ocr_never_overwritten_or_silently_reused(book):
     opened = accepted(c, "open", **scope)
     assert opened["whole"] and opened["pages"][0]["prior"] == "试验对照（2025）"
     ticket = opened["token"]
-    accepted(c, "ocr", token=ticket, page=2)
-    def save(text):
-        return request(c, "save", token=ticket, pages=[2], confirmed=True, texts={"2": text})
-    assert not save("2025\n试验对照(2025)").is_success
-    assert save("2025\n试验对照(2025)\n"+FINAL).json()["saved"] == {"2": FINAL}
+    draft = accepted(c, "ocr", token=ticket, page=2)
+    assert draft["text"] == "2025\n" + OCR
+    # The reviewer keeps just the missing line. Neither native nor prior text is auto-appended.
+    saved = accepted(c, "save", token=ticket, pages=[2], confirmed=True, texts={"2": FINAL})
+    assert saved["saved"] == {"2": FINAL}
+    reopened = accepted(c, "open", **scope)["pages"][0]
+    assert reopened["text"] == FINAL and reopened["prior"] == "试验对照（2025）"
     assert side.read_text("utf8") == source
     assert len(c.get("/api/files", params=scope).json()["files"]) == 1
     side.write_text(source + "\n编辑后。", encoding="utf8")

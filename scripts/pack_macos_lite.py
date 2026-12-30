@@ -19,7 +19,7 @@ _SRC_DIR = PROJECT_ROOT / "src"
 if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
 
-from paper_rag.model_cache import default_cache_status  # noqa: E402
+from paper_rag.model_cache import default_cache_status, distribution_model_files  # noqa: E402
 
 if __package__:
     from .package_text import STARTER_PRIMARY_README, STARTER_THEORY_README, package_guide
@@ -86,8 +86,6 @@ README_MAC_FULL_TXT = package_guide("macOS", full=True)
 
 _EXCLUDE_NAMES = {"__pycache__", ".DS_Store", ".git", ".venv", ".pytest_cache"}
 _EXCLUDE_SUFFIXES = {".pyc", ".pyo", ".log", ".vbs"}
-_MODEL_EXCLUDE_DIRS = {".locks", ".cache", "blobs"}
-_MODEL_EXCLUDE_SUFFIXES = {".log", ".tmp", ".incomplete", ".lock"}
 
 _TOP_FILES = (
     "安装与体验指南.md",
@@ -108,14 +106,6 @@ _SCRIPTS = (
 _KB_STARTER_READMES = (
     ("knowledge_base/theory/_README.md", STARTER_THEORY_README),
     ("knowledge_base/primary/_README.md", STARTER_PRIMARY_README),
-)
-
-_MODEL_WHITELIST_DIRS = (
-    Path("knowledge_base/.cache/qwen3-onnx"),
-    Path("knowledge_base/.cache/fastembed/models--onnx-community--bge-reranker-v2-m3-ONNX"),
-)
-_MODEL_OPTIONAL_FILES = (
-    Path("knowledge_base/.cache/fastembed/CACHEDIR.TAG"),
 )
 
 
@@ -160,33 +150,6 @@ def _iter_dir_files(base_dir: Path) -> list[Path]:
     return files
 
 
-def _iter_model_files(root: Path) -> list[tuple[Path, str]]:
-    """Collect whitelisted offline model files (excluding blobs/, .locks/, user caches)."""
-    items: list[tuple[Path, str]] = []
-    for rel_dir in _MODEL_WHITELIST_DIRS:
-        base_dir = root / rel_dir
-        if not base_dir.is_dir():
-            continue
-        for p in sorted(base_dir.rglob("*")):
-            if not p.is_file():
-                continue
-            rel_inside = p.relative_to(base_dir)
-            if any(part in _MODEL_EXCLUDE_DIRS or part in _EXCLUDE_NAMES for part in rel_inside.parts):
-                continue
-            if p.name in _EXCLUDE_NAMES or p.suffix.lower() in _MODEL_EXCLUDE_SUFFIXES:
-                continue
-            # Resolve symlinks so cross-platform archives store real regular files without blob duplication.
-            real_path = p.resolve()
-            if not real_path.is_file():
-                continue
-            items.append((real_path, (rel_dir / rel_inside).as_posix()))
-    for rel_file in _MODEL_OPTIONAL_FILES:
-        f = root / rel_file
-        if f.is_file():
-            items.append((f.resolve(), rel_file.as_posix()))
-    return items
-
-
 def _collect_changelogs(root: Path) -> list[Path]:
     docs_dir = root / "docs"
     if not docs_dir.is_dir():
@@ -214,7 +177,7 @@ def build_macos_lite_zip(
                 f"离线模型缓存不完整（qwen={status.get('qwen')}, bge={status.get('bge')}），"
                 "请先运行 `paper-rag warmup` 并通过 model_cache.py 校验后再打包 Full 版本。"
             )
-        model_items = _iter_model_files(root)
+        model_items = distribution_model_files(root)
 
     file_count = 0
     compress_level = 1 if include_models else 6
@@ -262,9 +225,7 @@ def build_macos_lite_zip(
 
         # 5. Starter KB _README.md files (falls back to built-in template in clean CI checkout)
         for rel, fallback_text in _KB_STARTER_READMES:
-            f = root / rel
-            data = f.read_bytes() if f.is_file() else fallback_text.encode("utf-8")
-            write_entry(rel, data)
+            write_entry(rel, fallback_text.encode("utf-8"))
 
         # 6. Core package & browser extension
         for folder_name in _DIRS:

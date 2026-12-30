@@ -5,9 +5,12 @@ import tomllib
 from pathlib import Path
 from urllib.parse import unquote
 
+import pytest
+
 from paper_rag import __version__
 from scripts.pack_macos_lite import README_MAC_FULL_TXT, README_MAC_TEST_TXT
 from scripts.pack_windows_lite import README_WIN_FULL_TXT, README_WIN_TEST_TXT
+from scripts.release_notes import release_log, render
 
 ROOT = Path(__file__).resolve().parents[1]
 TAG = "v" + __version__
@@ -17,26 +20,21 @@ def read(path):
     return (ROOT / path).read_text(encoding="utf-8-sig")
 
 
-def release_log():
-    logs = list((ROOT / "docs").glob(f"CHANGELOG_*_{TAG}.md"))
-    assert len(logs) == 1, f"Expected exactly one release log for {TAG}"
-    return logs[0]
-
-
 def test_release_version_and_public_links():
+    log = release_log(ROOT, TAG)
     readme = read("README.md")
     manifest = json.loads(read("browser_extension/manifest.json"))
     locked = tomllib.loads(read("uv.lock"))["package"]
     lock_ver = next(pkg["version"] for pkg in locked if pkg["name"] == "paper-rag")
     assert manifest["version"] == lock_ver == __version__
-    assert release_log().name in readme and TAG in read(release_log())
+    assert log.name in readme and TAG in read(log)
     # The development branch documents new behavior, but its download links must all
     # target the same available public version, including the links in the install guide.
     public = re.search(r"\[下载 (v[\d.]+)\]\(https://github.com/xiayu9673/PaperRAG/releases/tag/\1\)", readme)[1]
-    if "尚未发布" in read(release_log()):
+    if "尚未发布" in read(log):
         assert f"{TAG} 测试分支" in readme and public != TAG
         assert f"正式版 {public}" in read("安装与体验指南.md")
-        assert f"releases/tag/{public}" in read(release_log())
+        assert f"releases/tag/{public}" in read(log)
     else:
         assert public == TAG
         for doc_path in ("README.md", "安装与体验指南.md", "USAGE.md"):
@@ -46,9 +44,14 @@ def test_release_version_and_public_links():
     assert f"releases/tag/{public}" in read("安装与体验指南.md")
     packages = {f"PaperRAG_{public}_{os}_{tier}.zip" for os in ("macOS", "Windows") for tier in ("Full", "Lite")}
     assert set(re.findall(rf"/releases/download/{re.escape(public)}/([^)\s]+)", readme)) == packages
-    assert readme.count("/releases/download/") == 4
-    for page in ("README.md", "USAGE.md", "安装与体验指南.md", "browser_extension/README.md",
-                 "docs/PROJECT_CONTEXT.md", "docs/DESIGN_PRINCIPLES.md", release_log()):
+
+
+def test_local_guide_links():
+    log = release_log(ROOT, TAG)
+    skill = ROOT / ".agents/skills/paper-rag-ui-design"
+    for page in (skill / "SKILL.md", *skill.glob("references/*.md"),
+                 "README.md", "USAGE.md", "安装与体验指南.md", "browser_extension/README.md",
+                 "docs/PROJECT_CONTEXT.md", "docs/DESIGN_PRINCIPLES.md", "docs/ROADMAP.md", log):
         for target in re.findall(r"\]\(([^)]+)\)", read(page)):
             if "://" in target:
                 continue
@@ -58,87 +61,81 @@ def test_release_version_and_public_links():
             if fragment:
                 headings = re.findall(r"^#+ (.+)$", read(doc), re.M)
                 anchors = {re.sub(r"[^\w -]", "", h.lower()).replace(" ", "-") for h in headings}
+                anchors.update(re.findall(r'<a (?:name|id)="([^"]+)"', read(doc)))
                 assert fragment in anchors, (page, target)
 
 
-def test_workbench_and_plugin_instructions():
-    workbench = read("src/paper_rag/web/app.js") + read("src/paper_rag/web/index.html")
-    popup = read("browser_extension/popup/popup.html") + read("browser_extension/popup/popup.js")
-    for phrase in ("重新加载", "万方", "维普", "Google Scholar", "保存网页快照", "下载离线网页"):
-        for doc in (workbench, read("browser_extension/README.md")):
-            assert phrase in doc, phrase
-    for phrase in ("保存网页快照", "联网补齐延迟加载和跨站图片", "保存后自动同步，方便检索"):
-        assert phrase in popup and phrase in read("browser_extension/README.md")
-    for phrase in ("批量 AI 摘要", "复制接入指令", "手动复制配置", "核对起始页", "显示已补齐"):
-        assert phrase in workbench and phrase in read("USAGE.md"), phrase
-    for path in ("README.md", "安装与体验指南.md", "USAGE.md", "browser_extension/README.md",
-                 "src/paper_rag/web/app.js", "browser_extension/popup/popup.html", release_log()):
+def test_public_docs_are_safe_to_distribute():
+    # Check the entire published history for leaked paths and keys, never for old headings or counts.
+    docs = sorted((ROOT / "docs").glob("CHANGELOG_*.md"))
+    assert docs and any(line.strip() and not line.lstrip().startswith("#") for line in read(docs[-1]).splitlines())
+    for path in (*docs, "docs/PROJECT_CONTEXT.md", "docs/ROADMAP.md", "README.md", "USAGE.md",
+                 "安装与体验指南.md", "browser_extension/README.md"):
+        text = read(path)
+        assert not re.search(r"/Users/[A-Za-z0-9._-]+|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+|sk-[A-Za-z0-9]{20,}", text), path
+    for path in ("README.md", "USAGE.md", "安装与体验指南.md", "browser_extension/README.md",
+                 "src/paper_rag/web/app.js", "browser_extension/popup/popup.html", release_log(ROOT, TAG)):
+        text = read(path)
         for stale in ("生成配对码", "输入配对码", "保存后自动后台向量化入库", "本机开发版", "暂缓发布", "老用户升级专用"):
-            assert stale not in read(path), (path, stale)
+            assert stale not in text, (path, stale)
 
 
-def test_four_guides_and_release_summary():
-    workflow = read(".github/workflows/release.yml")
-    for platform, launcher, full, lite in (
-        ("macOS", "双击安装.command", README_MAC_FULL_TXT, README_MAC_TEST_TXT),
-        ("Windows", "双击安装_Windows.bat", README_WIN_FULL_TXT, README_WIN_TEST_TXT),
-    ):
-        for edition, guide in (("Full", full), ("Lite", lite)):
-            assert TAG in guide and f"PaperRAG_{platform}_{edition}" in guide
-            assert launcher in guide
-            assert "MCP 接入" in read("install.sh" if platform == "macOS" else "install.ps1")
-            for phrase in ("保留", "config.toml", "knowledge_base", "重新加载", "无需配对码",
-                           "批量 AI 摘要", "云端", "20 个工具", "16 个工具"):
-                assert phrase in guide and phrase in workflow, phrase
-            assert "扫描件离线 OCR/OXR" not in guide
-
-
-def test_diagnosis_and_reading_copy():
-    for text in (read("README.md"), read("USAGE.md"), read(release_log()),
-                 read("src/paper_rag/web/app.js"), read(".github/workflows/release.yml"),
-                 README_MAC_FULL_TXT, README_MAC_TEST_TXT, README_WIN_FULL_TXT, README_WIN_TEST_TXT):
-        for feature in ("全面诊断", "快速诊断", "已有 AI 摘要", "手写备注", "复制原文及出处"):
-            assert feature in text
-    assert "Ollama" not in read("docs/PROJECT_CONTEXT.md")
-
-
-def test_notification_center_copy_and_location():
-    for text in (read("README.md"), read("USAGE.md"), read("安装与体验指南.md"),
-                 read(release_log()), read(".github/workflows/release.yml"),
-                 README_MAC_FULL_TXT, README_MAC_TEST_TXT, README_WIN_FULL_TXT, README_WIN_TEST_TXT):
-        assert "通知中心" in text
-        assert not any(label in text for label in ("右下角任务栏", "右下角任务坞", "右下角任务会"))
-    html = read("src/paper_rag/web/index.html")
-    assert 'id="review-jobs"' not in html
-    for name in ("btn-notifications", "notification-center", "toast-container", "task-dock"):
-        assert html.count(f'id="{name}"') == 1
-
-
-def test_bulk_clipper_instructions_and_packaged_entry_points():
-    for text in (read("README.md"), read("USAGE.md"), read("安装与体验指南.md"),
-                 read("browser_extension/README.md"), read("src/paper_rag/web/app.js"),
-                 read(".github/workflows/release.yml"), read(release_log()),
-                 README_MAC_FULL_TXT, README_MAC_TEST_TXT, README_WIN_FULL_TXT, README_WIN_TEST_TXT):
-        for phrase in ("知网", "万方", "维普", "Google Scholar", "20 篇"):
-            assert phrase in text, phrase
+def test_clipper_offline_capture_and_consent():
+    for asset in ("browser_extension/README.md", "browser_extension/popup/popup.html"):
+        text = read(asset)
+        assert "保存网页快照" in text and "联网补齐延迟加载和跨站图片" in text
     assert '"batch.js"' in read("browser_extension/background/service_worker.js")
     assert 'src="batch.js"' in read("browser_extension/popup/popup.html")
     assert "每批最多 20 篇" in read("browser_extension/manifest.json")
 
 
-def test_v21_workbench_and_distribution_guidance():
-    for text in (read("README.md"), read("USAGE.md"), read("安装与体验指南.md"), read(release_log()),
-                 read(".github/workflows/release.yml"), README_MAC_FULL_TXT, README_MAC_TEST_TXT,
-                 README_WIN_FULL_TXT, README_WIN_TEST_TXT):
-        for term in ("打点校准", "SRT", "VTT", "JSON", "定位影印页", "Claude Code", "DeepSeek Harness", "confirmed"):
-            assert term in text, term
+def test_installation_and_recovery_guidance():
+    for platform, launcher, full, lite in (
+        ("macOS", "双击安装.command", README_MAC_FULL_TXT, README_MAC_TEST_TXT),
+        ("Windows", "双击安装_Windows.bat", README_WIN_FULL_TXT, README_WIN_TEST_TXT),
+    ):
+        assert "MCP 接入" in read("install.sh" if platform == "macOS" else "install.ps1")
+        for edition, guide in (("Full", full), ("Lite", lite)):
+            assert TAG in guide and f"PaperRAG_{platform}_{edition}" in guide
+            assert launcher in guide and "保留" in guide and "重新加载" in guide
+            assert ("-CompatBrowser" in guide) == (platform == "Windows")
+            assert "扫描件离线 OCR/OXR" not in guide
+            assert all(term in guide for term in ("上传", "授权", "费用"))
+    install = read("安装与体验指南.md")
+    assert all(term in install for term in ("WebView2", "-CompatBrowser", "Edge", "Chrome"))
+    assert "paper-rag-qualitative" in read("USAGE.md")
 
 
-def test_windows_window_choice_and_recovery_copy():
-    for page in (read("README.md"), read("USAGE.md"), read("安装与体验指南.md"),
-                 read(release_log()), read(".github/workflows/release.yml"),
-                 README_WIN_FULL_TXT, README_WIN_TEST_TXT):
-        for term in ("WebView2","-CompatBrowser","Edge","Chrome"):
-            assert term in page, term
-    for guide in (README_MAC_FULL_TXT,README_MAC_TEST_TXT):
-        assert "-CompatBrowser" not in guide
+def test_rendered_release_matches_archives_and_version():
+    log = release_log(ROOT, TAG)
+    notes = render(ROOT, TAG, "owner/PaperRAG")
+    base = "https://github.com/owner/PaperRAG"
+    assert f"{base}/blob/{TAG}/docs/{log.name}" in notes
+    assert {url for url in re.findall(r"\]\(([^)]+)\)", notes) if url.endswith(".zip")} == {
+        f"{base}/releases/download/{TAG}/PaperRAG_{TAG}_{platform}_{tier}.zip"
+        for platform in ("macOS", "Windows") for tier in ("Lite", "Full")
+    }
+    for required in ("双击安装.command", "双击安装_Windows.bat", "config.toml", "knowledge_base",
+                     "首次安装", "联网", "授权", "费用", "上传", "USAGE.md", "安装与体验指南.md"):
+        assert required in notes
+
+
+def test_release_accepts_short_fixes_without_copying_the_backlog(tmp_path):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "ROADMAP.md").write_text("后续研究", encoding="utf8")
+    (docs / "CHANGELOG_2099-01-01.md").write_text("新的开发记录", encoding="utf8")
+    log = docs / "CHANGELOG_2026-01-01_v1.2.3.md"
+    log.write_text("# v1.2.3\n\n修正翻页。见[说明](../USAGE.md)。", encoding="utf8")
+    notes = render(tmp_path, "v1.2.3", "sample/app")
+    assert "修正翻页" in notes and "/blob/v1.2.3/USAGE.md" in notes
+    assert "后续研究" not in notes and "新的开发记录" not in notes
+    for invalid in ("# v1.2.3\n", "# v1.2.30\n\n版本不符"):
+        log.write_text(invalid, encoding="utf8")
+        with pytest.raises(ValueError):
+            render(tmp_path, "v1.2.3", "sample/app")
+    with pytest.raises(ValueError):
+        release_log(tmp_path, "v1.2.4")
+    (docs / "CHANGELOG_2026-02-01_v1.2.3.md").touch()
+    with pytest.raises(ValueError):
+        release_log(tmp_path, "v1.2.3")

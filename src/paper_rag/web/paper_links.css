@@ -1,0 +1,27 @@
+.ev-dialog.pl-dialog {width:min(880px,95vw);height:min(800px,92vh)}
+.pl-dialog [hidden] {display:none}
+.pl-dialog section {display:grid;gap:12px;margin-block:14px}
+.pl-dialog label,.pl-dialog .paper-tools>* {min-width:0;max-width:100%}
+.pl-dialog .paper-tools label {flex:1 1 180px}
+.pl-dialog textarea,.pl-dialog input:not([type=checkbox]),.pl-dialog select {width:100%;min-width:0;max-width:100%}
+.pl-dialog .paper-tools select {min-width:min(100%,145px);flex:1}
+.pl-dialog .pl-paragraph {font-size:16px;line-height:1.9;padding:12px;background:var(--bg-surface-warm);white-space:pre-wrap}
+.pl-dialog .pl-link {display:flex;gap:10px;align-items:baseline;justify-content:space-between}
+.pl-dialog .pl-link button {flex-shrink:0}
+.pl-dialog :is(p,span,summary),.paper-research .pl-share {overflow-wrap:anywhere}
+.pl-dialog #pl-status {flex:1;margin:0}
+.pl-dialog .pl-refs,.pl-dialog #pl-all-text,.paper-research .pl-share {max-height:28vh;overflow:auto;padding:6px 0}
+.pl-dialog .ev-toggle,.paper-research .pl-share label {align-items:baseline;line-height:1.6}
+.pl-dialog #pl-place {min-width:0}
+.pl-dialog .ev-dialog-body > .paper-tools {margin-bottom:12px}
+.paper-research .pl-note textarea {min-height:66px;width:100%}
+.paper-research .pl-note {margin-block:8px}
+.paper-research .pl-association {border-left:2px solid var(--primary);padding-left:10px}
+@media(max-width:640px) {
+ .pl-dialog .paper-tools select {flex-basis:100%}
+ .pl-dialog #pl-status {flex-basis:100%}
+}
+.ev-dialog #paper-note-preview {white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65}
+.paper-research #paper-navigation[hidden] {display:none}
+.paper-research #paper-navigation input {flex:1;min-width:130px}
+.pl-dialog #pl-search {flex:1;min-width:min(210px,100%)}

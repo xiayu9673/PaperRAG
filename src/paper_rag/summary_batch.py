@@ -45,9 +45,9 @@ class SummarySource:
         return tuple(annotation.get(k, "") for k in ("title", "author_or_role", "year_or_date"))
 
     @classmethod
-    def capture(cls, root, rel, published, annotation, listed_revision=None):
+    def capture(cls, root, rel, published, annotation, listed_revision=None, store=None, project=""):
         source = check_unlinked(root / rel, root)
-        derived = find_valid_derived_text(source, root)
+        derived = find_valid_derived_text(source, root, store, project)
         revision = summary_revision(root, rel, derived, published, annotation.get("page_revision", ""))
         if listed_revision is not None and listed_revision != revision:
             raise SummaryTargetChanged()

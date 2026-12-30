@@ -9,7 +9,7 @@ Zero external dependencies (stdlib only). Checks:
 - P1: Hardcoded hex colors outside :root (token drift)
 - P1: WKWebView <select> vertical-centering drift (height without line-height)
 - P1: Root/shell bare 100vh sizing (causes green-light fullscreen scrollbar)
-- P2: Fragmented font-size values outside the 5-step scale
+- P2: Font sizes outside the usual range (review where appropriate)
 - P2: Ad-hoc z-index values not using CSS variables
 - P2: !important usage & hover font-weight shift risks
 - P3: tabular-nums adoption check
@@ -17,6 +17,7 @@ Zero external dependencies (stdlib only). Checks:
 
 from __future__ import annotations
 
+import argparse
 import re
 import sys
 from pathlib import Path
@@ -200,16 +201,21 @@ def audit_html(path: Path) -> list[tuple[str, str]]:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Audit PaperRAG UI files. Omit paths for a full scan.")
+    parser.add_argument("files", nargs="*", type=Path, help="CSS or HTML paths relative to the current directory")
+    args = parser.parse_args()
+    paths = list(dict.fromkeys(p.resolve() for p in args.files)) or CSS_FILES + HTML_FILES
     all_findings: list[tuple[str, str]] = []
-    for p in CSS_FILES:
-        all_findings.extend(audit_css(p))
-    for p in HTML_FILES:
-        all_findings.extend(audit_html(p))
+    for path in paths:
+        if not path.is_relative_to(ROOT) or path.suffix not in {".css", ".html"} or path.is_dir():
+            parser.error(f"Expected a CSS or HTML file inside the repository: {path}")
+        audit = audit_css if path.suffix == ".css" else audit_html
+        all_findings.extend(audit(path))
 
     order = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
     all_findings.sort(key=lambda x: (order[x[0]], x[1]))
 
-    print("=== PaperRAG UI Static Audit ===")
+    print(f"=== PaperRAG UI Static Audit (files: {len(paths)}) ===")
     if not all_findings:
         print("PASS: No P0-P3 issues found.")
         return 0

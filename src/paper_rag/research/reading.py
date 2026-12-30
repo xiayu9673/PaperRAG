@@ -8,11 +8,15 @@ from collections import Counter, defaultdict
 from itertools import zip_longest
 
 from paper_rag import scan_pages
-from paper_rag.evidence_resolver import canonical
+from paper_rag.evidence_resolver import canonical, relative
+from paper_rag.platform_utils import check_unlinked
+from paper_rag.store import RequestKeys
 from paper_rag.evidence_store import check, fingerprint
-from paper_rag.feedback import InputProblem
+from paper_rag.feedback import InputProblem, explain
 from paper_rag.pdf_worker import pdf_task
 from paper_rag.research.catalog import CHANGED, MISSING
+from paper_rag.research import delivery
+from paper_rag.research.snippets import excerpt, keep_pdf_context
 from paper_rag.review_rules import effective_terms
 from paper_rag.review_text import _header
 
@@ -27,7 +31,7 @@ def size(obj):
     return len(pack(obj).encode("utf-8"))
 
 
-def page(payload, key, rows, max_bytes=BUDGET, cursor=None, salt=""):
+def page(payload, key, rows, max_bytes=BUDGET, cursor=None, salt="", *, extended=None, receipt=False):
     """Return complete records only. Never lose the final row to header growth."""
     check(1024 <= max_bytes <= 60000, "返回上限应在 1024 至 60000 字节之间。")
     signature = fingerprint([salt, payload, rows])[:24]
@@ -39,15 +43,55 @@ def page(payload, key, rows, max_bytes=BUDGET, cursor=None, salt=""):
         check(start < len(rows), "没有这页内容。")
     body = dict(payload, total=len(rows), offset=start, next_cursor=None)
     body[key] = []
+    ranked = key == "hits" and "selected_count" in body
+    if ranked:
+        # Reserve enough digits before packing; keep the cursor tied to the
+        # complete selection, independent of page size.
+        body.update(delivered_count=len(rows), omitted_count=len(rows), delivered_sources=len(rows))
     left = max_bytes - size(body) - 110
-    for item in rows[start:]:
+    # Reserve the original ranked page first. The write-authorized Studio
+    # connection appends a receipt after we return; direct readers do not.
+    available = max_bytes - (size({"delivery_id": "0" * 32}) - 1 if receipt else 0)
+    upgrades = []
+
+    def counts(n, page_rows):
+        return dict(delivered_count=n, omitted_count=len(rows)-start-n,
+                    delivered_sources=len({canonical(h["relative_path"]) for h in page_rows}))
+
+    for pos, item in enumerate(rows[start:], start):
         cost = size(item) + 1
+        delta = 0
+        if extended and pos in extended:
+            whole = extended[pos]
+            delta = size(whole) + 1 - cost
+            if delta <= 0:
+                item, cost = whole, cost + delta
         if left < cost:
-            check(body[key], "单条结果超过当前预算，请提高 max_bytes 或缩小范围。")
-            body["next_cursor"] = f"{signature}:{start + len(body[key])}"
-            break
+            # The conservative header allowance may be larger than the
+            # difference between a clipped fragment and the whole table.
+            fits = False
+            if ranked:
+                proposed = [*body[key], item]
+                next_page = f"{signature}:{pos + 1}" if pos+1 < len(rows) else None
+                trial = dict(body, **counts(len(proposed), proposed), next_cursor=next_page)
+                trial[key] = proposed
+                fits = size(trial) <= available
+            if not fits:
+                check(body[key], "单条结果超过当前预算，请提高 max_bytes 或缩小范围。")
+                body["next_cursor"] = f"{signature}:{start + len(body[key])}"
+                break
+        if delta > 0:
+            upgrades.append((pos-start, delta, whole))
         left -= cost
         body[key].append(item)
+    if ranked:
+        body.update(counts(len(body[key]), body[key]))
+    if upgrades:
+        left = available - size(body)
+        for pos, delta, whole in upgrades:
+            if delta <= left:
+                body[key][pos] = whole
+                left -= delta
     check(size(body) <= max_bytes, "结果超出预算，请缩小范围。")
     return body
 
@@ -93,6 +137,32 @@ def catalog_rows(cat, topic=None, sub_kb=None, keyword=None):
     return sorted(names)
 
 
+def empty_primary_hint(engine, project, sub_kb, keyword):
+    """Explain an empty list using authorized directory metadata, never file contents."""
+    if not project or not sub_kb:
+        return {}
+    root = engine.config.resolve_primary_projects().get(project)
+    if root is None:
+        return {}
+    try:
+        name = relative(sub_kb)
+        folder = check_unlinked(root / name, root)
+        if not folder.is_dir():
+            reason, hint = "no_directory", "当前项目没有这个子库，请核对项目与子库名称。"
+        elif keyword and engine.primary_store.list_documents(project=project, sub_kb=name):
+            reason, hint = "filtered", "子库有资料，但没有符合当前关键词的结果。可去掉关键词再查。"
+        elif any(not p.name.startswith(".") for p in folder.iterdir()):
+            reason, hint = "no_match", "目录下有文件或子目录。请检查筛选条件和同步状态。"
+        else:
+            reason, hint = "empty", "这个子库目前为空。"
+        theory = engine.config.theory_dir
+        if reason in ("no_directory", "empty") and check_unlinked(theory / name, theory).is_dir():
+            hint += "理论库有同名目录，可用 list_theory_sources 并将 topic 设为该目录名。"
+        return dict(empty_reason=reason, next_action=hint)
+    except (OSError, ValueError, RuntimeError):
+        return {}
+
+
 def sources(
     cat, topic=None, sub_kb=None, keyword=None, offset=0, limit=60, cursor=None, max_bytes=BUDGET
 ):
@@ -105,6 +175,8 @@ def sources(
             project=cat.project,
             kb=cat.kb,
             total_count=len(names),
+            **(empty_primary_hint(cat.s.engine, cat.project, sub_kb, keyword)
+               if not names and cat.kb == "primary" else {}),
             next_offset=end if end < len(names) else None,
         ),
         "documents",
@@ -135,32 +207,45 @@ def search(
     rerank=None,
     edition="auto",
     group_by_source=True,
-    detail="compact",
+    detail="auto",
     exclude_doc_filter=None,
     source_tier=None,
     speaker=None,
     use_glossary_aliases=False,
     max_bytes=BUDGET,
+    receipt=False,
     cursor=None,
+    cross_interview=False,
 ):
     questions = list(dict.fromkeys(x.strip() for x in [query, *(queries or [])] if x and x.strip()))
     check(
         1 <= len(questions) <= 6 and all(len(q) <= 4096 for q in questions),
         "请提供一至六种问法，每种最多 4096 字。",
     )
-    check(1 <= top_k <= 50 and mode in ("keyword", "semantic", "hybrid"), "请核对检索方式和数量。")
+    if cross_interview:
+        from . import interviews
+        check(cat.project and cat.kb == "primary", "跨访谈分查需要指定一手资料项目。")
+        group_by_source = True
+        questions = interviews.expand(questions, exact_phrase)
+    check(type(top_k) is int and top_k <= 50, "top_k 请填写 1 至 50 的整数。未执行检索。")
+    requested_top_k, top_k = top_k, max(1, top_k)
+    check(mode in ("keyword", "semantic", "hybrid"), "请核对检索方式。")
     check(
-        detail in ("compact", "full") and edition in ("auto", "confirmed", "original"),
+        detail in ("auto", "compact", "full") and edition in ("auto", "confirmed", "original"),
         "请核对版本或输出方式。",
     )
     excluded = [p.strip().casefold() for p in re.split("[,，]", exclude_doc_filter or "") if p.strip()]
     valid, prepared, skipped = {}, {}, Counter()
-    cat.prefetch()
-    for rel in cat.names(topic, sub_kb):
+    parents = {}
+    defer_details = edition != "confirmed" and not (source_tier or use_glossary_aliases)
+    for rel in cat.search_names(topic, sub_kb, edition, exact_phrase, doc_filter):
         if any(x in rel.casefold() for x in excluded):
             skipped["excluded"] += 1
             continue
         try:
+            if defer_details and cat.prepare_original(rel, parents):
+                valid[cat.project, rel] = None
+                continue
             d = cat.inspect(rel, edition)
         except (InputProblem, OSError):
             skipped["unavailable"] += 1
@@ -218,7 +303,13 @@ def search(
                     if term["canonical"] and term["canonical"] in question:
                         aliases[qi, question.replace(term["canonical"], term["alias"])].add(key)
     hits, failures, per_query = {}, [], []
-    jobs = [(i, q, set(valid), False) for i, q in enumerate(questions)]
+    complete = {}
+    adaptive = detail == "auto" and not speaker
+    originals = {}
+    interview_text = {}
+    original_ranking = []
+    allowed = RequestKeys(valid)
+    jobs = [(i, q, allowed, False) for i, q in enumerate(questions)]
     jobs.extend((i, q, keys, True) for (i, q), keys in list(aliases.items())[:12])
     if len(aliases) > 12:
         skipped["alias_limit"] = len(aliases) - 12
@@ -239,8 +330,10 @@ def search(
             key = h.project or "", h.relative_path
             check(key in keys, MISSING)
             d = valid[key]
+            if d is None:
+                d = valid[key] = cat.inspect(h.relative_path, edition)
             check(
-                d["source_version"] == h.source_revision
+                d["source_version"] == h.source_revision and d["doc_id"] == h.doc_id
                 and (h.review_version or "") == d["review_version"],
                 CHANGED,
             )
@@ -261,13 +354,29 @@ def search(
                 if not utterance or (exact_phrase and exact_phrase not in "\n".join(utterance)):
                     skipped["speaker_not_confirmed"] += 1
                     continue
-            uid = (h.relative_path, d["revision"], h.segment_id or h.chunk_index)
+            # Distinct queries can reach different slices of one long
+            # confirmed turn. Keep its identity but not just the first slice.
+            position = h.chunk_index if adaptive and group_by_source else h.segment_id or h.chunk_index
+            uid = (h.relative_path, d["revision"], position)
             if uid not in hits:
+                if adaptive:
+                    delivery.check_position(cat,d,h)
                 text = "\n".join(utterance) if speaker else h.content
-                cap = 380 if detail == "compact" else 1600
-                needle = exact_phrase or q
-                pos = max(0, text.casefold().find(needle.casefold()))
-                left = min(max(pos - cap // 3, 0), max(0, len(text) - cap))
+                if cross_interview:
+                    interview_text[uid] = text
+                cap = 1600 if detail == "full" else 380
+                if adaptive and len(text) > cap and len(text) <= 60000 and delivery.safe_to_expand(h):
+                    originals[uid] = text
+                # A later question can hit a different sentence in the same
+                # chunk. Pick the span from all query strings, not just q.
+                focus = None
+                if cross_interview and qi == 0 and not expanded and len(text)>cap and not exact_phrase:
+                    focus = interviews.review_anchor(text, questions[0])
+                preview = (excerpt(text, cap, questions, exact_phrase, focus=focus)
+                           if len(text) > cap else {"text": text})
+                if (len(text) > cap and not speaker and len(text) <= 60000
+                        and keep_pdf_context(h.relative_path, h.location, text)):
+                    complete[uid] = text
                 hits[uid] = dict(
                     **pin(d),
                     title=d["title"],
@@ -276,7 +385,8 @@ def search(
                     location=h.location,
                     chunk_index=h.chunk_index,
                     segment_id=h.segment_id or "",
-                    text=text[left : left + cap],
+                    **preview,
+                    offset=preview.get("omitted_before", 0) if not speaker else None,
                     truncated=len(text) > cap,
                     questions=[],
                     alias=False,
@@ -286,41 +396,88 @@ def search(
                 item["questions"].append(qi + 1)
             item["alias"] |= expanded
             ranked.append(uid)
+        if cross_interview and query and query.strip() and qi == 0 and not expanded:
+            original_ranking = list(dict.fromkeys(ranked))
         per_query.append(ranked)
 
     ranked = list(dict.fromkeys(k for group in zip_longest(*per_query) for k in group if k is not None))
+    interview_fields = {}
+    if cross_interview:
+        ranked = interviews.arrange(
+            ranked, hits, questions, interview_text, whole=original_ranking, limit=top_k
+        )
+        interview_fields["interview"] = dict(
+            queries=questions, not_visible=list(range(1, len(questions)+1)),
+            notice="not_visible 为本页未逐字出现的问法编号。whole_outside 为整问前列未入选来源数，可按整问补查。请核实发言人、改口与转述。",
+        )
     pick, seen = [], set()
+    selected_text = {}
     for uid in ranked:
         key = canonical(uid[0])
         if not group_by_source or key not in seen:
+            if uid in complete and len(pick) < top_k:
+                selected_text[len(pick)] = complete[uid]
             pick.append(hits[uid])
         seen.add(key)
     chosen = pick[:top_k]
+    if cross_interview:
+        whole_sources = list(dict.fromkeys(canonical(k[0]) for k in original_ranking))[:top_k]
+        covered = {canonical(x["relative_path"]) for x in chosen}
+        interview_fields["interview"]["whole_outside"] = sum(key not in covered for key in whole_sources)
     if group_by_source:
         counts = Counter(canonical(x["relative_path"]) for x in hits.values())
         for x in chosen:
             x["matching_fragments"] = counts[canonical(x["relative_path"])]
     for d in chosen:
         info = valid[cat.project, d["relative_path"]]
-        d.update(author_or_role=info["author_or_role"], year_or_date=info["year_or_date"])
+        d.update(
+            author_or_role=info["author_or_role"],
+            year_or_date=info["year_or_date"],
+            layout=cat.layout(info),
+        )
+    extended = {}
+    for pos, text in selected_text.items():
+        whole = {k: v for k, v in chosen[pos].items()
+                 if k not in ("omitted_before", "omitted_after", "visible_questions", "omitted_questions")}
+        whole.update(text=text, offset=0, truncated=False)
+        extended[pos] = whole
     cat.validate({x["relative_path"] for x in chosen})
-    return page(
+    salt = [cat.s.binding, questions]
+    if adaptive:
+        # Pin the complete ordered pool too. A stale cursor must not silently
+        # pick up another version or different filtered same-document hits.
+        salt.append([detail, mode, exact_phrase, group_by_source, ranked])
+    result = page(
         dict(
             project=cat.project,
+            **interview_fields,
             query_count=len(questions),
+            requested_top_k=requested_top_k,
+            effective_top_k=top_k,
+            selected_count=len(chosen),
             candidates=len(hits),
             sources=len({canonical(x["relative_path"]) for x in chosen}),
             skipped=dict(skipped),
             failed=failures,
             partial=bool(failures or skipped),
-            next_action="仅为候选，请用 get_chunk_context 展开原文并核对版本。",
+            next_action=(
+                "候选不代表全文总数或独立证据数。节选用 get_chunk_context 传 kb、relative_path、edition、revision、layout 和 chunk_index 续读。"
+                if chosen else "本次筛选范围内没有可交付的命中。请检查稿本和索引状态，或放宽筛选后重查。"
+            ),
         ),
         "hits",
         chosen,
         max_bytes,
         cursor,
-        [cat.s.binding, questions],
+        salt,
+        extended=extended, receipt=receipt,
     )
+    if adaptive:
+        delivery.augment(result, (hits[k] for k in ranked), originals, max_bytes,
+                         grouped=group_by_source, receipt=receipt)
+    if cross_interview:
+        interviews.visible(result, questions)
+    return result
 
 
 def _chunks(
@@ -353,7 +510,7 @@ def _chunks(
         for row in store._conn.execute(sql, params):
             entry = dict(row)
             if entry["section"] in ("批注", "笔记") or "[批注 " in entry["content"]:
-                entry.update(content="〔私人批注或笔记，未交付〕", section="未交付")
+                entry.update(content="", section="未交付", unavailable="私人批注或笔记")
             yield entry
 
 
@@ -373,18 +530,9 @@ def outline(cat, info, max_bytes=BUDGET, cursor=None):
         if cat.kb == "theory"
         else cat.s.engine.config.primary_chunking
     )
-    toc = {}
-    if info["relative_path"].lower().endswith(".pdf"):
-        toc = {
-            pg: (level, title)
-            for level, title, pg in bookmarks(cat.s.path(cat.kb, info["relative_path"]))
-        }
-    last, level, label = None, None, ""
+    ranges = _bookmark_ranges(cat, info)
     for position, r in enumerate(_chunks(cat, info)):
-        if r["page_start"] != last and r["page_start"] in toc:
-            level, label = toc[r["page_start"]]
-        last = r["page_start"]
-        section = (label or r["section"] or "") if r["section"] != "按页补扫" else "按页补扫"
+        section = r["section"] or ""
         if (
             not sections
             or sections[-1]["section"] != section
@@ -393,8 +541,8 @@ def outline(cat, info, max_bytes=BUDGET, cursor=None):
             sections.append(
                 dict(
                     section=section,
-                    level=level,
-                    origin="bookmark" if label and section == label else "indexed",
+                    level=None,
+                    origin="indexed",
                     start_chunk=position,
                     page_start=r["page_start"],
                     count=0,
@@ -416,11 +564,37 @@ def outline(cat, info, max_bytes=BUDGET, cursor=None):
         )
         blk["estimated_chars"] += len(text) - overlap
         previous = text
+    estimate = sum(x["estimated_chars"] for x in sections)
+    order = "按页序和连续章节排列。start_chunk 是本目录的阅读位置。"
+    detected = [] if ranges else _detected(cat, info)
+    if detected:
+        supplements = [s for s in sections if s["section"] == "按页补扫"]
+        sections = detected + supplements
+        first = detected[0]
+        if first["page_start"] > 1 or first["start_offset"]:
+            sections.insert(0, dict(section="首标题前（按页查看）", origin="pages", page_start=1,
+                                    page_end=first["page_start"] if first["start_offset"] else first["page_start"]-1,
+                                    start_chunk=0))
+        sections.sort(key=lambda x: x["page_start"])
+        order = ("根据版面推测，可能有漏判。传 section_filter=完整章节名按原生文字精读，包含下级章节。"
+                 "start_chunk 从章内第 0 页起算。按物理页另查补扫和同名章节。")
+    if ranges:
+        # Do not infer TOC boundaries from a chunk spanning several chapters.
+        supplements = [s for s in sections if s["section"] == "按页补扫"]
+        sections = [dict(section=title, level=level, origin="bookmark",
+                         page_start=lo, page_end=hi, start_chunk=0)
+                    for level, title, lo, hi in ranges]
+        if ranges[0][2] > 1:
+            sections.insert(0, dict(section="书签前页", origin="pages", page_start=1,
+                                    page_end=ranges[0][2]-1, start_chunk=0))
+        sections.extend(supplements)
+        sections.sort(key=lambda x: x["page_start"])
+        order = "书签按物理页划分。精读可直接传 page_start 和 page_end，start_chunk 从此范围内第 0 页起算。"
     return page(
         dict(
-            document=info,
-            estimated_chars=sum(x["estimated_chars"] for x in sections),
-            order="按页序和连续章节排列。start_chunk 是本目录的阅读位置。",
+            document=dict(info, layout=cat.layout(info)),
+            estimated_chars=estimate,
+            order=order,
         ),
         "sections",
         sections,
@@ -429,7 +603,14 @@ def outline(cat, info, max_bytes=BUDGET, cursor=None):
     )
 
 
-def _physical_pages(cat, info, first, last, start, limit):
+def _detected(cat, info):
+    if not info["relative_path"].lower().endswith(".pdf") or not info.get("page_count"):
+        return []
+    from paper_rag.pdf_structure import outline as pdf_outline
+    return pdf_outline(cat.s.path(cat.kb, info["relative_path"]), info["source_version"])
+
+
+def _physical_pages(cat, info, first, last, start, limit, *, heading=None):
     # A single index chunk can span multiple PDF pages. Reading it back for one
     # selected page would import unrelated words from the next physical page.
     from paper_rag.page_ocr import record
@@ -449,7 +630,14 @@ def _physical_pages(cat, info, first, last, start, limit):
     pages = []
     for p, text in enumerate(_page_bodies(path, first, stop), first):
         supplement = extra.get(str(p))
-        if supplement:
+        if heading:
+            # Offsets are in the native, immutable reading layer. OCR supplements
+            # are separately accessible by physical page, without a section guess.
+            left = heading["start_offset"] if p == heading["page_start"] else 0
+            right = heading.get("end_offset", len(text)) if p == heading["page_end"] else len(text)
+            check(0 <= left <= right <= len(text), CHANGED)
+            text = text[left:right]
+        elif supplement:
             text = (text + "\n" + supplement).strip()
         pages.append(
             dict(
@@ -457,57 +645,58 @@ def _physical_pages(cat, info, first, last, start, limit):
                 page_start=p,
                 page_end=p,
                 location=f"PDF 第 {p} 页",
-                section="含按页补扫" if supplement else "原页",
-                content=text or "〔本页未提取到文字〕",
+                section=heading["section"] if heading else ("含按页补扫" if supplement else "原页"),
+                **({"page_offset": left, "supplement_not_included": bool(supplement)} if heading else {}),
+                content=text,
+                unavailable=None if text else "本页未提取到文字，请查看影印页",
             )
         )
     return pages
 
 
-def _bookmark_page_range(cat, info, section_filter: str) -> tuple[int, int] | None:
-    """Resolve a PDF bookmark section title (as emitted by outline()) to its physical page range."""
+def _bookmark_ranges(cat, info):
     if not info["relative_path"].lower().endswith(".pdf") or not info.get("page_count"):
-        return None
-    toc_list = bookmarks(cat.s.path(cat.kb, info["relative_path"]))
-    if not toc_list:
-        return None
-    toc = {pg: (level, title) for level, title, pg in toc_list}
-    spans: list[tuple[str, int, int]] = []
-    last, label = None, ""
-    for r in _chunks(cat, info):
-        if r["page_start"] != last and r["page_start"] in toc:
-            _, label = toc[r["page_start"]]
-        last = r["page_start"]
-        sec = (label or r["section"] or "") if r["section"] != "按页补扫" else "按页补扫"
-        p_start = r["page_start"] or 1
-        p_end = r["page_end"] or p_start
-        if not spans or spans[-1][0] != sec:
-            spans.append((sec, p_start, p_end))
-        else:
-            prev_sec, prev_s, prev_e = spans[-1]
-            spans[-1] = (prev_sec, min(prev_s, p_start), max(prev_e, p_end))
-    # Exact match first, then whitespace-collapsed match (e.g., "摘要" matches "摘  要")
-    for sec, ps, pe in spans:
-        if sec == section_filter:
-            return ps, pe
-    norm_target = re.sub(r"\s+", "", section_filter).casefold()
-    for sec, ps, pe in spans:
-        if re.sub(r"\s+", "", sec).casefold() == norm_target:
-            return ps, pe
-    # Fallback directly to raw PDF TOC entries if a bookmark page was merged mid-chunk
-    total_pages = int(info.get("page_count") or 0)
-    for idx, (lvl, title, pg) in enumerate(toc_list):
-        if title == section_filter or re.sub(r"\s+", "", title).casefold() == norm_target:
-            end_pg = total_pages or pg
-            for nxt_lvl, _, nxt_pg in toc_list[idx + 1 :]:
-                if nxt_lvl <= lvl and nxt_pg > pg:
-                    end_pg = nxt_pg - 1
-                    break
-            return pg, max(pg, end_pg)
+        return []
+    toc = bookmarks(cat.s.path(cat.kb, info["relative_path"]))
+    # First following heading at the same or a higher level closes a chapter.
+    pending, result = [], []
+    for level, title, start in toc:
+        while pending and result[pending[-1]][0] >= level:
+            prev = result[pending.pop()]
+            prev[3] = max(prev[2], start - 1)
+        pending.append(len(result))
+        result.append([level, title, start, info["page_count"]])
+    return result
+
+
+def _compact_title(s):
+    return "".join(s.split()).casefold()
+
+
+def _bookmark_page_range(cat, info, section_filter, *, ranges=None):
+    needle = _compact_title(section_filter)
+    if ranges is None:
+        ranges = _bookmark_ranges(cat, info)
+    spans = {(lo, hi) for _, title, lo, hi in ranges if _compact_title(title) == needle}
+    check(len(spans) <= 1, "有同名书签，请按目录中的起止页读取。")
+    return next(iter(spans), None)
+
+
+def _section_pages(cat, info, section_filter, start, limit):
+    bookmarks = _bookmark_ranges(cat, info)
+    if bookmarks:
+        span = _bookmark_page_range(cat, info, section_filter, ranges=bookmarks)
+        return _physical_pages(cat, info, *span, start, limit) if span else None
+    needle = _compact_title(section_filter)
+    hits = [s for s in _detected(cat, info) if _compact_title(s["section"]) == needle]
+    check(len(hits) <= 1, "有同名标题，请按目录中的起止页和页内位置核对。")
+    if hits:
+        h = hits[0]
+        return _physical_pages(cat, info, h["page_start"], h["page_end"], start, limit, heading=h)
     return None
 
 
-def read(
+def _read_rows(
     cat,
     info,
     *,
@@ -518,13 +707,18 @@ def read(
     section_filter=None,
     chunk_index=None,
     window=2,
-    max_bytes=BUDGET,
-    cursor=None,
 ):
-    check(0 <= start_chunk and 1 <= limit <= 30 and 0 <= window <= 10, "请核对阅读范围。")
+    check(
+        all(type(n) is int and 0 <= n < 2**31 for n in (start_chunk, limit, window))
+        and 1 <= limit <= 30 and window <= 10
+        and all(n is None or type(n) is int and 0 <= n < 2**31
+                for n in (chunk_index, page_start, page_end))
+        and (section_filter is None or isinstance(section_filter, str) and len(section_filter) <= 1000),
+        "请核对阅读范围。"
+    )
     focus = None
     if chunk_index is not None:
-        check(0 <= chunk_index < info["chunk_count"], MISSING)
+        check(chunk_index < info["chunk_count"], "焦点超出范围，请重新检索片段位置。")
         focus = (chunk_index - window, chunk_index + window)
         limit = window * 2 + 1
     if info["relative_path"].lower().endswith(".pdf") and (
@@ -533,6 +727,8 @@ def read(
         check(not section_filter, "按物理页精读时请去掉章节筛选。")
         rows = _physical_pages(cat, info, page_start, page_end, start_chunk, limit)
     else:
+        rows = _section_pages(cat, info, section_filter, start_chunk, limit) if section_filter and focus is None else None
+    if rows is None:
         rows = list(
             _chunks(
                 cat,
@@ -545,12 +741,12 @@ def read(
                 focus=focus,
             )
         )
-        if not rows and section_filter and focus is None:
-            bm_range = _bookmark_page_range(cat, info, section_filter)
-            if bm_range is not None:
-                rows = _physical_pages(cat, info, bm_range[0], bm_range[1], start_chunk, limit)
     check(rows, "未在指定范围找到正文，请先查看文档目录。")
+    gaps = 0
     if focus:
+        first = max(0, focus[0])
+        stop = min(info["chunk_count"], focus[1] + 1)
+        gaps = len(set(range(first, stop)).difference(row["chunk_index"] for row in rows))
         target = next((x for x in rows if x["chunk_index"] == chunk_index), None)
         check(target, CHANGED)
         if target["section"] == "按页补扫":
@@ -561,43 +757,213 @@ def read(
             ]
         else:
             rows = [x for x in rows if x["section"] != "按页补扫"]
+        # Keep the focus and closest neighbours on the first page. The original
+        # sequence is recoverable from chunk_index regardless of the byte limit.
+        rows.sort(key=lambda x: (abs(x["chunk_index"] - chunk_index), x["chunk_index"]))
     parts = []
     for ch in rows[:limit]:
-        verified = scan_pages.verified(
-            cat.s.engine, cat.kb, cat.project, info["relative_path"], info["doc_id"], ch
+        part = {k: ch[k] for k in ("chunk_index", "location", "section", "page_start", "page_end")}
+        part.update(
+            offset=0, text=ch["content"], continues=False,
+            focus=focus is not None and ch["chunk_index"] == chunk_index,
         )
-        text = ch.pop("content")
-        width = max(50, min(1200, (max_bytes - 900) // 6))
-        for start in range(0, len(text), width):
-            parts.append(
-                dict(
-                    chunk_index=ch["chunk_index"],
-                    location=ch["location"],
-                    section=ch["section"],
-                    page_start=ch["page_start"],
-                    page_end=ch["page_end"],
-                    offset=start,
-                    text=text[start : start + width],
-                    continues=start + width < len(text),
-                    focus=ch["chunk_index"] == chunk_index,
-                )
-            )
-        for citation in verified:
-            parts.append(
-                dict(
-                    chunk_index=ch["chunk_index"],
-                    verified_quote=citation["quote"],
-                    verified_location=citation["label"],
-                )
-            )
-    return page(
-        dict(
-            source=pin(info),
-            next_start_chunk=start_chunk + limit if len(rows) > limit else None,
-            order="有 next_cursor 时先续取本页，再用 next_start_chunk。",
-        ),
-        "parts",
-        parts,
-        max_bytes,
-        cursor,
+        if "page_offset" in ch:
+            part.update(page_offset=ch["page_offset"], origin="layout")
+            if ch["supplement_not_included"]:
+                part["page_check"] = "本页另有补扫文字，未按章节归入。请按物理页对照。"
+        if info["edition"] == "confirmed":
+            part["segment_id"] = ch["section"]
+        if (info["relative_path"].lower().endswith((".oxr.md", ".ocr.md"))
+                or ch["section"] in ("按页补扫", "含按页补扫")):
+            part["page_check"] = "识别文字请对照影印页，已核页码只适用于标注的原句。"
+        parts.append(part)
+        if not ch["content"]:
+            part["unavailable"] = ch.get("unavailable") or "未提取到正文"
+            continue
+        for citation in scan_pages.verified(
+            cat.s.engine, cat.kb, cat.project, info["relative_path"], info["doc_id"], ch
+        ):
+            parts.append(dict(chunk_index=ch["chunk_index"], verified_quote=citation["quote"],
+                              verified_location=citation["label"]))
+    return parts, start_chunk + limit if len(rows) > limit else None, gaps
+
+
+# The Studio bridge may add a delivery_id after the response is assembled.
+_RECEIPT_BYTES = 64
+_INVALID_CURSOR = "阅读范围或版本已变化。请核对检索位置，从本段开头重读。"
+_BUDGET_ERROR = "本次预算不足，请提高 max_bytes 或减少 ranges 中的区间数。"
+
+
+def _fit_part(row, offset, available):
+    """Split text on Python character boundaries, accounting for JSON escaping."""
+    key = "text" if "text" in row else "verified_quote"
+    text = row[key]
+    check(offset == 0 or 0 < offset < len(text), _INVALID_CURSOR)
+    if offset == 0 and size(row) <= available:
+        return row, 0
+    if not text:
+        return None, 0
+    piece = dict(row, offset=offset, continues=True)
+    if key == "verified_quote":
+        # A fragment is not a separately verified quotation.
+        del piece[key]
+        key = "verified_quote_part"
+    left, right = offset, min(len(text), offset + available)
+    while left < right:
+        mid = (left + right + 1) // 2
+        piece.update({key: text[offset:mid]}, continues=mid < len(text))
+        if size(piece) <= available:
+            left = mid
+        else:
+            right = mid - 1
+    if left == offset:
+        return None, 0
+    piece.update({key: text[offset:left]}, continues=left < len(text))
+    return piece, left if left < len(text) else 0
+
+
+def _cursor(signature, index, char):
+    return f"{fingerprint([signature, index, char])[:24]}:{index}:{char}"
+
+
+def _read_page(cat, info, *, layout, cursor, max_bytes, params, range_index=None):
+    current = cat.layout(info)
+    check(layout is None or layout == current, "切片位置已变化，请重新检索并携带新的 layout。")
+    rows, next_start, gaps = _read_rows(cat, info, **params)
+    source = dict(pin(info), layout=current)
+    # The offset is inside a real source row, independent of budget and of the
+    # number or order of other ranges on retry. It never substitutes for a grant.
+    signature = fingerprint([cat.s.binding, cat.s.project, source, params, rows])[:24]
+    start = char = 0
+    if cursor is not None:
+        match = isinstance(cursor, str) and re.fullmatch(r"([a-f0-9]{24}):(\d{1,10}):(\d{1,10})", cursor)
+        check(match, _INVALID_CURSOR)
+        start, char = int(match[2]), int(match[3])
+        check(start < len(rows) and cursor == _cursor(signature, start, char), _INVALID_CURSOR)
+    header = dict(
+        offset=start, total=len(rows), next_cursor=None,
+        missing=gaps + sum(bool(x.get("unavailable")) for x in rows),
     )
+    if range_index is None:
+        header.update(
+            source=source, project=cat.s.project, layout_checked=layout is not None,
+            next_start_chunk=next_start,
+            order=(
+                ("未核对旧切片位置。" if layout is None else "")
+                + "沿用原参数和 revision、layout。"
+                + ("先读焦点，按 chunk_index 和 offset 排回原序。续读传 cursor=next_cursor。"
+                   if "chunk_index" in params else "先传 cursor=next_cursor，再按 next_start_chunk 续读。")
+            ),
+        )
+    else:
+        header["range_index"] = range_index
+        if "limit" in params:
+            actual = sum("text" in row for row in rows)
+            header["missing"] += max(0, params["limit"] - actual)
+    # Leave space for the cursor, status, counts and parts envelope.
+    left = max_bytes - size(header) - 136
+    parts = []
+    index = start
+    while index < len(rows):
+        row = rows[index]
+        if range_index is not None:
+            row = dict(row, **source, range_index=range_index)
+        piece, tail = _fit_part(row, char, left - 1)
+        if piece is None:
+            check(parts, _BUDGET_ERROR)
+            break
+        parts.append(piece)
+        left -= size(piece) + 1
+        char = tail
+        if char:
+            break
+        index += 1
+    if index < len(rows):
+        header["next_cursor"] = _cursor(signature, index, char)
+    header["delivered_chars"] = sum(len(x.get("text", "")) for x in parts)
+    header["remaining"] = len(rows) - index
+    header["status"] = "partial" if header["remaining"] else "missing" if header["missing"] else "complete"
+    return header, parts
+
+
+def read(cat, info, *, layout=None, cursor=None, max_bytes=BUDGET, table_request=None, **params):
+    check(type(max_bytes) is int and 1024 <= max_bytes <= 60000, "返回上限应在 1024 至 60000 字节之间。")
+    if table_request is not None:
+        from paper_rag.table_review import read_cells
+        return read_cells(cat, info, layout, cursor, max_bytes - _RECEIPT_BYTES, table_request, params)
+    header, parts = _read_page(
+        cat, info, layout=layout, cursor=cursor, max_bytes=max_bytes - _RECEIPT_BYTES, params=params
+    )
+    return dict(header, parts=parts)
+
+
+def _read_range(scope, kb, item, index, budget):
+    check(isinstance(item, dict), "请按区间逐项提供来源和位置。")
+    args = item.copy()
+    check(args.pop("kb", kb) == kb and args.pop("project", scope.project) == scope.project,
+          "请在同一个项目和资料库内读取。")
+    rel, edition = args.pop("relative_path", None), args.pop("edition", None)
+    revision, layout = args.pop("revision", None), args.pop("layout", None)
+    cursor = args.pop("cursor", None)
+    check(isinstance(rel, str) and 0 < len(rel) <= 1000 and edition in ("original", "confirmed")
+          and isinstance(revision, str) and revision and isinstance(layout, str) and layout,
+          "请从命中或目录提供 relative_path、实际 edition、revision 和 layout。")
+    if "chunk_index" in args:
+        check(args["chunk_index"] is not None and args.keys() <= {"chunk_index", "window"},
+              "焦点范围请只提供 chunk_index 和 window。")
+    elif "page_start" in args:
+        lo, hi = args["page_start"], args.get("page_end")
+        check(args.keys() == {"page_start", "page_end"} and rel.lower().endswith(".pdf")
+              and type(lo) is int and type(hi) is int and 1 <= lo <= hi < lo + 30,
+              "物理页范围请提供 PDF 的 page_start 和 page_end，每段最多 30 页。")
+        args["limit"] = hi - lo + 1
+    else:
+        check(args.keys() == {"start_chunk", "limit"},
+              "请提供 start_chunk 和 limit、PDF 起止页，或 chunk_index 和 window。")
+    cat = scope.catalog(kb)
+    info = cat.resolve(rel, edition=edition, revision=revision)
+    header, parts = _read_page(cat, info, layout=layout, cursor=cursor,
+                               max_bytes=budget, params=args, range_index=index)
+    return cat, header, parts
+
+
+def read_ranges(scope, kb, ranges, max_bytes=BUDGET, **single):
+    """Return independent range cursors. Keep flat source-pinned parts for Studio receipts."""
+    check(type(max_bytes) is int and 1024 <= max_bytes <= 60000, "返回上限应在 1024 至 60000 字节之间。")
+    check(isinstance(ranges, list) and 1 <= len(ranges) <= 8, "每次请提供一至八个阅读区间。")
+    defaults = {"edition": "auto", "start_chunk": 0, "limit": 10}
+    check(all(value == defaults.get(key) for key, value in single.items()),
+          "多段读取请将来源、位置和续读参数分别填入 ranges 各项。")
+    data = dict(
+        project=scope.project, kb=kb, ranges=[], parts=[], partial=False,
+        order="按 range_index 对应输入。只重传未完成的区间，保留各自参数，将 next_cursor 填入该项 cursor。",
+    )
+    left = max_bytes - size(data) - _RECEIPT_BYTES
+    check(left >= 180 * len(ranges), _BUDGET_ERROR)
+    pages = []
+    for index, item in enumerate(ranges):
+        budget = left // (len(ranges) - index)
+        try:
+            result = _read_range(scope, kb, item, index, budget)
+            _, header, parts = result
+            left -= size(header) + 1 + sum(size(x) + 1 for x in parts)
+            pages.append(result)
+        except (OSError, ValueError, RuntimeError) as exc:
+            message = explain(exc, "file")
+            header = dict(range_index=index, status="error", error=message)
+            if size(header) + 1 > budget:
+                header["error"] = _BUDGET_ERROR
+            left -= size(header) + 1
+            pages.append((None, header, []))
+    for cat, header, parts in pages:
+        if cat is not None:
+            try:
+                cat.validate()
+            except (OSError, ValueError, RuntimeError) as exc:
+                header = dict(range_index=header["range_index"], status="error", error=explain(exc, "file"))
+                parts = []
+        data["ranges"].append(header)
+        data["parts"].extend(parts)
+        data["partial"] |= header["status"] != "complete"
+    check(size(data) <= max_bytes - _RECEIPT_BYTES, _BUDGET_ERROR)
+    return data

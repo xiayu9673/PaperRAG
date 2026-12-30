@@ -7,7 +7,7 @@ from pathlib import Path
 from docx import Document
 from playwright.sync_api import expect
 
-from tests.browser_menus import select_panel
+from tests.browser_menus import check_visible_controls, select_panel
 from tests.browser_comparison_e2e import seed
 from tests.browser_research_e2e import main
 
@@ -37,9 +37,7 @@ def exercise(page, engine, base, requests):
             """()=>[...document.querySelectorAll('.main-canvas,.view.active,.qc-nav,.qc-columns,.qc-index,.qc-main,.qp-contrast,.ev-dialog[open],.ev-dialog-body,.qf-report,.qp-claim,.qp-claim select,.qf-line')].filter(e=>e.clientWidth>0&&e.scrollWidth>e.clientWidth+1).map(e=>e.className)"""
         )
         assert not errors, errors
-        assert page.evaluate("""()=>{const a=document.querySelector('#btn-open-settings'),b=document.querySelector('#btn-notifications'),s=document.querySelector('.sidebar-scroll');
-          return (innerHeight<820||s.scrollHeight<=s.clientHeight+1)&&Math.abs(a.offsetWidth-b.offsetWidth)<=1&&
-          [...document.querySelectorAll('.ev-dialog[open] footer')].every(e=>e.getBoundingClientRect().bottom<=innerHeight+1)}""")
+        check_visible_controls(page)
 
     def choose(parent, all_rows):
         parent.locator('[data-qa="sources"]').click()

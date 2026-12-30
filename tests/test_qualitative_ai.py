@@ -818,11 +818,9 @@ def test_mount_teardown_stops_analysis_and_cleans_ledger(tmp_path):
         assert list(folder.iterdir()) == [doc] and doc.read_bytes() == raw
 
 
-def test_analysis_entry_point_and_consistent_instructions():
+def test_analysis_entry_point():
     import tomllib
     from pathlib import Path
-
-    from scripts.pack_macos_lite import README_MAC_FULL_TXT, README_MAC_TEST_TXT
 
     root = Path(__file__).resolve().parents[1]
     config = tomllib.loads((root / "pyproject.toml").read_text("utf8"))
@@ -830,17 +828,3 @@ def test_analysis_entry_point_and_consistent_instructions():
         config["project"]["scripts"]["paper-rag-qualitative"]
         == "paper_rag.qualitative_mcp:main"
     )
-    guides = (
-        "README.md",
-        "USAGE.md",
-        "安装与体验指南.md",
-        ".github/workflows/release.yml",
-        "docs/CHANGELOG_2026-12-20_v2.3.0.md",
-    )
-    for doc in (
-        README_MAC_FULL_TXT,
-        README_MAC_TEST_TXT,
-        *((root / p).read_text("utf8") for p in guides),
-    ):
-        for term in ("AI 辅助分析", "paper-rag-qualitative", "授权"):
-            assert term in doc

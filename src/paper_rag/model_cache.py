@@ -73,6 +73,31 @@ def bge_cache_files(cache_dir: Path) -> tuple[Path, dict[str, int]] | None:
     return snapshot, expected
 
 
+def distribution_model_files(root: Path) -> list[tuple[Path, str]]:
+    """Only the two runtime models and a strictly formatted snapshot pointer."""
+    cache = root / "knowledge_base" / ".cache"
+    repo = cache / "fastembed" / ("models--" + BGE_ONNX_REPO.replace("/", "--"))
+    ref = repo / "refs/main"
+    qwen = cache / "qwen3-onnx"
+    if cache.resolve() != cache or ref.resolve() != ref or not ref.is_file():
+        raise RuntimeError("请检查离线模型目录及版本文件。")
+    raw = ref.read_bytes()
+    if not re.fullmatch(rb"[a-f0-9]{40}(?:\r?\n)?", raw):
+        raise RuntimeError("离线模型的版本文件不正确。")
+    snapshot = repo / "snapshots" / raw.decode("ascii").strip()
+    files = [(ref, ref.relative_to(root).as_posix())]
+    for directory, specs in ((qwen, QWEN3_FILES), (snapshot, BGE_FILES)):
+        for name, size in specs.items():
+            path = directory / name
+            actual = path.resolve(strict=True)
+            # Hugging Face snapshots may point to a blob within this model.
+            blob = directory == snapshot and actual.parent == repo / "blobs"
+            if (actual != path and not blob) or not actual.is_file() or actual.stat().st_size != size:
+                raise RuntimeError("离线模型资源不匹配，请核对版本和文件。")
+            files.append((actual, path.relative_to(root).as_posix()))
+    return files
+
+
 def default_cache_status(cache_dir: Path) -> dict[str, bool]:
     snapshot = bge_cache_files(fastembed_cache_dir(cache_dir))
     return {

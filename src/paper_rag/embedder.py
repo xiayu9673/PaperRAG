@@ -261,6 +261,8 @@ class LocalEmbedder:
         self._cache_dir = cache_dir
         self._idle_unload_seconds = max(0, int(idle_unload_seconds))
         self._lock = threading.RLock()
+        self._priority = threading.Condition()
+        self._page_writers = 0
         self._model = None
         self._dim: int | None = None
         self._last_used_at: float = 0.0
@@ -288,7 +290,9 @@ class LocalEmbedder:
         if self._idle_unload_seconds <= 0:
             return
         if self._timer is not None:
-            self._timer.cancel()
+            # The timer consults _last_used_at and reschedules itself. Avoid
+            # starting a new thread for every eight passages in a large book.
+            return
         timer = threading.Timer(self._idle_unload_seconds, self._maybe_unload)
         timer.daemon = True
         timer.start()
@@ -394,6 +398,43 @@ class LocalEmbedder:
         if self._uses_e5_prefix():
             return f"query: {query}"
         return query
+
+    def embed_index(self, texts, progress_cb=None):
+        """Yield the shared model between native batches without changing their boundaries."""
+        if len(texts) <= 8:
+            return self.embed_documents(texts, progress_cb=progress_cb)
+        parts = []
+        for start in range(0, len(texts), 8):
+            def report(evt, offset=start):
+                if evt.get("event") == "embedding":
+                    evt = dict(evt, done=offset + evt["done"], total=len(texts))
+                progress_cb(evt)
+
+            with self._priority:
+                self._priority.wait_for(lambda: not self._page_writers)
+            parts.append(self.embed_documents(texts[start:start + 8], progress_cb=report if progress_cb else None))
+        return np.vstack(parts)
+
+    def embed_page_edits(self, texts, progress):
+        with self._priority:
+            self._page_writers += 1
+        try:
+            if not self._lock.acquire(blocking=False):
+                progress("queued", "正在等待本机检索模型完成当前小批次")
+                self._lock.acquire()
+            try:
+                progress("embedding", "正在生成补扫页的检索向量")
+                def report(evt):
+                    if evt.get("event") == "embedding":
+                        progress("embedding", f"正在生成补扫页的检索向量 · {evt['done']}/{evt['total']} 片段")
+
+                return self.embed_documents(texts, progress_cb=report)
+            finally:
+                self._lock.release()
+        finally:
+            with self._priority:
+                self._page_writers -= 1
+                self._priority.notify_all()
 
     def embed_documents(
         self,

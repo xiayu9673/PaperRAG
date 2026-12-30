@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import inspect
 import json
 import os
 import re
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -16,7 +16,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from paper_rag import page_ocr
+from paper_rag import page_ocr, recognition_guard
 from paper_rag.chunker import TextChunk, chunk_primary_document, chunk_theory_document
 from paper_rag.cleaning import CleaningWorkbenchService
 from paper_rag.config import MountConflict, RagConfig, load_config, validate_project_name
@@ -33,7 +33,7 @@ from paper_rag.parsers import (
     needs_derived_page_index,
     parse_document,
 )
-from paper_rag.feedback import document_issue, explain, validate_query
+from paper_rag.feedback import InputProblem, document_issue, explain, validate_query
 from paper_rag.platform_utils import is_path_within
 from paper_rag.ranking import (
     Memo, SearchStopped, admit_supplements, batch_key, batches, by_library, combine, digest, needs_more,
@@ -162,7 +162,7 @@ def _has_real_ocr_body(md_path: Path) -> bool:
     return bool(stripped_lines)
 
 
-def find_valid_derived_text(pdf_path: Path, root_dir: Path) -> str | None:
+def find_valid_derived_text(pdf_path: Path, root_dir: Path, store=None, project="") -> str | None:
     """Return relative path to valid `.oxr.md` or `.ocr.md` sibling if present and inside `root_dir`."""
     if pdf_path.suffix.lower() != ".pdf":
         return None
@@ -170,7 +170,7 @@ def find_valid_derived_text(pdf_path: Path, root_dir: Path) -> str | None:
         cand = pdf_path.with_name(f"{pdf_path.stem}{suffix}")
         if cand.is_symlink() or not is_path_within(cand, root_dir):
             continue
-        if _has_real_ocr_body(cand):
+        if _has_real_ocr_body(cand) and recognition_guard.matches(cand, pdf_path, store, project, root_dir):
             try:
                 return normalize_nfc(cand.relative_to(root_dir).as_posix())
             except ValueError:
@@ -250,6 +250,8 @@ def _call_embed_documents(
     texts: list[str],
     progress_cb: Callable[[dict[str, Any]], None] | None = None,
 ) -> np.ndarray:
+    if isinstance(embedder, LocalEmbedder):
+        return embedder.embed_index(texts, progress_cb)
     if progress_cb is not None and _accepts_kwarg(embedder.embed_documents, "progress_cb"):
         return embedder.embed_documents(texts, progress_cb=progress_cb)
     return embedder.embed_documents(texts)
@@ -276,6 +278,13 @@ def _call_rerank_score(
     return reranker.score(query, documents)
 
 
+def _stop_check(cancelled):
+    def check():
+        if cancelled is not None and cancelled.is_set():
+            raise SearchStopped()
+    return check
+
+
 def compute_file_sha256(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -285,6 +294,40 @@ def compute_file_sha256(path: Path) -> str:
                 break
             h.update(block)
     return h.hexdigest()
+
+
+def _unchanged(path, original, expected):
+    if (path.is_symlink() or recognition_guard.identity(path.stat()) != recognition_guard.identity(original)
+            or compute_file_sha256(path) != expected
+            or recognition_guard.identity(path.stat()) != recognition_guard.identity(original)):
+        raise InputProblem("同步时文件已变化。本次未入库，请重新同步。")
+
+
+def _selected_ocr_file(path, pair):
+    if path in pair:
+        return True
+    # macOS may enumerate a decomposed filename for an NFC request.
+    for selected in pair:
+        if normalize_nfc(str(path)) == normalize_nfc(str(selected)):
+            try:
+                return path.samefile(selected)
+            except OSError:
+                return False
+    return False
+
+
+def _lineage_ok(path, root, project, store, report):
+    if not path.name.lower().endswith((".ocr.md", ".oxr.md")):
+        return True
+    pdf = path.with_suffix("").with_suffix(".pdf")
+    if not pdf.is_file() and pdf.with_suffix(".PDF").is_file():
+        pdf = pdf.with_suffix(".PDF")
+    if recognition_guard.matches(path, pdf, store, project, root, remember=True):
+        return True
+    rel = path.relative_to(root).as_posix()
+    report.warnings.append({"file": (project + "/" if project else "") + rel,
+                            "warnings": ["原 PDF 或旧识别稿已变化、移走，或缺少版本凭据。旧稿已保留，请找回配套原件与识别稿后同步，或核对后重新识别。"]})
+    return False
 
 
 def _discover_sub_kb_dirs(root_dir: Path, max_depth: int = 2) -> list[str]:
@@ -375,6 +418,8 @@ class DualKnowledgeEngine:
         self._auto_ocr_fn: Callable[[list[Path]], list[str]] | None = None
 
     def close(self) -> None:
+        self._vectors.clear()
+        self._scores.clear()
         self.theory_store.close()
         self.primary_store.close()
         self.studio_store.close()
@@ -683,11 +728,49 @@ class DualKnowledgeEngine:
                 kb=kb, relative_path=pdf_rel, project=project, probed=True
             )
 
+    def _track_material(self, kb, project, rel, root, file_stat, digest, prev,
+                        annotations, origins, changes, report):
+        key = project, rel
+        base = root.stat()
+        ident = f"{base.st_dev}:{base.st_ino}:{file_stat.st_dev}:{file_stat.st_ino}"
+        prior = origins.get(key)
+        if prior == (digest, ident):
+            return
+        changes.append((*key, digest, ident))
+        # A replaced project or directory entry must not inherit a different
+        # work's notes. Normal in-place edits retain their annotation history.
+        old_hash = prior[0] if prior else (prev or {}).get("file_hash")
+        changed = old_hash and old_hash != digest and (not prior or prior[1] != ident or not prev)
+        archived = (project, ".paper-rag-history/" + digest + "/" + rel)
+        if (changed and key in annotations) or archived in annotations:
+            self.studio_store.separate_reused_path(kb, project, rel, old_hash if changed else "", digest)
+            annotations[key] = self.studio_store.get_annotation(kb, rel, project)
+            if changed:
+                report.warnings.append({"file": rel, "warnings": [
+                    "此位置已换成不同资料。旧批注已单独保留，恢复相同原件并同步可重新关联。"]})
+
+    def _parse_checked(self, path, digest, *, previous=None, **kwargs):
+        """Use exactly the bytes that were hashed, even if a live path is swapped twice."""
+        with tempfile.TemporaryDirectory(prefix="paperrag-index-") as tmp:
+            snapshot = Path(tmp) / path.name
+            h = hashlib.sha256()
+            with path.open("rb") as src, snapshot.open("xb") as dest:
+                while block := src.read(1024 * 1024):
+                    dest.write(block)
+                    h.update(block)
+            if h.hexdigest() != digest:
+                raise InputProblem("文件在扫描后变化，已停止本项。请重新同步。")
+            if previous and not previous.get("native_layout", 1):
+                store = self.get_store(kwargs["kb_type"])
+                kwargs["reuse"] = store.previous_pdf_vectors(previous, digest, self.embedder.model_name)
+            return self._parse_chunk_embed_file(file_path=snapshot, **kwargs)
+
     def _parse_chunk_embed_file(
         self,
         *,
         file_path: Path,
         kb_type: str,
+        reuse: dict[str, np.ndarray] | None = None,
         display_name: str,
         file_index: int = 1,
         file_total: int = 1,
@@ -704,6 +787,14 @@ class DualKnowledgeEngine:
         str,
     ]:
         """Parse, chunk, and embed one file; long PDFs (>= threshold) auto-run in page batches and merge."""
+        def encode(chunks, callback):
+            texts = [c.content for c in chunks]
+            if not reuse or not texts:
+                return _call_embed_documents(self.embedder, texts, progress_cb=callback)
+            missing = [t for t in texts if t not in reuse]
+            fresh = iter(_call_embed_documents(self.embedder, missing, progress_cb=callback)) if missing else iter(())
+            return np.stack([reuse[t] if t in reuse else next(fresh) for t in texts])
+
         threshold = self.config.parsing.long_pdf_threshold_pages
         batch_pages = self.config.parsing.pdf_batch_pages
         chunk_fn = (
@@ -771,6 +862,8 @@ class DualKnowledgeEngine:
                             ParsedBlock(
                                 text=blk.text,
                                 section=sec,
+                                section_spans=blk.section_spans,
+                                starts_section=blk.starts_section,
                                 page_start=blk.page_start,
                                 page_end=blk.page_end,
                                 line_start=blk.line_start,
@@ -820,6 +913,8 @@ class DualKnowledgeEngine:
                             if ch.section:
                                 carry_section = ch.section
                         last_ch = batch_chunks[-1]
+                        # Preserve ranking context while carrying the actual first
+                        # page touched by the suffix, not merely the chunk end.
                         tail_text = _extract_batch_tail_overlap(
                             last_ch.content, max_carry_chars
                         )
@@ -827,7 +922,7 @@ class DualKnowledgeEngine:
                             carry_overlap_block = ParsedBlock(
                                 text=tail_text,
                                 section=last_ch.section or carry_section,
-                                page_start=last_ch.page_end,
+                                page_start=last_ch.suffix_page(tail_text),
                                 page_end=last_ch.page_end,
                                 line_start=last_ch.line_end,
                                 line_end=last_ch.line_end,
@@ -881,11 +976,7 @@ class DualKnowledgeEngine:
                                     }
                                 )
 
-                        batch_emb = _call_embed_documents(
-                            self.embedder,
-                            [c.content for c in batch_chunks],
-                            progress_cb=_on_long_pdf_emb,
-                        )
+                        batch_emb = encode(batch_chunks, _on_long_pdf_emb)
                         if batch_emb.shape[0] > 0:
                             emb_parts.append(batch_emb)
                 else:
@@ -995,11 +1086,7 @@ class DualKnowledgeEngine:
                     }
                 )
 
-        embeddings = _call_embed_documents(
-            self.embedder,
-            [c.content for c in chunks],
-            progress_cb=_on_std_emb,
-        )
+        embeddings = encode(chunks, _on_std_emb)
         return (
             parsed.title,
             parsed.author,
@@ -1018,6 +1105,7 @@ class DualKnowledgeEngine:
         root_dir: Path,
         read_only: bool,
         page_reviewed: bool = False,
+        source_project: str = "",
         page_count: int,
         warnings: list[str],
         display_name: str,
@@ -1059,7 +1147,13 @@ class DualKnowledgeEngine:
                 return None, warnings
 
         out_path = file_path.with_name(f"{file_path.stem}.ocr.md")
-        existed_before = out_path.exists()
+        # An unverified historical sidecar belongs to the researcher too.
+        if out_path.exists():
+            return None, warnings
+
+        def validate_auto(staged, pages):
+            if out_path.exists() or count_effective_ocr_chars(staged) < max(1, pages) * cfg.auto_local_ocr_min_chars_per_page:
+                raise ValueError("自动识别内容不足或已有识别稿。")
 
         def _on_auto_ocr(evt: dict[str, Any]) -> None:
             if event_cb is None:
@@ -1085,31 +1179,20 @@ class DualKnowledgeEngine:
             _on_auto_ocr({"batch_index": 0, "total_batches": 1, "page_count": page_count})
 
         try:
+            epoch = self.studio_store.scan_epoch
             res = parse_pdf_with_local_ocr(
                 file_path,
                 cache_dir=self.config.model_cache_dir,
                 batch_pages=min(10, page_count),
                 progress_cb=_on_auto_ocr,
                 ocr_images_fn=self._auto_ocr_fn,
+                validate_output=validate_auto,
             )
-            effective_chars = count_effective_ocr_chars(res.output_md)
-            min_chars = max(1, page_count) * cfg.auto_local_ocr_min_chars_per_page
-            if (
-                res.recognized_pages <= 0
-                or effective_chars < min_chars
-                or not _has_real_ocr_body(res.output_md)
-            ):
-                if not existed_before:
-                    with contextlib.suppress(OSError):
-                        res.output_md.unlink(missing_ok=True)
-                updated = list(warnings)
-                updated.append("自动本地 OCR 未识别出足够正文，建议改用云端 OXR 深度解析。")
-                return None, updated
+            from paper_rag.scan_proof import store_ocr
+            store_ocr(self.studio_store, "primary" if source_project else "theory", source_project,
+                      normalize_nfc(file_path.relative_to(root_dir).as_posix()), res, epoch)
             return res.output_md, warnings
         except Exception:
-            if not existed_before:
-                with contextlib.suppress(OSError):
-                    out_path.unlink(missing_ok=True)
             updated = list(warnings)
             updated.append("自动本地 OCR 识别失败，建议改用云端 OXR 深度解析。")
             return None, updated
@@ -1119,8 +1202,12 @@ class DualKnowledgeEngine:
         force_reindex: bool = False,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
         event_cb: Callable[[dict[str, Any]], None] | None = None,
+        *,
+        ocr_pair: tuple[Path, Path] | None = None,
     ) -> SyncReport:
         """Incrementally sync `theory_dir` into physically isolated `theory.db` (serialized)."""
+        if ocr_pair is not None and force_reindex:
+            raise ValueError("批量识别仅限当前资料的增量同步。")
         acquired = self._theory_sync_lock.acquire(blocking=False)
         if not acquired:
             if event_cb is not None:
@@ -1131,6 +1218,7 @@ class DualKnowledgeEngine:
                 force_reindex=force_reindex,
                 progress_cb=progress_cb,
                 event_cb=event_cb,
+                ocr_pair=ocr_pair,
             )
         finally:
             self._theory_sync_lock.release()
@@ -1192,6 +1280,7 @@ class DualKnowledgeEngine:
         force_reindex: bool = False,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
         event_cb: Callable[[dict[str, Any]], None] | None = None,
+        ocr_pair: tuple[Path, Path] | None = None,
     ) -> SyncReport:
         self.reload_config_if_changed()
         self.config.ensure_directories()
@@ -1205,12 +1294,20 @@ class DualKnowledgeEngine:
 
         existing = {} if pre_reset else self.theory_store.get_indexed_documents()
         annotations = _normalize_annotations_map(self.studio_store.list_annotations("theory"))
+        broken = self.theory_store.incomplete_documents() if existing else frozenset()
+        origins = self.studio_store.material_origins("theory")
+        changes = []
         current_files = list(iter_indexable_files(self.config.theory_dir))
         seen_sources: set[str] = set()
         dirty_items: list[tuple[Path, str, str, str, str, os.stat_result, dict[str, Any] | None]] = []
         zero_chunk_upserts: list[dict[str, Any]] = []
 
+        old_pages = self.theory_store.get_meta("physical_page_overlap") != "2"
         for file_path in current_files:
+            if ocr_pair is not None and not _selected_ocr_file(file_path, ocr_pair):
+                continue
+            if not _lineage_ok(file_path, self.config.theory_dir, "", self.theory_store, report):
+                continue
             source_str = str(file_path.resolve())
             seen_sources.add(source_str)
             rel_path = normalize_nfc(file_path.relative_to(self.config.theory_dir).as_posix())
@@ -1225,11 +1322,17 @@ class DualKnowledgeEngine:
                 continue
 
             prev = existing.get(source_str)
+            self._track_material("theory", "", rel_path, self.config.theory_dir, file_stat,
+                                 file_hash, prev, annotations, origins, changes, report)
             imported_title = annotations.get(("", rel_path), {}).get("title")
             if (
                 not force_reindex
                 and prev is not None
                 and prev["file_hash"] == file_hash
+                and prev.get("native_layout", 1)
+                and prev["doc_id"] not in broken
+                and not (old_pages and file_path.suffix.lower() == ".pdf"
+                         and prev["page_count"] >= min(50, self.config.parsing.long_pdf_threshold_pages))
                 and not needs_derived_page_index(file_path, prev)
                 and prev["topic"] == topic
                 and prev["relative_path"] == rel_path
@@ -1253,6 +1356,7 @@ class DualKnowledgeEngine:
                 (file_path, source_str, rel_path, topic, file_hash, file_stat, prev)
             )
 
+        self.studio_store.record_origins(report.kb, changes, self.config)
         file_total = len(dirty_items)
         if event_cb is not None:
             event_cb(
@@ -1283,9 +1387,10 @@ class DualKnowledgeEngine:
                     embeddings,
                     batch_meta,
                     year,
-                ) = self._parse_chunk_embed_file(
-                    file_path=file_path,
+                ) = self._parse_checked(
+                    file_path, file_hash,
                     kb_type="theory",
+                    previous=None if force_reindex else prev,
                     display_name=rel_path,
                     file_index=file_idx,
                     file_total=file_total,
@@ -1293,8 +1398,9 @@ class DualKnowledgeEngine:
                     event_cb=event_cb,
                 )
                 reviewed = False
+                page_guard = None
                 if file_path.suffix.lower() == ".pdf":
-                    warnings, embeddings, reviewed = page_ocr.restore(
+                    warnings, embeddings, reviewed, page_guard = page_ocr.restore(
                         self, "theory", "", rel_path, file_path, file_hash, page_count, warnings, chunks, embeddings
                     )
                 if chunks and not model_checked:
@@ -1329,8 +1435,10 @@ class DualKnowledgeEngine:
                         }
                     )
 
+                _unchanged(file_path, file_stat, file_hash)
                 derived_ocr_md, warnings = self._maybe_auto_local_ocr(
-                    page_reviewed=reviewed,
+                    page_reviewed=reviewed or bool(prev and not prev.get("native_layout", 1)
+                                                   and prev["file_hash"] == file_hash),
                     file_path=file_path,
                     root_dir=self.config.theory_dir,
                     read_only=False,
@@ -1357,7 +1465,8 @@ class DualKnowledgeEngine:
                     "chunks": chunks,
                     "embeddings": embeddings,
                 }
-                self.theory_store.upsert_document(**upsert_kwargs)
+                _unchanged(file_path, file_stat, file_hash)
+                page_ocr.write_index(self, "theory", upsert_kwargs, page_guard)
                 if chunks:
                     report.searchable.add(rel_path)
                 if not chunks and not model_checked:
@@ -1373,8 +1482,8 @@ class DualKnowledgeEngine:
                     d_stat = derived_ocr_md.stat()
                     (
                         d_title, d_author, d_pages, d_warn, d_chunks, d_emb, _, _,
-                    ) = self._parse_chunk_embed_file(
-                        file_path=derived_ocr_md,
+                    ) = self._parse_checked(
+                        derived_ocr_md, d_hash,
                         kb_type="theory",
                         display_name=d_rel,
                         file_index=file_idx,
@@ -1398,6 +1507,8 @@ class DualKnowledgeEngine:
                                 for saved_zero in zero_chunk_upserts:
                                     self.theory_store.upsert_document(**saved_zero)
                                 zero_chunk_upserts.clear()
+                    _unchanged(derived_ocr_md, d_stat, d_hash)
+                    _unchanged(file_path, file_stat, file_hash)
                     self.theory_store.upsert_document(
                         source_path=d_source,
                         relative_path=d_rel,
@@ -1461,12 +1572,19 @@ class DualKnowledgeEngine:
             except Exception as exc:
                 report.errors.append({"file": rel_path, "error": explain(exc, "index")})
 
+        # A targeted OCR update cannot infer deletions or mark a library-wide
+        # page migration complete. Leave unrelated sources for the next sync.
+        if ocr_pair is not None:
+            return report
+
         for old_source, old_rec in existing.items():
             if old_source not in seen_sources:
                 if self.theory_store.delete_document_by_source(old_source):
                     report.deleted.append(str(old_rec["relative_path"]))
 
         if not report.errors:
+            if old_pages:
+                self.theory_store.set_meta("physical_page_overlap", "2")
             self.studio_store.prune_automatic_metadata("theory", {"": self.config.theory_dir}, seen_sources)
         return report
 
@@ -1476,6 +1594,8 @@ class DualKnowledgeEngine:
         force_reindex: bool = False,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
         event_cb: Callable[[dict[str, Any]], None] | None = None,
+        *,
+        ocr_pair: tuple[Path, Path] | None = None,
     ) -> SyncReport:
         """Incrementally sync project-scoped primary source folders into `primary.db` (serialized).
 
@@ -1484,6 +1604,8 @@ class DualKnowledgeEngine:
         global embedding model or vector dimension actually changed, in which case a
         store-wide reset is required and explicitly reported in `report.warnings`.
         """
+        if ocr_pair is not None and (force_reindex or not project):
+            raise ValueError("批量识别仅限当前资料的增量同步。")
         acquired = self._primary_sync_lock.acquire(blocking=False)
         if not acquired:
             if event_cb is not None:
@@ -1495,6 +1617,7 @@ class DualKnowledgeEngine:
                 force_reindex=force_reindex,
                 progress_cb=progress_cb,
                 event_cb=event_cb,
+                ocr_pair=ocr_pair,
             )
         finally:
             self._primary_sync_lock.release()
@@ -1506,6 +1629,7 @@ class DualKnowledgeEngine:
         force_reindex: bool = False,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
         event_cb: Callable[[dict[str, Any]], None] | None = None,
+        ocr_pair: tuple[Path, Path] | None = None,
     ) -> SyncReport:
         self.reload_config_if_changed()
         self.config.ensure_directories()
@@ -1543,6 +1667,9 @@ class DualKnowledgeEngine:
             self.studio_store.list_annotations("primary", project)
         )
         seen_sources: set[str] = set()
+        broken = self.primary_store.incomplete_documents() if existing else frozenset()
+        origins = self.studio_store.material_origins("primary", project)
+        changes = []
         unavailable_projects: set[str] = set()
         dirty_items: list[
             tuple[Path, Path, str, str, str, str, str, str, os.stat_result, dict[str, Any] | None]
@@ -1562,7 +1689,12 @@ class DualKnowledgeEngine:
                 continue
 
             archived = self.studio_store.archived_review_paths(proj_name)
+            old_pages = self.primary_store.get_meta("physical_page_overlap:" + proj_name) != "2"
             for file_path in iter_indexable_files(proj_dir):
+                if ocr_pair is not None and not _selected_ocr_file(file_path, ocr_pair):
+                    continue
+                if not _lineage_ok(file_path, proj_dir, proj_name, self.primary_store, report):
+                    continue
                 source_str = str(file_path.resolve())
                 seen_sources.add(source_str)
                 rel_path = normalize_nfc(file_path.relative_to(proj_dir).as_posix())
@@ -1577,14 +1709,20 @@ class DualKnowledgeEngine:
                     report.errors.append({"file": display_name, "error": explain(exc, "index")})
                     continue
 
+                prev = existing.get(source_str)
+                self._track_material("primary", proj_name, rel_path, proj_dir, file_stat,
+                                     file_hash, prev, annotations, origins, changes, report)
                 if rel_path in archived and self.studio_store.restore_review(proj_name, rel_path, file_hash):
                     annotations[(proj_name, rel_path)] = self.studio_store.get_annotation("primary", rel_path, proj_name)
-                prev = existing.get(source_str)
                 imported_title = annotations.get((proj_name, rel_path), {}).get("title")
                 if (
                     not force_reindex
                     and prev is not None
                     and prev["file_hash"] == file_hash
+                    and prev.get("native_layout", 1)
+                    and prev["doc_id"] not in broken
+                    and not (old_pages and file_path.suffix.lower() == ".pdf"
+                             and prev["page_count"] >= min(50, self.config.parsing.long_pdf_threshold_pages))
                     and not needs_derived_page_index(file_path, prev)
                     and prev["project"] == proj_name
                     and prev.get("sub_kb", "") == sub_kb
@@ -1620,6 +1758,7 @@ class DualKnowledgeEngine:
                     )
                 )
 
+        self.studio_store.record_origins(report.kb, changes, self.config)
         file_total = len(dirty_items)
         if event_cb is not None:
             event_cb(
@@ -1653,9 +1792,10 @@ class DualKnowledgeEngine:
                     embeddings,
                     batch_meta,
                     year,
-                ) = self._parse_chunk_embed_file(
-                    file_path=file_path,
+                ) = self._parse_checked(
+                    file_path, file_hash,
                     kb_type="primary",
+                    previous=None if force_reindex else prev,
                     display_name=display_name,
                     file_index=file_idx,
                     file_total=file_total,
@@ -1663,8 +1803,9 @@ class DualKnowledgeEngine:
                     event_cb=event_cb,
                 )
                 reviewed = False
+                page_guard = None
                 if file_path.suffix.lower() == ".pdf":
-                    warnings, embeddings, reviewed = page_ocr.restore(
+                    warnings, embeddings, reviewed, page_guard = page_ocr.restore(
                         self, "primary", proj_name, rel_path, file_path, file_hash, page_count, warnings, chunks, embeddings
                     )
                 if chunks and not model_checked:
@@ -1708,10 +1849,13 @@ class DualKnowledgeEngine:
                         }
                     )
 
+                _unchanged(file_path, file_stat, file_hash)
                 derived_ocr_md, warnings = self._maybe_auto_local_ocr(
-                    page_reviewed=reviewed,
+                    page_reviewed=reviewed or bool(prev and not prev.get("native_layout", 1)
+                                                   and prev["file_hash"] == file_hash),
                     file_path=file_path,
                     root_dir=item_proj_dir,
+                    source_project=proj_name,
                     read_only=self.config.has_mounted_name(proj_name),
                     page_count=page_count,
                     warnings=warnings,
@@ -1736,7 +1880,8 @@ class DualKnowledgeEngine:
                     "chunks": chunks,
                     "embeddings": embeddings,
                 }
-                self.primary_store.upsert_document(**upsert_kwargs)
+                _unchanged(file_path, file_stat, file_hash)
+                page_ocr.write_index(self, "primary", upsert_kwargs, page_guard)
                 if chunks:
                     report.searchable.add(display_name)
                 if not chunks and not model_checked:
@@ -1753,8 +1898,8 @@ class DualKnowledgeEngine:
                     d_stat = derived_ocr_md.stat()
                     (
                         d_title, d_author, d_pages, d_warn, d_chunks, d_emb, _, _,
-                    ) = self._parse_chunk_embed_file(
-                        file_path=derived_ocr_md,
+                    ) = self._parse_checked(
+                        derived_ocr_md, d_hash,
                         kb_type="primary",
                         display_name=d_display,
                         file_index=file_idx,
@@ -1778,6 +1923,8 @@ class DualKnowledgeEngine:
                                 for saved_zero in zero_chunk_upserts:
                                     self.primary_store.upsert_document(**saved_zero)
                                 zero_chunk_upserts.clear()
+                    _unchanged(derived_ocr_md, d_stat, d_hash)
+                    _unchanged(file_path, file_stat, file_hash)
                     self.primary_store.upsert_document(
                         source_path=d_source,
                         relative_path=d_rel,
@@ -1843,6 +1990,11 @@ class DualKnowledgeEngine:
             except Exception as exc:
                 report.errors.append({"file": display_name, "error": explain(exc, "index")})
 
+        # A targeted OCR update cannot infer deletions or mark a library-wide
+        # page migration complete. Leave unrelated sources for the next sync.
+        if ocr_pair is not None:
+            return report
+
         for old_source, old_rec in existing.items():
             if old_rec.get("project") in unavailable_projects:
                 continue
@@ -1855,6 +2007,10 @@ class DualKnowledgeEngine:
         if not report.errors:
             scanned = {normalize_nfc(name): root for name, root in target_projects.items()
                        if normalize_nfc(name) not in unavailable_projects}
+            for name in scanned:
+                marker = "physical_page_overlap:" + name
+                if self.primary_store.get_meta(marker) != "2":
+                    self.primary_store.set_meta(marker, "2")
             self.studio_store.prune_automatic_metadata("primary", scanned, seen_sources)
             if project is None and not unavailable_projects:
                 self.reload_config_if_changed()
@@ -1870,10 +2026,7 @@ class DualKnowledgeEngine:
         self, query, hits, top_k, progress_cb=None, *, mode="hybrid", preview=None, cancelled=None,
         stats=None, reserve=None, followups=None,
     ):
-        def check():
-            if cancelled is not None and cancelled.is_set():
-                raise SearchStopped()
-
+        check = _stop_check(cancelled)
         check()
         if not hits or not query.strip():
             return hits[:top_k]
@@ -1895,19 +2048,22 @@ class DualKnowledgeEngine:
             if progress_cb and evt.get("event") == "reranker_loading":
                 progress_cb(dict(stage="search", substage="reranker_loading", model=model.model_name))
 
+        def compute(group):
+            raw = _call_rerank_score(model, query, [h.content for h in group], progress_cb=loading)
+            values = tuple(round(float(x), 4) for x in raw)
+            if len(values) != len(group):
+                raise ValueError("精排返回的片段数不完整，请重新检索。")
+            return values
+
         def score(pool):
             nonlocal done, cached
             for group in batches(pool):
                 check()
                 key = batch_key(model_query, group)
-                values = self._scores.get(key)
-                if values is None:
-                    raw = _call_rerank_score(model, query, [h.content for h in group], progress_cb=loading)
-                    values = tuple(round(float(x), 4) for x in raw)
-                    if len(values) != len(group):
-                        raise ValueError("精排返回的片段数不完整，请重新检索。")
-                    self._scores.put(key, values)
-                else:
+                values, reused = self._scores.get_or_compute(
+                    key, model, lambda: compute(group), check if cancelled is not None else None,
+                )
+                if reused:
                     cached += len(group)
                 for hit, value in zip(group, values, strict=True):
                     hit.rerank_score = value
@@ -1987,7 +2143,7 @@ class DualKnowledgeEngine:
         # generated query, external model or new persisted index is involved.
         def recall(previous, check):
             def encode(part):
-                return self._compute_query_vec_with_progress(part, "semantic", None)[0]
+                return self._compute_query_vec_with_progress(part, "semantic", None, check=check)[0]
             return recall_focus(search, query, q_vec, mode, previous, encode, check, **filters)
         return recall
 
@@ -1996,6 +2152,8 @@ class DualKnowledgeEngine:
         query: str,
         mode: str,
         progress_cb: Callable[[dict[str, Any]], None] | None,
+        *,
+        check=None,
     ) -> tuple[np.ndarray | None, float]:
         if mode not in {"hybrid", "semantic"} or not query.strip():
             return None, 0.0
@@ -2021,11 +2179,10 @@ class DualKnowledgeEngine:
 
         embedder = self.embedder
         key = embedder.model_name, digest(query)
-        q_vec = self._vectors.get(key)
-        if q_vec is None:
-            q_vec = _call_embed_query(embedder, query, progress_cb=_on_q_emb)
-            self._vectors.put(key, q_vec.copy())
-        return q_vec, (time.perf_counter() - t0) * 1000.0
+        q_vec, _ = self._vectors.get_or_compute(
+            key, embedder, lambda: _call_embed_query(embedder, query, progress_cb=_on_q_emb).copy(), check,
+        )
+        return q_vec.copy(), (time.perf_counter() - t0) * 1000.0
 
     def search_theory(
         self,
@@ -2073,7 +2230,9 @@ class DualKnowledgeEngine:
 
         if use_rerank:
             reserve, followups = [], {}
-        q_vec, embed_ms = self._compute_query_vec_with_progress(query, mode, progress_cb)
+        q_vec, embed_ms = self._compute_query_vec_with_progress(
+            query, mode, progress_cb, check=_stop_check(cancelled) if cancelled is not None else None,
+        )
         if progress_cb is not None:
             progress_cb({"stage": "search", "substage": "hybrid_recall", "kb": "theory"})
         t_rec = time.perf_counter()
@@ -2181,7 +2340,9 @@ class DualKnowledgeEngine:
 
         if use_rerank:
             reserve, followups = [], {}
-        q_vec, embed_ms = self._compute_query_vec_with_progress(query, mode, progress_cb)
+        q_vec, embed_ms = self._compute_query_vec_with_progress(
+            query, mode, progress_cb, check=_stop_check(cancelled) if cancelled is not None else None,
+        )
         if progress_cb is not None:
             progress_cb({"stage": "search", "substage": "hybrid_recall", "kb": "primary"})
         t_rec = time.perf_counter()
@@ -2246,6 +2407,7 @@ class DualKnowledgeEngine:
         records: list[dict[str, Any]] = []
         seen_sources: set[str] = set()
         pending: set[str] = set()
+        broken = self.get_store(kb).incomplete_documents() if indexed_by_source else frozenset()
         norm_annotations = _normalize_annotations_map(annotations)
         norm_project = normalize_nfc(project)
 
@@ -2271,6 +2433,8 @@ class DualKnowledgeEngine:
 
                 if idx_rec is None:
                     sync_status = "pending_new"
+                elif not idx_rec.get("native_layout", 1) or idx_rec["doc_id"] in broken:
+                    sync_status = "pending_modified"
                 elif (idx_rec.get("source_stamp") != source_stamp(stat)
                       if idx_rec.get("source_stamp") else float(idx_rec["file_mtime"]) != stat.st_mtime):
                     sync_status = "pending_modified"
@@ -2307,8 +2471,12 @@ class DualKnowledgeEngine:
                     if (idx_rec and idx_rec.get("warnings_json"))
                     else []
                 )
+                if idx_rec and not idx_rec.get("native_layout", 1):
+                    raw_warnings.append("这份 PDF 的版面索引待更新。请关闭旧版工作台和旧版助手连接，再运行增量同步。")
+                elif idx_rec and idx_rec["doc_id"] in broken:
+                    raw_warnings.append("检索索引不完整，请运行增量同步以修复此文档。")
                 derived_rel = (
-                    find_valid_derived_text(file_path, root_dir)
+                    find_valid_derived_text(file_path, root_dir, self.get_store(kb), norm_project)
                     if file_path.suffix.lower() == ".pdf"
                     else None
                 )
@@ -2320,7 +2488,7 @@ class DualKnowledgeEngine:
                     else ""
                 )
 
-                pdf_chunks = int(idx_rec["chunk_count"]) if idx_rec else 0
+                pdf_chunks = int(idx_rec["chunk_count"]) if idx_rec and idx_rec.get("native_layout", 1) else 0
                 derived_chunks = 0
                 effective_sync_status = sync_status
                 companions = companions_by_pdf.get(src, [])
@@ -2341,6 +2509,15 @@ class DualKnowledgeEngine:
                 warnings, suppressed_warnings = filter_scanned_warnings(
                     raw_warnings, bool(derived_rel)
                 )
+                scan_count = re.search(r"(\d+)/(\d+) 页疑似扫描图片", " ".join(warnings))
+                pending_pages = int(scan_count[1]) if scan_count else None
+                drafts = 0
+                if idx_rec and ann.get("page_revision") and file_path.suffix.lower() == ".pdf" and sync_status == "synced":
+                    saved = page_ocr.record(
+                        self.studio_store.page_ocr_record(kb, norm_project, rel), idx_rec["file_hash"])
+                    if saved:
+                        drafts = len(saved.get("drafts", {}))
+                        pending_pages = max(0, len(saved["pages"]) - len(saved["ignored"]) - len(saved["texts"]) - drafts)
                 records.append(
                     {
                         "kb": kb,
@@ -2362,6 +2539,8 @@ class DualKnowledgeEngine:
                         "page_count": int(idx_rec["page_count"]) if idx_rec else 0,
                         "chunk_count": pdf_chunks if pdf_chunks > 0 else derived_chunks,
                         "derived_chunk_count": derived_chunks,
+                        "ocr_pending_pages": pending_pages,
+                        "ocr_draft_pages": drafts,
                         "warning_kind": document_issue(warnings)[0],
                         "warnings": document_issue(warnings)[1],
                         "suppressed_warnings": document_issue(suppressed_warnings)[1],
@@ -2388,7 +2567,7 @@ class DualKnowledgeEngine:
                 item["sync_status"] = "pending_modified"
         return records, len(pending)
 
-    def get_studio_overview(self) -> dict[str, Any]:
+    def get_studio_overview(self, *, include_ocr=False) -> dict[str, Any]:
         """Return full live dual-KB hierarchy, sub-KB coverage, gaps, and sync health."""
         self.reload_config_if_changed()
         self.config.ensure_directories()
@@ -2403,6 +2582,19 @@ class DualKnowledgeEngine:
             indexed_by_source=t_indexed,
             annotations=t_anns,
         )
+        # Only the local Studio needs per-document counters for its task banner.
+        # Keep file names, drafts and identifiers out of the MCP overview.
+        ocr_items = []
+
+        def collect_ocr(files):
+            ocr_items.extend(
+                {key: f[key] for key in ("kb", "project", "doc_id", "ocr_pending_pages", "ocr_draft_pages")}
+                for f in files if f["doc_id"] and f["warning_kind"] == "扫描件"
+                and f["sync_status"] == "synced" and not f["derived_text_rel_path"]
+            )
+
+        if include_ocr:
+            collect_ocr(t_files)
         t_settings = {
             s["sub_kb"]: s
             for s in self.studio_store.list_sub_kb_settings(kb="theory", project="")
@@ -2473,6 +2665,8 @@ class DualKnowledgeEngine:
             total_p_pending += p_pending
             if not is_ext:
                 total_p_warnings += sum(1 for f in p_files if f["has_warning"])
+                if include_ocr:
+                    collect_ocr(p_files)
 
             p_settings = {
                 s["sub_kb"]: s
@@ -2536,6 +2730,7 @@ class DualKnowledgeEngine:
                 "theory_file_count": len(t_files),
                 "primary_file_count": total_p_files,
                 "pending_sync_count": t_pending + total_p_pending,
+                **({"ocr_items": ocr_items} if include_ocr else {}),
                 "warning_count": sum(1 for f in t_files if f["has_warning"])
                 + total_p_warnings,
                 "open_gap_count": len(all_open_gaps),

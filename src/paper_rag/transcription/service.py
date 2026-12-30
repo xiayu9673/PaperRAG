@@ -19,7 +19,9 @@ from typing import BinaryIO
 from urllib.parse import quote
 
 import anyio
-from starlette.responses import FileResponse, JSONResponse
+from starlette.responses import JSONResponse, StreamingResponse, Response
+from functools import lru_cache
+from paper_rag.recognition_guard import identity
 
 from paper_rag.feedback import InputProblem, explain
 from paper_rag.materials import validate_kind
@@ -155,6 +157,46 @@ def _file_sha256(path: Path) -> str:
         while chunk := f.read(1024 * 1024):
             h.update(chunk)
     return h.hexdigest()
+
+
+@lru_cache(maxsize=64)
+def _verified_digest(path, stamp):
+    with path.open("rb") as stream:
+        if identity(os.fstat(stream.fileno())) != stamp:
+            return None
+        actual = hashlib.file_digest(stream, "sha256").hexdigest()
+        return actual if identity(os.fstat(stream.fileno())) == stamp else None
+
+
+def _playable(path, expected):
+    stamp = identity(path.stat())
+    # Windows ctime can be creation time, not the metadata change clock.
+    verify = _verified_digest.__wrapped__ if os.name == "nt" else _verified_digest
+    if verify(path, stamp) == expected and identity(path.stat()) == stamp:
+        return stamp
+    return None
+
+
+class _VerifiedAudio(StreamingResponse):
+    """Stream the same file handle checked before response headers are sent."""
+    def __init__(self, stream, stamp, start, end, status, mime, headers):
+        self._stream = stream
+        def read():
+            stream.seek(start)
+            left = end - start
+            while left:
+                chunk = stream.read(min(256 * 1024, left))
+                if not chunk or identity(os.fstat(stream.fileno())) != stamp:
+                    return
+                left -= len(chunk)
+                yield chunk
+        super().__init__(read(), status_code=status, media_type=mime, headers=headers)
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._stream.close()
 
 
 def _transcript_audio_sha256(path: Path) -> str:
@@ -537,6 +579,12 @@ class Draft:
             return len(self.recording.boundaries) - 1
         return 1
 
+    @property
+    def needs_key(self) -> bool:
+        if self.engine == ENGINE_FILETRANS:
+            return not self.results and self.remote["phase"] in ("ready", "submitted")
+        return len(self.results) < self.total
+
     def times(self) -> list[int]:
         if self.recording is not None:
             return [round(1000 * pos / audio.RATE) for pos in self.recording.boundaries]
@@ -576,7 +624,7 @@ class Draft:
                 remote_task_id=self.remote["task_id"],
                 submitted_at=self.remote["submitted_at"],
                 can_start=can_start,
-                needs_key=not self.results and phase in ("ready", "submitted"),
+                needs_key=self.needs_key,
                 temp_ttl_hours=filetrans.TEMP_TTL_HOURS,
                 result_ttl_hours=filetrans.RESULT_TTL_HOURS,
                 diarization_long_warning=(
@@ -608,7 +656,7 @@ class Draft:
             duration_ms=times[-1],
             estimate=qwen.estimate((times[-1] - start) / 1000),
             can_start=True,
-            needs_key=done < self.total,
+            needs_key=self.needs_key,
         )
 
     def checkpoint(self, root: Path) -> None:
@@ -750,6 +798,13 @@ class BatchItem:
     error: str = ""
     path: str = ""
     remote_phase: str = ""
+    receipt: dict = field(default_factory=dict)
+
+    @property
+    def runnable(self) -> bool:
+        if self.receipt:
+            return self.status != "done"
+        return self.status in ("pending", "failed", "paused") and self.draft is not None
 
     def close_audio(self) -> None:
         if self.draft is not None:
@@ -761,6 +816,7 @@ class BatchItem:
             name=self.name,
             filename=self.filename,
             source_path=self.source_path,
+            receipt=self.receipt,
             audio_sha256=self.audio_sha256,
             duration_ms=self.duration_ms,
             job=self.job,
@@ -804,6 +860,26 @@ class BatchDraft:
     expires: float = field(default_factory=lambda: time.monotonic() + TTL)
     stopping: bool = False
     active_draft: Draft | None = None
+    manifest_digest: str = ""
+
+    def skip_duplicates(self) -> None:
+        # Engine, mode, workspace, speakers and hotwords are common to this batch.
+        # A prior partial or submitted job can also be opened via two file names.
+        # Keep its progress on one item. Never issue a second poll or retry for that job.
+        seen = {i.audio_sha256: i.name for i in self.items
+                if i.receipt or i.status in ("done", "uncertain")}
+        for item in self.items:
+            if not item.runnable or not item.draft or not item.audio_sha256:
+                continue
+            if item.audio_sha256 not in seen:
+                seen[item.audio_sha256] = item.name
+                continue
+            item.close_audio()
+            item.draft = None
+            item.status = "duplicate"
+            item.error = f"与「{seen[item.audio_sha256]}」内容相同，本批跳过"
+            item.requests = 0
+            item.estimate = [0.0, 0.0]
 
     @property
     def model(self) -> str:
@@ -833,16 +909,13 @@ class BatchDraft:
         write_recognition(path, json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
 
     def preview(self, token: str) -> dict:
-        runnable = [i for i in self.items if i.status in ("pending", "failed", "paused") and i.draft is not None]
+        runnable = [i for i in self.items if i.runnable]
         skipped = [i for i in self.items if i.status == "skipped"]
         done = [i for i in self.items if i.status == "done"]
         blocked = [i for i in self.items if i.status == "uncertain"]
         low = round(sum(i.estimate[0] for i in runnable), 5)
         high = round(sum(i.estimate[1] for i in runnable), 5)
-        needs_key = any(
-            (not i.draft.results and (i.draft.engine != ENGINE_FILETRANS or i.draft.remote["phase"] in ("ready", "submitted")))
-            for i in runnable if i.draft is not None
-        )
+        needs_key = any(i.draft.needs_key for i in runnable if i.draft is not None)
         return dict(
             token=token,
             batch_id=self.batch_id,
@@ -862,6 +935,8 @@ class BatchDraft:
             skipped_count=len(skipped),
             blocked_count=len(blocked),
             duplicate_count=sum(1 for i in runnable if i.existing),
+            batch_duplicate_count=sum(i.status == "duplicate" for i in self.items),
+            recovery_count=sum(bool(i.receipt) for i in runnable),
             total_duration_ms=sum(i.duration_ms for i in runnable),
             total_requests=sum(i.requests for i in runnable),
             estimate=[low, high],
@@ -1288,7 +1363,7 @@ class Transcriptions:
                 items = data["items"]
                 done = sum(1 for i in items if i.get("status") == "done")
                 failed = sum(1 for i in items if i.get("status") in ("failed", "uncertain"))
-                skipped = sum(1 for i in items if i.get("status") == "skipped")
+                skipped = sum(1 for i in items if i.get("status") in ("skipped", "duplicate"))
                 remaining = len(items) - done - skipped
                 if remaining <= 0:
                     continue
@@ -1691,22 +1766,24 @@ class Transcriptions:
             return {"available": False, "audio_sha256": sha, "unlinked": True, "manual": manual}
 
         audio_path: Path | None = None
+        stamp = None
         stored = str(meta.get("stored") or "")
         if stored:
             try:
                 audio_dir = _audio_dir(root)
                 cand = check_unlinked(audio_dir / stored, audio_dir)
                 if cand.is_file() and not cand.is_symlink() and cand.suffix.lower() in _AUDIO_SUFFIXES:
-                    audio_path = cand
-            except InputProblem:
+                    stamp = _playable(cand, sha)
+                    if stamp:
+                        audio_path = cand
+            except (InputProblem, OSError):
                 audio_path = None
         if audio_path is None and meta.get("source_path"):
             try:
                 cand = Path(str(meta["source_path"]))
                 if cand.is_absolute() and not cand.is_symlink() and cand.is_file() and cand.suffix.lower() in _AUDIO_SUFFIXES:
-                    st = cand.stat()
-                    saved_stamp = meta.get("source_stamp")
-                    if saved_stamp == [int(st.st_size), int(st.st_mtime_ns)] or _file_sha256(cand) == sha:
+                    stamp = _playable(cand, sha)
+                    if stamp:
                         audio_path = cand
             except OSError:
                 audio_path = None
@@ -1720,7 +1797,8 @@ class Transcriptions:
             "path": audio_path,
             "name": str(meta.get("name") or audio_path.name),
             "ext": ext,
-            "size": audio_path.stat().st_size,
+            "size": stamp[2],
+            "verified_stamp": stamp,
             "mime": _AUDIO_MIMES.get(ext, "application/octet-stream"),
         }
 
@@ -1814,7 +1892,33 @@ class Transcriptions:
             "Content-Disposition": f"inline; filename*=UTF-8''{quote(resolved['name'])}",
             "X-Content-Type-Options": "nosniff",
         }
-        return FileResponse(str(audio_path), media_type=resolved["mime"], headers=headers)
+        size = resolved["size"]
+        start, end, status = 0, size, 200
+        headers["Accept-Ranges"] = "bytes"
+        raw = request.headers.get("range", "")
+        match = re.fullmatch(r"bytes=(\d{0,19})-(\d{0,19})", raw.strip(), re.I)
+        if match and any(match.groups()) and "if-range" not in request.headers:
+            a, b = match.groups()
+            start = int(a) if a else max(0, size - int(b))
+            end = min(size, int(b) + 1) if a and b else size
+            if not 0 <= start < end:
+                return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{size}"})
+            status = 206
+            headers["Content-Range"] = f"bytes {start}-{end-1}/{size}"
+        headers["Content-Length"] = str(end - start)
+        try:
+            stream = audio_path.open("rb")
+        except OSError:
+            return Response(status_code=404)
+        try:
+            stamp = resolved["verified_stamp"]
+            if identity(os.fstat(stream.fileno())) != stamp:
+                stream.close()
+                return Response(status_code=404)
+            return _VerifiedAudio(stream, stamp, start, end, status, resolved["mime"], headers)
+        except BaseException:
+            stream.close()
+            raise
 
     async def _bind_audio(self, request) -> dict:
         length = int(request.headers.get("content-length", "0"))
@@ -1974,7 +2078,10 @@ class Transcriptions:
                     rec_name = bound["name"]
                     def _extract_bound():
                         with bound["path"].open("rb") as stream:
-                            return audio.extract_clip(stream, bound["ext"], start_ms, end_ms)
+                            clip = audio.extract_clip(stream, bound["ext"], start_ms, end_ms)
+                        if clip[1] != bound["audio_sha256"]:
+                            raise InputProblem("录音已变化，请重新关联原文件。")
+                        return clip
                     wav, sha256, clamped_end = await anyio.to_thread.run_sync(_extract_bound)
                 else:
                     raise InputProblem("请先在清洗页关联本机录音。")
@@ -2138,6 +2245,7 @@ class Transcriptions:
 
     async def _register_batch_preview(self, batch: BatchDraft) -> dict:
         token = secrets.token_urlsafe(32)
+        batch.skip_duplicates()
         self.batch_previews[token] = batch
         asyncio.get_running_loop().call_later(TTL, self._drop_batch, token)
         res = batch.preview(token)
@@ -2256,7 +2364,10 @@ class Transcriptions:
         if not path.exists():
             raise InputProblem("未找到这份批量转写任务，可能已完成或已放弃。")
         try:
-            data = json.loads(path.read_bytes())
+            manifest = path.read_bytes()
+            data = json.loads(manifest)
+            if data.get("batch_id") != batch_id or data.get("project") != project:
+                raise ValueError
         except ValueError:
             raise InputProblem("批量任务进度文件已损坏，请放弃后重新选择。") from None
         engine = _parse_engine(data.get("engine", ENGINE_FLASH))
@@ -2285,10 +2396,18 @@ class Transcriptions:
                         job=job, status="done", path=str(raw.get("path") or ""),
                     ))
                     continue
-                if status == "skipped":
+                if raw.get("receipt"):
                     items.append(BatchItem(
                         index=idx, name=name, filename=filename, source_path=spath,
-                        status="skipped", error=str(raw.get("error") or ""),
+                        audio_sha256=sha, duration_ms=int(raw.get("duration_ms") or 0),
+                        job=job, status="recover", path=str(raw.get("path") or ""),
+                        receipt=raw["receipt"],
+                    ))
+                    continue
+                if status in ("skipped", "duplicate"):
+                    items.append(BatchItem(
+                        index=idx, name=name, filename=filename, source_path=spath,
+                        status=status, error=str(raw.get("error") or ""),
                     ))
                     continue
                 # Try direct Filetrans resume first if pending is submitted/uncertain/failed or has results
@@ -2342,6 +2461,7 @@ class Transcriptions:
             root_id=_stamp(root),
             items=items,
             created_at=str(data.get("created_at") or ""),
+            manifest_digest=hashlib.sha256(manifest).hexdigest(),
         )
 
     def _batch_start(self, project: str, token: str, data: dict) -> dict:
@@ -2353,24 +2473,30 @@ class Transcriptions:
         if batch.batch_id in self._active_batch_ids(project):
             raise InputProblem("这份批量任务已在转写或排队中，请到通知中心查看，无需重复提交。")
         root = self._check_root(project, batch.root_id, batch.folder)
-        runnable = [i for i in batch.items if i.status in ("pending", "failed", "paused") and i.draft is not None]
+        runnable = [i for i in batch.items if i.runnable]
         if not runnable:
             raise InputProblem("没有可执行的录音项。请核对跳过或锁定原因。")
         active_jobs = self._active_job_ids(project)
         if any(i.job and i.job in active_jobs for i in runnable):
             raise InputProblem("所选录音中有任务已在转写或排队中，请勿重复提交。")
+        for item in runnable:
+            if item.draft:
+                pending = _snapshot(root, item.job)
+                if (_file_sha256(pending) if pending.is_file() else "") != item.draft.previous:
+                    raise InputProblem("录音的转写进度已改变，请重新核对剩余范围。")
         if len(self.queue) >= MAX_QUEUED_TASKS:
             raise InputProblem(f"排队中的转写任务已达上限（{MAX_QUEUED_TASKS} 项）。请等前序任务完成后再添加。")
         if not isinstance(data.get("key", ""), str):
             raise InputProblem("请重新填写千问 API Key。", "key")
         key = data.get("key", "").strip() or self._key(batch.workspace)
-        needs_key = any(
-            (not i.draft.results and (i.draft.engine != ENGINE_FILETRANS or i.draft.remote["phase"] in ("ready", "submitted")))
-            for i in runnable if i.draft is not None
-        )
+        needs_key = any(i.draft.needs_key for i in runnable if i.draft is not None)
         if needs_key and not re.fullmatch(r"[!-~]{1,512}", key):
             raise InputProblem("请填写北京地域的千问 API Key。", "key")
-        has_prior_manifest = _batch_path(root, batch.batch_id).exists()
+        manifest = _batch_path(root, batch.batch_id)
+        has_prior_manifest = manifest.exists()
+        if (has_prior_manifest != bool(batch.manifest_digest)
+                or (has_prior_manifest and _file_sha256(manifest) != batch.manifest_digest)):
+            raise InputProblem("批量进度已经变化，请刷新后继续。")
         queued_behind = self._queue_busy_count() > 0
         self.batch_previews.pop(token, None)
         tid = self.tracker.start_task(
@@ -2456,7 +2582,10 @@ class Transcriptions:
                     rec_name = bound["name"]
                     def _extract_bound_cc():
                         with bound["path"].open("rb") as stream:
-                            return audio.extract_clip(stream, bound["ext"], start_ms, end_ms)
+                            clip = audio.extract_clip(stream, bound["ext"], start_ms, end_ms)
+                        if clip[1] != bound["audio_sha256"]:
+                            raise InputProblem("录音已变化，请重新关联原文件。")
+                        return clip
                     wav, sha256, clamped_end = await anyio.to_thread.run_sync(_extract_bound_cc)
                 else:
                     raise InputProblem("请先在清洗页关联本机录音。")
@@ -2847,11 +2976,7 @@ class Transcriptions:
         if not isinstance(data.get("key", ""), str):
             raise InputProblem("请重新填写千问 API Key。", "key")
         key = data.get("key", "").strip() or self._key(draft.workspace)
-        needs_key = (
-            (not draft.results and draft.remote["phase"] in ("ready", "submitted"))
-            if draft.engine == ENGINE_FILETRANS
-            else len(draft.results) < draft.total
-        )
+        needs_key = draft.needs_key
         if needs_key and not re.fullmatch(r"[!-~]{1,512}", key):
             raise InputProblem("请填写北京地域的千问 API Key。", "key")
         queued_behind = self._queue_busy_count() > 0
@@ -2885,7 +3010,45 @@ class Transcriptions:
         ))
         return {"task_id": tid, "job": draft.job, "engine": draft.engine, "queued": queued_behind}
 
-    def _save(self, draft: Draft) -> dict:
+    @staticmethod
+    def _receipt_id(batch: BatchDraft, item: BatchItem, digest: str) -> str:
+        fields = [batch.project, batch.batch_id, item.index, item.job, item.path, item.audio_sha256, digest]
+        return hashlib.sha256(json.dumps(fields).encode()).hexdigest()[:32]
+
+    def _complete_batch_file(self, batch: BatchDraft, item: BatchItem) -> bool:
+        # Called on first save and after interruption. No remote operation here.
+        with self.engine._primary_sync_lock:
+            root = self._check_root(batch.project, batch.root_id, batch.folder)
+            receipt = item.receipt
+            target = check_unlinked(root / item.path, root)
+            if (target.parent != root / batch.folder or target.suffix.lower() != ".json"
+                    or not target.is_file() or not _HEX64.fullmatch(item.audio_sha256)
+                    or receipt.get("id") != self._receipt_id(batch, item, _file_sha256(target))
+                    or _transcript_audio_sha256(target) != item.audio_sha256):
+                raise InputProblem("已保存的成稿已移动或变更，请核对原稿。本次未重新发送录音。")
+            self.engine.studio_store.set_material_kind(batch.project, item.path, "interview")
+            ledger.append_entry(
+                root, entry_id=receipt["id"], kind="batch", recording_name=item.filename.removesuffix(".json"),
+                audio_sha256=item.audio_sha256, duration_ms=item.duration_ms,
+                engine=batch.engine, model=batch.model, mode=batch.mode, hotword_count=len(batch.hotwords),
+                range_ms=receipt["range_ms"], requests_planned=receipt["planned"],
+                requests_sent=receipt["sent"], estimate_cny=receipt["estimate"],
+                usage=receipt["usage"], status="done",
+            )
+            snapshot = _snapshot(root, item.job)
+            if snapshot.is_file() and _file_sha256(snapshot) == receipt["checkpoint"]:
+                snapshot.unlink()
+            stats = self.engine.sync_primary(project=batch.project)
+            if batch.project + "/" + item.path not in stats.searchable:
+                raise InputProblem("成稿已保存，检索同步待重试。继续时只补同步。")
+            try:
+                info = self.bound_audio_info(batch.project, item.path)
+                return bool(info.get("available") and info.get("audio_sha256") == item.audio_sha256)
+            except Exception:
+                return False
+
+    def _save(self, draft: Draft, batch: BatchDraft | None = None,
+              item: BatchItem | None = None, accounting: dict | None = None) -> dict:
         with self.engine._primary_sync_lock:
             root = self._check(draft)
             content = draft.transcript()
@@ -2893,13 +3056,32 @@ class Transcriptions:
             folder.mkdir(parents=True, exist_ok=True)
             dest, handle = self.create_unique(check_unlinked(folder, root), draft.filename)
             path = dest.relative_to(root).as_posix()
+            digest = hashlib.sha256(content).hexdigest()
             try:
                 with handle:
+                    if batch is not None:
+                        # Reserve the exact output in the manifest before a completed file can
+                        # become visible. The checkpoint remains until both file and ledger agree.
+                        item.path = path
+                        item.receipt = dict(accounting, id=self._receipt_id(batch, item, digest),
+                                            checkpoint=_file_sha256(_snapshot(root, draft.job)))
+                        batch.save_manifest(root)
                     handle.write(content)
-                self.engine.studio_store.set_material_kind(draft.project, path, "interview")
+                    if batch is not None:
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                if batch is None:
+                    self.engine.studio_store.set_material_kind(draft.project, path, "interview")
             except BaseException:
+                if item is not None:
+                    item.receipt = {}
+                    item.path = ""
                 dest.unlink(missing_ok=True)
                 raise
+            if batch is not None:
+                self._bind_draft_audio(root, draft, rel_path=path)
+                bound = self._complete_batch_file(batch, item)
+                return dict(path=path, searchable=True, audio_bound=bound, digest=digest)
             try:
                 _snapshot(root, draft.job).unlink(missing_ok=True)
             except (OSError, InputProblem):
@@ -2964,8 +3146,12 @@ class Transcriptions:
         *,
         kind: str,
         on_progress,
+        batch: BatchDraft | None = None,
+        item: BatchItem | None = None,
     ) -> tuple[str, dict]:
         """Run one draft to completion, stop, or exception; returns ('done'|'stopped', payload)."""
+        if draft.needs_key and not re.fullmatch(r"[!-~]{1,512}", key):
+            raise InputProblem("请填写北京地域的千问 API Key。", "key")
         count, times = draft.total, draft.times()
         initial_done = len(draft.results)
         initial_phase = draft.remote["phase"] if draft.engine == ENGINE_FILETRANS else ""
@@ -3046,6 +3232,11 @@ class Transcriptions:
 
             draft.saving = True
             on_progress("正在保存访谈稿并同步", 99, {"stopping": True, "current": count, "total": count})
+            if batch is not None:
+                accounting = dict(planned=planned_reqs, sent=sent, range_ms=[range_start, range_end],
+                                  estimate=planned_est, usage=_sum_usage(draft.results))
+                saved = await anyio.to_thread.run_sync(self._save, draft, batch, item, accounting)
+                return "done", saved
             saved = await anyio.to_thread.run_sync(self._save, draft)
             await self._record_ledger(
                 draft, kind=kind, requests_planned=planned_reqs, requests_sent=sent,
@@ -3053,6 +3244,8 @@ class Transcriptions:
             )
             return "done", saved
         except Exception as exc:
+            if item is not None and item.receipt:
+                raise  # Receipt reconciliation owns the only accounting entry.
             msg = str(exc) if isinstance(exc, InputProblem) else explain(exc, "save")
             phase = draft.remote["phase"] if draft.engine == ENGINE_FILETRANS else ""
             if draft.engine == ENGINE_FILETRANS:
@@ -3184,10 +3377,20 @@ class Transcriptions:
         try:
             root = self._check_root(batch.project, batch.root_id, batch.folder)
             await anyio.to_thread.run_sync(batch.save_manifest, root)
-            runnable = [i for i in batch.items if i.status in ("pending", "failed", "paused") and i.draft is not None]
+            runnable = [i for i in batch.items if i.runnable]
             for pos, item in enumerate(runnable, 1):
                 if batch.stopping:
                     item.status = "paused"
+                    continue
+                if item.receipt:
+                    try:
+                        if not await anyio.to_thread.run_sync(self._complete_batch_file, batch, item):
+                            missing_audio.append(item.path)
+                        item.status, item.error = "done", ""
+                    except Exception as exc:
+                        item.status = "failed"
+                        item.error = str(exc) if isinstance(exc, InputProblem) else "成稿待核对，请重试本机同步。"
+                    await anyio.to_thread.run_sync(batch.save_manifest, root)
                     continue
                 draft = item.draft
                 if draft is None:
@@ -3212,7 +3415,9 @@ class Transcriptions:
 
                 on_progress("准备发送", 0, {})
                 try:
-                    outcome, info = await self._execute_draft(draft, key, kind="batch", on_progress=on_progress)
+                    outcome, info = await self._execute_draft(
+                        draft, key, kind="batch", on_progress=on_progress, batch=batch, item=item,
+                    )
                     if outcome == "stopped":
                         phase = info.get("phase", "")
                         item.remote_phase = phase
@@ -3250,6 +3455,7 @@ class Transcriptions:
             fail_cnt = sum(1 for i in batch.items if i.status in ("failed", "uncertain"))
             paused_cnt = sum(1 for i in batch.items if i.status == "paused")
             skip_cnt = sum(1 for i in batch.items if i.status == "skipped")
+            duplicates = sum(i.status == "duplicate" for i in batch.items)
             issues = [
                 {"file": i.name, "reason": i.error or "已暂停，可继续转写"}
                 for i in batch.items if i.status in ("failed", "uncertain", "skipped")
@@ -3263,6 +3469,8 @@ class Transcriptions:
                 detail_parts.append(f"失败/待核对 {fail_cnt} 份")
             if paused_cnt:
                 detail_parts.append(f"未开始 {paused_cnt} 份")
+            if duplicates:
+                detail_parts.append(f"同批重复已跳过 {duplicates} 份")
             if skip_cnt:
                 detail_parts.append(f"跳过 {skip_cnt} 份")
             meta = {
@@ -3272,6 +3480,7 @@ class Transcriptions:
                 "failed_count": fail_cnt,
                 "paused_count": paused_cnt,
                 "skipped_count": skip_cnt,
+                "batch_duplicate_count": duplicates,
                 "last_path": last_done,
             }
             if issues:

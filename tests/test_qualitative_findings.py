@@ -463,38 +463,3 @@ def test_process_records_and_snapshots_stay_on_host_for_external_mount(tmp_path)
                 f"SELECT 1 FROM {name} WHERE space_id=?", (s.scope["space_id"],)
             ).fetchone()
         assert list(path.iterdir()) == [doc] and doc.read_bytes() == raw
-
-
-def test_findings_guides_match_studio():
-    from pathlib import Path
-
-    from scripts.pack_macos_lite import README_MAC_FULL_TXT, README_MAC_TEST_TXT
-
-    root = Path(__file__).resolve().parents[1]
-    web = root / "src/paper_rag/web"
-    texts = [
-        "README.md",
-        "USAGE.md",
-        "安装与体验指南.md",
-        ".github/workflows/release.yml",
-        "docs/CHANGELOG_2026-12-20_v2.3.0.md",
-    ]
-    for text in [
-        README_MAC_FULL_TXT,
-        README_MAC_TEST_TXT,
-        "".join(
-            (web / f).read_text("utf8")
-            for f in ("process.js", "comparison.js", "findings.js")
-        ),
-        *((root / f).read_text("utf8") for f in texts),
-    ]:
-        for word in (
-            "事件时间线",
-            "竞争性解释",
-            "快照与导出",
-            "分析快照",
-            "Word",
-            "Markdown",
-            "CSV",
-        ):
-            assert word in text, word

@@ -7,7 +7,7 @@ from pathlib import Path
 import httpx
 from playwright.sync_api import expect
 
-from tests.browser_menus import select_panel
+from tests.browser_menus import check_visible_controls, select_panel
 from tests.browser_research_e2e import main
 from tests.test_qualitative_comparison import Fieldwork
 
@@ -98,9 +98,7 @@ def exercise(page, engine, base, requests):
                 """()=>[...document.querySelectorAll('#qa-workbench,.qc-host,.qc-nav,.qc-columns,.qc-scroll,.qc-main,.qc-index,.qd-figure,.ev-dialog[open],.ev-dialog-body,dialog[open] footer')].filter(e=>e.clientWidth&&e.scrollWidth>e.clientWidth+2).map(e=>[e.className,e.scrollWidth,e.clientWidth])"""
             )
             assert not bad, (name, w, bad)
-            assert page.evaluate("""()=>{const a=document.querySelector('#btn-open-settings'),b=document.querySelector('#btn-notifications'),s=document.querySelector('.sidebar-scroll');
-               return (innerHeight<820||s.scrollHeight<=s.clientHeight+1)&&Math.abs(a.offsetWidth-b.offsetWidth)<=1&&
-               [...document.querySelectorAll('dialog[open] footer')].every(e=>e.getBoundingClientRect().bottom<=innerHeight+1)}""")
+            check_visible_controls(page)
             if os.getenv("QA_SHOTS") and w in (1360, 850):
                 page.screenshot(
                     path=str(Path(os.environ["QA_SHOTS"]) / f"explore-{name}-{w}.png"),

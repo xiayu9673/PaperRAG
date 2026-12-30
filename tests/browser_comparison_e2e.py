@@ -7,6 +7,7 @@ from playwright.sync_api import expect
 
 from paper_rag.evidence_routes import Evidence
 from paper_rag.review_core import ReviewCore
+from tests.browser_menus import check_visible_controls
 from tests.browser_research_e2e import main
 
 
@@ -101,10 +102,7 @@ def exercise(page, engine, base, requests):
             )
         )
         assert not overflow, overflow
-        assert page.evaluate("""()=>{const a=document.querySelector('#btn-open-settings'),b=document.querySelector('#btn-notifications'),
-        s=document.querySelector('.sidebar-scroll');
-        return (innerHeight<820||s.scrollHeight<=s.clientHeight+1)&&Math.abs(a.offsetWidth-b.offsetWidth)<=1&&
-        [...document.querySelectorAll('.ev-dialog[open] footer')].every(e=>e.getBoundingClientRect().bottom<=innerHeight)}""")
+        check_visible_controls(page)
 
     loc("#nav-evidence").click()
     loc("#ev-qa").click()

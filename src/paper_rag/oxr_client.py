@@ -29,7 +29,8 @@ import httpx
 import pymupdf
 
 from paper_rag.platform_utils import check_unlinked, write_recognition
-from paper_rag.pdf_worker import pdf_session
+from paper_rag.pdf_worker import pdf_session, pdf_task
+from paper_rag import recognition_guard as guard
 
 from paper_rag.config import OxrConfig, mask_api_key
 from paper_rag.feedback import OperationProblem
@@ -322,6 +323,63 @@ def _default_transport_call(
     return data
 
 
+@pdf_task
+def _visible_page_pdf(path: Path, number: int) -> bytes:
+    """Only the requested page's pixels, without annotations, links or source metadata."""
+    with pymupdf.open(path) as src, pymupdf.open() as part:
+        if type(number) is not int or not 1 <= number <= len(src):
+            raise OperationProblem("请选择有效的 PDF 页码。")
+        page = src[number - 1]
+        scale = min(3.0, 3000 / max(page.rect.width, page.rect.height, 1))
+        image = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False, annots=False)
+        out = part.new_page(width=page.rect.width, height=page.rect.height)
+        out.insert_image(out.rect, stream=image.tobytes("jpeg", jpg_quality=94))
+        return part.tobytes(garbage=4, deflate=True)
+
+
+def recognize_visible_page(path: Path, number: int, cfg: OxrConfig, verify, transport=None, *, before_send=None) -> str:
+    """Explicit mixed-page fallback. Only a completed, typed response may mean blank."""
+    endpoint = _build_oxr_endpoint(cfg.base_url)
+    if urlparse(endpoint).scheme != "https":
+        raise OperationProblem("按页云端识别需要 HTTPS 接口。")
+    verify()
+    data = _visible_page_pdf(path, number)
+    verify()
+    if len(data) > DEFAULT_MAX_BATCH_BYTES:
+        raise OxrPayloadTooLargeError("单页超出云端限制，已保留待处理状态。")
+    send = transport or partial(_default_transport_call, retry_unavailable=False)
+    if before_send:
+        before_send()
+    payload = send(url=endpoint, api_key=cfg.api_key, filename="page.pdf",
+                   pdf_bytes=data, timeout_seconds=cfg.timeout_seconds)
+    verify()
+    error = "未收到明确的单页识别结果，已保留待处理状态。"
+    def ok(obj):
+        return (isinstance(obj, dict) and not obj.get("error") and not obj.get("errors")
+                and obj.get("success") is not False and str(obj.get("status", "")).lower()
+                not in ("error", "failed", "queued", "pending", "running", "processing", "cancelled"))
+
+    if not ok(payload) or not _is_oxr_success_code(payload.get("code")):
+        raise OperationProblem(error)
+    result = payload
+    for key in ("data", "result", "outputs"):
+        if key in result:
+            result = result[key]
+            if not ok(result):
+                raise OperationProblem(error)
+    text = result.get("markdown")
+    if not isinstance(text, str):
+        raise OperationProblem(error)
+    if str(payload.get("code")) not in ("0", "200"):
+        raise OperationProblem(error)
+    # Do not import provider-hosted image references as evidence.
+    text = re.sub(r"<!--.*?-->|!\[[^]]*\]\([^\n]*?\)|<img\b[^>]*>", "", text, flags=re.I | re.S)
+    text = re.sub(r"(?m)^\s*#{1,6}\s+", "", text).strip()
+    if len(text) > 30_000 or "\x00" in text:
+        raise OperationProblem(error)
+    return text
+
+
 def _page_texts(payload: Any, start: int, count: int) -> list[str] | None:
     """Only map complete, explicitly separated pages. Never infer breaks by text length."""
     if not isinstance(payload, dict):
@@ -431,6 +489,7 @@ def parse_pdf_with_oxr(
     resolved_pdf = entry_pdf.resolve()
     output_md = entry_dir / f"{entry_path.stem}.oxr.md"
     check_unlinked(output_md)
+    prior_output = guard.version(output_md)
     if (
         not resolved_pdf.exists()
         or not resolved_pdf.is_file()
@@ -443,6 +502,9 @@ def parse_pdf_with_oxr(
     elif printed_page_start is not None:
         printed_page_start = int(printed_page_start)
 
+    source = guard.version(resolved_pdf)
+    if not source:
+        raise ValueError(guard.CHANGED)
     per_batch = max(1, min(int(batch_pages or cfg.batch_pages or 20), 50))
     byte_limit = DEFAULT_MAX_BATCH_BYTES if max_batch_bytes is None else max(0, int(max_batch_bytes))
     clean_api_key = _reject_control_chars(cfg.api_key, "OXR API Key")
@@ -551,12 +613,19 @@ def parse_pdf_with_oxr(
         f"# {entry_path.stem}\n\n"
         f"> **OXR 深度解析派生稿**（原扫描 PDF 永久只读保留）\n"
         f"> - 原文件：`{entry_path.name}`（共 {total_pages} 页，分 {len(batch_sections)} 批解析{printed_note}）\n"
+        f"> - PaperRAG-PDF-SHA256: {source[1]}\n"
         f"> - 解析引擎：SoMark OXR (`{cfg.base_url}`)\n"
         f"> - 生成时间：{now_iso}\n\n---\n\n"
     )
     full_markdown = header + "\n\n".join(batch_sections).strip() + "\n"
 
-    write_recognition(output_md, full_markdown)
+    def validate(_staged):
+        if (entry_path.resolve() != resolved_pdf or source != guard.version(resolved_pdf)
+                or prior_output != guard.version(output_md)):
+            raise ValueError(guard.CHANGED)
+
+    with guard.COMMIT:
+        write_recognition(output_md, full_markdown, before_replace=validate)
 
     return OxrParseResult(
         source_pdf=entry_path,

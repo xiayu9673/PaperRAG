@@ -820,12 +820,17 @@ def test_batch_local_ocr_serial_queue_and_cancel(tmp_path: Path) -> None:
             tid1 = r1.json()["task_id"]
 
             # Identical scope rejected with 409
-            assert client.post("/api/ocr/batch", json={"kb": "theory", "paths": ["book_a.pdf"]}).status_code == 409
+            duplicate = client.post("/api/ocr/batch", json={"kb": "theory", "paths": ["book_a.pdf"]})
+            assert duplicate.status_code == 409
+            assert "通知中心" in duplicate.json()["user_message"] and "重复" in duplicate.json()["error"]
+            assert "安装" not in duplicate.json()["error"]
 
             # Distinct scopes queue cleanly
             r2 = client.post("/api/ocr/batch", json={"kb": "theory", "paths": ["book_b.pdf"]})
             assert r2.status_code == 200 and r2.json()["queued"] is True
             tid2 = r2.json()["task_id"]
+            queued = client.post("/api/ocr/batch", json={"kb": "theory", "paths": ["book_b.pdf"]})
+            assert queued.status_code == 409 and "排队" in queued.json()["user_message"]
 
             r3 = client.post("/api/ocr/batch", json={"kb": "theory", "paths": ["book_c.pdf"]})
             assert r3.status_code == 200 and r3.json()["queued"] is True

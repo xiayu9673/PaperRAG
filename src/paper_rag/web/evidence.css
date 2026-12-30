@@ -130,4 +130,82 @@
 .paper-research .paper-old { color:var(--ink-secondary); }
 .paper-research .ev-error { overflow-wrap:anywhere; }
 .paper-research label.ev-toggle { gap:8px; }
+.paper-research .ev-toggle input { flex:none; accent-color:var(--theory); }
+.paper-research .paper-form { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; }
+.paper-research .paper-fields { display:flex; flex-wrap:wrap; gap:8px; }
+.paper-research .paper-fields > label { flex:1 1 128px; }
+.paper-research .paper-fields > label:first-child { flex-grow:2; }
+.paper-research .paper-role {
+  display:flex; align-items:center; flex-flow:row wrap; gap:8px;
+  padding-block:6px; line-height:1.65;
+}
+.paper-research .paper-role > span { flex:1 1 210px; min-width:0; }
+.paper-research .paper-role select,.paper-research .paper-tools select[id^="paper-role"] {
+  flex:0 1 114px; min-width:96px;
+}
+.paper-research .paper-tools [id^="paper-pick"] { flex-basis:225px; }
+.paper-research .paper-tools > span { min-width:0; }
+.paper-research .paper-form p:empty,.paper-research #paper-message:empty { display:none; }
+.paper-research .paper-references {
+  display:grid; gap:10px; grid-template-columns:repeat(auto-fit,minmax(min(100%,288px),1fr));
+}
+.paper-research .paper-reference { min-width:0; border-radius:var(--radius-sm); }
+.paper-research .paper-reference:has(.paper-context:not([hidden])) { grid-column:1/-1; }
+.paper-research .paper-context {
+  max-height:38vh; overflow:auto; border-top:1px solid var(--border); padding:6px 0;
+}
+.paper-research .paper-context p:last-child { font-family:var(--font-serif); font-size:16px; }
+.paper-research #paper-preview-result:not(:empty),.paper-research #paper-bindings { margin-top:14px; }
+.paper-research .paper-preview-list {
+  max-height:35vh; overflow:auto; margin-block:8px; padding-inline:10px;
+  background-color:var(--bg-surface-warm); border-radius:var(--radius-sm);
+}
+.paper-research .paper-preview-list article:first-child { border-top:0; }
+.paper-research .paper-preview-list label { color:var(--ink); cursor:pointer; }
+.paper-research #paper-batches summary { font-weight:500; }
+.paper-research #paper-batches button,.paper-research details > label + .paper-tools { margin-top:8px; }
+.paper-research #paper-import > label,.paper-research #paper-audit > label,.paper-research #paper-access > label {
+  margin-block:8px;
+}
 .paper-research [hidden] { display:none; }
+.paper-research .paper-boundary {margin-block:16px}
+.paper-research .paper-boundary h4 {margin:0}
+.paper-research .paper-flags {color:var(--theory-strong);font-size:14px}
+.paper-research .paper-sides {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,236px),1fr));
+  gap:12px;
+}
+.paper-research .paper-sides>div {
+  background:var(--bg-surface-warm);
+  border-radius:var(--radius-sm);
+  padding:10px 12px;
+  min-width:0;
+}
+.paper-research .paper-sides b {font-size:13px;color:var(--ink-secondary)}
+.paper-research .paper-sides p {
+  font-family:var(--font-serif);
+  line-height:1.8;
+  overflow-wrap:anywhere;
+  white-space:pre-wrap;
+  margin:4px 0 0;
+}
+.paper-research .paper-boundary .paper-tools select {flex:0 1 160px}
+.paper-research .paper-boundary .paper-tools input {flex:1 1 190px;min-width:0}
+.paper-research .paper-sides small {
+  display:block;
+  margin-top:8px;
+  font-size:13px;
+  color:var(--ink-secondary);
+  overflow-wrap:anywhere;
+}
+.paper-research .paper-links { margin:14px 0; padding:10px 0; border-block:1px solid var(--border); }
+.paper-research .paper-links>summary {font-weight:600}
+.paper-research .paper-strand { margin:12px 0; min-width:0; }
+.paper-research .paper-strand>.paper-sides { margin-top:6px; }
+.paper-research .paper-strand .paper-sides b { overflow-wrap:anywhere; }
+.paper-research .paper-links .paper-tools select { flex:0 1 160px; }
+.paper-research .paper-links .paper-tools input { flex:1 1 220px; min-width:0; }
+.paper-research .paper-strand small {color:var(--ink-secondary);font-size:13px;}
+.paper-research .paper-terms { padding-block:5px; }
+.paper-research .paper-terms label { display:block; line-height:1.6; padding-top:6px; }

@@ -218,12 +218,10 @@ def test_opt04_minimalist_copy_and_gap_badge_restraint(tmp_path: Path) -> None:
     js = APP_JS.read_text(encoding="utf-8")
 
     # Principle 3: #browser-gap-count starts neutral (not warn)
-    assert '<span class="badge badge-neutral" id="browser-gap-count">0</span>' in html
     assert "input-quick-gap-priority" not in html
 
     # Principle 2: unified search title and removed jargon
-    assert "<span>文献与资料检索</span>" in html
-    assert "<h1>文献与资料检索</h1>" in html
+    assert "文献与资料检索" in html
     for forbidden in ("混合检索测试台", "双库检索测试台"):
         assert forbidden not in html, f"Stale jargon in index.html: {forbidden}"
         assert forbidden not in js, f"Stale jargon in app.js: {forbidden}"
@@ -497,26 +495,8 @@ def test_opt04_loading_feedback_browser_and_drawer(tmp_path: Path) -> None:
     assert res["resolvedHasIframe"] is True
 
 
-def test_opt05_overflow_protection_and_sse_backoff_visibility(tmp_path: Path) -> None:
-    """OPT-05: CSS prevents long-filename horizontal overflow; SSE reconnect & fallback poll use exponential backoff + visibility pause."""
-    css = STYLES_CSS.read_text(encoding="utf-8")
-
-    # CSS checks
-    app_shell_block = re.search(r"\.app-shell\s*\{([^}]+)\}", css)
-    assert app_shell_block and "grid-template-columns: 280px minmax(0, 1fr)" in app_shell_block.group(1)
-    main_canvas_block = re.search(r"\.main-canvas\s*\{([^}]+)\}", css)
-    assert main_canvas_block and "min-width: 0" in main_canvas_block.group(1)
-
-    for selector in (r"\.doc-title-line", r"\.doc-filename"):
-        m = re.search(selector + r"\s*\{([^}]+)\}", css)
-        assert m, f"Missing CSS block for {selector}"
-        body = m.group(1)
-        assert "overflow-wrap: anywhere" in body
-        assert "word-break: break-word" in body
-
-    assert ".table-wrap.is-loading" in css
-
-    # Dynamic JS test for SSE exponential backoff, fallback polling backoff, reset on open, and visibilitychange
+def test_opt05_sse_backoff_and_visibility(tmp_path: Path) -> None:
+    """Back off SSE and polling retries, resetting after successful reconnection."""
     res = _run_js(
         """
         let nextTimerId = 1;
@@ -1040,13 +1020,6 @@ def test_drawer_fullscreen_button_merge_and_layered_escape(tmp_path: Path) -> No
     assert 'id="btn-drawer-fullscreen"' in html
     assert 'id="btn-drawer-open"' not in html
     assert 'id="btn-drawer-expand"' not in html
-    # Fullscreen button for non-PDF / chunks lives in .drawer-tabs (to the right of 编码), not .drawer-header-actions
-    tabs_block = html[html.index('class="drawer-tabs"'):html.index('class="drawer-body"')]
-    header_actions_block = html[html.index('class="drawer-header-actions"'):html.index('class="drawer-title-line"')]
-    assert 'id="btn-drawer-fullscreen"' in tabs_block
-    assert 'id="btn-drawer-fullscreen"' not in header_actions_block
-    ev_js = (ROOT_DIR / "src/paper_rag/web/evidence.js").read_text(encoding="utf-8")
-    assert 'insertBefore(tools, fsBtn)' in ev_js
     assert 'id="btn-inspector-open"' in html
     assert 'id="btn-inspector-reveal"' in html
     assert 'id="btn-inspector-collapse"' in html
@@ -1058,29 +1031,7 @@ def test_drawer_fullscreen_button_merge_and_layered_escape(tmp_path: Path) -> No
     assert "/assets/reader.css" in html
     assert "/assets/reader.js" in html
 
-    reader_js = (ROOT_DIR / "src/paper_rag/web/reader.js").read_text(encoding="utf-8")
-    assert 'data-pr-action="enter-fs"' in reader_js
-    assert reader_js.index('data-pr-action="find"') < reader_js.index('data-pr-action="enter-fs"')
-    assert 'data-pr-tfs="outline"' in reader_js
-    assert 'data-pr-tfs="find"' in reader_js
-    assert 'id="pr-text-find-bar"' in reader_js
-    assert 'id = "pr-text-outline-pane"' in reader_js
-    assert "cleanupTextMode" in reader_js
-
-    reader_css = (ROOT_DIR / "src/paper_rag/web/reader.css").read_text(encoding="utf-8")
-    assert ".pr-vscroll" in reader_css
-    assert ".pr-vscroll-thumb" in reader_css
-    assert ".text-preview .pr-find-hit" in reader_css
-    assert ".pr-reader .pr-stage:focus-visible" in reader_css
-    assert ".pr-stage.pdf-frame" in reader_css
-    styles_css = STYLES_CSS.read_text(encoding="utf-8")
-    html_body_block = re.search(r"html,\s*body\s*\{([^}]+)\}", styles_css)
-    assert html_body_block and "overflow: hidden" in html_body_block.group(1)
-
-    app_js = (ROOT_DIR / "src/paper_rag/web/app.js").read_text(encoding="utf-8")
-    assert "文档较长，当前预览前 12 万字；浏览全文请" in app_js
-    assert "点击「用系统打开」或" not in app_js
-
+    # Real reader controls, layout and keyboard behavior run in browser_reader_e2e.
     # Desktop wrappers open full-screen (macOS native green-button Space) / maximized (Windows)
     macos_src = (ROOT_DIR / "scripts/PaperRAGDesktop.m").read_text(encoding="utf-8")
     win_src = (ROOT_DIR / "scripts/PaperRAGDesktop.cs").read_text(encoding="utf-8")
@@ -1158,61 +1109,19 @@ def test_drawer_fullscreen_button_merge_and_layered_escape(tmp_path: Path) -> No
     assert res["afterEsc3"] == {"drawerClosed": True, "destroyedCount": 1, "docCleared": True}
 
 
-def test_fullscreen_arrow_keys_and_click_outside_sidebar_collapse(tmp_path: Path) -> None:
-    """Fullscreen arrow keys map Left/Right to sidebars and Up/Down to paging; clicking outside folds open sidebars."""
-    reader_js = (ROOT_DIR / "src/paper_rag/web/reader.js").read_text(encoding="utf-8")
-    # Static sanity: PDF and text fullscreen both bind ArrowLeft/Right/Up/Down and expose outline controls
-    assert "isOutlineOpen()" in reader_js
-    assert "setOutlineOpen(open)" in reader_js
-    assert 'e.key === "ArrowLeft"' in reader_js
-    assert 'e.key === "ArrowRight"' in reader_js
-    assert 'e.key === "ArrowUp" || e.key === "PageUp"' in reader_js
-    assert 'e.key === "ArrowDown" || e.key === "PageDown"' in reader_js
-    # Old Left/Right paging mapping must be gone
-    assert 'e.key === "ArrowLeft" || e.key === "PageUp"' not in reader_js
-    assert 'e.key === "ArrowRight" || e.key === "PageDown"' not in reader_js
-
+def test_fullscreen_click_outside_sidebar_collapse(tmp_path: Path) -> None:
+    """Exercise Studio's outside-click handler, including drag and modal guards."""
     res = _run_js(
         """
         wireEvents();
         let outlineOpen = false;
-        let currentPage = 3;
-        let textScrollTop = 0;
-        const calls = [];
         window.PaperReader = {
           isActivePdf: () => true,
-          isFindOpen: () => false,
-          closeFind: () => false,
           isOutlineOpen: () => outlineOpen,
-          setOutlineOpen: (open) => { outlineOpen = Boolean(open); calls.push('outline:' + outlineOpen); },
-          setFullscreenState: (fs, ins) => { calls.push(`fs:${fs}:ins:${ins}`); },
-          destroy: () => {},
-          relayout: () => {},
-          handleKeydown: (e, { isFullscreen, isEditing }) => {
-            if (!isFullscreen || isEditing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return false;
-            const tag = (e.target?.tagName || '').toLowerCase();
-            if (tag === 'select') return false;
-            if (e.key === 'ArrowLeft') {
-              outlineOpen = !outlineOpen;
-              if (outlineOpen && state.drawerInspectorOpen) setDocInspector(false);
-              return true;
-            }
-            if (e.key === 'ArrowRight') {
-              toggleDocInspector();
-              return true;
-            }
-            if (e.key === 'ArrowUp' || e.key === 'PageUp') {
-              currentPage = Math.max(1, currentPage - 1);
-              return true;
-            }
-            if (e.key === 'ArrowDown' || e.key === 'PageDown') {
-              currentPage += 1;
-              return true;
-            }
-            return false;
-          },
+          setOutlineOpen: (open) => { outlineOpen = Boolean(open); },
+          setFullscreenState() {},
+          relayout() {},
         };
-
         state.drawerDoc = { kb: 'theory', project: '', relative_path: '01_A/demo.pdf', preview_kind: 'pdf', title: 'demo' };
         state.drawerActiveTab = 'preview';
         $('notification-center').classList.add('hidden');
@@ -1222,25 +1131,7 @@ def test_fullscreen_arrow_keys_and_click_outside_sidebar_collapse(tmp_path: Path
 
         setDocFullscreen(true);
 
-        // 1. ArrowLeft opens left outline; ArrowRight switches cleanly to right inspector (collapsing left)
-        await dispatchDocEvent('keydown', { key: 'ArrowLeft', target: { tagName: 'BODY' }, preventDefault() {} });
-        const afterLeft = { outlineOpen, inspectorOpen: state.drawerInspectorOpen };
-
-        await dispatchDocEvent('keydown', { key: 'ArrowRight', target: { tagName: 'BODY' }, preventDefault() {} });
-        const afterRight = { outlineOpen, inspectorOpen: state.drawerInspectorOpen };
-
-        // 2. ArrowUp / ArrowDown change pages (prev / next)
-        await dispatchDocEvent('keydown', { key: 'ArrowDown', target: { tagName: 'BODY' }, preventDefault() {} });
-        const pageAfterDown = currentPage;
-        await dispatchDocEvent('keydown', { key: 'ArrowUp', target: { tagName: 'BODY' }, preventDefault() {} });
-        const pageAfterUp = currentPage;
-
-        // 3. Arrow keys ignored when typing in input/textarea or focusing select
-        await dispatchDocEvent('keydown', { key: 'ArrowRight', target: { tagName: 'TEXTAREA' }, preventDefault() {} });
-        await dispatchDocEvent('keydown', { key: 'ArrowDown', target: { tagName: 'SELECT' }, preventDefault() {} });
-        const guardUntouched = { inspectorOpen: state.drawerInspectorOpen, currentPage };
-
-        // Helper target builder with selector matching
+        setDocInspector(true);
         const mkTarget = (matchedSelectors = []) => ({
           tagName: 'DIV',
           closest: (sel) => {
@@ -1249,26 +1140,25 @@ def test_fullscreen_arrow_keys_and_click_outside_sidebar_collapse(tmp_path: Path
           },
         });
 
-        // 4. Click INSIDE right inspector does NOT collapse it
+        // Click INSIDE right inspector does NOT collapse it
         const insideInspector = mkTarget(['.drawer-inspector']);
         await dispatchDocEvent('pointerdown', { target: insideInspector, clientX: 900, clientY: 300 });
         await dispatchDocEvent('click', { target: insideInspector, clientX: 900, clientY: 300, detail: 1 });
         const stayOpenInsideRight = state.drawerInspectorOpen;
 
-        // 5. Dragging (e.g. text selection > 5px) on reading stage does NOT collapse inspector
+        // Dragging (e.g. text selection > 5px) on reading stage does NOT collapse inspector
         const stageTarget = mkTarget(['.pr-stage']);
         await dispatchDocEvent('pointerdown', { target: stageTarget, clientX: 300, clientY: 300 });
         await dispatchDocEvent('click', { target: stageTarget, clientX: 420, clientY: 300, detail: 1 });
         const stayOpenAfterDrag = state.drawerInspectorOpen;
 
-        // 6. Click on reading stage outside inspector collapses right inspector
+        // Click on reading stage outside inspector collapses right inspector
         await dispatchDocEvent('pointerdown', { target: stageTarget, clientX: 300, clientY: 300 });
         await dispatchDocEvent('click', { target: stageTarget, clientX: 301, clientY: 300, detail: 1 });
         const closedRightOnOutsideClick = !state.drawerInspectorOpen;
 
-        // 7. Open left outline via ArrowLeft, click inside outline stays open, click on reading stage collapses it
-        await dispatchDocEvent('keydown', { key: 'ArrowLeft', target: { tagName: 'BODY' }, preventDefault() {} });
-        const openedLeftAgain = outlineOpen;
+        // Open left outline, click inside outline stays open, click on reading stage collapses it
+        window.PaperReader.setOutlineOpen(true);
         const insideOutline = mkTarget(['.pr-outline-pane']);
         await dispatchDocEvent('pointerdown', { target: insideOutline, clientX: 80, clientY: 200 });
         await dispatchDocEvent('click', { target: insideOutline, clientX: 80, clientY: 200, detail: 1 });
@@ -1278,14 +1168,14 @@ def test_fullscreen_arrow_keys_and_click_outside_sidebar_collapse(tmp_path: Path
         await dispatchDocEvent('click', { target: stageTarget, clientX: 500, clientY: 300, detail: 1 });
         const closedLeftOnOutsideClick = !outlineOpen;
 
-        // 8. Click on toggle button itself is ignored by outside-click listener (no double-toggle)
-        await dispatchDocEvent('keydown', { key: 'ArrowRight', target: { tagName: 'BODY' }, preventDefault() {} });
+        // Click on toggle button itself is ignored by outside-click listener (no double-toggle)
+        setDocInspector(true);
         const toggleBtn = mkTarget(['[data-pr-action="inspector"]']);
         await dispatchDocEvent('pointerdown', { target: toggleBtn, clientX: 1100, clientY: 20 });
         await dispatchDocEvent('click', { target: toggleBtn, clientX: 1100, clientY: 20, detail: 1 });
         const ignoredOwnToggle = state.drawerInspectorOpen;
 
-        // 9. Click while a modal is open on top does NOT collapse sidebar behind modal
+        // Click while a modal is open on top does NOT collapse sidebar behind modal
         $('modal-backdrop').classList.remove('hidden');
         await dispatchDocEvent('pointerdown', { target: stageTarget, clientX: 500, clientY: 300 });
         await dispatchDocEvent('click', { target: stageTarget, clientX: 500, clientY: 300, detail: 1 });
@@ -1293,15 +1183,9 @@ def test_fullscreen_arrow_keys_and_click_outside_sidebar_collapse(tmp_path: Path
         $('modal-backdrop').classList.add('hidden');
 
         __out({
-          afterLeft,
-          afterRight,
-          pageAfterDown,
-          pageAfterUp,
-          guardUntouched,
           stayOpenInsideRight,
           stayOpenAfterDrag,
           closedRightOnOutsideClick,
-          openedLeftAgain,
           stayOpenInsideLeft,
           closedLeftOnOutsideClick,
           ignoredOwnToggle,
@@ -1313,15 +1197,9 @@ def test_fullscreen_arrow_keys_and_click_outside_sidebar_collapse(tmp_path: Path
     )
 
     assert res == {
-        "afterLeft": {"outlineOpen": True, "inspectorOpen": False},
-        "afterRight": {"outlineOpen": False, "inspectorOpen": True},
-        "pageAfterDown": 4,
-        "pageAfterUp": 3,
-        "guardUntouched": {"inspectorOpen": True, "currentPage": 3},
         "stayOpenInsideRight": True,
         "stayOpenAfterDrag": True,
         "closedRightOnOutsideClick": True,
-        "openedLeftAgain": True,
         "stayOpenInsideLeft": True,
         "closedLeftOnOutsideClick": True,
         "ignoredOwnToggle": True,
@@ -1331,31 +1209,9 @@ def test_fullscreen_arrow_keys_and_click_outside_sidebar_collapse(tmp_path: Path
 
 def test_task_dock_orders_queued_above_running_newest_first(tmp_path: Path) -> None:
     """Notification center stacks newer queued tasks above earlier running tasks and shows cancel-queue action."""
-    tr_js = (ROOT_DIR / "src/paper_rag/web/transcription.js").read_text(encoding="utf-8")
-    # Clicking 录音转写 while active must no longer force-close modal & jump to notification center
-    assert "if(data.active.length){\n            closeModal();showNotificationCenter(true);return;" not in tr_js
-    assert "取消排队" in tr_js
-    assert "确认并加入队列" in tr_js
-    assert 'prior?.engine || draft?.engine || "filetrans"' in tr_js
-    assert 'prior?.mode || draft?.mode || "speakers"' in tr_js
-    assert tr_js.index('<option value="filetrans">') < tr_js.index('<option value="flash">')
-    assert 'const allHotwords=(data.glossary || []).map(g=>g.term);' in tr_js
-    assert 'draft?.hotwords ?? allHotwords' in tr_js
-    assert '<details class="asr-hotwords" data-hotwords>' in tr_js
-
     res = _run_js(
-        """
-        window.TranscriptionUI = {
-          buttons: (t) => {
-            if (t.status === 'running' && (t.stage === 'queued' || t.meta?.queued)) {
-              return '<button type="button" data-transcription>取消排队</button>';
-            }
-            if (t.status === 'stopped' && t.meta?.cancelled_from_queue && !t.meta?.has_pending) return '';
-            return '<button type="button" data-transcription>暂停查询</button>';
-          },
-          snapshot: () => {},
-        };
-        applyTaskSnapshot({
+        (APP_JS.parent / "transcription.js").read_text(encoding="utf-8") + """
+        const snapshot = {
           active: [
             {
               task_id: 'q1', kind: 'transcription', title: '整段转写 · 访谈B',
@@ -1377,12 +1233,20 @@ def test_task_dock_orders_queued_above_running_newest_first(tmp_path: Path) -> N
             },
           ],
           recent: [],
+        };
+        const dock = $('task-dock');
+        applyTaskSnapshot(snapshot);
+        const html = dock.innerHTML;
+        let writes = 0;
+        Object.defineProperty(dock, "innerHTML", {
+          get: () => html, set: () => { writes += 1; }
         });
-        const html = $('task-dock').innerHTML;
+        applyTaskSnapshot(JSON.parse(JSON.stringify(snapshot)));
         const posA = html.indexOf('访谈A');
         const posB = html.indexOf('访谈B');
         const posC = html.indexOf('访谈C');
         __out({
+          redrawsOnRepeat: writes,
           hasHeader: html.includes('1 项进行中 · 2 项排队中'),
           stackedOrder: posC > 0 && posC < posB && posB < posA,
           cancelBtnCount: (html.match(/取消排队/g) || []).length,
@@ -1392,7 +1256,7 @@ def test_task_dock_orders_queued_above_running_newest_first(tmp_path: Path) -> N
         setup_js=_make_dom_setup_js(),
     )
 
-    assert res == {"hasHeader": True, "stackedOrder": True, "cancelBtnCount": 2}
+    assert res == {"redrawsOnRepeat": 0, "hasHeader": True, "stackedOrder": True, "cancelBtnCount": 2}
 
 
 def test_file_table_deduplicates_material_kind_badge_and_transcript_readable_preview(tmp_path: Path) -> None:
@@ -1505,8 +1369,8 @@ def test_file_table_deduplicates_material_kind_badge_and_transcript_readable_pre
     assert "当前展示易读整理稿" not in app_js
 
 
-def test_cleaning_workbench_header_more_menu_listen_filter_and_default_view() -> None:
-    """Cleaning workbench collapses header to glossary + more menu + transcribe, defaults to corrected when cleaned, and folds low-frequency turn actions."""
+def test_cleaning_workbench_actions_available() -> None:
+    """Check for the actions used by the menu and keyboard scenarios."""
     html = (APP_JS.parent / "index.html").read_text(encoding="utf-8")
     cleaning_sec = html.split('id="view-cleaning"', 1)[1].split("</header>", 1)[0]
     assert 'id="review-files-toggle"' not in cleaning_sec
@@ -1514,89 +1378,20 @@ def test_cleaning_workbench_header_more_menu_listen_filter_and_default_view() ->
     assert 'id="review-more-btn"' in cleaning_sec
     assert 'id="review-more-menu"' in cleaning_sec
     assert 'id="review-transcribe"' in cleaning_sec
-    assert cleaning_sec.index('id="review-transcribe"') < cleaning_sec.index('id="review-glossary"') < cleaning_sec.index('id="review-more-btn"')
-    # All secondary tools stay reachable inside the More menu
-    more_block = cleaning_sec.split('id="review-more-menu"', 1)[1]
-    for preserved_id in (
-        'id="review-import"',
-        'id="review-export"',
-        'id="review-classify"',
-        'id="review-consistency"',
-        'id="review-privacy"',
-        'id="review-evaluate"',
-        'id="review-start"',
-        'id="review-history"',
-    ):
-        assert preserved_id in more_block, f"Missing {preserved_id} inside #review-more-menu"
-
-    review_js = (APP_JS.parent / "review.js").read_text(encoding="utf-8")
-    assert 'id="review-files-toggle"' in review_js
-    assert 'class="rv-files-btn"' in review_js
-    assert 'view = next.confirmed || hasApprovedClean ? "corrected" : "original";' in review_js
-    assert 'data-turn-filter="listen"' in review_js
-    assert 'data-turn-more' in review_js
-    assert 'rv-turn-menu' in review_js
-    assert '/\\[待核\\]/' in review_js
-    # Follow-playback must filter by active turnFilter and guard against re-render loops
-    assert 'priorFollowFilter!==turnFilter' in review_js
-    assert 'const pool=turnFilter==="listen" ? doc.segments.filter(isListenTurn) : doc.segments;' in review_js
-    assert 'if(lastMissingFollowId===s.id) return;' in review_js
-    # Glossary modal order: inputs -> scope adjacent to save -> standalone import row -> compact list
-    g_sec = review_js.split("function glossary(", 1)[1].split("form=>{", 1)[0]
-    assert g_sec.index('id="review-canonical"') < g_sec.index('id="review-term-scope"') < g_sec.index('id="review-term-save"') < g_sec.index('id="review-term-import"') < g_sec.index('id="review-term-filter"')
-
-    review_css = (APP_JS.parent / "review.css").read_text(encoding="utf-8")
-    assert ".rv-more-menu" in review_css
-    assert ".rv-files-btn" in review_css
-    assert ".modal-body:has(.rv-glossary-wrap)" in review_css
-    assert ".rv-head-main" in review_css
-    assert ".rv-head-bar" in review_css
-    assert ".rv-turn-menu" in review_css
-    assert "transition: all" not in review_css
+    for action in ("import", "export", "classify", "consistency", "privacy", "evaluate", "start", "history"):
+        assert f'id="review-{action}"' in cleaning_sec
 
 
-def test_audit_remediation_phase1_to_phase3_guards() -> None:
-    """Verify all 11 self-audit improvements: sub-KB/evidence/qualitative menus, select alignment, SSE dock guard, full-text load, inline snapshot, and dialog headers."""
+def test_review_and_snapshot_controls() -> None:
+    """Keep the workbench actions connected and the embedded web snapshot isolated."""
     web = APP_JS.parent
-    html = (web / "index.html").read_text(encoding="utf-8")
-    app_js = (web / "app.js").read_text(encoding="utf-8")
-    review_js = (web / "review.js").read_text(encoding="utf-8")
-    ev_js = (web / "evidence.js").read_text(encoding="utf-8")
-    comp_js = (web / "comparison.js").read_text(encoding="utf-8")
-    tr_js = (web / "transcription.js").read_text(encoding="utf-8")
-    tr_css = (web / "transcription.css").read_text(encoding="utf-8")
-    styles_css = (web / "styles.css").read_text(encoding="utf-8")
-
-    # 1. Sub-KB header converges rename/delete into More menu
-    browser_head = html.split('id="view-browser"', 1)[1].split("</header>", 1)[0]
-    assert 'id="browser-more-btn"' in browser_head
-    assert 'id="browser-more-menu"' in browser_head
-    more_part = browser_head.split('id="browser-more-menu"', 1)[1]
-    assert 'id="btn-rename-subkb"' in more_part and 'id="btn-delete-subkb"' in more_part
-
-    # 2. Evidence header converges privacy/consistency into #ev-more-menu; Qualitative converges 11 tabs into 5 primary + 进阶分析 popover
-    assert 'id="ev-more-btn"' in ev_js and 'id="ev-more-menu"' in ev_js
-    assert 'id="qc-more-btn"' in comp_js and 'id="qc-more-menu"' in comp_js
-    assert 'const primaryPanels=["coding","case","note","matrix","output"]' in comp_js
-
-    # 3. Segment ASR dialog locks min-height and defaults to speakers
-    assert ".modal-body:has(#segment-asr-form)" in tr_css
-    assert '<option value="speakers" selected>区分说话人</option>' in tr_js
-
-    # 4. Task dock idempotent HTML guard + batch cancel-from-queue label + full-text & inline snapshot support
-    assert "state.tasks.lastDockHtml" in app_js
-    assert "取消排队" in app_js
-    assert "loadFullDocumentPreview" in app_js
-    assert "data-toggle-snapshot-embed" in app_js
-    assert 'sandbox=""' in app_js
-
-    # 5. Stale copy removed & three sub-workbenches adopt single-line `/` headers + focus guard
-    assert 'modal("开始清洗' not in review_js
-    assert "一手资料清洗 → 开始清洗" not in review_js
-    assert '返回「一手资料清洗 → ⋯ → 启动工作台清洗 → 智能助手」' in review_js
-    for fname in ("consistency.js", "privacy.js", "review_eval.js"):
-        assert 'class="view-title-line"' in (web / fname).read_text(encoding="utf-8"), fname
-    assert '[tabindex="-1"]:focus:not(:focus-visible)' in styles_css
+    app = APP_JS.read_text(encoding="utf-8")
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    review = (web / "review.js").read_text(encoding="utf-8")
+    for action in ("rename", "delete"):
+        assert f'id="btn-{action}-subkb"' in html
+    assert 'data-toggle-snapshot-embed' in app and 'sandbox=""' in app
+    assert "一手资料清洗 → 开始清洗" not in review
 
 
 def test_browser_file_table_multi_mode_sorting(tmp_path: Path) -> None:

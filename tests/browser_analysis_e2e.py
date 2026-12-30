@@ -11,7 +11,7 @@ from pathlib import Path
 from mcp import ClientSession, StdioServerParameters, stdio_client
 from playwright.sync_api import expect
 
-from tests.browser_menus import select_panel
+from tests.browser_menus import check_visible_controls, select_panel
 from tests.browser_comparison_e2e import seed
 from tests.browser_research_e2e import main
 from tests.test_qualitative_ai import reply
@@ -78,10 +78,7 @@ def exercise(page, engine, base, requests):
         assert page.evaluate("""()=>[...document.querySelectorAll(
         '.main-canvas,.qc-host,.qc-nav,.qc-main,.qc-index,.ev-dialog[open],.ev-dialog-body,.qai-preview,.qai-local'
         )].every(e=>!e.clientWidth||e.scrollWidth<=e.clientWidth+1)""")
-        assert page.evaluate("""()=>{const a=document.querySelector('#btn-open-settings'),b=document.querySelector('#btn-notifications'),
-         s=document.querySelector('.sidebar-scroll');
-         return (innerHeight<820||s.scrollHeight<=s.clientHeight+1)&&Math.abs(a.offsetWidth-b.offsetWidth)<=1&&
-         [...document.querySelectorAll('dialog[open] footer')].every(e=>e.getBoundingClientRect().bottom<=innerHeight+1)}""")
+        check_visible_controls(page)
 
     def confirm():
         loc("dialog.action-dialog [value=ok]").click()

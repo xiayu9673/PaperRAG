@@ -92,6 +92,44 @@ def read_evaluation(client, cfg, incoming):
     assert result.is_success and result.json()["runs"]==[]
 
 
+_ARCHIVE_ITEM = "资料归属测试.pdf"
+
+
+def seed_pending_pdf(engine):
+    from tests.test_v27_scan_proof import pdf
+    path = engine.config.theory_dir / _ARCHIVE_ITEM
+    pdf(path, "NorthHarbour historical cargo.")
+    assert not engine.sync_theory().errors
+    engine.studio_store.upsert_annotation(
+        kb="theory", relative_path=path.name, title="旧码头", note="需复核航次", ai_summary="旧址记录"
+    )
+    db = engine.theory_store._conn
+    with engine.theory_store._lock, db:
+        db.execute("UPDATE documents SET native_layout=0 WHERE relative_path=?", (path.name,))
+
+
+def verify_replacement_before_first_sync(engine):
+    from tests.test_v27_scan_proof import pdf
+    path = engine.config.theory_dir / _ARCHIVE_ITEM
+    if not path.exists():
+        return  # Backward compatibility with older test archives.
+    data = path.read_bytes()
+    replacement = path.with_name("replacement.pdf")
+    assert not engine.theory_store.indexed_source(str(path.resolve()))
+    pdf(replacement, "NewStation ferry terminal.")
+    replacement.replace(path)
+    assert not engine.sync_theory().errors
+    fields = engine.studio_store.get_annotation("theory", path.name)
+    assert not fields["note"] and fields["title"] != "旧码头" and not fields["ai_summary"]
+    assert engine.theory_store.search("NewStation", mode="keyword")
+    replacement.write_bytes(data)
+    replacement.replace(path)
+    assert not engine.sync_theory().errors
+    fields = engine.studio_store.get_annotation("theory", path.name)
+    assert (fields["note"], fields["title"], fields["ai_summary"]) == ("需复核航次", "旧码头", "旧址记录")
+    print("PASS: before first sync a same-name replacement is isolated and original notes can be restored")
+
+
 def produce(home, outgoing):
     outgoing.mkdir(parents=True, exist_ok=True)
     config = _write_test_config(home)
@@ -137,6 +175,7 @@ def produce(home, outgoing):
         audio = home / "录音"
         audio.mkdir()
         (audio / "示例.mp3").write_bytes(b"synthetic audio bytes")
+        seed_pending_pdf(engine)
         result = run(client, "create", audio=pick(client, audio))
         path = Path(result["directory"]) / result["name"]
         with ZipFile(path) as z:
@@ -186,6 +225,7 @@ def consume(home, incoming):
         assert search(client, "青河村") and search(client, "青何村", "original")
         for synced in (False, True):
             if synced:
+                verify_replacement_before_first_sync(engine)
                 assert not engine.sync_theory().errors and not engine.sync_primary().errors
                 assert engine.search_primary("", project=MOUNT, exact_phrase="水闸竣工", rerank=False)
             scope, items = citation(client)
@@ -210,6 +250,7 @@ def consume(home, incoming):
             assert load_config(config) == old
             return
     with session(config) as (engine, client):
+        verify_replacement_before_first_sync(engine)
         assert not engine.sync_theory().errors and not engine.sync_primary().errors
         assert verify_records(client, engine.config) == identities
         read_evaluation(client, engine.config, incoming)

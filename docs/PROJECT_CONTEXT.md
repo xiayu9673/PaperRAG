@@ -1,14 +1,14 @@
-# 个人rag知识库 — 项目上下文与开发分支归档
+# PaperRAG 开发入口与项目索引
 
-> 本文件归档项目结构与开发脉络，便于新的开发会话快速接续上下文。后续开启新对话时，直接引用 `@docs/PROJECT_CONTEXT.md` 即可恢复完整背景。
+在当前仓库执行 `git status --short --branch`、`git log -1 --oneline` 和 `git worktree list`，核对分支及未提交的改动。保留其他会话的工作。没有 Git 元数据的安装包可查 [版本声明](../src/paper_rag/__init__.py)。
 
 ---
 
 ## 一、项目根目录与关键结构
 
-当前正式版为 [v2.1.1](https://github.com/xiayu9673/PaperRAG/releases/tag/v2.1.1)。[本版记录](CHANGELOG_2026-12-19_v2.1.1.md) · [安装与升级](../安装与体验指南.md) · [使用指南](../USAGE.md)
+源码版本见 [pyproject.toml](../pyproject.toml)，已发布版本与下载入口见 [README](../README.md) 和 [GitHub Releases](https://github.com/xiayu9673/PaperRAG/releases)。[安装与升级](../安装与体验指南.md) · [使用指南](../USAGE.md) · [产品设计原则](DESIGN_PRINCIPLES.md) · [当前开发计划](ROADMAP.md)
 
-> **[v2.3.0 测试分支](CHANGELOG_2026-12-20_v2.3.0.md)**　本机整合版沿用单稿评测、跨访谈核对和半自动脱敏，接入质性分析工作台十个阶段。见[矩阵性能、交互走查与合成研究验收](qualitative_v23/closing/REPORT.md)。工作台提供研究步骤、继续上次、连续编码、待审导航和可停止的矩阵核查。沿用原句和权限、手工编码及层级码本。接入案例与属性、研究备忘、跨案例证据矩阵、事件时间线、竞争性解释、分析快照与三格式导出。新增[AI 辅助分析](../USAGE.md#ai-辅助分析)，独立 MCP 按任务授权，分片回执与人工审批分存。新增概念归纳、跨案例解释和反例专查，[实测与限制](qualitative_v23/evaluation/REPORT.md)区分合成材料、真实模型和人工复核。已接入码本批量整理、近义名称与项目码对应和按原文位置的复核。码本整理记录用 PaperRAG/8 备份。研究论证、定向复核和扩展交集已在本分支接入，新增记录用 PaperRAG/9。详见[核验评测](qualitative_v23/verification/REPORT.md)。已接入[自然语言组合查询、图表、概念与机制图](../USAGE.md#组合查询图表与机制图)，新增记录按 PaperRAG/10 备份。已接入[QDC、QDPX 文本交换、多人独立编码与跨项目比较](../USAGE.md#交换与协作)。新增记录使用 PaperRAG/11，兼容范围见[验收报告](qualitative_v23/interchange/REPORT.md)。[回放评测](qualitative_v23/curation/REPORT.md)区分原始与归一计数。遵循最新 13 条产品原则，在独立工作树中开发，合并前对齐 v2.2.x 的资料版本、授权与备份清单。[操作](../USAGE.md#质性分析工作台) · [技术范围](qualitative_v23/ENGINEERING.md)
+语音转录、跨访谈判别及质性分析的独立开发成果已合入主线。旧交接中指定的临时分支、工作树和开工指令只适用于当时的开发阶段。继续开发时从当前仓库进入，无需恢复旧目录。
 
 - **项目根目录**：`<项目目录>`
 - **历史来源目录**：早期开发目录与迁移前目录均已迁出清理
@@ -37,13 +37,14 @@
   - 清洗页和一手资料库通过 `materials.py` 在本机给出导入建议。确认前只预览，按文件核对项目与内容后再保存类型和子库。`doc_annotations.material_kind` 为空的旧记录继续兼容。同项目访谈归类由 `web_server.py` 协调文件、索引与校对记录的路径变更，保留文档编号和既有进度。
   - `review_web.py` 在通读中收集、合并定位到原文的候选关键词。校对后等待逐项审核，用户另行确认后才启动独立联网会话。只发送选定并确认的公开关键词，不接入清洗工具。政府及国际组织的来源链接需与网页工具记录匹配，核验结果只供人工核对。
   - `review_agent.py` 和 `review_mcp.py` 对接清洗助手，支持 Codex、Claude Code、Antigravity、WorkBuddy、DeepSeek Harness、Trae、Qwen Code、Kimi Code、Cursor 及其他标准 MCP 智能助手（其中 Codex / Claude Code / Antigravity 支持隔离权限的命令行直连，DeepSeek Harness 提供专属 `@deepseek-ai/dsh-mcp-client` YAML 配置）。`paper-rag-review` 单独提供 7 个工具，不能批准建议或访问未授权的其他项目。`web/review.js` 仅在浏览器端播放录音。
-  - `mcp_server.py` 提供 12 个工具。「MCP 接入」上方的自然语言指令默认请求完整模式，附加本机路径需主动勾选。下方手动配置默认折叠，模板默认通过 `PAPER_RAG_MCP_READ_ONLY=1` 关闭增量同步和写入缺口，保留 10 个查询工具。只读模式仍会返回原文。`search_primary`、`get_chunk_context`、`read_document_excerpt` 默认读取原始资料（`edition="original"`），支持显式传入 `edition="confirmed"`（及 `review_version`）读取人工已确认且未过期的忠实校对稿，`list_primary_sources` 同步返回确认校对稿元信息与过期状态。
+  - `pdf_layout.py` 保留阅读顺序与未旋转的原页坐标，`pdf_structure.py` 将标题位置交给切片、目录和精读。书签优先，推测的跨页标题不写回正文。`table_layout.py` 和 `table_review.py` 保留表头层级、单位和原页依据。旧 PDF 需要在相关库或项目增量同步，`documents.native_layout` 按文件标记进度。
+  - `research/word_delivery.py` 生成可编辑的 DOCX 及原生脚注或尾注，`research/paper_links.py` 在本机保存已确认稿件位置与可分享说明。恢复支持 PaperRAG/15，临时授权不转移。详见[稿件交付和按次授权](../USAGE.md#paper-word-v27)。
+  - `mcp_server.py` 和 `research/` 负责主连接的检索、精读、批量核引和研究本。v2.6.0 全库模式提供 20 个工具，只读模式提供 16 个。客户端白名单可能进一步限制可用工具，接入时核对实际发现结果。`edition="auto"` 优先使用已确认且有效的忠实校对稿，缺少有效确认稿时回退原稿。需要原始转录时用 `edition="original"`。只读请求也可能返回原文。
   - `web_server.py` 和 `web/` 提供本地工作台。扩展与设置含浏览器文献采集、AI 模型接口、检索精排和 MCP 接入。2026-12-19 完成检索页单行筛选、卡片单入口「查看原文」、抽屉顶栏 `✦ 生成 AI 摘要` / 同行双栏元数据瘦身、标签栏右侧 `← 返回命中原文`、派生后缀收敛为「识别全文」，以及切换检索库/项目/子库/版本/模式时的自动刷新与 `AbortController` / `searchReqSeq` 防过期覆写。
 - **自动化测试**：`tests/test_rag_pipeline.py`、`tests/test_studio_and_v2.py`、`tests/test_model_cache.py`、`tests/test_p1_*.py`、`tests/test_p2_*.py`、`tests/test_opt_*.py`、`tests/test_audit_repairs.py`、`tests/test_transcript_formats_and_alignment.py`、`tests/test_mcp_confirmed_edition.py`、`tests/test_citation_pages.py`、`tests/test_review_*.py`、`tests/browser_*_e2e.py`、`tests/test_release_copy.py`
-- **打包与发布脚本**：`scripts/build_macos_app.py`（生成桌面与 `/Applications` 或 `~/Applications` 下的 `个人rag知识库.app` 及含 Homebrew 路径的 LaunchAgent）、`scripts/build_windows_app.py`（构建 WebView2 原生窗口、Edge/Chrome 兼容启动器、桌面及开始菜单快捷方式和独立的后台自启项，兼容 OneDrive 桌面）、`scripts/pack_macos_lite.py`（一键打纯净 macOS Lite / Full 完整离线安装包）、`scripts/pack_windows_lite.py`（一键打纯净 Windows Lite / Full 完整离线安装包）、`scripts/build_extension_icons.py`、`install.sh`、`install.ps1`、`双击安装.command`、`双击安装_Windows.bat`、`.github/workflows/ci.yml`（含双平台打包完整性、权限/编码与零隐私泄露护栏）、`.github/workflows/release.yml`（推送 `v*` 标签自动校验版本一致性、跑全量测试并同步 GitHub Releases 双平台 Full + Lite 安装包）
+- **打包与发布脚本**：`scripts/build_macos_app.py`（生成桌面与 `/Applications` 或 `~/Applications` 下的 `个人rag知识库.app` 及含 Homebrew 路径的 LaunchAgent）、`scripts/build_windows_app.py`（构建 WebView2 原生窗口、Edge/Chrome 兼容启动器、桌面及开始菜单快捷方式和独立的后台自启项，兼容 OneDrive 桌面）、`scripts/pack_macos_lite.py`（一键打纯净 macOS Lite / Full 完整离线安装包）、`scripts/pack_windows_lite.py`（一键打纯净 Windows Lite / Full 完整离线安装包）、`scripts/build_extension_icons.py`、`install.sh`、`install.ps1`、`双击安装.command`、`双击安装_Windows.bat`、`.github/workflows/ci.yml`（含双平台打包完整性、权限/编码与零隐私泄露护栏）、`.github/workflows/release.yml`（推送 `v*` 标签后对该提交调用双平台 CI，通过后才进入打包和发布）
 - **知识库与离线缓存**：`knowledge_base/`（含 `theory/`、`primary/`、`.index/`、`.cache/`）
-- **归档文档**：
-  - [产品极简设计原则与更新日志规则（迭代必读）](DESIGN_PRINCIPLES.md)
+- **归档文档**
   - [v2.1.1 Windows 原生窗口](CHANGELOG_2026-12-19_v2.1.1.md) · [WebView2 设计和验收](WIN_WEBVIEW2_V2.1.1.md) · [真实桌面测试](../tests/windows_desktop_smoke.py)
   - [v2.1.0 更新与验收](CHANGELOG_2026-12-19_v2.1.0.md) · [转录与回听测试](../tests/test_transcript_formats_and_alignment.py) · [工作台联合验收](../tests/browser_v21_e2e.py)
   - [Bug 排查与修复参考手册（实战沉淀）](BUGFIX_REFERENCE.md)
@@ -85,19 +86,18 @@
 
 ---
 
-## 四、当前归档基线与后续规划
+## 四、历史版本与专项验证
 
-- **v2.3.0 本机整合**　沿用原始转录、确认稿和已有摘录，保留同一项目的原句位置和授权边界。脱敏副本单独处理，常规备份不迁移私有映射及两项评测回放。新一轮[跨访谈补证方案](CROSS_INTERVIEW_RETRIEVAL.md)待开发。Windows 留到发布前统一复验。
+- **[v2.6.0](CHANGELOG_2026-12-26_v2.6.0.md)**　主连接研究协作、混合图文 PDF 按页补扫和批量发布校对稿。[v2.5.1](CHANGELOG_2026-12-25_v2.5.1.md) · [v2.5.0](CHANGELOG_2026-12-23_v2.5.0.md) · [v2.4.0](CHANGELOG_2026-12-22_v2.4.0.md)
+- **[v2.3.0](CHANGELOG_2026-12-20_v2.3.0.md)**　质性分析、跨访谈核对、单稿评测、半自动脱敏和语音转录整合发布。[合成研究验收](qualitative_v23/closing/REPORT.md) · [跨访谈补证方案](CROSS_INTERVIEW_RETRIEVAL.md) · [R3 技术验收](CROSS_INTERVIEW_R3.md)
 
-- **跨访谈一致性检查（S0 至 S3 技术复验通过，已更新本机，真实质量待核，尚未发布）**　[调研](interview_consistency/RESEARCH.md) · [对照实验](interview_consistency/README.md) · [实施和回归](CROSS_INTERVIEW_PLAN.md) · [使用说明](../USAGE.md#跨访谈核对)。清洗页与研究证据共用同项目核对记录。本机选稿、两端定位、版本复验、离线回放可独立使用。Agent 取证和逐对复核另行授权，人工判断后还需单独确认才能转存研究证据。[P3 验收](CROSS_INTERVIEW_P3.md)已完成私有双平台与六份完整长稿技术检查。[语义判别实验](interview_semantics/README.md)已完成，[优化方案](CROSS_INTERVIEW_SEMANTICS.md)的 [S0 至 S3](CROSS_INTERVIEW_SUPPORT.md)已接入开发版，支持补证关联、独立失效、三类可比性、定向复核和摘录反查。v2 回放默认不含补证，v1 仍可只读核验。[五项偏差长稿复核](interview_semantics/long_review/README.md)只用虚构材料。人工双标与真实质量验收待两份独立终稿均交回后继续。不得沿用单稿评测的真实资料授权。
+- **跨访谈一致性检查（技术验证与实际资料质量分开评估）**　[调研](interview_consistency/RESEARCH.md) · [对照实验](interview_consistency/README.md) · [实施和回归](CROSS_INTERVIEW_PLAN.md) · [使用说明](../USAGE.md#跨访谈核对)。清洗页与研究证据共用同项目核对记录。本机选稿、两端定位、版本复验、离线回放可独立使用。Agent 取证和逐对复核另行授权，人工判断后还需单独确认才能转存研究证据。[P3 验收](CROSS_INTERVIEW_P3.md)已完成私有双平台与六份完整长稿技术检查。[语义判别实验](interview_semantics/README.md)已完成，[优化方案](CROSS_INTERVIEW_SEMANTICS.md)的 [S0 至 S3](CROSS_INTERVIEW_SUPPORT.md)已接入，支持补证关联、独立失效、三类可比性、定向复核和摘录反查。v2 回放默认不含补证，v1 仍可只读核验。[五项偏差长稿复核](interview_semantics/long_review/README.md)只用虚构材料。人工双标与真实质量验收待两份独立终稿均交回后继续。不得沿用单稿评测的真实资料授权。
 
-- **访谈稿清洗质量评测（已更新本机，尚未正式发布）**　[评测引擎与离线复算](REVIEW_EVAL_ENGINE.md) · [正式方案](REVIEW_WORKBENCH_PLAN.md) · [评测规程](REVIEW_EVALUATION.md) · [架构实测](REVIEW_ARCHITECTURE_EXPERIMENT.md) · [使用说明](../USAGE.md#访谈稿清洗质量评测)。技术验收已通过，开发版沿用 2.2.0，评测不自动审批、改写或进入检索。六组脱敏访谈的两家盲评已封存。人工双标和真实质量验收暂缓，收到 A、B 两份独立终稿后再核对、裁决和计分。[工作日志和待办](CHANGELOG_2026-12-20_v2.2.0.md#五待后续更新内容roadmap)中的下一项开发任务为跨访谈一致性检查。
+- **访谈稿清洗质量评测**　[评测引擎与离线复算](REVIEW_EVAL_ENGINE.md) · [正式方案](REVIEW_WORKBENCH_PLAN.md) · [评测规程](REVIEW_EVALUATION.md) · [架构实测](REVIEW_ARCHITECTURE_EXPERIMENT.md) · [使用说明](../USAGE.md#访谈稿清洗质量评测)。评测不自动审批、改写或进入检索。六组脱敏访谈的两家盲评已封存。人工双标和真实质量验收暂缓，收到 A、B 两份独立终稿后再核对、裁决和计分。
 
-- **[v2.2.0 研究证据管理工作台](CHANGELOG_2026-12-20_v2.2.0.md)（已更新本机，尚未发布）**　[方案与验收](EVIDENCE_WORKBENCH.md) · [产品及源码调研](EVIDENCE_RESEARCH.md) · [独立交互样例](EVIDENCE_DEMO.html) · [已接入工作台的操作说明](../USAGE.md#研究证据工作台)。`evidence_store.py` 管理 Studio 六表及项目内关系，`evidence_resolver.py` 重读原件与确认版本，`evidence_routes.py` 处理本机操作和授权，`evidence_output.py` 统一出口，`evidence_mcp.py` 提供独立只读连接。新包格式 `PaperRAG/2`，可读旧包。独立候选 39581f0 的[双平台验收](https://github.com/xiayu9673/PaperRAG/actions/runs/50569393811)和两种合成备份双向交换均通过。本机已更新，保留升级前副本。下一阶段先建立获准的脱敏访谈评测集，再做跨访谈一致性与本机半自动脱敏。
-- **[v2.1.2 测试分支](CHANGELOG_2026-12-19_v2.1.2.md)**　ranking.py 管理完整片段评分、问题分段与低频词补查。store.py 只在既定范围内提供候选，校对稿继续通过 ReviewIndex 过滤。短期复用问题向量和相同批次的精排分数。[本机检索评测](RETRIEVAL_EVALUATION.md)可复核证据排名。scan_pages.py 管理影印页缓存和按原句保存的独立核验记录。核验记录需匹配两份源文件内容和原片段。
+- **[v2.2.0 研究证据管理工作台](CHANGELOG_2026-12-20_v2.2.0.md)（随 v2.3.0 发布）**　[方案与验收](EVIDENCE_WORKBENCH.md) · [产品及源码调研](EVIDENCE_RESEARCH.md) · [独立交互样例](EVIDENCE_DEMO.html) · [已接入工作台的操作说明](../USAGE.md#研究证据工作台)。`evidence_store.py` 管理 Studio 六表及项目内关系，`evidence_resolver.py` 重读原件与确认版本，`evidence_routes.py` 处理本机操作和授权，`evidence_output.py` 统一出口，`evidence_mcp.py` 提供独立只读连接。新包格式 `PaperRAG/2`，可读旧包。独立候选 39581f0 的[双平台验收](https://github.com/xiayu9673/PaperRAG/actions/runs/50569393811)和两种合成备份双向交换均通过。
+- **[v2.1.2 检索改进](CHANGELOG_2026-12-19_v2.1.2.md)**　ranking.py 管理完整片段评分、问题分段与低频词补查。store.py 只在既定范围内提供候选，校对稿继续通过 ReviewIndex 过滤。短期复用问题向量和相同批次的精排分数。[本机检索评测](RETRIEVAL_EVALUATION.md)可复核证据排名。scan_pages.py 管理影印页缓存和按原句保存的独立核验记录。核验记录需匹配两份源文件内容和原片段。
 - **v2.1.1**　Windows 优先使用 WebView2 原生窗口，支持自动回退和 -CompatBrowser 手动选择。安装向导、桌面和开始菜单读取相同的模式选择。
 - **v2.1.0**　发布界面精修、字幕与转写 JSON、无时间码回听与打点校准、MCP 确认稿读取、助手接入与批次影印页定位。两平台测试覆盖工作台和浏览器采集，真实机构权限与付费账号另行验收。
-- **真实科研压测与跨平台复验**：在获准脱敏田野样本上实测 Claude Code / Codex / DeepSeek Harness 清洗效果与 Token 消耗；在论文写作流中联调通用 MCP `edition="confirmed"` 与原文对照；补充 Windows 10 / 11 真机安装、开机自启、RapidOCR 批次单页定位、校园 WebVPN、万方真实题录与验证码下载复验。
-- **下一阶段轻量性能与体验优化**　扩大跨语种和长文精排质量评测，按实机反馈微调全局检索面板（`⌘K`）、通知中心与批量导入弹窗排版。
 - **历史里程碑参考**：`v1.0.0` 至 `v1.0.3`（含 `v1.0.2` 质量加固）完成 Windows 11 验收、64 项深度审计修复与 Full/Lite 自动发布；`v1.1.0` 完成三站直连采集、原生模型接口与 MCP 接入；`v2.0.0` 完成一手资料清洗工作台。
-- **产品自检与更新日志**　每次更新后按[产品设计原则](DESIGN_PRINCIPLES.md)的自检清单，特别检查失败提示和重试流程。将变更记入当期日志，逐项核对软件内文案与 GitHub 说明，记录已修正、无需改动或待同步的内容。按[第三节规范](DESIGN_PRINCIPLES.md#三更新日志编写与维护规则)保留「待后续更新内容（Roadmap）」并滚动核对上一期未完成事项。
+- **变更记录**　参考[日志规范](DESIGN_PRINCIPLES.md#三更新日志编写与维护规则)，记录实际变化、验收范围和已知限制。后续计划在 [Roadmap](ROADMAP.md) 中维护。发布状态以对应标签的[发布任务](https://github.com/xiayu9673/PaperRAG/actions/workflows/release.yml)及其依赖的检查结果为准。

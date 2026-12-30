@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import sys
 import re
 import zipfile
 from datetime import datetime
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if __name__ == "__main__":
+    sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 INCLUDE_TOP_FILES = (
     "README.md",
@@ -40,14 +43,6 @@ SKIP_NAMES = {
     "edge_chrome_app_profile",
 }
 SKIP_SUFFIXES = {".pyc", ".pyo", ".pyd", ".vbs", ".log", ".tmp", ".incomplete", ".lock"}
-
-# Only the two active models when bundling offline weights
-ACTIVE_MODEL_SUBPATHS = (
-    Path("knowledge_base/.cache/qwen3-onnx"),
-    Path("knowledge_base/.cache/fastembed/models--onnx-community--bge-reranker-v2-m3-ONNX"),
-    Path("knowledge_base/.cache/fastembed/CACHEDIR.TAG"),
-)
-
 
 def _sanitized_config_toml(src_config: Path) -> str:
     """Strip personal mounts and API keys from the distribution template."""
@@ -136,36 +131,22 @@ def build_package(*, mode: str, output_path: Path, project_root: Path = PROJECT_
         # Never overwrite an existing user's config.toml when extracting an upgrade.
         write_bytes("config.example.toml", template.encode("utf-8"))
 
-        # Include only top-level starter _README.md files inside knowledge_base (zero personal docs or DBs)
-        for readme_rel in (
-            Path("knowledge_base/theory/_README.md"),
-            Path("knowledge_base/primary/_README.md"),
-        ):
-            rp = resolved_root / readme_rel
-            if rp.is_file():
-                write_bytes(readme_rel.as_posix(), rp.read_bytes(), mode_bits=0o644)
+        for folder in ("theory", "primary"):
+            write_bytes(f"knowledge_base/{folder}/_README.md", b"PaperRAG\n")
 
         for dname in INCLUDE_DIRS:
             for fp, rel_str in _iter_clean_files(resolved_root / dname, Path(dname), project_root=resolved_root):
                 mode_bits = 0o755 if fp.suffix in {".sh", ".command"} else 0o644
                 write_bytes(rel_str, fp.read_bytes(), mode_bits=mode_bits)
 
-        if mode == "with-models":
-            for sub in ACTIVE_MODEL_SUBPATHS:
-                full = resolved_root / sub
-                if not full.exists():
-                    continue
-                for fp, rel_str in _iter_clean_files(
-                    full,
-                    sub,
-                    project_root=resolved_root,
-                    dereference_symlinks=True,
-                ):
-                    info = _make_zip_info(f"{root_folder}/{rel_str}", mode=0o644, date_time=now_tuple)
-                    with fp.open("rb") as sf, zf.open(info, "w") as df:
-                        while chunk := sf.read(1024 * 1024):
-                            df.write(chunk)
-                    added_count += 1
+        if mode == "with-models" and (resolved_root / "knowledge_base/.cache").exists():
+            from paper_rag.model_cache import distribution_model_files
+            for fp, rel_str in distribution_model_files(resolved_root):
+                info = _make_zip_info(f"{root_folder}/{rel_str}", mode=0o644, date_time=now_tuple)
+                with fp.open("rb") as sf, zf.open(info, "w") as df:
+                    while chunk := sf.read(1024 * 1024):
+                        df.write(chunk)
+                added_count += 1
 
     return added_count, output_path.stat().st_size
 

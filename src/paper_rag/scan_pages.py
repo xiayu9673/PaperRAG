@@ -32,7 +32,7 @@ class PageCache:
         self.epoch = studio.scan_epoch
 
     def load(self, pdf, first, last, dpi, backend):
-        self.version = f"1:{backend}:{dpi}:{compute_file_sha256(pdf)}"
+        self.version = f"2:{backend}:{dpi}:{compute_file_sha256(pdf)}"
         db = self.db
         with db._lock, db._conn:
             if self.epoch != db.scan_epoch:
@@ -149,7 +149,7 @@ def hit_citations(engine, hit):
 def _thumbnail(document, page):
     source = document[page - 1]
     scale = 1800 / max(source.rect.width, source.rect.height)
-    image = source.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+    image = source.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False, annots=False)
     return base64.b64encode(image.tobytes("png")).decode("ascii")
 
 

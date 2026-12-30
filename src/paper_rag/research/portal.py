@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
 import re
 import secrets
 import sys
@@ -14,11 +15,13 @@ from pathlib import Path
 
 from paper_rag.evidence_store import Records, check, fingerprint, string
 from paper_rag.feedback import InputProblem
+from paper_rag.recognition_guard import identity
 
-from . import manuscript, reading
+from . import manuscript, reading, revision, argument
 from .catalog import DENIED, Scope
 from .ledger import Notebook
 from .tools import Local
+from . import anchors, importing, paper_links, collaboration as collab
 from .verification import draft_snapshot, lookup_unregistered_quote, verify
 
 
@@ -33,6 +36,27 @@ def upload(data):
         raise InputProblem("未能读取稿件，请另存为常规 DOCX 或 UTF-8 Markdown 后重试。") from None
 
 
+def _audit_entries(brief):
+    # Notes for a future assistant must not participate in a manuscript decision.
+    return [row for row in brief["entries"]
+            if row["kind"] not in ("checkpoint", "entity_rule")
+            and row["decision"] not in ("withdrawn", "rejected") and not row.get("replaced_by")]
+
+
+def _decisions(entries):
+    # An already granted report is a snapshot, not a durable proof.
+    return fingerprint([[e["id"], e["decision_id"], e["state"], e["issues"]] for e in entries])
+
+
+def _validate_report(book, report, snapshot, *, brief=None):
+    if brief is None:
+        brief = book.brief(internal=True)
+    check(report.get("decision_version") == fingerprint([_decisions(_audit_entries(brief)),paper_links.anchor_version(book)]),
+          "研究依据或决定有变化，请在工作台重新核稿并授权新结果。")
+    if snapshot is not None:
+        snapshot.validate(book.scope)
+
+
 def manuscript_report(
     book,
     body,
@@ -40,6 +64,7 @@ def manuscript_report(
     scope=None,
     include_unpublished_review: bool = False,
     draft_paths=None,
+    snapshot=None,
 ):
     active_scope = book.scope if book is not None else scope
     check(active_scope is not None, DENIED)
@@ -51,10 +76,40 @@ def manuscript_report(
     check(isinstance(masks, list) and len(masks) <= 100, "每次最多检查 100 条敏感写法。")
     masks = sorted({string(x, 120, required=True) for x in masks}, key=len, reverse=True)
 
+    # Apply both a copied Markdown token and its visible prose form.
+    # An isolated note marker never turns into an empty masking pattern.
+    masks = sorted(set(masks) | {bare for token in masks if (bare := anchors._MARK.sub("", token).strip())}, key=len, reverse=True)
+
     def clean(text):
-        for token in masks:
-            text = text.replace(token, "〔已遮蔽〕")
-        return text
+        if not masks or not text:
+            return text
+        # Join adjacent masks including partial overlaps. A footnote in the
+        # middle of a name must not expose it in a rendered Markdown view.
+        hidden = bytearray(len(text))
+        def mask_visible(value, offsets=None):
+            for token in masks:
+                start = value.find(token)
+                while start >= 0:
+                    end = start + len(token)
+                    left, right = (start, end) if offsets is None else (offsets[start], offsets[end-1]+1)
+                    hidden[left:right] = b"\x01" * (right-left)
+                    start = value.find(token, start+1)
+        mask_visible(text)
+        if "[^" in text:
+            offsets = []
+            at = 0
+            for marker in anchors._MARK.finditer(text):
+                offsets.extend(range(at,marker.start()))
+                at = marker.end()
+            offsets.extend(range(at,len(text)))
+            mask_visible("".join(text[i] for i in offsets), offsets)
+        if not any(hidden):
+            return text
+        out, pos = [], 0
+        for match in re.finditer(b"\x01+", hidden):
+            out.extend((text[pos:match.start()], "〔已遮蔽〕"))
+            pos = match.end()
+        return "".join(out) + text[pos:]
 
     masked = [
         p["paragraph"]
@@ -64,30 +119,8 @@ def manuscript_report(
 
     def safe(obj):
         if isinstance(obj, dict):
-            return {
-                k: (
-                    safe(v)
-                    if k
-                    in (
-                        "text",
-                        "context",
-                        "content",
-                        "previous",
-                        "quote",
-                        "title",
-                        "work",
-                        "paragraph",
-                        "location",
-                        "speaker",
-                        "note",
-                        "notes",
-                        "quotes",
-                        "candidates",
-                    )
-                    else v
-                )
-                for k, v in obj.items()
-            }
+            # Include source paths, nested metadata, candidate rows and future fields.
+            return {k: safe(v) for k, v in obj.items()}
         if isinstance(obj, list):
             return [safe(v) for v in obj]
         return clean(obj) if isinstance(obj, str) else obj
@@ -95,18 +128,35 @@ def manuscript_report(
     work = string(body.get("work", ""), 160)
     affected = []
     index = {}
+    bindings = []
+    local_positions = {}
+    unbound = 0
+    decisions = None
     if book is not None:
-        current = book.brief()
+        current = book.brief(internal=True)
         check(not work or work in current["notebook"]["works"], DENIED)
-        for row in current["entries"]:
-            if row["decision"] in ("withdrawn", "rejected") or row.get("replaced_by"):
-                continue
+        entries = _audit_entries(current)
+        decisions = fingerprint([_decisions(entries),paper_links.anchor_version(book)])
+        linked,explicit=paper_links.review(book,doc,before,entries,work,version,prior,local_positions=local_positions)
+        bindings = linked + anchors.audit(doc,before,[e for e in entries if e["id"] not in explicit],work=work)
+        locations = {}
+        for link in bindings:
+            locations.setdefault(link["entry"], []).append(link)
+        for row in entries:
             if row["work"] and work and row["work"] != work:
                 continue
+            related=locations.get(row["id"],[])
+            if row["decision"]=="accepted" and not related:
+                unbound+=1
             if row["issues"]:
+                affected_locations=[{k:r[k] for k in ("paragraph","note_kind","note_id","status")}
+                   for r in related if r["issues"]]
                 affected.append(
                     dict(
                         title=row["title"],
+                        position_count=len(affected_locations),
+                        positions=affected_locations[:6],
+                        more_positions=len(affected_locations)>6,
                         work=row["work"],
                         paragraph=row["paragraph"],
                         issues=row["issues"],
@@ -114,12 +164,28 @@ def manuscript_report(
                 )
             if row["decision"] == "accepted":
                 for ref in row["references"]:
-                    index.setdefault(ref["quote"], []).append((row["id"], ref))
+                    if not ref.get("quote"):
+                        continue
+                    key = ref.get("linked_id") or ref.get("evidence_id") or (
+                        ref["kb"], ref["relative_path"], ref["revision"], ref["proof"]
+                    )
+                    index.setdefault(ref["quote"], {})[key] = (row["id"], ref)
     results = []
+    # A passage may recur in both text and notes. Keep each location, look it up once per upload.
+    lookups = {}
     for p in doc["paragraphs"]:
         for q in p["quotes"]:
-            refs = index.get(q["quote"], [])
+            refs = list(index.get(q["quote"], {}).values())
             item = dict(**q, paragraph=p["paragraph"], status="needs_source", verified=False, in_ledger=False)
+            scoped = paper_links.quote_target(local_positions,p,q,markdown=doc["suffix"]==".md")
+            if scoped is not None:
+                item["in_ledger"]=True
+                if len(scoped)!=1:
+                    item.update(status="binding_review",source_match=False,
+                                note="本处依据待核，不能用其他来源中的同一句话替代。")
+                    results.append(item)
+                    continue
+                refs=scoped
             if len(refs) > 1:
                 item["status"] = "ambiguous"
                 item["in_ledger"] = True
@@ -127,39 +193,78 @@ def manuscript_report(
                 entry, ref = refs[0]
                 item["entry"] = entry
                 item["in_ledger"] = True
-                selector = {k: v for k, v in ref.items() if k != "role"}
-                outcome = verify(active_scope.catalog(ref["kb"]), [selector])["results"][0]
+                if ref.get("evidence_id"):
+                    # This selection was just resolved in the bound research book.
+                    outcome = dict(status="evidence_match", verified=True, location=ref["location"])
+                else:
+                    selector = {k: v for k, v in ref.items() if k not in ("role", "linked_id", "selection_key")}
+                    outcome = verify(active_scope.catalog(ref["kb"]), [selector])["results"][0]
                 item["status"] = outcome["status"]
                 # Matching a ledger quote is a lead, not proof of the Word attribution.
                 item["source_match"] = outcome.get("verified", False)
                 item["location"] = outcome.get("location", "")
             else:
-                item.update(
-                    lookup_unregistered_quote(
+                if q["quote"] not in lookups:
+                    lookups[q["quote"]] = lookup_unregistered_quote(
                         active_scope,
                         q["quote"],
                         include_unpublished_review=include_unpublished_review,
                         draft_paths=draft_paths,
+                        snapshot=snapshot,
                     )
-                )
+                item.update(lookups[q["quote"]])
             results.append(item)
+    focus = string(body.get("focus", ""),1600).strip()
+    aliases = argument.terms(body.get("aliases", []))
+    links, link_summary, reflows = argument.inspect(
+        doc, before, focus=focus, aliases=aliases, bindings=bindings, clean=clean)
+    # Never suppress a missing paragraph for a reflow that was not
+    # actually delivered. It still needs ordinary comparison and review.
+    if reflows:
+        reflows=[(row["claim"]["before"]["paragraphs"],row["claim"]["after"]["paragraphs"])
+                 for row in links if row["kind"]=="structure"]
+    review, overview = revision.inspect(doc, before, focus=focus if before else "",
+                                        bindings=bindings, clean=clean, reflows=reflows)
+    if reflows:
+        accounted={n for old,_ in reflows for n in old}
+        comparison["removed_or_unmatched"]=[n for n in comparison["removed_or_unmatched"] if n not in accounted]
     changes = comparison.pop("changes")
     for item in changes:
+        # Positions are coordinates in the original paragraph. Do not expose
+        # an unredacted partial match at either edge of a pre-cut note window.
+        if masks:
+            for ref in item["notes"]:
+                ref.pop("context", None)
         if item["paragraph"] in masked:
             item["manual"].append("含本机标记的敏感写法")
+    # A reviewed draft is local to its project, research book and selected
+    # passage. Identical documents do not grant access to a different review.
+    if snapshot is not None:
+        snapshot.validate(active_scope)
+    audit_version = fingerprint([
+        active_scope.binding, active_scope.project, book.book if book else None,
+        snapshot.version if snapshot is not None else None,
+        version, prior, work, focus, aliases, sorted(masks), links, link_summary,
+        safe(changes), safe(results), safe(affected), safe(bindings), decisions, review, overview,
+    ])
     return dict(
-        version=fingerprint([version, prior, work, safe(changes), safe(results), safe(affected)]),
+        version=audit_version,
+        revision=review, revision_summary=overview,
+        argument=links, argument_summary=link_summary,
+        decision_version=decisions,
         document_version=version,
         baseline=prior,
-        work=work,
+        work=clean(work),
         changes=safe(changes),
         quotes=safe(results),
         masked=masked,
         affected=safe(affected),
+        bindings=safe(bindings),
+        unbound_count=unbound,
         quote_count=len(results),
         counts=dict(Counter(x["status"] for x in results)),
         note="引号提取、研究记录与知识库比对只供定位。请核对稿中标注、转述、语境与论证。",
-        **comparison,
+        **safe(comparison),
     )
 
 
@@ -168,6 +273,8 @@ def audit_local_manuscript(
     file_path: str,
     *,
     baseline_file_path: str | None = None,
+    focus: str = "",
+    aliases: list[str] | None = None,
     book=None,
     work: str = "",
     mask: list[str] | None = None,
@@ -175,11 +282,28 @@ def audit_local_manuscript(
 ):
     """Read-only local DOCX/Markdown manuscript audit directly from disk paths."""
     def _load_local(raw_path: str) -> dict:
-        p = Path(string(raw_path, 4096, required=True)).expanduser()
-        check(p.is_file(), f"找不到待核对稿件：{p.name}")
+        scope.ensure()
+        p = Path(string(raw_path, 4096, required=True)).expanduser().resolve()
+        cfg = scope.engine.config
+        # Resolve aliases and compare directory identities too (case-insensitive volumes).
+        def inside(root):
+            return p.is_relative_to(root) or (root.is_dir() and any(
+                parent.samefile(root) for parent in p.parents if parent.is_dir()
+            ))
+
+        if not inside(scope.roots["primary"]):
+            check(not inside(cfg.primary_dir), DENIED)
+            for name, root in cfg.resolve_primary_projects().items():
+                if name != scope.project:
+                    check(not inside(root), DENIED)
+        check(p.is_file() and p.stat().st_nlink == 1, "请选择可读取的独立稿件文件。")
         suffix = p.suffix.lower()
         check(suffix in (".docx", ".md"), "仅支持只读核对 .docx 或 .md 稿件。")
-        raw = p.read_bytes()
+        source = identity(p.stat())
+        with p.open("rb") as stream:
+            check(identity(os.fstat(stream.fileno())) == source and p.resolve() == p, DENIED)
+            raw = stream.read(16 * 1024**2 + 1)
+            check(identity(os.fstat(stream.fileno())) == source and identity(p.stat()) == source, DENIED)
         check(0 < len(raw) <= 16 * 1024**2, "请选择 16 MB 以内的 DOCX 或 Markdown 稿件。")
         return {"suffix": suffix, "data": base64.b64encode(raw).decode("ascii")}
 
@@ -187,6 +311,8 @@ def audit_local_manuscript(
         "document": _load_local(file_path),
         "baseline": _load_local(baseline_file_path) if baseline_file_path else None,
         "work": work or "",
+        "focus": focus,
+        "aliases": [] if aliases is None else aliases,
         "mask": list(mask or []),
     }
     report = manuscript_report(
@@ -201,41 +327,43 @@ def audit_local_manuscript(
 
 
 class Session(Local):
-    def __init__(self, book, write, report):
+    def __init__(self, book, write, report, evidence="none", *, snapshot=None):
         super().__init__(book.scope)
         self.book, self.write, self.report = book, write, report
+        self.snapshot = snapshot
+        self.records_delivery = write
+        self.evidence = evidence
 
     def run(self, name, args):
         if name == "get_research_brief":
-            data = self.book.brief(args["include_rejected"])
-            entries = data.pop("entries")
-            data["manuscript_version"] = self.report["version"] if self.report else None
-            data["can_submit"] = self.write
-            # The introduction is bounded too. Do not share long excerpts on resume.
-            for e in entries:
-                refs = e.pop("references")
-                e["reference_count"] = len(refs)
-                e["sources"] = [
-                    {
-                        k: v
-                        for k, v in ref.items()
-                        if k
-                        in ("relative_path", "kb", "edition", "role", "revision", "segment_id", "page")
-                    }
-                    for ref in refs[:3]
-                ]
-                e["more_references"] = len(refs) > 3
-                e["statement"] = e["statement"][:500]
-            delivery = data.pop("last_read")
-            data["recent"] = [dict(delivery_id=x["id"], last=x["locations"][-1]) for x in delivery[:3]]
-            return reading.page(
-                data, "entries", entries, args["max_bytes"], args["cursor"], self.book.book
-            )
+            from .handoff import present
+            if args.get("view") == "evidence":
+                check(args.get("entry_id") is None, "查看摘录时请去掉研究记录编号。")
+                return collab.evidence_page(self.book, self.evidence, cursor=args.get("cursor"),
+                                             max_bytes=args["max_bytes"])
+
+            def report_context(brief):
+                context = dict(manuscript_version=None, can_read_argument=False)
+                if self.report:
+                    try:
+                        _validate_report(self.book, self.report, self.snapshot, brief=brief)
+                    except InputProblem:
+                        # Keep the book accessible and the original diagnostic
+                        # available to callers retrying the manuscript tool.
+                        context["report_stale"] = True
+                    else:
+                        context.update(manuscript_version=self.report["version"],
+                                       can_read_argument="argument" in self.report)
+                        if self.report.get("bindings") or self.report.get("unbound_count"):
+                            context["citation_map"]=dict(links=len(self.report["bindings"]),
+                                unbound=self.report.get("unbound_count",0),affected=len(self.report["affected"]),
+                                sections=["bindings","affected"])
+                return context
+
+            return present(self.book, args, self.evidence, write=self.write, context=report_context)
         if name == "save_research_entry":
             check(self.write, DENIED)
-            return self.book.propose(
-                args["kind"], args["data"], args["request_id"], args.get("supersedes")
-            )
+            return collab.submit(self.book, args, self.evidence)
         if name == "verify_quotes":
             args.pop("project", None)
             return verify(
@@ -248,9 +376,13 @@ class Session(Local):
                 self.report and self.report["version"] == args["version"],
                 "请在工作台选择稿件并授予本次改稿核查权限。",
             )
+            _validate_report(self.book, self.report, self.snapshot)
             field = args["section"]
-            check(field in ("changes", "quotes", "affected"), DENIED)
-            info = {k: v for k, v in self.report.items() if k not in ("changes", "quotes", "affected")}
+            if field=="argument":
+                check("argument" in self.report,"本次未授权跨段节选。请在工作台核对后选择是否开放。")
+                return argument.result_page(self.report,args)
+            check(field in ("changes", "quotes", "affected", "bindings", "revision"), DENIED)
+            info = {k: v for k, v in self.report.items() if k not in ("changes", "quotes", "affected", "bindings", "revision", "argument","argument_summary")}
             return reading.page(
                 info, field, self.report[field], args["max_bytes"], args["cursor"], self.book.book
             )
@@ -271,10 +403,12 @@ class Portal:
         self.pending = {}
         self.active = {}
         self.reports = {}
+        self.previews = {}
         self.lock = threading.RLock()
 
     def _prune(self):
         now = time.monotonic()
+        self.previews = {k: v for k, v in self.previews.items() if v[0] > now}
         self.pending = {k: v for k, v in self.pending.items() if v[2] > now}
         self.active = {
             k: v for k, v in self.active.items() if not v.s.closed and min(v.s.idle, v.s.deadline) > now
@@ -354,11 +488,37 @@ class Portal:
             book = Notebook(scope, rec.scope, body.get("book"))
             key = (rec.sid, book.book)
             if action == "brief":
-                return book.brief(studio=True)
+                return paper_links.studio(book,book.brief(studio=True))
+            if action in ("paper-preview","paper-confirm"):
+                return paper_links.prepare(book,body,action=="paper-confirm")
+            if action=="paper-detach":
+                return paper_links.detach(book,body)
+            if action=="explanation":
+                return paper_links.edit_note(book,body)
+            if action in ("import-preview", "import-commit", "import-undo"):
+                self._prune()
+                return {"import-preview": importing.preview, "import-commit": importing.commit,
+                        "import-undo": importing.undo}[action](self, book, body)
+            if action == "evidence-page":
+                return collab.evidence_page(book, "quotes", cursor=body.get("cursor"), studio=True)
+            if action == "propose":
+                return book.propose(body["kind"], body["data"], body["request_id"])
+            if action in ("context", "lead-target"):
+                from .ledger import current
+                with book.store._lock:
+                    entry = current(book.db, book.sid, book.book,focus=body.get("entry_id")).get(body.get("entry_id"))
+                    check(entry, DENIED)
+                if action == "lead-target":
+                    return importing.lead_target(book, entry, body.get("number"))
+                return collab.context(book, entry, body.get("number"))
             if action == "decision":
                 return book.decide(body)
             if action == "audit":
-                report = manuscript_report(book, body, include_unpublished_review=False, draft_paths={})
+                from .verification import QuoteSnapshot
+
+                snapshot = QuoteSnapshot()
+                report = manuscript_report(book, body, include_unpublished_review=False, draft_paths={},
+                                           snapshot=snapshot)
                 scope.ensure()
                 while len(self.reports) >= 4:
                     self.reports.pop(next(iter(self.reports)))
@@ -366,7 +526,9 @@ class Portal:
                 for session in self.active.values():
                     if session.book.book == book.book:
                         session.report = None
-                self.reports[key] = (time.monotonic() + 1800, report)
+                        session.snapshot = None
+                # Keep file checks out of all Studio and assistant response bodies.
+                self.reports[key] = (time.monotonic() + 1800, report, snapshot)
                 return report
             if action == "grant":
                 check(body.get("confirmed") is True, DENIED)
@@ -379,15 +541,23 @@ class Portal:
                     draft = string(draft, 1000, required=True)
                     scope.path("primary", draft)
                     scope.draft_paths = {draft: draft_snapshot(scope.catalog("primary"), draft)[0]}
-                report = None
+                report = snapshot = None
                 if body.get("manuscript"):
                     check(
                         key in self.reports and self.reports[key][1]["version"] == body["manuscript"],
                         DENIED,
                     )
-                    report = self.reports[key][1]
+                    _, report, snapshot = self.reports[key]
+                    _validate_report(book, report, snapshot)
+                    # Prior grants cover the changed passages only. Unchanged
+                    # supporting passages need an explicit choice for this draft.
+                    if body.get("share_argument") is not True:
+                        report={k:v for k,v in report.items() if k not in ("argument","argument_summary")}
                 write = body.get("submit") is True and not readonly
-                session = Session(book, write, report)
+                access = body.get("evidence", "none")
+                check(access in ("none", "sources", "quotes"), DENIED)
+                paper_links.grant(book,body.get("share_decisions",[]))
+                session = Session(book, write, report, access, snapshot=snapshot)
                 session.tools = {
                     t.name: t.fn
                     for t in server(

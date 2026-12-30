@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 
 from paper_rag.parsers import ParsedBlock, ParsedDocument
 
@@ -40,6 +40,16 @@ class TextChunk:
     page_end: int | None = None
     line_start: int | None = None
     line_end: int | None = None
+    # Temporary provenance for the overlap between PDF batches, not persisted.
+    page_ends: tuple[tuple[int, int], ...] = field(default=(), repr=False, compare=False)
+
+    def suffix_page(self, suffix: str) -> int | None:
+        if self.page_ends and self.content.endswith(suffix):
+            start = len(self.content) - len(suffix)
+            for end, page in self.page_ends:
+                if start < end:
+                    return page
+        return self.page_start
 
 
 @dataclass
@@ -53,6 +63,7 @@ class _AtomicUnit:
     para_start: int | None = None
     para_end: int | None = None
     page_label: str = ""
+    starts_section: bool = False
 
 
 def _format_location(units: list[_AtomicUnit]) -> tuple[str, int | None, int | None, int | None, int | None]:
@@ -212,7 +223,7 @@ def _split_oversized_unit(unit: _AtomicUnit, max_len: int) -> list[_AtomicUnit]:
 
 
 def _pack_units(
-    units: list[_AtomicUnit], chunk_size: int, chunk_overlap: int, joiner: str = "\n\n"
+    units: list[_AtomicUnit], chunk_size: int, chunk_overlap: int, joiner: str = "\n\n", *, split_sections: bool = False
 ) -> list[TextChunk]:
     chunk_size, chunk_overlap = _validate_chunk_params(chunk_size, chunk_overlap)
     if not units:
@@ -225,10 +236,19 @@ def _pack_units(
     def emit() -> None:
         if not buf:
             return
-        content = joiner.join(u.text for u in buf).strip()
+        raw = joiner.join(u.text for u in buf)
+        content = raw.strip()
         if not content:
             return
         loc, ps, pe, ls, le = _format_location(buf)
+        page_ends = []
+        if ps is not None and ps != pe:
+            offset = len(raw.lstrip()) - len(raw)
+            for part in buf:
+                offset += len(part.text)
+                if part.page_start is not None:
+                    page_ends.append((offset, part.page_start))
+                offset += len(joiner)
         # Pick the most specific non-empty section from buffered units
         section = ""
         for u in buf:
@@ -246,12 +266,14 @@ def _pack_units(
                 page_end=pe,
                 line_start=ls,
                 line_end=le,
+                page_ends=tuple(page_ends),
             )
         )
 
     for unit in units:
         # Never carry an overlapping paragraph across separate OCR pages or batches.
-        if buf and unit.page_label != buf[-1].page_label:
+        if buf and (unit.page_label != buf[-1].page_label
+                    or (split_sections and (unit.starts_section or unit.section != buf[-1].section))):
             emit()
             buf = []
             buf_len = 0
@@ -363,6 +385,19 @@ def _primary_block_to_units(block: ParsedBlock, max_len: int) -> list[_AtomicUni
     return units
 
 
+def _section_blocks(doc: ParsedDocument):
+    # Keep page-sized originals intact for quote validation and overlay geometry.
+    for block in doc.blocks:
+        if not block.section_spans:
+            yield block
+            continue
+        spans = block.section_spans
+        for i, (start, section) in enumerate(spans):
+            stop = spans[i + 1][0] if i + 1 < len(spans) else len(block.text)
+            yield replace(block, section=section, text=block.text[start:stop], section_spans=(),
+                          starts_section=bool(i) or block.starts_section)
+
+
 def chunk_theory_document(
     doc: ParsedDocument, chunk_size: int = 750, chunk_overlap: int = 120
 ) -> list[TextChunk]:
@@ -370,12 +405,15 @@ def chunk_theory_document(
     chunk_size, chunk_overlap = _validate_chunk_params(chunk_size, chunk_overlap)
     is_pdf = doc.source_path.suffix.lower() == ".pdf"
     units: list[_AtomicUnit] = []
-    for block in doc.blocks:
+    for block in _section_blocks(doc):
         parts = _theory_block_to_units(block, is_pdf=is_pdf, max_len=chunk_size)
+        if parts:
+            parts[0].starts_section = block.starts_section
         for part in parts:
             part.page_label = block.page_label
         units.extend(parts)
-    return _pack_units(units, chunk_size=chunk_size, chunk_overlap=chunk_overlap, joiner="\n\n")
+    return _pack_units(units, chunk_size=chunk_size, chunk_overlap=chunk_overlap, joiner="\n\n",
+                       split_sections=doc.source_path.suffix.lower() == ".pdf")
 
 
 def chunk_primary_document(
@@ -384,9 +422,12 @@ def chunk_primary_document(
     """Chunk primary fieldwork/archival materials with verbatim text preservation."""
     chunk_size, chunk_overlap = _validate_chunk_params(chunk_size, chunk_overlap)
     units: list[_AtomicUnit] = []
-    for block in doc.blocks:
+    for block in _section_blocks(doc):
         parts = _primary_block_to_units(block, max_len=chunk_size)
+        if parts:
+            parts[0].starts_section = block.starts_section
         for part in parts:
             part.page_label = block.page_label
         units.extend(parts)
-    return _pack_units(units, chunk_size=chunk_size, chunk_overlap=chunk_overlap, joiner="\n\n")
+    return _pack_units(units, chunk_size=chunk_size, chunk_overlap=chunk_overlap, joiner="\n\n",
+                       split_sections=doc.source_path.suffix.lower() == ".pdf")

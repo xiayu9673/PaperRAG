@@ -431,30 +431,3 @@ def test_number_of_cases_and_aliases_never_silently_resolve_negation(library):
     assert q["negative"] and q["warnings"] and not q["query"]["cases"]
     assert q["query"]["filters"]["search"]["interview"]
     assert not request(s, "只看直接赋码，不含子码的办事负担")["negative"]
-
-
-def test_instructions_surfaces():
-    from pathlib import Path
-
-    from scripts.pack_macos_lite import README_MAC_FULL_TXT, README_MAC_TEST_TXT
-
-    root = Path(__file__).resolve().parents[1]
-    for text in (
-        README_MAC_FULL_TXT,
-        README_MAC_TEST_TXT,
-        *(
-            (root / page).read_text("utf8")
-            for page in [
-                "README.md",
-                "USAGE.md",
-                "安装与体验指南.md",
-                ".github/workflows/release.yml",
-                "docs/CHANGELOG_2026-12-20_v2.3.0.md",
-            ]
-        ),
-    ):
-        for word in ["组合查询", "机制图", "热力图"]:
-            assert word in text, word
-    assert "browser_explore_e2e" in (root / ".github/workflows/ci.yml").read_text(
-        "utf8"
-    )

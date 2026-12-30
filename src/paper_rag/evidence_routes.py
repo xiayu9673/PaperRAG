@@ -19,7 +19,7 @@ from paper_rag.evidence_resolver import (
     Resolver,
     relative,
 )
-from paper_rag.evidence_store import SCOPE, Records, check, fingerprint, string
+from paper_rag.evidence_store import SCOPE, Records, binding, check, fingerprint, string
 from paper_rag.feedback import InputProblem
 from paper_rag.qualitative import service as coding_service
 from paper_rag.qualitative.codes import Book, STALE, uid
@@ -39,11 +39,33 @@ class Evidence:
         from paper_rag.qualitative.analysis import Analysis
         self.analysis = Analysis(self)
 
+    def live_binding(self, project):
+        """A preview or grant belongs to this mount and this running library only."""
+        cfg = self.engine.config
+        try:
+            ids = []
+            for path in (cfg.index_dir, cfg.studio_db_path):
+                st = path.stat()
+                ids.append((st.st_dev, st.st_ino, getattr(st, "st_birthtime_ns", 0)))
+            return fingerprint([
+                self.store.research_library_id(), self.store.research_epoch(project),
+                binding(cfg, project) if project else None, binding(cfg, ""), ids,
+            ])
+        except (OSError, InputProblem):
+            raise InputProblem(EXPIRED) from None
+
+    def live(self, grant):
+        try:
+            return self.live_binding(grant["scope"]["project"]) == grant["binding"]
+        except InputProblem:
+            return False
+
     def remember(self, purpose, records, data):
         while len(self.tickets) >= 256:
             self.tickets.pop(next(iter(self.tickets)))
         token = secrets.token_urlsafe(24)
-        self.tickets[token] = (time.monotonic() + 900, purpose, records.scope, data)
+        self.tickets[token] = (time.monotonic() + 900, purpose, records.scope, data,
+                               self.live_binding(records.project))
         return token
 
     def recall(self, purpose, records, body):
@@ -52,7 +74,19 @@ class Evidence:
             record and record[0] > time.monotonic() and record[1] == purpose and record[2] == records.scope,
             EXPIRED,
         )
+        self.ticket_binding(records, body)
         return record[3]
+
+    def ticket_binding(self, records, body):
+        """Recheck a recalled preview before activating its grant."""
+        token = body["ticket"]
+        expected = self.tickets[token][4]
+        try:
+            check(expected == self.live_binding(records.project), EXPIRED)
+        except InputProblem:
+            self.tickets.pop(token, None)
+            raise
+        return expected
 
     def handle(self, action, body):
         with self.lock:
@@ -249,7 +283,9 @@ class Evidence:
             if coding:
                 Book(rec).describe(result["items"])
             else:
+                from .research.collaboration import annotate_paper_uses
                 result["topics"] = rec.topics()
+                annotate_paper_uses(rec, result["items"])
         if offset + 50 < result["total"]:
             result["cursor"] = self.remember("page", rec, (rec.serial, fingerprint(filters), offset + 50))
         if body.get("verify"):
@@ -261,6 +297,9 @@ class Evidence:
     def writing(self, rec, resolver, action, body):
         self.expire()
         if action == "sessions":
+            for session, grant in list(self.grants.items()):
+                if grant["scope"] == rec.scope and not self.live(grant):
+                    self.grants.pop(session)
             return dict(active=sum(g["scope"] == rec.scope for g in self.grants.values()))
         if action == "revoke":
             self.grants = {k: g for k, g in self.grants.items() if g["scope"] != rec.scope}
@@ -299,9 +338,12 @@ class Evidence:
                 code in self.pending and data["rows"] and body.get("confirmed") is True,
                 "请核对助手给出的本次连接码，并确认授权范围。",
             )
+            # Recheck the original preview after resolving all excerpts.
+            runtime = self.ticket_binding(rec, body)
             session = self.pending.pop(code)[1]
             self.grants[session] = dict(
                 scope=rec.scope,
+                binding=runtime,
                 topic=topic,
                 quotes=body.get("quotes") is True,
                 allowed={
@@ -339,6 +381,9 @@ class Evidence:
             DENIED,
         )
         grant = self.grants.get(session)
+        if grant and not self.live(grant):
+            self.grants.pop(session)
+            grant = None
         if not grant:
             code = next((k for k, v in self.pending.items() if v[1] == session), None)
             if not code:
@@ -365,6 +410,9 @@ class Evidence:
             for r in data["rows"]
             if fingerprint(output.public_row(r, True) | {"rev": r["rev"]}) == grant["allowed"][r["id"]]
         ]
+        if not self.live(grant):
+            self.grants.pop(session)
+            raise InputProblem(DENIED)
         check(tool == "list_evidence" or rows, DENIED)
         grant["expires"] = time.monotonic() + 1800
         more = tool == "list_evidence" and offset + len(ids) < len(grant["allowed"])

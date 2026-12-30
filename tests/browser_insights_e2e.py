@@ -6,7 +6,7 @@ from pathlib import Path
 
 from playwright.sync_api import expect
 
-from tests.browser_menus import select_panel
+from tests.browser_menus import check_visible_controls, select_panel
 from tests.browser_analysis_e2e import agent
 from tests.browser_comparison_e2e import seed
 from tests.browser_research_e2e import main
@@ -31,9 +31,7 @@ def exercise(page, engine, base, requests):
         assert page.evaluate("""()=>[...document.querySelectorAll(
           '.qc-columns,.qa-panels,.qai-support,.qai-goals,.qai-synthesis,.qc-nav,.qc-host,.qc-main,.ev-dialog[open],.ev-dialog-body'
           )].every(e=>!e.clientWidth||e.scrollWidth<=e.clientWidth+1)""")
-        assert page.evaluate("""()=>{const a=document.querySelector('#btn-open-settings'),b=document.querySelector('#btn-notifications'),s=document.querySelector('.sidebar-scroll');
-          return (innerHeight<820||s.scrollHeight<=s.clientHeight+1)&&Math.abs(a.offsetWidth-b.offsetWidth)<=1&&
-          [...document.querySelectorAll('dialog[open] footer')].every(e=>e.getBoundingClientRect().bottom<=innerHeight+1)}""")
+        check_visible_controls(page)
 
     loc("#nav-evidence").click()
     loc("#ev-qa").click()

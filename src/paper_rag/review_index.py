@@ -14,6 +14,7 @@ from paper_rag.feedback import InputProblem
 from paper_rag.indexer import _call_embed_documents, compute_file_sha256, source_stamp
 from paper_rag.platform_utils import check_unlinked
 from paper_rag.reading import STALE
+from paper_rag.ranking import prefer_identifier
 from paper_rag.store import reserve_candidates, KnowledgeBaseStore, build_fts5_query, normalize_nfc
 
 
@@ -55,6 +56,7 @@ def _merge_candidates(hits, tokens, query, mode, config, top_k, reserve=None):
         keyword = config.bm25_weight / (config.rrf_k + h.bm25_rank) if h.bm25_rank and mode != "semantic" else 0
         h.score = vector + keyword
     hits.sort(key=lambda h: (-h.score, h.vector_rank or float("inf"), h.bm25_rank or float("inf")))
+    prefer_identifier(hits)
     result, seen = [], set()
     for hit in hits:
         key = hit.review_version, hit.segment_id
@@ -71,6 +73,16 @@ def _merge_candidates(hits, tokens, query, mode, config, top_k, reserve=None):
     if reserve is not None:
         reserve.extend(reserve_candidates(result, top_k, lambda hit: hit.bm25_rank))
     return result[:top_k]
+
+
+class ConfirmedOnly:
+    """Keep both the initial candidate set and any rerank followups on the confirmed index."""
+
+    def __init__(self, index):
+        self.index = index
+
+    def search(self, **options):
+        return self.index.search(confirmed_only=True, **options)
 
 
 class ReviewIndex:
@@ -145,6 +157,7 @@ class ReviewIndex:
             keys = self.core.published_keys()
             roots = engine.config.resolve_primary_projects()
             current = self.store.get_indexed_documents(project=project)
+            broken = self.store.incomplete_documents() if current else frozenset()
             valid = {}
             for (proj, rel), ver in keys.items():
                 if (project and project != proj) or (only and rel != only) or proj not in roots:
@@ -153,7 +166,7 @@ class ReviewIndex:
                     path = check_unlinked(roots[proj] / rel, roots[proj]).resolve()
                     stamp = self._stamp(path)
                     record = current.get(str(path))
-                    if (not record or record["file_hash"] != ver or record["source_stamp"] != stamp
+                    if (not record or record["doc_id"] in broken or record["file_hash"] != ver or record["source_stamp"] != stamp
                             or self.store.get_meta("embedding_model") != engine.embedder.model_name
                             or (only and not self.ready(proj, rel, path, ver))):
                         doc = self.core.published(proj, rel)
@@ -184,14 +197,14 @@ class ReviewIndex:
         except OSError:
             return False
 
-    def search(self, *, prepared=None, **options):
+    def search(self, *, prepared=None, confirmed_only=False, **options):
         with self.lock:
             # A research session may supply only revisions already checked for
             # publication, file identity and index completeness. Never repair on read.
             published = self.core.published_sources() if prepared is None else prepared
             raw = self.engine.primary_store
             if not published:
-                return raw.search(**options)
+                return [] if confirmed_only else raw.search(**options)
             project = options.get("project")
             valid = self.refresh(project) if prepared is None else {
                 key: ver for key, (ver, _) in published.items()
@@ -200,7 +213,14 @@ class ReviewIndex:
             # Exclude superseded records *before* top-k and before reranking.
             roots = self.engine.config.resolve_primary_projects()
             keys, replacements = set(), set()
-            for record in raw.get_indexed_documents(project).values():
+            if prepared is not None and allowed is not None and not confirmed_only:
+                # The locked catalog already verified each allowed key. Keep the
+                # filtered set instead of reading the entire project a second time.
+                keys = allowed.difference(valid)
+                originals = ()
+            else:
+                originals = () if confirmed_only else raw.get_indexed_documents(project).values()
+            for record in originals:
                 key = record["project"], record["relative_path"]
                 if key in valid or allowed is not None and key not in allowed:
                     continue

@@ -1,4 +1,4 @@
-"""OPT-07 / OPT-08 tests for LaunchAgent PATH, official READMEs, macOS packaging, CI guardrails, and docs closure."""
+"""OPT-07 / OPT-08 tests for LaunchAgent PATH, official READMEs, macOS packaging, distribution safeguards."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import tomllib
 from pathlib import Path
 from zipfile import ZipFile
 
-import yaml
+from scripts.check_package import check_review_files
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
@@ -233,7 +233,7 @@ def test_opt07_official_researcher_readmes_lite_and_full() -> None:
         assert re.search(r"[A-Za-z]:\\Users\\[A-Za-z0-9._-]+", text) is None, f"[{label}] Personal Windows path leaked"
         assert "1~2 分钟" not in text and "首次安装仍可能需要联网" in text
         assert "config.toml" in text and "knowledge_base" in text and "整夹替换" in text
-        assert "文献与资料检索" in text, f"[{label}] Missing unified search page label"
+        assert "安装" in text and "升级" in text
         assert "Lite" in text and "Full" in text, f"[{label}] Must clearly distinguish Lite vs Full"
 
     assert "轻量版" in README_MAC_TEST_TXT and "完整离线版" in README_MAC_FULL_TXT
@@ -243,41 +243,12 @@ def test_opt07_official_researcher_readmes_lite_and_full() -> None:
 
 
 # ---------------------------------------------------------------------------
-# OPT-08: CI packaging guardrails YAML & live execution
+# OPT-08: check the generated archives on both runners in the normal pytest suite.
 # ---------------------------------------------------------------------------
 
 
-def test_opt08_ci_workflow_yaml_and_packaging_guardrails(tmp_path: Path) -> None:
-    ci_path = PROJECT_ROOT / ".github" / "workflows" / "ci.yml"
-    ci_text = ci_path.read_text(encoding="utf-8")
-    parsed = yaml.safe_load(ci_text)
-
-    assert "jobs" in parsed and "test" in parsed["jobs"]
-    steps = parsed["jobs"]["test"]["steps"]
-    pack_steps = [s for s in steps if "pack_macos_lite.py" in str(s.get("run", ""))]
-    assert len(pack_steps) == 1, "Expected a dedicated dual-platform packaging guardrail step in ci.yml"
-
-    step = pack_steps[0]
-    assert step.get("shell") == "bash", "Cross-platform packaging step must specify shell: bash"
-    run_script = str(step["run"])
-    for marker in (
-        "scripts/pack_macos_lite.py",
-        "scripts/pack_windows_lite.py",
-        "config.example.toml",
-        "config.toml",
-        "LICENSE",
-        "CHANGELOG_",
-        "/Users/",
-        "knowledge_base/theory/",
-        ".venv/",
-        ".git/",
-        ".vbs",
-        "0o755",
-        r"\r\n",
-        r"\xef\xbb\xbf",
-    ):
-        assert marker in run_script, f"Missing CI guardrail check for: {marker}"
-
+def test_lite_archives_protect_local_data_and_launchers(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(PROJECT_ROOT)
     # Execute the actual CLI packers against the real repo into tmp_path to verify end-to-end compliance
     mac_zip = tmp_path / "mac_ci_check.zip"
     win_zip = tmp_path / "win_ci_check.zip"
@@ -286,14 +257,17 @@ def test_opt08_ci_workflow_yaml_and_packaging_guardrails(tmp_path: Path) -> None
 
     latest_changelog = sorted((PROJECT_ROOT / "docs").glob("CHANGELOG_*.md"))[-1].relative_to(PROJECT_ROOT).as_posix()
     personal_rx = re.compile(r"/Users/([A-Za-z0-9._-]+)")
-    text_suffixes = {".toml", ".md", ".txt", ".sh", ".command", ".bat", ".ps1", ".py", ".js", ".html", ".css", ".json"}
+    text_suffixes = {".toml", ".md", ".txt", ".sh", ".command", ".bat", ".ps1", ".py", ".m", ".cs", ".js", ".html", ".css", ".json"}
 
     for zpath, root in ((mac_zip, "PaperRAG_macOS_Lite"), (win_zip, "PaperRAG_Windows_Lite")):
         with ZipFile(zpath, "r") as zf:
             names = zf.namelist()
             name_set = set(names)
-            assert f"{root}/config.toml" not in name_set
-            assert f"{root}/config.example.toml" in name_set
+            check_review_files(zf, root, "macOS" if zpath == mac_zip else "Windows")
+            assert not any(Path(name).name.casefold() == "config.toml" for name in names)
+            cfg = tomllib.loads(zf.read(f"{root}/config.example.toml").decode("utf-8-sig"))
+            assert not cfg.get("primary_projects")
+            assert not any(cfg.get(k, {}).get("api_key") for k in ("oxr", "llm"))
             assert f"{root}/LICENSE" in name_set
             assert f"{root}/{latest_changelog}" in name_set
             allowed_kb = {
@@ -315,7 +289,7 @@ def test_opt08_ci_workflow_yaml_and_packaging_guardrails(tmp_path: Path) -> None
             info = zf.getinfo(script_name)
             assert info.create_system == 3
             assert (info.external_attr >> 16) & 0o777 == 0o755
-            assert b"\r\n" not in zf.read(script_name)
+            assert b"\r" not in zf.read(script_name)
 
     with ZipFile(win_zip, "r") as zf:
         bat_raw = zf.read("PaperRAG_Windows_Lite/双击安装_Windows.bat")
@@ -324,38 +298,3 @@ def test_opt08_ci_workflow_yaml_and_packaging_guardrails(tmp_path: Path) -> None
         ps1_raw = zf.read("PaperRAG_Windows_Lite/install.ps1")
         assert ps1_raw.startswith(b"\xef\xbb\xbf")
         assert not ps1_raw.startswith(b"\xef\xbb\xbf\xef\xbb\xbf")
-
-
-# ---------------------------------------------------------------------------
-# Changelog & Project Context closure checks
-# ---------------------------------------------------------------------------
-
-
-def test_opt_docs_dec12_audit_and_project_context_closure() -> None:
-    # These counts and resolved roadmap items belong to the v1.0.3 release only.
-    changelog = (PROJECT_ROOT / "docs" / "CHANGELOG_2026-12-12.md").read_text(encoding="utf-8")
-    for required_phrase in (
-        "7 项 P0",
-        "25 项 P1",
-        "24 项 P2",
-        "8 项体验与工程优化",
-        "文献与资料检索",
-        "Full",
-        "Lite",
-        "3 次自动断点续传重试",
-    ):
-        assert required_phrase in changelog, f"Missing expected changelog summary: {required_phrase}"
-
-    roadmap_section = changelog.split("## 五、待后续更新内容（Roadmap）", 1)[1]
-    assert "全面功能测试审计" in roadmap_section
-    assert "已随 `v1.0.2` 落地" in roadmap_section
-    assert "7. **全面审计修复" not in roadmap_section
-
-    assert "/Users/" not in changelog
-    assert re.search(r"[A-Za-z]:\\Users\\[A-Za-z0-9._-]+", changelog) is None
-
-    ctx = (PROJECT_ROOT / "docs" / "PROJECT_CONTEXT.md").read_text(encoding="utf-8")
-    assert "/Users/" not in ctx
-    assert re.search(r"[A-Za-z]:\\Users\\[A-Za-z0-9._-]+", ctx) is None
-    assert "test_opt_*.py" in ctx
-    assert "v1.0.2" in ctx

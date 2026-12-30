@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import sys
 import uuid
 from datetime import UTC, datetime
 
@@ -104,6 +106,110 @@ def binding(cfg, project):
     )
 
 
+def _volume_uuid(root):
+    """Darwin assigns st_dev at mount time. ATTR_VOL_UUID identifies the volume."""
+    if sys.platform != "darwin":
+        return None
+    import ctypes
+    import struct
+
+    # <sys/attr.h>: ATTR_BIT_MAP_COUNT, ATTR_VOL_INFO | ATTR_VOL_UUID.
+    attrs = struct.pack("=HHIIIII", 5, 0, 0, 0x80040000, 0, 0, 0)
+    buf = ctypes.create_string_buffer(20)
+    try:
+        read = ctypes.CDLL(None).getattrlist
+        read.argtypes = (ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p,
+                         ctypes.c_size_t, ctypes.c_ulong)
+        if read(os.fsencode(root), attrs, buf, len(buf), 0) == 0:
+            if struct.unpack_from("=I", buf)[0] == 20 and any(buf.raw[4:]):
+                return buf.raw[4:].hex()
+    except (AttributeError, OSError):
+        pass
+    return None
+
+
+def space_binding(cfg, project):
+    """On-disk evidence directory identity, separate from live connection guards."""
+    root = cfg.resolve_primary_projects().get(project) if project else cfg.theory_dir
+    check(root and root.is_dir(), "项目目录暂不可用。请检查目录或重新连接硬盘。")
+    st = root.stat()
+    volume = _volume_uuid(root)
+    if not volume:
+        return binding(cfg, project)
+    return "v2-" + fingerprint([
+        project in cfg.mounted_primary_projects, volume, st.st_ino,
+        getattr(st, "st_birthtime_ns", None) or getattr(st, "st_birthtime", 0),
+    ])
+
+
+def historical_device(cfg, project, db, *, rel=None, expected_binding=None, matches=None):
+    """Recover v1 metadata from a local sync receipt, never from a tool argument.
+
+    Only the original managed directory on the Studio volume is eligible.
+    Mounted media require their own identity or an explicit backup restore.
+    """
+    if project in cfg.mounted_primary_projects:
+        return None
+    from pathlib import Path
+
+    from paper_rag.platform_utils import check_unlinked
+
+    kb = "primary" if project else "theory"
+    root = cfg.resolve_primary_projects().get(project) if project else cfg.theory_dir
+    if not root or not _volume_uuid(root):
+        return None
+    st = root.stat()
+    if st.st_dev != cfg.studio_db_path.stat().st_dev:
+        return None
+    sql = "SELECT relative_path, digest, identity FROM material_origins WHERE kb=? AND project=?"
+    args = (kb, project)
+    if rel is not None:
+        sql += " AND relative_path=?"
+        args += (rel,)
+    # Match the old root identity *before* considering source files. A partial
+    # resync may have replaced some receipts, possibly over multiple boots.
+    sql += " AND identity NOT LIKE ?"
+    args += (f"{st.st_dev}:%",)
+    # The retained receipt is only a lead. Recheck the live directory, file
+    # identity and digest below. No receipt is exported as part of a grant.
+    sql += " UNION ALL " + sql.replace("FROM material_origins", "FROM research_v1_origins")
+    for name, digest, identity in db.execute(sql, args + args):
+        if not re.fullmatch(r"[0-9]{1,20}(:[0-9]{1,20}){3}", identity):
+            continue
+        old, directory, fdev, inode = map(int, identity.split(":"))
+        if old == st.st_dev or directory != st.st_ino or old != fdev:
+            continue
+        if matches and not matches(old):
+            continue
+        if expected_binding is not None and expected_binding != fingerprint(
+            [False, old, st.st_ino, getattr(st, "st_birthtime_ns", 0)]
+        ):
+            continue
+        if Path(name).is_absolute() or any(p.startswith(".") for p in Path(name).parts):
+            continue
+        try:
+            path = check_unlinked(root / name, root)
+            if not path.is_file():
+                continue
+            with path.open("rb") as stream:
+                current = os.fstat(stream.fileno())
+                if (current.st_dev, current.st_ino) != (st.st_dev, inode):
+                    continue
+                if hashlib.file_digest(stream, "sha256").hexdigest() == digest:
+                    return old
+        except (InputProblem, OSError):
+            continue
+    return None
+
+
+def matches_space(cfg, project, saved, db):
+    if saved.startswith("v2-"):
+        return saved == space_binding(cfg, project)
+    if saved == binding(cfg, project):
+        return True
+    return historical_device(cfg, project, db, expected_binding=saved) is not None
+
+
 def check_move(db, kb, project, old, new, folder=False, *, apply=False):
     """Move all analysis copies of a theory source, or just this primary project."""
     if old == new:
@@ -156,7 +262,7 @@ def validate_restore(db, cfg, projects, rehearsal):
     for sid, project, identity in db.execute("SELECT id,project,binding FROM evidence_spaces").fetchall():
         check(not identity and (not project or project in projects))
         if not rehearsal:
-            db.execute("UPDATE evidence_spaces SET binding=? WHERE id=?", (binding(cfg, project), sid))
+            db.execute("UPDATE evidence_spaces SET binding=? WHERE id=?", (space_binding(cfg, project), sid))
     check(
         not db.execute("""SELECT 1 FROM evidence_sources s JOIN evidence_spaces p ON p.id=s.space_id
                             WHERE s.kb='primary' AND p.project=''""").fetchone()
@@ -201,15 +307,19 @@ class Records:
         self.db = db
         self.project = project = body.get("project")
         check(isinstance(project, str), SCOPE)
-        key = binding(cfg, project)
         if create:
+            key = space_binding(cfg, project)
             db.execute(
                 """INSERT INTO evidence_spaces(id,project,binding) VALUES(?,?,?)
                           ON CONFLICT(project) DO NOTHING""",
                 (uuid.uuid4().hex, project, key),
             )
         row = db.execute("SELECT * FROM evidence_spaces WHERE project=?", (project,)).fetchone()
-        check(row and row["binding"] == key, "项目目录身份已变化。请检查原目录或使用备份迁移。")
+        check(row and matches_space(cfg, project, row["binding"], db),
+              "无法确认项目目录身份。请检查原目录或使用备份迁移。")
+        if create and row["binding"] != key:
+            db.execute("UPDATE evidence_spaces SET binding=? WHERE id=? AND binding=?",
+                       (key, row["id"], row["binding"]))
         self.sid, self.serial = row["id"], row["serial"]
         self.scope = dict(project=project, space_id=self.sid, generation=row["generation"])
         if not create:
@@ -392,6 +502,15 @@ class Records:
                 "SELECT count(*) n FROM evidence_conflicts WHERE space_id=? AND " + b,
                 *(args if kind == "topic" else (*args, args[-1])),
             )["n"]
+        paper_uses = 0
+        if kind == "item":
+            paper_uses = self.one(
+                """SELECT COUNT(DISTINCT coalesce(e.parent,e.id)) AS n FROM research_entries e
+                   WHERE e.space_id=? AND
+                   (EXISTS (SELECT 1 FROM json_each(e.payload,'$.linked') x WHERE json_extract(x.value,'$.id')=?)
+                    OR EXISTS (SELECT 1 FROM json_each(e.payload,'$.evidence') x WHERE json_extract(x.value,'$.id')=?))""",
+                row["id"], row["id"],
+            )["n"]
         coding = self.one("SELECT count(*) n FROM qa_marks WHERE space_id=? AND item_id=?", row["id"])["n"] if kind == "item" else 0
         linked_cases = linked_notes = linked_process = linked_snapshots = linked_tasks = linked_arguments = linked_diagrams = linked_panels = 0
         if kind=="item":
@@ -412,7 +531,7 @@ class Records:
                             (SELECT 1 FROM evidence_items WHERE space_id=? AND source_id=?)""",
                     (self.sid, row["source_id"], self.sid, row["source_id"]),
                 )
-        return dict(uses=uses, conflicts=conflicts, coding=coding, cases=linked_cases, notes=linked_notes,
+        return dict(uses=uses, conflicts=conflicts, paper_uses=paper_uses, coding=coding, cases=linked_cases, notes=linked_notes,
                     process=linked_process, snapshots=linked_snapshots, tasks=linked_tasks, arguments=linked_arguments, diagrams=linked_diagrams, panels=linked_panels)
 
     def query(self, filters, *, offset=0, limit=50, ids=None, coding=False):

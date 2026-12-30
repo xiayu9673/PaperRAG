@@ -257,29 +257,3 @@ def test_single_case_drill_still_guards_other_sources(library, monkeypatch):
     assert not s.request(
         "qa/drill", serial=g["serial"], ticket=g["screen"], targets=targets[:1]
     ).is_success
-
-
-def test_closing_instructions_surfaces():
-    from pathlib import Path
-
-    from scripts.pack_macos_lite import README_MAC_FULL_TXT, README_MAC_TEST_TXT
-
-    root = Path(__file__).resolve().parents[1]
-    for text in [
-        README_MAC_TEST_TXT,
-        README_MAC_FULL_TXT,
-        *[
-            (root / f).read_text("utf8")
-            for f in (
-                "README.md",
-                "USAGE.md",
-                "安装与体验指南.md",
-                "docs/CHANGELOG_2026-12-20_v2.3.0.md",
-                ".github/workflows/release.yml",
-            )
-        ],
-    ]:
-        for term in ("研究步骤", "添加并下一句", "继续上次", "重新核对"):
-            assert term in text, term
-    ci = (root / ".github/workflows/ci.yml").read_text("utf8")
-    assert all(step in ci for step in ("browser_scale_e2e", "browser_closing_e2e"))

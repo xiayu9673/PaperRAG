@@ -12,7 +12,7 @@ from typing import Any, Callable
 import pymupdf
 
 from paper_rag.feedback import InputProblem
-from paper_rag.parsers import is_scan_page
+from paper_rag.parsers import _pdf_reading_order, is_scan_page
 from paper_rag.pdf_worker import pdf_task
 
 _CHAPTER_HINT_RE = re.compile(r"^(?:卷[一二三四五六七八九十百千\d]+|第[一二三四五六七八九十百千\d]+[篇卷章])")
@@ -101,7 +101,7 @@ def inspect_pdf_toc(pdf_path: Path) -> dict[str, Any]:
             scanned_hits = 0
             for idx in sample_indices:
                 page = doc[idx]
-                txt = (page.get_text("text") or "").strip()
+                txt = _pdf_reading_order(page)
                 if is_scan_page(page, txt):
                     scanned_hits += 1
             is_scanned_likely = scanned_hits >= max(1, int(len(sample_indices) * 0.8))

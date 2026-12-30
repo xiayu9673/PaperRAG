@@ -8,12 +8,15 @@ dereferenced into real files (Windows-friendly layout) and the duplicate `blobs/
 from __future__ import annotations
 
 import argparse
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if __name__ == "__main__":
+    sys.path.insert(0, str(PROJECT_ROOT / "src"))
 INTO_REPO = "把我里面的内容放进PaperRAG目录"
 RULES_DIR = "可选_Antigravity全局规则"
 GLOBAL_RULE = Path.home() / ".gemini/config/rules/paper-rag-writing.md"
@@ -75,22 +78,8 @@ def handover_readme(root: Path, date: str) -> str:
 
 
 def _model_files(root: Path) -> list[tuple[Path, str]]:
-    """Return (real_file, arc_rel) pairs with symlinks dereferenced and blobs/ skipped."""
-    items: list[tuple[Path, str]] = []
-    for rel in QWEN_FILES:
-        items.append(((root / QWEN_REL / rel), (QWEN_REL / rel).as_posix()))
-    base = root / RERANK_REL
-    for p in sorted(base.rglob("*")):
-        rel_parts = p.relative_to(base).parts
-        if rel_parts[0] in {"blobs", ".locks"} or p.is_dir():
-            continue
-        items.append((p.resolve(), (RERANK_REL / p.relative_to(base)).as_posix()))
-    if (root / FASTEMBED_TAG).is_file():
-        items.append((root / FASTEMBED_TAG, FASTEMBED_TAG.as_posix()))
-    missing = [str(f) for f, _ in items if not f.is_file()]
-    if missing:
-        raise FileNotFoundError(f"模型文件缺失：{missing}")
-    return items
+    from paper_rag.model_cache import distribution_model_files
+    return distribution_model_files(root)
 
 
 def build_handover_zip(output_zip: Path, project_root: Path = PROJECT_ROOT) -> dict[str, Any]:

@@ -13,6 +13,7 @@ from playwright.sync_api import expect
 
 from paper_rag.review_core import ReviewCore
 from paper_rag.transcription import audio, doubao, filetrans, hunyuan, qwen
+from tests.browser_menus import check_visible_controls
 from tests.browser_research_e2e import main
 from tests.test_transcription import recording, event, _policy_payload, _filetrans_result
 
@@ -32,7 +33,8 @@ def exercise(page, engine, base, _requests):
                 return httpx.Response(500, text="internal_error secret_test")
             if kwargs.get("hotwords"):
                 return httpx.Response(200, json=event(f"局部重转含热词：{'、'.join(kwargs['hotwords'])}。", a=20, b=900))
-            return httpx.Response(200, json=event(f"第{args[4]}片合成访谈。", a=20,b=900))
+            suffix = "[待核]" if args[4] == 3 else ""
+            return httpx.Response(200, json=event(f"第{args[4]}片合成访谈。{suffix}", a=20,b=900))
         return await actual(*args, **kwargs, transport=httpx.MockTransport(reply))
 
     with patch.object(qwen,"recognize",stub), patch.object(audio,"CLIP_SECONDS",3):
@@ -75,16 +77,9 @@ def exercise(page, engine, base, _requests):
             page.set_viewport_size(dict(width=width,height=height))
             entry.click()
             expect(picker).to_be_visible()
-            before = page.evaluate("""() => {
-              const buttons=[...document.querySelectorAll('.footer-actions button')];
-              const side=document.querySelector('.sidebar-scroll');
-              return [document.documentElement.scrollWidth <= innerWidth+1,
-                 Math.abs(buttons[0].offsetWidth-buttons[1].offsetWidth)<=1,
-                 buttons.every(b=>b.scrollWidth<=b.clientWidth+1),
-                 innerHeight<820 || side.scrollHeight<=side.clientHeight+1,
-                 document.querySelector('.view.active').scrollWidth<=document.querySelector('.view.active').clientWidth+1];
-            }""")
-            assert all(before), (width,before)
+            check_visible_controls(page)
+            assert page.evaluate("""() => document.documentElement.scrollWidth <= innerWidth + 1 &&
+                [...document.querySelectorAll('.view.active')].every(el=>el.scrollWidth<=el.clientWidth+1)""")
             expect(form.locator("[name=engine]")).to_have_value("filetrans")
             expect(form.locator("[name=mode]")).to_have_value("speakers")
             form.locator("[name=engine]").select_option("flash")
@@ -143,6 +138,22 @@ def exercise(page, engine, base, _requests):
         assert 2 < pos < 4, pos
         page.evaluate("""()=>{const a=document.querySelector('#review-audio');a.currentTime=5.9}""")
         expect(loc(".rv-turn").nth(2)).to_have_attribute("aria-current","time")
+        audio_element = loc("#review-audio")
+        # A hidden turn must not repeatedly redraw the filtered transcript as audio advances.
+        loc('[data-turn-filter="listen"]').click()
+        expect(loc(".rv-turn")).to_have_count(1)
+        expect(loc(".rv-turn")).to_contain_text("第3片合成访谈")
+        assert audio_element.evaluate("""audio => {
+            audio.currentTime=0.15;
+            audio.dispatchEvent(new Event("timeupdate"));
+            const turn=document.querySelector(".rv-turn");
+            for (let i=0;i<5;i++) audio.dispatchEvent(new Event("timeupdate"));
+            return turn.isConnected && !turn.matches('[aria-current=time]');
+        }""")
+        audio_element.evaluate("audio => {audio.currentTime=5.9; audio.dispatchEvent(new Event('timeupdate'))}")
+        expect(loc(".rv-turn")).to_have_attribute("aria-current", "time")
+        loc('[data-turn-filter="all"]').click()
+        expect(loc(".rv-turn")).to_have_count(3)
         loc("#review-follow").click()
         expect(loc(".rv-turn[aria-current]")).to_have_count(0)
         assert not page.evaluate("Object.values(localStorage).join('').includes('secret_test')")
@@ -244,6 +255,7 @@ def exercise(page, engine, base, _requests):
             loc(".rv-turn [data-retranscribe]").first.click()
             seg_form = loc("#segment-asr-form")
             expect(seg_form).to_be_visible()
+            expect(seg_form.locator('[name=mode]')).to_have_value("speakers")
             expect(seg_form).to_contain_text("整段方言第一句")
             seg_form.locator("[data-hw-summary]").click()
             seg_form.locator('input[name="hotword"][value="邓州"]').check()

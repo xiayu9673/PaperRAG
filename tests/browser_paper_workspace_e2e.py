@@ -1,6 +1,7 @@
 """Single-claim workflow in an isolated workbench, including a revocable client."""
 
 import os
+import re
 import secrets
 from pathlib import Path
 
@@ -78,6 +79,26 @@ def exercise(page, engine, base, requests):
     loc("#paper-accepted0").click()
     expect(loc(".paper-list")).to_contain_text("已确认")
     assert req("get_research_brief")["entries"][0]["state"] == "accepted"
+    loc("#paper-export").click()
+    preview=page.get_by_label("交接摘要",exact=True)
+    expect(preview).to_have_value(re.compile("已确认.*阶段交接"))
+    assert "确认待办" not in preview.input_value()
+    loc('dialog[aria-label="导出交接摘要"] [data-dismiss]').click()
+    update=req("save_research_entry",kind="checkpoint",request_id="r2",supersedes=receipt["id"],
+               data=dict(title="更新交接",statement="待查原件。",scope_limit="只核最近一期。"))
+    assert update["submitted_as"]=="ai_proposed"
+    loc("#paper-refresh").click()
+    expect(loc(".paper-list [data-replacement]")).to_contain_text("补查审批")
+    # No supersession until the researcher confirms the new candidate.
+    assert len(req("get_research_brief")["entries"])==2
+    loc("#paper-review-0 summary").click()
+    loc("#paper-accepted0").click()
+    expect(loc(".paper-list [data-replacement]")).to_contain_text("已替换")
+    assert [e["id"] for e in req("get_research_brief")["entries"]]==[update["id"]]
+    loc("#paper-export").click()
+    expect(preview).to_be_visible()
+    assert "只核最近一期" in preview.input_value() and "补查审批" not in preview.input_value()
+    loc('dialog[aria-label="导出交接摘要"] [data-dismiss]').click()
     loc("#paper-access summary").first.click()
     if out := os.getenv("RESEARCH_SHOTS"):
         page.screenshot(path=str(Path(out) / "workspace.png"))

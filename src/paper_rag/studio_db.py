@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from paper_rag import evidence_store, qualitative
+from paper_rag.feedback import InputProblem
 from paper_rag.platform_utils import check_unlinked
 
 VALID_READ_STATUSES = ("unread", "reading", "read", "core", "counterexample")
@@ -178,16 +179,36 @@ class StudioStore:
         with self._lock:
             self._conn.close()
 
+    def research_library_id(self) -> str:
+        """Portable namespace for citations. Never use this as a session grant."""
+        with self._lock:
+            return self._conn.execute(
+                "SELECT library_id FROM research_identity WHERE singleton=1"
+            ).fetchone()[0]
+
     def _init_schema(self) -> None:
         with self._lock:
             self._conn.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS research_identity (
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1), library_id TEXT NOT NULL
+                );
+                INSERT OR IGNORE INTO research_identity VALUES(1,lower(hex(randomblob(16))));
+                CREATE TABLE IF NOT EXISTS research_revocations (
+                    project_key TEXT PRIMARY KEY, epoch INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS scan_page_cache (
                     kb TEXT NOT NULL, project TEXT NOT NULL, relative_path TEXT NOT NULL,
                     fingerprint TEXT NOT NULL, page INTEGER NOT NULL, body TEXT NOT NULL,
                     touched INTEGER NOT NULL, PRIMARY KEY(kb,project,relative_path,page)
                 );
                 CREATE INDEX IF NOT EXISTS scan_lru ON scan_page_cache(touched);
+                CREATE TABLE IF NOT EXISTS scan_evidence (
+                    kb TEXT NOT NULL, project TEXT NOT NULL, relative_path TEXT NOT NULL,
+                    kind TEXT NOT NULL CHECK(kind IN ('geometry','quotation')),
+                    item TEXT NOT NULL, payload TEXT NOT NULL,
+                    PRIMARY KEY(kb,project,relative_path,kind,item)
+                );
                 CREATE TABLE IF NOT EXISTS scan_citations (
                     kb TEXT NOT NULL, project TEXT NOT NULL, relative_path TEXT NOT NULL,
                     chunk_index INTEGER NOT NULL, revision TEXT NOT NULL,
@@ -245,6 +266,19 @@ class StudioStore:
                     PRIMARY KEY (kb, project, relative_path)
                 );
 
+                CREATE TABLE IF NOT EXISTS material_origins (
+                    kb TEXT NOT NULL, project TEXT NOT NULL, relative_path TEXT NOT NULL,
+                    digest TEXT NOT NULL, identity TEXT NOT NULL,
+                    PRIMARY KEY(kb, project, relative_path)
+                );
+
+                CREATE TABLE IF NOT EXISTS research_v1_origins (
+                    kb TEXT NOT NULL, project TEXT NOT NULL, relative_path TEXT NOT NULL,
+                    digest TEXT NOT NULL, identity TEXT NOT NULL,
+                    PRIMARY KEY(kb, project, relative_path, identity),
+                    FOREIGN KEY(kb, project, relative_path) REFERENCES material_origins
+                        (kb, project, relative_path) ON UPDATE CASCADE ON DELETE CASCADE
+                );
                 CREATE TABLE IF NOT EXISTS ai_reports (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     report_type TEXT NOT NULL DEFAULT 'gap_and_advice',
@@ -323,6 +357,8 @@ class StudioStore:
             self._conn.executescript(qualitative.SCHEMA)
             from paper_rag.research.ledger import SCHEMA as research_schema
             self._conn.executescript(research_schema)
+            from paper_rag.research.paper_links import SCHEMA as paper_link_schema
+            self._conn.executescript(paper_link_schema)
             # Studio and MCP can open the same legacy database at the same time.
             self._conn.execute("BEGIN IMMEDIATE")
             try:
@@ -451,6 +487,99 @@ class StudioStore:
             self._conn.commit()
             return self.get_sub_kb_setting(kb, sub_kb, project)
 
+    def occupied_path(self, kb, project, rel, *, folder=False):
+        """A missing file does not make its historic records disposable."""
+        rel = normalize_relative_path(rel)
+        clause = "substr(relative_path,1,length(?)+1)=?||'/'" if folder else "relative_path=?"
+        args = (rel, rel) if folder else (rel,)
+        with self._lock:
+            for table in ("doc_annotations", "scan_citations", "scan_evidence"):
+                if self._conn.execute(
+                    f"SELECT 1 FROM {table} WHERE kb=? AND project=? AND {clause} LIMIT 1",
+                    (kb, project, *args),
+                ).fetchone():
+                    return True
+            if kb == "primary" and self._conn.execute(
+                f"SELECT 1 FROM review_documents WHERE project=? AND active=1 AND {clause} LIMIT 1",
+                (project, *args),
+            ).fetchone():
+                return True
+        return False
+
+    def same_material(self, kb, project, rel, digest):
+        with self._lock:
+            return bool(self._conn.execute(
+                "SELECT 1 FROM material_origins WHERE kb=? AND project=? AND relative_path=? AND digest=?",
+                (kb, project, normalize_relative_path(rel), digest),
+            ).fetchone())
+
+    def check_destination(self, kb, project, rel, *, folder=False):
+        if self.occupied_path(kb, project, rel, folder=folder):
+            raise InputProblem("目标位置仍有历史批注或核对记录。请换个名称，避免覆盖。")
+
+    def material_origins(self, kb, project=None):
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT project,relative_path,digest,identity FROM material_origins WHERE kb=?"
+                + (" AND project=?" if project is not None else ""),
+                (kb, project) if project is not None else (kb,),
+            )
+            return {(p, rel): (digest, identity) for p, rel, digest, identity in rows}
+
+    def record_origins(self, kb, changes, cfg=None):
+        if not changes:
+            return
+        rows = [(kb, *item) for item in changes]
+        with self._lock, self._conn:
+            db = self._conn
+            if not db.in_transaction:
+                db.execute("BEGIN IMMEDIATE")
+            # Upgrade a proven v1 binding before replacing the only local
+            # receipt. This also handles sync before the first Studio open.
+            if cfg is not None:
+                for project in {row[1] for row in rows}:
+                    prior = db.execute(
+                        "SELECT binding FROM evidence_spaces WHERE project=?", (project,)
+                    ).fetchone()
+                    if prior and not prior[0].startswith("v2-") and evidence_store.matches_space(
+                        cfg, project, prior[0], db
+                    ):
+                        db.execute("UPDATE evidence_spaces SET binding=? WHERE project=? AND binding=?",
+                                   (evidence_store.space_binding(cfg, project), project, prior[0]))
+            db.executemany(
+                """INSERT OR IGNORE INTO research_v1_origins
+                   SELECT * FROM material_origins WHERE kb=? AND project=? AND relative_path=?
+                   AND digest=? AND identity<>? AND identity<>''""", rows,
+            )
+            db.executemany(
+                """INSERT INTO material_origins VALUES(?,?,?,?,?)
+                   ON CONFLICT(kb,project,relative_path) DO UPDATE SET
+                      digest=excluded.digest,identity=excluded.identity""", rows,
+            )
+            db.executemany(
+                """DELETE FROM research_v1_origins WHERE kb=? AND project=? AND relative_path=?
+                   AND digest<>?""", [row[:4] for row in rows],
+            )
+
+    def separate_reused_path(self, kb, project, rel, old_hash, new_hash):
+        """Keep detached notes in the existing backup-compatible annotation table."""
+        key = (kb, project)
+        suffix = "/" + rel
+        with self._lock, self._conn:
+            if old_hash and old_hash != new_hash:
+                archived = ".paper-rag-history/" + old_hash + suffix
+                # Preserve every prior generation, including repeated reuse of a name.
+                if self.occupied_path(kb, project, archived):
+                    archived = ".paper-rag-history/" + old_hash + "/" + _utc_now().replace(":", "-") + suffix
+                self._conn.execute(
+                    "UPDATE doc_annotations SET relative_path=? WHERE kb=? AND project=? AND relative_path=?",
+                    (archived, *key, rel),
+                )
+            self._conn.execute(
+                "UPDATE OR IGNORE doc_annotations SET relative_path=? WHERE kb=? AND project=? AND relative_path=?",
+                (rel, *key, ".paper-rag-history/" + new_hash + suffix),
+            )
+
     def rename_sub_kb_references(
         self, kb: str, old_sub_kb: str, new_sub_kb: str, project: str = ""
     ) -> None:
@@ -460,9 +589,10 @@ class StudioStore:
             prefix = f"{old_sub_kb}/"
             prefix_len = len(prefix)
             try:
+                self.check_destination(kb, project, new_sub_kb, folder=True)
                 evidence_store.check_move(self._conn, kb, project, old_sub_kb, new_sub_kb, folder=True, apply=True)
                 self.scan_epoch += 1
-                for table in ("scan_page_cache", "scan_citations"):
+                for table in ("scan_page_cache", "scan_citations", "scan_evidence", "material_origins"):
                     self._conn.execute(
                         f"UPDATE OR REPLACE {table} SET relative_path=? || substr(relative_path,?) "
                         "WHERE kb=? AND project=? AND substr(relative_path,1,?)=?",
@@ -561,7 +691,7 @@ class StudioStore:
                     new_rel = f"{new_sub_kb}/{old_rel[prefix_len:]}"
                     self._conn.execute(
                         """
-                        UPDATE OR REPLACE doc_annotations
+                        UPDATE doc_annotations
                         SET relative_path = ?, updated_at = ?
                         WHERE kb = ? AND project = ? AND relative_path = ?
                         """,
@@ -638,6 +768,12 @@ class StudioStore:
                     """,
                     (kb, eff_project, clean_sub, prefix_len, prefix),
                 )
+                self.scan_epoch += 1
+                for table in ("material_origins", "scan_evidence", "scan_citations", "scan_page_cache"):
+                    self._conn.execute(
+                        f"DELETE FROM {table} WHERE kb=? AND project=? AND substr(relative_path,1,?)=?",
+                        (kb, eff_project, prefix_len, prefix),
+                    )
                 cur_anns = self._conn.execute(
                     """
                     DELETE FROM doc_annotations
@@ -681,6 +817,22 @@ class StudioStore:
                 self._conn.rollback()
                 raise
 
+    def research_epoch(self, project: str) -> int:
+        """Mount grants must also expire in other locally running MCP processes."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT epoch FROM research_revocations WHERE project_key=?",
+                (evidence_store.fingerprint(project),),
+            ).fetchone()
+            return row[0] if row else 0
+
+    def _invalidate_research(self, project: str) -> None:
+        self._conn.execute(
+            "INSERT INTO research_revocations VALUES(?,1) "
+            "ON CONFLICT(project_key) DO UPDATE SET epoch=epoch+1",
+            (evidence_store.fingerprint(project),),
+        )
+
     def project_epoch(self, project: str) -> int:
         """Distinguish an in-flight task's grant from a same-path re-mount."""
         with self._lock:
@@ -692,7 +844,7 @@ class StudioStore:
             self._conn.execute("UPDATE evidence_spaces SET project=?,generation=generation+1 WHERE project=?",
                                (new_project, old_project))
             self.scan_epoch += 1
-            for table in ("scan_page_cache", "scan_citations"):
+            for table in ("scan_page_cache", "scan_citations", "scan_evidence", "material_origins"):
                 self._conn.execute(
                     f"UPDATE OR REPLACE {table} SET project=? WHERE kb='primary' AND project=?",
                     (new_project, old_project),
@@ -715,7 +867,7 @@ class StudioStore:
             )
             self._conn.execute(
                 """
-                UPDATE OR REPLACE doc_annotations
+                UPDATE doc_annotations
                 SET project = ?, updated_at = ?
                 WHERE kb = 'primary' AND project = ?
                 """,
@@ -723,6 +875,7 @@ class StudioStore:
             )
             if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_jobs'").fetchone():
                 self._conn.execute("DELETE FROM review_jobs WHERE project=?", (old_project,))
+            self._invalidate_research(old_project)
             self._project_epochs[old_project] = self.project_epoch(old_project) + 1
             self._conn.execute("UPDATE review_trash SET project=? WHERE project=?", (new_project, old_project))
             self._conn.execute("UPDATE review_documents SET active=0 WHERE project=?", (new_project,))
@@ -757,7 +910,7 @@ class StudioStore:
         with self._lock, self._conn:
             self._conn.execute("DELETE FROM evidence_spaces WHERE project=?", (project,))
             self.scan_epoch += 1
-            for table in ("scan_page_cache", "scan_citations"):
+            for table in ("scan_page_cache", "scan_citations", "scan_evidence", "material_origins"):
                 self._conn.execute(
                     f"DELETE FROM {table} WHERE kb='primary' AND project=?", (project,),
                 )
@@ -775,6 +928,7 @@ class StudioStore:
             )
             if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_jobs'").fetchone():
                 self._conn.execute("DELETE FROM review_jobs WHERE project=?", (project,))
+            self._invalidate_research(project)
             self._project_epochs[project] = self.project_epoch(project) + 1
             self._conn.execute("DELETE FROM review_trash WHERE project=?", (project,))
             self._conn.execute("DELETE FROM review_documents WHERE project=?", (project,))
@@ -1224,7 +1378,7 @@ class StudioStore:
             ).fetchall()
             for project, rel in candidates:
                 root = roots.get(project)
-                if not root or str(root / rel) in seen or not _definitely_absent(root, rel):
+                if rel.startswith(".paper-rag-history/") or not root or str(root / rel) in seen or not _definitely_absent(root, rel):
                     continue
                 if not self._conn.in_transaction:
                     self._conn.execute("BEGIN IMMEDIATE")
@@ -1242,7 +1396,7 @@ class StudioStore:
                     continue
                 if any(self._conn.execute(
                     f"SELECT 1 FROM {table} WHERE kb=? AND project=? AND relative_path=? LIMIT 1", key,
-                ).fetchone() for table in ("scan_citations", "scan_page_cache")):
+                ).fetchone() for table in ("scan_citations", "scan_evidence", "scan_page_cache")):
                     continue
                 if kb == "primary" and any(self._conn.execute(
                     f"SELECT 1 FROM {table} WHERE project=? AND relative_path=? LIMIT 1", (project, rel),
@@ -1280,7 +1434,7 @@ class StudioStore:
                 if sorted(map(tuple, settings)) != sorted(PRIMARY_STARTER_SUBKBS):
                     continue
                 tables = ("doc_annotations", "gap_items", "ai_reports", "cleaning_rules", "cleaning_proposals",
-                          "review_documents", "review_trash", "scan_citations", "scan_page_cache", "evidence_spaces")
+                          "review_documents", "review_trash", "scan_citations", "scan_evidence", "scan_page_cache", "evidence_spaces")
                 if self._conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_jobs'").fetchone():
                     tables += ("review_jobs",)
                 if any(self._conn.execute(f"SELECT 1 FROM {t} WHERE project=? LIMIT 1", (name,)).fetchone()
@@ -1318,9 +1472,11 @@ class StudioStore:
         eff_project = "" if kb == "theory" else str(project or "").strip()
         norm_old = normalize_relative_path(old_rel)
         norm_new = normalize_relative_path(new_rel)
+        if norm_old != norm_new:
+            self.check_destination(kb, eff_project, norm_new)
         evidence_store.check_move(self._conn, kb, eff_project, norm_old, norm_new, apply=True)
         self.scan_epoch += 1
-        for table in ("scan_page_cache", "scan_citations"):
+        for table in ("scan_page_cache", "scan_citations", "scan_evidence", "material_origins"):
             self._conn.execute(
                 f"UPDATE OR REPLACE {table} SET relative_path=? WHERE kb=? AND project=? AND relative_path=?",
                 (norm_new, kb, eff_project, norm_old),
@@ -1328,7 +1484,7 @@ class StudioStore:
         now = _utc_now()
         self._conn.execute(
             """
-            UPDATE OR REPLACE doc_annotations
+            UPDATE doc_annotations
             SET relative_path = ?, updated_at = ?
             WHERE kb = ? AND project = ? AND relative_path = ?
             """,
@@ -1461,7 +1617,7 @@ class StudioStore:
                     if archive_digest:
                         self._archive_review(eff_project, norm_rel, archive_digest)
                 self.scan_epoch += 1
-                for table in ("scan_page_cache", "scan_citations"):
+                for table in ("scan_page_cache", "scan_citations", "scan_evidence", "material_origins"):
                     self._conn.execute(
                         f"DELETE FROM {table} WHERE kb=? AND project=? AND relative_path=?",
                         (kb, eff_project, norm_rel),

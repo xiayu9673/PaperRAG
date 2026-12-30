@@ -61,8 +61,13 @@ def append_entry(
     usage: dict,
     status: str,
     risk: str = "",
+    entry_id: str = "",
 ) -> dict:
     entries = load_entries(root)
+    if entry_id:
+        for existing in entries:
+            if existing.get("id") == entry_id:
+                return existing
     safe_usage = {
         k: n for k, n in (usage or {}).items()
         if k in ("input_tokens", "output_tokens", "total_tokens", "duration")
@@ -76,7 +81,7 @@ def append_entry(
     if kind != "segment" and requests_sent > 0 and prior_same_audio >= 1:
         risks.append(f"同一录音累计已发起 {prior_same_audio + 1} 次转写，请核对是否重复计费或重复入库。")
     entry = {
-        "id": secrets.token_hex(8),
+        "id": entry_id or secrets.token_hex(8),
         "recorded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "kind": kind,
         "recording_name": recording_name[:120],

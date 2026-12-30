@@ -56,6 +56,11 @@ async def exchange(cfg, port):
 
         scope.update({k: v for k, v in (await post("open")).items() if k in ("space_id", "generation")})
         book = (await post("research/create", title="检验论点"))["id"]
+        prep = await post("prepare", kb="primary", source_project="甲", rel_path="同名.txt",
+                          edition="original", hint="共同询价")
+        begin = prep["text"].index("共同询价")
+        eid = (await post("items", ticket=prep["ticket"], start=begin, stop=begin + 4,
+                          exact="共同询价", memo="只保存在工作台的研究者备忘"))["id"]
         for studio in [False, True]:
             args = ["-I", "-m", "paper_rag.mcp_server", "--project", "甲"]
             if studio:
@@ -94,10 +99,34 @@ async def exchange(cfg, port):
                         confirmed=True,
                         book=book,
                         submit=True,
+                        evidence="quotes",
                     )
                     assert (await call("get_research_brief"))["notebook"]["id"] == book
+                page = await call("get_research_brief", view="evidence")
+                assert page["evidence"][0]["id"] == eid and "共同询价" in str(page)
+                assert "只保存在工作台" not in str(page)
+                if not studio:
+                    proposed = await call("save_research_entry", kind="batch", request_id="group1",
+                                          notebook_id=book, data={"entries":[
+                        dict(key="a", kind="paraphrase", data=dict(title="询价主体",
+                             statement="共同决定。", evidence=[dict(id=eid, role="支持")],
+                             note_id="9", paragraph="2", excerpt="仅共同询价。"))
+                    ]})
+                    assert proposed["added"] == 1
+                    await post("research/decision", book=book, entry_id=proposed["entries"][0]["id"],
+                               decision="accepted", confirmed=True, request_id="decide1",
+                               edits=dict(statement="仅有共同询价记录。", roles=["限定"]))
+                else:
+                    assert page["evidence"][0]["paper_uses"][0]["role"] == "限定"
+                    items = (await call("get_research_brief"))["entries"]
+                    used = next(e for e in items if e["kind"] == "paraphrase")
+                    assert used["statement"] == "仅有共同询价记录。" and used["evidence_ids"] == [eid]
                 info = await call("list_primary_projects")
                 assert info["projects"] == ["甲"]
+                exact = await call("search_primary", query="共同询价", mode="literal")
+                assert exact["mode"] == "literal" and exact["total"] == exact["files"] == 1
+                assert exact["hits"][0]["text"] == "共同询价" and "绝不交付" not in str(exact)
+                assert ("delivery_id" in exact) == studio
                 hits = await call("search_primary", query="共同询价", mode="keyword", rerank=False)
                 assert hits["hits"] and "绝不交付" not in str(hits)
                 if studio:

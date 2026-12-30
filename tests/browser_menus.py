@@ -2,6 +2,25 @@
 from playwright.sync_api import expect
 
 
+def check_visible_controls(page):
+    """Check usable bounds rather than assuming equal buttons or a fixed sidebar height."""
+    errors = page.evaluate("""() => {
+        const errors = [];
+        for (const id of ['btn-open-settings','btn-notifications']) {
+            const button = document.getElementById(id);
+            if (!button || !button.clientWidth || button.scrollWidth > button.clientWidth + 1 ||
+                button.scrollHeight > button.clientHeight + 1) errors.push(id);
+        }
+        for (const el of document.querySelectorAll('.footer-actions button, dialog[open] footer, .ev-dialog[open] footer')) {
+            const r = el.getBoundingClientRect();
+            if (r.width && (r.top < -1 || r.bottom > innerHeight + 1 || r.left < -1 || r.right > innerWidth + 1))
+                errors.push(el.id || el.className || el.tagName);
+        }
+        return errors;
+    }""")
+    assert not errors, (page.viewport_size, errors)
+
+
 def _choose(trigger, item):
     expect(trigger).to_be_visible()
     expect(trigger).to_have_attribute("aria-expanded", "false")

@@ -9,7 +9,7 @@ import httpx
 from playwright.sync_api import expect
 
 from paper_rag.qualitative import refi
-from tests.browser_menus import select_panel
+from tests.browser_menus import check_visible_controls, select_panel
 from tests.browser_research_e2e import main
 from tests.test_qualitative_exchange import Desk
 
@@ -65,9 +65,7 @@ def exercise(page, engine, base, requests):
                 """()=>[...document.querySelectorAll('#qa-workbench,.qc-host,.qc-nav,.qc-main,.qc-index,.qs-host,.qs-sheet,.qs-projects,dialog[open],.ev-dialog-body,dialog[open] footer')].filter(x=>x.clientWidth&&x.scrollWidth>x.clientWidth+2).map(x=>[x.className,x.clientWidth,x.scrollWidth])"""
             )
             assert not bad, (tag, w, bad)
-            assert page.evaluate("""()=>{const a=document.querySelector('#btn-open-settings'),b=document.querySelector('#btn-notifications'),s=document.querySelector('.sidebar-scroll');
-              return (innerHeight<820||s.scrollHeight<=s.clientHeight+1)&&Math.abs(a.offsetWidth-b.offsetWidth)<=1&&
-              [...document.querySelectorAll('dialog[open] footer')].every(e=>e.getBoundingClientRect().bottom<=innerHeight+1)}""")
+            check_visible_controls(page)
             if w in (1360, 850) and os.getenv("QA_SHOTS"):
                 page.screenshot(
                     path=str(Path(os.environ["QA_SHOTS"]) / f"exchange-{tag}-{w}.png"),

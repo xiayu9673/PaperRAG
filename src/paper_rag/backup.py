@@ -20,7 +20,7 @@ from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
-from paper_rag import __version__, evidence_store, qualitative
+from paper_rag import __version__, evidence_store, qualitative, recognition_guard
 from paper_rag.config import (
     _CONFIG_WRITE_LOCK, _format_toml_key, _overlaps, _SECTION_HEADER_RE, _toml_key_pattern,
     _toml_section_pattern, _validate_and_write_toml, load_config, validate_project_name,
@@ -31,6 +31,11 @@ from paper_rag.platform_utils import check_unlinked
 
 from paper_rag.research import ledger as research_ledger
 
+from paper_rag.research import paper_links
+
+ANNOTATION_FORMAT = "PaperRAG/15"
+SCAN_FORMAT = "PaperRAG/14"
+LINKS_FORMAT = "PaperRAG/13"
 PAPER_FORMAT = "PaperRAG/12"
 FORMAT = "PaperRAG/11"
 VISUAL_FORMAT = "PaperRAG/10"
@@ -77,7 +82,10 @@ TABLES_V9 = {**TABLES,"studio": STUDIO_V9}
 TABLES_V10 = {**TABLES,"studio": STUDIO_V10}
 SCHEMAS = {LEGACY: TABLES_V1, EVIDENCE_FORMAT: TABLES_V2, CODING_FORMAT: TABLES_V3,
            FIELD_FORMAT: TABLES_V4, FINDING_FORMAT: TABLES_V5, TASK_FORMAT: TABLES_V6, SYNTHESIS_FORMAT: TABLES_V7, CURATION_FORMAT: TABLES_V8, VERIFICATION_FORMAT: TABLES_V9, VISUAL_FORMAT: TABLES_V10, FORMAT: TABLES,
-           PAPER_FORMAT: {**TABLES, "studio": STUDIO + research_ledger.TABLES}}
+           PAPER_FORMAT: {**TABLES, "studio": STUDIO + research_ledger.TABLES},
+           LINKS_FORMAT: {**TABLES, "studio": STUDIO + research_ledger.TABLES},
+           ANNOTATION_FORMAT: {**TABLES, "studio": STUDIO + research_ledger.TABLES + ("scan_evidence",) + paper_links.TABLES},
+           SCAN_FORMAT: {**TABLES, "studio": STUDIO + research_ledger.TABLES + ("scan_evidence",)}}
 PATHS = ("theory_dir", "primary_dir", "index_dir")
 
 
@@ -230,20 +238,99 @@ def _snapshot(cfg):
         yield stores
 
 
-def _records(db, table, allowed, files, mounts, counts):
+def _archive_name(kb, project, rel, included):
+    if kb == "theory":
+        return "theory/" + rel
+    return ("external/" if project in included else "primary/") + project + "/" + rel
+
+
+def _detached_annotations(stores, hashes, mounts, included):
+    """Quarantine same-name replacements in the copy, including for older readers."""
+    studio = stores["studio"]
+    detached = {}
+    for kb, project, rel, digest in studio.execute("""
+            SELECT a.kb,a.project,a.relative_path,o.digest
+            FROM doc_annotations a LEFT JOIN material_origins o
+              USING (kb,project,relative_path)
+            WHERE a.relative_path NOT LIKE '.paper-rag-history/%'"""):
+        if project in mounts and project not in included:
+            # These files are verified separately when the read-only mount is reconnected.
+            continue
+        if not digest:
+            prior = stores[kb].execute(
+                "SELECT file_hash FROM documents WHERE project=? AND relative_path=?", (project, rel)
+            ).fetchone()
+            digest = prior[0] if prior else None
+        if not digest or digest == hashes.get(_archive_name(kb, project, rel, included)):
+            continue
+        _check(re.fullmatch("[a-f0-9]{64}", digest))
+        name = f".paper-rag-history/{digest}/{rel}"
+        if studio.execute("SELECT 1 FROM doc_annotations WHERE kb=? AND project=? AND relative_path=?",
+                          (kb, project, name)).fetchone():
+            name = f".paper-rag-history/{digest}/{secrets.token_hex(8)}/{rel}"
+        detached[kb, project, rel] = name
+    return detached
+
+
+def _restore_annotation_origins(db, manifest):
+    """Use verified bytes from either backup type. Never transplant a device or inode."""
+    hashes = manifest["originals"] if manifest["light"] else manifest["hashes"]
+    included = manifest["included"]
+    for kb, project, rel in db.execute("""
+            SELECT kb,project,relative_path FROM doc_annotations
+            WHERE relative_path NOT LIKE '.paper-rag-history/%'"""):
+        name = _archive_name(kb, project, rel, included)
+        if project in manifest["mounts"] and project not in included:
+            digest = manifest["mounts"][project].get(rel)
+        else:
+            digest = hashes.get(name)
+        if digest:
+            _check(isinstance(digest, str) and re.fullmatch("[a-f0-9]{64}", digest))
+            db.execute("INSERT INTO material_origins VALUES(?,?,?,?, '')", (kb, project, rel, digest))
+
+
+def _ocr_receipts(db, kb, hashes, manual, included):
+    """Keep the last proven pair, never infer provenance from adjacent files."""
+    receipts = dict(db.execute("SELECT key,value FROM meta WHERE key GLOB 'legacy-ocr:*'"))
+    for project, rel, side_hash, pdf_hash in db.execute("""
+            SELECT side.project,side.relative_path,side.file_hash,pdf.file_hash
+            FROM documents side JOIN documents pdf ON side.project=pdf.project
+               AND pdf.relative_path IN (substr(side.relative_path,1,length(side.relative_path)-7)||'.pdf',
+                                         substr(side.relative_path,1,length(side.relative_path)-7)||'.PDF')
+            WHERE lower(substr(side.relative_path,-7)) IN ('.ocr.md','.oxr.md')"""):
+        key = recognition_guard.legacy_key(project, rel)
+        prior = receipts.get(key, pdf_hash)
+        if ":" in prior:
+            continue
+        name = _archive_name(kb, project, rel, included)
+        # User-maintained Markdown may legitimately be edited. Only pair an
+        # unmarked generated transcript with its previously indexed bytes.
+        if name in manual and hashes.get(name) == side_hash:
+            receipts[key] = prior
+        else:
+            receipts[key] = f"{prior}:{side_hash}"
+    return receipts
+
+
+def _records(db, table, allowed, files, mounts, counts, detached):
     fields = "rowid,*" if table == "chunks_fts" else "*"
     for row in db.execute(f"SELECT {fields} FROM {table}"):
         record = dict(row)
         if table == "doc_annotations":
             # Deletion eligibility is local. Older backup readers need only the user fields.
             record.pop("metadata_auto", None)
+            key = record["kb"], record["project"], record["relative_path"]
+            if key in detached:
+                record["relative_path"] = detached[key]
         if table == "documents":
             proj, rel = record["project"], _safe(record["relative_path"])
             if proj in mounts:
                 mounts[proj][rel] = record["file_hash"]
                 continue
             key = f"primary/{proj}/{rel}" if proj else f"theory/{rel}"
-            if files.get(key) != record["file_hash"]:
+            # Keep the archive's document columns compatible with previous
+            # readers. Never export retired chunks (may include form fields).
+            if not record.pop("native_layout", 0) or files.get(key) != record["file_hash"]:
                 counts["stale"] += 1
                 continue
             allowed.add(record["doc_id"])
@@ -256,9 +343,9 @@ def _records(db, table, allowed, files, mounts, counts):
             continue
         if table == "evidence_spaces":
             record["binding"] = ""
-        if table in evidence_store.TABLES + qualitative.TABLES + research_ledger.TABLES:
+        if table in evidence_store.TABLES + qualitative.TABLES + research_ledger.TABLES + paper_links.TABLES:
             counts[table] += 1
-        if table in ("documents", "scan_citations", "doc_annotations", "review_documents", "gap_items"):
+        if table in ("documents", "scan_citations", "scan_evidence", "doc_annotations", "review_documents", "gap_items"):
             counts[table] += 1
         payload = (_json(record) + "\n").encode()
         _check(len(payload) <= MAX_ROW, "单条记录太大，无法安全备份。请先单独导出这份记录。")
@@ -274,7 +361,7 @@ def _mounted_evidence(cfg, db, mounts):
         root = cfg.mounted_primary_projects.get(project)
         if root is not None and not root.is_dir():
             continue
-        _check(evidence_store.binding(cfg, project) == identity,
+        _check(evidence_store.matches_space(cfg, project, identity, db),
                "研究项目目录已被替换，请核对原目录后再备份。")
     for project, rel, suffix, edition in db.execute("""
             SELECT DISTINCT p.project,s.relative_path,json_extract(i.selector_json,'$.suffix'),i.edition
@@ -310,6 +397,7 @@ def create(cfg, directory, progress, *, light=False, include=(), audio=None, aut
     prefix = "PaperRAG-Auto" if auto else "PaperRAG"
     final = dest / f"{prefix}-{stamp:%Y%m%d-%H%M%S}-{secrets.token_hex(4)}.zip"
     originals = {}
+    manual = set()
     roots = {"theory": cfg.theory_dir, "primary": cfg.primary_dir, "recordings": audio}
     files = {}
     counts = dict(stale=0, documents=0, scan_citations=0, doc_annotations=0, review_documents=0, gap_items=0)
@@ -350,10 +438,27 @@ def create(cfg, directory, progress, *, light=False, include=(), audio=None, aut
                 """SELECT 1 FROM qa_refi_codes UNION ALL SELECT 1 FROM qa_refi_imports
                 UNION ALL SELECT 1 FROM qa_panels LIMIT 1""").fetchone()
             papers = stores["studio"].execute("SELECT 1 FROM research_notebooks LIMIT 1").fetchone()
-            fmt = (PAPER_FORMAT if papers else FORMAT if exchange_records else VISUAL_FORMAT if exploration else VERIFICATION_FORMAT if advanced else CURATION_FORMAT if has_curation else SYNTHESIS_FORMAT if has_insights else
+            has_links = papers and stores["studio"].execute(
+                """SELECT 1 FROM research_entries WHERE actor='import' OR kind='paraphrase'
+                   OR json_type(payload,'$.linked') IS NOT NULL
+                   OR json_type(payload,'$.edits') IS NOT NULL
+                   OR json_type(payload,'$.topic_id') IS NOT NULL
+                   OR json_type(payload,'$.evidence') IS NOT NULL
+                   OR json_type(payload,'$.note_id') IS NOT NULL
+                   OR json_type(payload,'$.excerpt') IS NOT NULL LIMIT 1"""
+            ).fetchone()
+            regions = stores["studio"].execute(
+                """SELECT 1 FROM scan_evidence UNION ALL SELECT 1 FROM doc_annotations
+                   WHERE page_ocr_json<>'' AND json_type(page_ocr_json,'$.regions') IS NOT NULL LIMIT 1"""
+            ).fetchone()
+            annotated = stores["studio"].execute("SELECT 1 FROM research_annotations LIMIT 1").fetchone()
+            fmt = (ANNOTATION_FORMAT if annotated else SCAN_FORMAT if regions else LINKS_FORMAT if has_links else PAPER_FORMAT if papers else FORMAT if exchange_records else VISUAL_FORMAT if exploration else VERIFICATION_FORMAT if advanced else CURATION_FORMAT if has_curation else SYNTHESIS_FORMAT if has_insights else
                    TASK_FORMAT if has_tasks else FINDING_FORMAT if has_findings else FIELD_FORMAT if has_research else
                    CODING_FORMAT if has_codes else EVIDENCE_FORMAT)
             counts.update(dict.fromkeys(SCHEMAS[fmt]["studio"][len(STUDIO_V2):], 0))
+            if regions or annotated:
+                counts["scan_quotes"]=stores["studio"].execute(
+                    "SELECT count(*) FROM scan_evidence WHERE kind='quotation'").fetchone()[0]
             with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED, compresslevel=2) as z:
                 for i, (name, (path, is_dir, *_)) in enumerate(tree.items()):
                     if not is_dir:
@@ -361,11 +466,22 @@ def create(cfg, directory, progress, *, light=False, include=(), audio=None, aut
                         parent = cfg.mounted_primary_projects[parts[1]] if parts[0] == "external" else roots[parts[0]]
                         check_unlinked(path, parent)
                         with path.open("rb") as f:
+                            if name.lower().endswith((".ocr.md", ".oxr.md")):
+                                head = f.read(4096)
+                                f.seek(0)
+                                if not recognition_guard.generated_header(head) or b"PaperRAG-PDF-SHA256:" in head:
+                                    manual.add(name)
                             if light:
                                 originals[name] = _copy(_blocks(f))
                             else:
                                 put(z, name, _blocks(f))
                     progress("整理资料", i+1, len(tree))
+                copied = originals if light else files
+                detached = _detached_annotations(stores, copied, mounts, include)
+                if detached:
+                    counts["detached_annotations"] = len(detached)
+                ocr = {kb: _ocr_receipts(stores[kb], kb, copied, manual, include)
+                       for kb in ("theory", "primary")}
                 for key, tables in SCHEMAS[fmt].items():
                     progress("保存标注与检索记录", None, None)
                     allowed = set()
@@ -379,12 +495,16 @@ def create(cfg, directory, progress, *, light=False, include=(), audio=None, aut
                     for table in tables:
                         if table == "chunks_fts":
                             allowed = {r[0] for r in db.execute("SELECT chunk_id,doc_id FROM chunks") if r[1] in allowed}
-                        put(z, f"records/{key}/{table}", _records(db, table, allowed, files, mounts, counts))
+                        put(z, f"records/{key}/{table}", _records(db, table, allowed, files, mounts, counts, detached))
                 _mounted_evidence(cfg, stores["studio"], mounts)
                 for name in include:
                     mounts[name] = {}
                 projects = sorted(set(cfg.resolve_primary_projects()))
+                library_id = stores["studio"].execute(
+                    "SELECT library_id FROM research_identity WHERE singleton=1"
+                ).fetchone()[0]
                 manifest = dict(format=fmt, version=__version__, created=stamp.isoformat(), hashes=files,
+                                research_library_id=library_id, pdf_layout=2, ocr_origins=ocr,
                                 light=light, originals=originals, projects=projects, included=list(include),
                                 original_bytes=sum(v[2] for v in tree.values() if not v[1]),
                                 directories=[k for k,v in tree.items() if v[1]], mounts=mounts, counts=counts)
@@ -406,7 +526,24 @@ def _manifest(z):
     data = z.read(info)
     m = json.loads(data)
     _check(m["format"] in SCHEMAS and isinstance(m["hashes"], dict) and isinstance(m["mounts"], dict))
+    if "pdf_layout" in m:
+        _check(type(m["pdf_layout"]) is int and m["pdf_layout"] in (1, 2))
+    if "ocr_origins" in m:
+        ocr = m["ocr_origins"]
+        _check(isinstance(ocr, dict) and set(ocr) == {"theory", "primary"})
+        for receipts in ocr.values():
+            _check(isinstance(receipts, dict))
+            for key, value in receipts.items():
+                _check(re.fullmatch("legacy-ocr:[a-f0-9]{64}", key) and isinstance(value, str)
+                       and re.fullmatch("[a-f0-9]{64}(:[a-f0-9]{64})?", value))
+    if "research_library_id" in m:
+        _check(isinstance(m["research_library_id"], str)
+               and re.fullmatch(r"[a-f0-9]{32}", m["research_library_id"]))
     _check(isinstance(m["directories"], list) and isinstance(m["counts"], dict))
+    if "detached_annotations" in m["counts"]:
+        count = m["counts"]["detached_annotations"]
+        _check(type(count) is int and type(m["counts"].get("doc_annotations")) is int
+               and 0 <= count <= m["counts"]["doc_annotations"])
     _check(len(z.infolist()) == len(m["hashes"])+1 and set(z.namelist()) == set(m["hashes"]) | {"manifest.json"})
     _check(type(m["original_bytes"]) is int and m["original_bytes"] >= 0)
     _check(all(isinstance(d, str) and re.fullmatch("[a-f0-9]{64}", d) for d in m["hashes"].values()))
@@ -492,6 +629,11 @@ def _import_table(z, name, table, db, cfg, m, skip_index, rehearsal):
                         row[compat_col] = ""
                 if "metadata_auto" in fields:
                     row["metadata_auto"] = ""
+            if isinstance(row, dict) and table == "documents" and "native_layout" in fields:
+                # Legacy backups are readable, but the old text layer may
+                # include form fields. Upgrade on the next scoped sync.
+                legacy = str(row.get("relative_path")).lower().endswith(".pdf")
+                row["native_layout"] = int(not legacy)
             _check(isinstance(row, dict) and set(row) == set(fields))
             if row.get("relative_path"):
                 _safe(row["relative_path"])
@@ -589,7 +731,10 @@ def populate(path, digest, engine, progress, *, rehearsal=False):
         stores = (engine.studio_store, engine.theory_store, engine.primary_store)
         schema = SCHEMAS[m["format"]]
         for (key, tables), store in zip(schema.items(), stores, strict=True):
+            receipts = m.get("ocr_origins", {}).get(key, {})
             if m["light"] and key != "studio":
+                with store._lock, store._conn:
+                    store._conn.executemany("INSERT INTO meta VALUES(?,?)", receipts.items())
                 skipped.append(key)
                 continue
             db = store._conn
@@ -597,9 +742,12 @@ def populate(path, digest, engine, progress, *, rehearsal=False):
                 skip = False
                 if key != "studio":
                     db.execute("DELETE FROM meta")
+                elif "research_library_id" in m:
+                    db.execute("UPDATE research_identity SET library_id=? WHERE singleton=1",
+                               (m["research_library_id"],))
                 for table in tables:
                     _import_table(z, f"records/{key}/{table}", table, db, engine.config, m, skip, rehearsal)
-                    if table in evidence_store.TABLES + qualitative.TABLES + research_ledger.TABLES or table in ("review_documents", "doc_annotations", "gap_items", "scan_citations"):
+                    if table in evidence_store.TABLES + qualitative.TABLES + research_ledger.TABLES + paper_links.TABLES or table in ("review_documents", "doc_annotations", "gap_items", "scan_citations", "scan_evidence"):
                         _check(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == m["counts"][table])
                     if table == "meta":
                         _check(store.get_meta("kb_type") == key)
@@ -608,35 +756,48 @@ def populate(path, digest, engine, progress, *, rehearsal=False):
                             db.execute("DELETE FROM meta WHERE key IN ('embedding_model','embedding_dim')")
                             skip = True
                             skipped.append(key)
+                if key=="studio":
+                    from paper_rag.scan_proof import validate_supplements
+                    validate_supplements(db)
+                    _restore_annotation_origins(db, m)
+                else:
+                    db.executemany("INSERT OR REPLACE INTO meta VALUES(?,?)", receipts.items())
                 if key == "studio" and m["format"] != LEGACY:
                     evidence_store.validate_restore(db, engine.config, m["projects"], rehearsal)
-                    if m["format"] in (CODING_FORMAT, FIELD_FORMAT, FINDING_FORMAT, TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT, PAPER_FORMAT):
+                    if m["format"] in (SCAN_FORMAT, ANNOTATION_FORMAT):
+                        from paper_rag.scan_proof import validate_restore
+                        validate_restore(db, m["projects"])
+                        _check(db.execute("SELECT count(*) FROM scan_evidence WHERE kind='quotation'").fetchone()[0]
+                               == m["counts"].get("scan_quotes"))
+                    if m["format"] in (CODING_FORMAT, FIELD_FORMAT, FINDING_FORMAT, TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT, PAPER_FORMAT, LINKS_FORMAT, SCAN_FORMAT, ANNOTATION_FORMAT):
                         from paper_rag.qualitative.service import validate_restore
                         validate_restore(db)
-                    if m["format"] in (FIELD_FORMAT, FINDING_FORMAT, TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT, PAPER_FORMAT):
+                    if m["format"] in (FIELD_FORMAT, FINDING_FORMAT, TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT, PAPER_FORMAT, LINKS_FORMAT, SCAN_FORMAT, ANNOTATION_FORMAT):
                         from paper_rag.qualitative.research import validate_research
                         validate_research(db)
-                    if m["format"] in (FINDING_FORMAT, TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT, PAPER_FORMAT):
+                    if m["format"] in (FINDING_FORMAT, TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT, PAPER_FORMAT, LINKS_FORMAT, SCAN_FORMAT, ANNOTATION_FORMAT):
                         from paper_rag.qualitative.findings import validate_findings
                         validate_findings(db)
-                    if m["format"] in (TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT, PAPER_FORMAT):
+                    if m["format"] in (TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT, PAPER_FORMAT, LINKS_FORMAT, SCAN_FORMAT, ANNOTATION_FORMAT):
                         if m["format"] == TASK_FORMAT:
                             _check(not db.execute("SELECT 1 FROM qa_tasks WHERE json_array_length(plan,'$.goals')>0").fetchone())
                         from paper_rag.qualitative.analysis_ledger import validate_tasks
                         validate_tasks(db)
-                    if m["format"] in (CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT, PAPER_FORMAT):
+                    if m["format"] in (CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT, PAPER_FORMAT, LINKS_FORMAT, SCAN_FORMAT, ANNOTATION_FORMAT):
                         from paper_rag.qualitative.curation import validate_curation
                         validate_curation(db)
-                    if m["format"] in (VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT, PAPER_FORMAT):
+                    if m["format"] in (VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT, PAPER_FORMAT, LINKS_FORMAT, SCAN_FORMAT, ANNOTATION_FORMAT):
                         from paper_rag.qualitative import arguments
                         arguments.validate(db)
-                    if m["format"] in (VISUAL_FORMAT, FORMAT, PAPER_FORMAT):
+                    if m["format"] in (VISUAL_FORMAT, FORMAT, PAPER_FORMAT, LINKS_FORMAT, SCAN_FORMAT, ANNOTATION_FORMAT):
                         from paper_rag.qualitative import diagrams, explore
                         explore.validate(db)
                         diagrams.validate(db)
-                    if m["format"] == PAPER_FORMAT:
+                    if m["format"] in (PAPER_FORMAT, LINKS_FORMAT, SCAN_FORMAT, ANNOTATION_FORMAT):
                         research_ledger.validate_restore(db)
-                    if m["format"] in (FORMAT, PAPER_FORMAT):
+                    if m["format"] == ANNOTATION_FORMAT:
+                        paper_links.validate_restore(db)
+                    if m["format"] in (FORMAT, PAPER_FORMAT, LINKS_FORMAT, SCAN_FORMAT, ANNOTATION_FORMAT):
                         from paper_rag.qualitative import exchange, panel
                         exchange.validate(db)
                         panel.validate(db)
@@ -648,6 +809,11 @@ def populate(path, digest, engine, progress, *, rehearsal=False):
                     _check(not db.execute("SELECT chunk_id FROM chunks EXCEPT SELECT rowid FROM chunks_fts LIMIT 1").fetchone())
                     _check(not db.execute("""SELECT d.doc_id FROM documents d LEFT JOIN chunks c ON d.doc_id=c.doc_id
                                             GROUP BY d.doc_id HAVING d.chunk_count<>count(c.chunk_id) LIMIT 1""").fetchone())
+                    # Import triggers retire PDFs until every document and chunk is complete.
+                    if m.get("pdf_layout") == 2:
+                        db.execute("UPDATE documents SET native_layout=1 WHERE native_layout=0")
+                    elif db.execute("SELECT 1 FROM documents WHERE native_layout=0 LIMIT 1").fetchone():
+                        skipped.append(key)
                 _check(db.execute("PRAGMA integrity_check").fetchone()[0] == "ok")
                 _check(not db.execute("PRAGMA foreign_key_check").fetchone())
     return bool(skipped or m["mounts"] or m["counts"]["stale"])

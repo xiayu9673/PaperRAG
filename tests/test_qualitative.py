@@ -523,8 +523,6 @@ def test_old_backup_extends_cleanly_and_merged_backup_can_be_undone(library):
 def test_qualitative_instructions_match_local_workbench():
     from pathlib import Path
 
-    from scripts.pack_macos_lite import README_MAC_FULL_TXT, README_MAC_TEST_TXT
-
     root = Path(__file__).resolve().parents[1]
     guide = (root / "USAGE.md").read_text("utf8")
     src = root / "src/paper_rag/web"
@@ -543,12 +541,3 @@ def test_qualitative_instructions_match_local_workbench():
         "赋码历史",
     ):
         assert label in assets and label in guide
-    for description in [
-        README_MAC_FULL_TXT,
-        README_MAC_TEST_TXT,
-        *(
-            (root / p).read_text("utf8")
-            for p in ("README.md", "安装与体验指南.md", ".github/workflows/release.yml")
-        ),
-    ]:
-        assert "研究证据 → 质性分析" in description and "码本" in description

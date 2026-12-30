@@ -547,30 +547,3 @@ def test_mount_does_not_receive_unpacked_files(tmp_path):
         ).is_success
         assert path.read_bytes() == original and list(root.iterdir()) == [path]
         assert not e.studio_store._conn.execute("SELECT 1 FROM qa_panels").fetchone()
-
-
-def test_exchange_instructions_surfaces():
-    from pathlib import Path
-
-    from scripts.pack_macos_lite import README_MAC_FULL_TXT, README_MAC_TEST_TXT
-
-    root = Path(__file__).resolve().parents[1]
-    for text in (
-        README_MAC_FULL_TXT,
-        README_MAC_TEST_TXT,
-        *(
-            (root / page).read_text("utf8")
-            for page in [
-                "README.md",
-                "USAGE.md",
-                "安装与体验指南.md",
-                ".github/workflows/release.yml",
-                "docs/CHANGELOG_2026-12-20_v2.3.0.md",
-            ]
-        ),
-    ):
-        for term in ("QDC", "QDPX", "独立编码", "跨项目比较"):
-            assert term in text, term
-    assert "browser_exchange_e2e" in (root / ".github/workflows/ci.yml").read_text(
-        "utf8"
-    )

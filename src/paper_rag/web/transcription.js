@@ -490,8 +490,10 @@
         function confirmBatchPlan(configured){
           const b=batchPlan;
           const modeSummary=modeLabel(b.mode) + (b.speaker_count ? `（预计 ${b.speaker_count} 人）` : "");
+          const localOnly=b.recovery_count>0 && b.recovery_count===b.runnable_count;
           const rows=b.items.map(it=>{
-            const tag=it.status==="done" ? "已完成" : it.status==="skipped" ? `跳过：${it.error}` : it.status==="uncertain" ? "待核实（已锁定）" : `${clock(it.duration_ms)}${it.existing_count ? " · 已有同音稿" : ""}`;
+            const tag=it.status==="done" ? "已完成" : it.status==="recover" ? "已保存，仅补同步" :
+              it.status==="duplicate" ? it.error : it.status==="skipped" ? `跳过：${it.error}` : it.status==="uncertain" ? "待核实（已锁定）" : `${clock(it.duration_ms)}${it.existing_count ? " · 已有同音稿" : ""}`;
             return `<div class="asr-batch-row"><span>${esc(it.name)}</span><small>${esc(tag)}</small></div>`;
           }).join("");
           frame(`<strong>批量转写 · ${b.total_files} 份录音${b.source_dir?"（文件夹）":""}</strong>
@@ -500,12 +502,14 @@
               <span>转写模式</span><b>${esc(engineLabel(b.engine))} · ${esc(modeSummary)}</b>
               <span>本次执行</span><b>${b.runnable_count} 份${b.done_count?` · 已完成 ${b.done_count} 份`:""}${b.skipped_count?` · 跳过 ${b.skipped_count} 份`:""}</b>
               ${b.runnable_count ? `<span>合计范围</span><b>${clock(b.total_duration_ms)} · ${b.total_requests} 次请求</b>
-              <span>预估费用</span><b>约 ¥${b.estimate.map(cny).join(" – ¥")}</b>` : ""}
+              <span>预估费用</span><b>${b.total_requests ? "约 ¥"+b.estimate.map(cny).join(" – ¥") : "无新增转写费用"}</b>` : ""}
             </div>
             <div class="asr-batch-list">${rows}</div>
+            ${b.batch_duplicate_count ? `<div class="rv-callout">本批已跳过 ${b.batch_duplicate_count} 份内容相同的录音。若需另存版本，请单独选择。</div>` : ""}
+            ${b.recovery_count ? `<div class="rv-callout">${b.recovery_count} 份已有成稿，仅在本机核对并同步，不重复发送。</div>` : ""}
             ${b.duplicate_count ? `<div class="rv-callout">其中 ${b.duplicate_count} 份录音在项目内已有转录稿。继续转写将另存新稿不覆盖旧稿，对比后请勿重复计入研究资料。</div>` : ""}
             ${b.will_queue ? `<div class="rv-callout">当前有转写任务正在进行，确认后本批录音将排入通知中心按顺序执行，等待期间可随时取消排队。</div>` : ""}
-            <div class="rv-callout">将按顺序逐份发送至千问（北京）· ${esc(b.model)}。${esc(hotwordsDisclosure(b.hotwords))}不发送文件名和无关资料。可随时在通知中心暂停，失败项保留进度。</div>
+            ${b.total_requests ? `<div class="rv-callout">待转写录音将按顺序发送至千问（北京）· ${esc(b.model)}。${esc(hotwordsDisclosure(b.hotwords))}不发送文件名和无关资料。可随时在通知中心暂停，失败项保留进度。</div>` : ""}
             ${b.needs_key ? `<label>千问 API Key
               <input type="password" name="key" autocomplete="off" spellcheck="false" ${configured?"":"required"}
                 placeholder="${configured?"留空使用后台已配置的密钥":"仅本次批量任务使用，不写入资料库"}" />
@@ -514,7 +518,7 @@
               <small>${esc(b.endpoint)}<br/>每百万输入、输出 Token 分别按 ¥0.8、¥2.7 估算，每秒假设输入 12–20、输出 2–10 Token。未扣除免费额度，以服务账单为准。</small>
             </details>
             <div class="modal-footer">${close}<button type="button" class="btn btn-secondary" data-back>返回</button>
-              ${b.can_start ? start(b.will_queue ? `确认并加入队列（${b.runnable_count} 份）` : `确认批量转写（${b.runnable_count} 份）`) : ""}</div>`);
+              ${b.can_start ? start(localOnly ? "确认补同步" : b.will_queue ? `确认并加入队列（${b.runnable_count} 份）` : `确认批量转写（${b.runnable_count} 份）`) : ""}</div>`);
           find("[data-back]").onclick=()=>{release();load();};
           (form.elements.key || find("[data-back]")).focus();
           form.onsubmit=async e=>{

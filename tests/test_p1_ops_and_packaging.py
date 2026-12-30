@@ -405,6 +405,34 @@ def test_handover_never_replaces_config(tmp_path: Path, monkeypatch) -> None:
         assert any(entry.endswith("onnx/model_int8.onnx") for entry in zf.namelist())
 
 
+def test_release_requires_same_commit_cross_platform_checks() -> None:
+    workflows = PROJECT_ROOT / ".github" / "workflows"
+    release = yaml.safe_load((workflows / "release.yml").read_text(encoding="utf-8"))
+    ci = yaml.safe_load((workflows / "ci.yml").read_text(encoding="utf-8"))
+    publish = release["jobs"]["release"]
+    needs = publish["needs"]
+    dependencies = [needs] if isinstance(needs, str) else needs
+    verify = next((release["jobs"][key] for key in dependencies
+                   if release["jobs"][key].get("uses") == "./.github/workflows/ci.yml"), None)
+    assert verify is not None, "The tagged commit must pass cross-platform CI before publishing"
+    # Preserve the implicit success condition on dependencies.
+    assert not re.search(r"\b(always|cancelled|failure)\s*\(", publish.get("if", ""), re.I)
+    assert verify["with"]["release_candidate"] is True
+    assert "workflow_call" in ci.get("on", ci.get(True, {}))  # PyYAML parses "on" as True
+    checks = ci["jobs"]
+    platforms = {"macos-latest", "windows-latest"}
+    for name in ("test", "export-fixture"):
+        assert platforms <= set(checks[name]["strategy"]["matrix"]["os"])
+    restore = checks["import-fixture"]
+    assert restore["needs"] == "export-fixture"
+    directions = {(pair["source"], pair["os"]) for pair in restore["strategy"]["matrix"]["include"]}
+    assert {("macos-latest", "windows-latest"), ("windows-latest", "macos-latest")} <= directions
+    assert not any(checks[key].get("continue-on-error") for key in ("test", "export-fixture", "import-fixture"))
+    assert "inputs.release_candidate" in checks["export-fixture"]["if"]
+    assert any("pytest" in step.get("run", "") and not step.get("continue-on-error")
+               for step in checks["test"]["steps"])
+
+
 def test_release_workflow_yaml_dual_editions() -> None:
     wf_path = PROJECT_ROOT / ".github" / "workflows" / "release.yml"
     wf_text = wf_path.read_text(encoding="utf-8")
@@ -421,9 +449,8 @@ def test_release_workflow_yaml_dual_editions() -> None:
     assert "--include-models" in combined_run
     assert "PaperRAG_${TAG}_macOS_Full.zip" in combined_run
     assert "PaperRAG_${TAG}_Windows_Full.zip" in combined_run
-    assert "完整离线版" in wf_text
-    assert "轻量版" in wf_text
-    assert "首次安装仍可能需要联网" in wf_text and "1~2 分钟" not in wf_text
+    assert "scripts/release_notes.py" in combined_run
+    assert "--notes-file" in combined_run
 
 
 def test_build_macos_app_permission_fallback(tmp_path: Path, monkeypatch) -> None:

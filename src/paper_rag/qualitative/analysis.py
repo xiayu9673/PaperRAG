@@ -166,6 +166,7 @@ class Analysis:
         t = time.monotonic()
         grant = {
             "scope": rec.scope,
+            "binding": self.api.ticket_binding(rec, body),
             "task": task_id,
             "turn": turn,
             "batches": batches,
@@ -298,6 +299,7 @@ class Analysis:
             try:
                 with db:
                     db.execute("BEGIN IMMEDIATE")
+                    check(self.api.live(lease), DENIED)
                     rec = Records(db, self.api.engine.config, lease["scope"])
                     t = Ledger(rec, lease["task"])
                     check(not t.row["finished"] and lease["turn"] == t.turn, DENIED)
@@ -311,6 +313,7 @@ class Analysis:
                         if k not in ("tool", "session", "task")
                     }
                     reply = self._tool(t, lease, name, params)
+                    check(self.api.live(lease), DENIED)
                     clock = time.monotonic()
                     check(min(lease["idle"], lease["limit"]) > clock, DENIED)
             except InputProblem as err:

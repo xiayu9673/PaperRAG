@@ -8,8 +8,66 @@ from playwright.sync_api import expect
 from tests.browser_research_e2e import main
 
 
+def check_sidebars(page, outline):
+    """Drive the shipped reader, including its interaction with note editing."""
+    inspector = page.locator(".drawer-inspector")
+    page.keyboard.press("ArrowLeft")
+    expect(outline).to_be_visible()
+    expect(inspector).to_be_hidden()
+    page.keyboard.press("ArrowRight")
+    expect(outline).to_be_hidden()
+    expect(inspector).to_be_visible()
+    note = page.locator("#ann-reading-note")
+    note.focus()
+    page.keyboard.press("ArrowRight")
+    expect(inspector).to_be_visible()
+    expect(note).to_be_focused()
+    note.blur()
+    page.keyboard.press("ArrowRight")
+    expect(inspector).to_be_hidden()
+
+
+def check_pdf_keys(page):
+    loc = page.locator
+    loc('#theory-tree [data-sub=""]').first.click()
+    row = loc('#file-table-body tr[data-rel="分页.pdf"]')
+    expect(row).to_be_visible()
+    # Long names must remain reachable without pushing the whole page off screen.
+    for width in (850, 1280):
+        page.set_viewport_size({"width": width, "height": 820})
+        expect(loc("#file-table-body").get_by_text("长文件名" * 12, exact=False).first).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    row.click()
+    loc('[data-pr-action="enter-fs"]').click()
+    number = loc(".pr-page-input")
+    expect(number).to_have_value("1")
+    check_sidebars(page, loc(".pr-reader .pr-outline-pane"))
+    expect(number).to_have_value("1")
+    # A page key on a form control must not navigate the document.
+    for field in (number, loc(".pr-zoom-select")):
+        assert field.evaluate("""el => {
+            el.focus();
+            return el.dispatchEvent(new KeyboardEvent('keydown',
+                {key:'ArrowDown', bubbles:true, cancelable:true}));
+        }""")
+        field.blur()
+    for key, target in (("ArrowDown", 2), ("ArrowUp", 1), ("PageDown", 2), ("PageUp", 1)):
+        page.keyboard.press(key)
+        expect(number).to_have_value(str(target))
+        page.wait_for_function("""n => {
+            const stage = document.querySelector('.pr-stage');
+            const slot = stage.querySelectorAll('.pr-page-slot')[n - 1];
+            const mid = stage.getBoundingClientRect().top + stage.clientHeight / 2;
+            return slot && slot.getBoundingClientRect().top <= mid && slot.getBoundingClientRect().bottom >= mid;
+        }""", arg=target)
+    page.keyboard.press("Escape")
+    page.keyboard.press("Escape")
+    expect(loc("#doc-drawer")).to_be_hidden()
+
+
 def exercise(page, engine, base, requests):
     root = engine.config.theory_dir
+    (root / ("长文件名" * 12 + ".txt")).write_text("排版检查", encoding="utf8")
     word = Document()
     line = "这是访谈中需要反复核对的一段原话，核对后仍需保留上下文。" * 5
     for n in range(250):
@@ -21,6 +79,8 @@ def exercise(page, engine, base, requests):
         for _ in range(4):
             pdf.new_page()
         pdf.save(root / "扫描件.pdf")
+        pdf.set_toc([[1, "第一页", 1], [1, "第二页", 2]])
+        pdf.save(root / "分页.pdf")
     (root / "扫描件.ocr.md").write_text("## [PDF p.1]\n\n" + long_text, encoding="utf8")
 
     def clock(t):
@@ -31,6 +91,7 @@ def exercise(page, engine, base, requests):
     (root / "长访谈.srt").write_text(subtitles, encoding="utf8")
     loc = page.locator
     page.goto(base, wait_until="domcontentloaded")
+    check_pdf_keys(page)
 
     def open_document(name, tab):
         loc('#theory-tree [data-sub=""]').first.click()
@@ -87,6 +148,13 @@ def exercise(page, engine, base, requests):
         print("PASS: original paragraph resumed after resize and reload", name, distance)
 
     pane = open_document("长访谈.srt", "preview")
+    check_sidebars(page, loc("#pr-text-outline-pane"))
+    for key in ("ArrowDown", "PageDown"):
+        page.keyboard.press(key)
+        page.wait_for_function("document.getElementById('drawer-tab-preview').scrollTop > 100")
+        page.keyboard.press("ArrowUp" if key == "ArrowDown" else "PageUp")
+        page.wait_for_function("document.getElementById('drawer-tab-preview').scrollTop === 0")
+    print("PASS: PDF and text keyboard navigation, sidebars and editing guards")
     loc('[data-pr-tfs="outline"]').click()
     last = loc("[data-pr-text-toc]").filter(has_text="02:20:00")
     expect(last).to_be_visible()

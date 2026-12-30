@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import json
+import os
+import re
+import stat
 import time
 from pathlib import Path
 
 from paper_rag.config import load_config
 from paper_rag.evidence_resolver import canonical, relative
-from paper_rag.evidence_store import binding, check, fingerprint
+from paper_rag.evidence_store import binding, check, fingerprint, historical_device, matches_space
 from paper_rag.feedback import InputProblem
 from paper_rag.indexer import source_stamp
 from paper_rag.platform_utils import check_unlinked
+from paper_rag import recognition_guard
 from paper_rag.store import normalize_nfc
 from paper_rag.studio_db import is_fieldnotes_path, is_policy_path
 
@@ -19,6 +23,14 @@ DENIED = "当前研究范围不可用或授权已结束。请在工作台重新�
 MISSING = "没有找到这份资料。请在本次研究范围内重新选择。"
 CHANGED = "资料或版本已变，原引用仍保留。请重新检索并核对出处。"
 PENDING = "确认稿已保存，检索更新尚未完成。请在批量发布中重试检索更新。"
+UNINDEXED = "资料尚未建立检索索引。请先同步知识库，再核对原文。"
+
+
+LEGACY = "旧校验记录不足以认定原文变化。请重新核对来源、稿本和原句位置。"
+
+
+def legacy_hint(value):
+    return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-f]{8,64}", value))
 
 
 def material(kb, rel, ann, edition):
@@ -44,6 +56,13 @@ def _stamp(path):
     return source_stamp(path.stat())
 
 
+def _layout(rev, row):
+    # Rebuilding an identical text can change the coordinates of every chunk.
+    return fingerprint([
+        rev, row["doc_id"], row["chunk_count"], row["source_stamp"], row["indexed_at"],
+    ])
+
+
 def _row(store, project, rel):
     with store._lock:
         row = store._conn.execute(
@@ -55,10 +74,10 @@ def _row(store, project, rel):
 class Scope:
     """The CLI chooses the project once. Tool inputs can only narrow it."""
 
-    def __init__(self, engine, core, index, project):
+    def __init__(self, engine, core, index, project, *, theory_only=False):
         self.engine, self.core, self.index = engine, core, index
         self.project = normalize_nfc(project.strip())
-        check(self.project, DENIED)
+        check(bool(self.project) != theory_only, DENIED)
         self.db = engine.studio_store
         self.deadline = time.monotonic() + 7200
         self.idle = time.monotonic() + 1800
@@ -67,6 +86,8 @@ class Scope:
         self.configured = cfg.config_path.exists()
         self.roots = self._roots()
         self.binding = self._binding()
+        self.library_id = self.db.research_library_id()
+        self.epoch = self.db.research_epoch(self.project)
         self.space = self._space()
 
     def _roots(self):
@@ -80,6 +101,8 @@ class Scope:
                 == (latest.primary_dir, latest.index_dir, latest.theory_dir),
                 DENIED,
             )
+        if not self.project:
+            return {"theory": cfg.theory_dir.resolve()}
         root = cfg.resolve_primary_projects().get(self.project)
         check(root and root.is_dir(), DENIED)
         return {"primary": root, "theory": cfg.theory_dir.resolve()}
@@ -101,7 +124,8 @@ class Scope:
                 "SELECT id,generation,binding FROM evidence_spaces WHERE project=?", (self.project,)
             ).fetchone()
             if row:
-                check(row["binding"] == binding(self.engine.config, self.project), DENIED)
+                check(matches_space(self.engine.config, self.project, row["binding"], self.db._conn),
+                      "无法确认项目目录身份。请接回原目录，或使用已有备份恢复后重新授权。")
                 return row["id"], row["generation"]
 
     def ensure(self, project=None):
@@ -109,6 +133,8 @@ class Scope:
         try:
             check(not self.closed and time.monotonic() < min(self.idle, self.deadline), DENIED)
             check(self._roots() == self.roots and self._binding() == self.binding, DENIED)
+            check(self.db.research_library_id() == self.library_id, DENIED)
+            check(self.db.research_epoch(self.project) == self.epoch, DENIED)
             space = self._space()
             if self.space is None:
                 self.space = space
@@ -129,6 +155,11 @@ class Scope:
         return Catalog(self, kb)
 
 
+def theory_catalog(engine):
+    """Use a theory-only read scope even if there is no primary project."""
+    return Scope(engine, None, None, "", theory_only=True).catalog("theory")
+
+
 class Catalog:
     """A request-local view. A missing or stale index is never proof of publication."""
 
@@ -138,6 +169,8 @@ class Catalog:
         self.project = scope.project if kb == "primary" else ""
         self.raw = scope.engine.get_store(kb)
         self.records = {}
+        self._layouts = {}
+        self._legacy = {}
         self.annotations = {}
         self._indexed = {}
         self.turns = {}
@@ -164,6 +197,82 @@ class Catalog:
         )
         return [r["relative_path"] for r in rows]
 
+    def search_names(self, topic, sub_kb, edition, exact_phrase, doc_filter=None):
+        if doc_filter:
+            # Apply the same SQLite predicate as search before inspecting files.
+            # A confirmed title may differ from the original. Union the candidate
+            # paths but leave edition choice and final ranking to the normal checks.
+            def matching(store):
+                where, args = store._build_doc_filter_sql(
+                    project=self.project, topic=topic, sub_kb=sub_kb, doc_filter=doc_filter
+                )
+                with store._lock:
+                    return {row[0] for row in store._conn.execute(
+                        f"SELECT d.relative_path FROM documents d WHERE {where}", args
+                    )}
+
+            names = matching(self.raw)
+            if self.project and edition != "original" and self.turns:
+                for rel in matching(self.s.index.store) & self.turns.keys():
+                    if rel not in names and _row(self.raw, self.project, rel):
+                        names.add(rel)
+            if exact_phrase:
+                names.intersection_update(self.search_names(topic, sub_kb, edition, exact_phrase))
+            if len(names) >= 64 and not self._indexed:
+                self.prefetch()
+            return sorted(names)
+        if not exact_phrase:
+            self.prefetch()
+            return self.names(topic, sub_kb) if topic or sub_kb else self._indexed.keys()
+        check(isinstance(exact_phrase, str) and len(exact_phrase) <= 4096, "请核对精确短语。")
+        scope = dict(project=self.project, topic=topic, sub_kb=sub_kb)
+        names = set()
+        if edition != "confirmed":
+            names.update(self.raw.literal_sources(exact_phrase, **scope))
+        if self.project and edition != "original" and self.turns:
+            # A correction may introduce the only match, or remove the phrase from
+            # a raw transcript. inspect() still chooses the active edition below.
+            reviewed = self.s.index.store.literal_sources(exact_phrase, **scope)
+            reviewed.intersection_update(self.turns)
+            if len(reviewed) > 64:
+                self.prefetch()
+                names.update(reviewed.intersection(self._indexed))
+            else:
+                names.update(rel for rel in reviewed if _row(self.raw, self.project, rel))
+        if len(names) > 64 and not self._indexed:
+            self.prefetch()
+        return sorted(names)
+
+    def prepare_original(self, rel, parents):
+        """Cheap preflight for large searches, only for ordinary indexed originals.
+
+        Share directory resolution within this call. Check each file without
+        following links. Every actual hit must still pass inspect() and validate().
+        """
+        if (len(self._indexed) < 64 or rel in self.turns or os.name == "nt"
+                or rel.lower().endswith((".ocr.md", ".oxr.md"))):
+            return False
+        row = self._indexed.get(rel)
+        if not row or not row.get("native_layout", 1):
+            return False
+        root = self.s.roots[self.kb]
+        # Verify the shared directory once per request. Validate each leaf,
+        # including hidden names and symlinks, before it can enter recall.
+        folder, _, leaf = rel.rpartition("/")
+        if folder not in parents:
+            target = root / relative(rel)
+            parent = target.parent
+            resolved = check_unlinked(parent, root).resolve(strict=True)
+            parents[folder] = (str(parent) + os.sep, normalize_nfc(str(resolved)) + os.sep)
+        else:
+            check(leaf and not rel.startswith("/") and not leaf.startswith(".") and ":" not in leaf and "\\" not in leaf
+                  and normalize_nfc(rel.strip()) == rel, CHANGED)
+        parent, resolved = parents[folder]
+        check(resolved + leaf == normalize_nfc(row["source_path"]), CHANGED)
+        s = os.lstat(parent + leaf)
+        check(stat.S_ISREG(s.st_mode) and source_stamp(s) == row["source_stamp"], CHANGED)
+        return True
+
     def prefetch(self):
         with self.raw._lock:
             self._indexed = {
@@ -188,6 +297,8 @@ class Catalog:
         row = self._indexed.get(rel) or _row(self.raw, self.project, rel)
         if not row:
             return None
+        check(row.get("native_layout", 1), "这份 PDF 的版面索引待更新，请同步资料后重新打开。")
+        check(recognition_guard.valid_record(self.raw, row), CHANGED)
         target = self.s.path(self.kb, rel)
         check(normalize_nfc(str(target.resolve())) == normalize_nfc(row["source_path"]), CHANGED)
         check(row["source_stamp"] == _stamp(target), CHANGED)
@@ -205,9 +316,9 @@ class Catalog:
         if ann.get("material_kind") not in (None, "", "interview") or is_policy_path(rel):
             review = None
         pub = review and review["published_id"]
-        path = self.s.path(self.kb, rel)
         state = "draft" if review else "original"
         if pub:
+            path = self.s.path(self.kb, rel)
             state = "stale"
             try:
                 published = self.s.core.published(self.project, rel)
@@ -221,7 +332,10 @@ class Catalog:
             raise InputProblem(PENDING)
         confirmed = state == "ready" and edition != "original"
         row = _row(self.s.index.store, self.project, rel) if confirmed else self.raw_info(rel)
-        check(row is not None, MISSING)
+        if row is None:
+            if not confirmed:
+                self.s.path(self.kb, rel)
+            raise InputProblem(PENDING if confirmed else UNINDEXED)
         if confirmed:
             check(
                 row["file_hash"] == pub
@@ -231,7 +345,16 @@ class Catalog:
             )
         actual = "confirmed" if confirmed else "original"
         version = row["file_hash"]
-        rev = fingerprint(
+        # A revision identifies research material, not a login, a machine or a
+        # position within a disposable search index. Keep the v1 recipe for
+        # readers that still present a *complete* pre-upgrade version.
+        rev = "r2-" + fingerprint([
+            self.s.library_id, self.project, self.kb, rel, actual, version,
+            review["digest"] if confirmed else None,
+        ])
+        layout = _layout(rev, row)
+        check(self._layouts.setdefault((rel, actual), layout) == layout, CHANGED)
+        self._legacy[rel, actual] = fingerprint(
             [
                 self.s.binding,
                 self.project,
@@ -267,6 +390,41 @@ class Catalog:
         self.records[key] = data
         return data
 
+    def layout(self, info):
+        """Short-lived index coordinates, checked independently of the citation."""
+        return self._layouts[info["relative_path"], info["edition"]]
+
+    def matches_revision(self, info, revision):
+        rel, edition = info["relative_path"], info["edition"]
+        if revision in (info["revision"], self._legacy[rel, edition]):
+            return True
+        if not legacy_hint(revision) or len(revision) != 64:
+            return False
+        # A full v1 revision may be replayed only with locally recorded metadata.
+        # Do not treat the old device number as an access grant.
+        cfg = self.s.engine.config
+        if self.s.project in cfg.mounted_primary_projects:
+            return False
+        identities = [_identity(p) for p in (self.s.roots["primary"], cfg.theory_dir,
+                                            cfg.index_dir, cfg.studio_db_path)]
+        if len({x[0] for x in identities}) != 1:
+            return False
+        store = self.s.index.store if edition == "confirmed" else self.raw
+        row = _row(store, self.project, rel)
+        if not row or _layout(info["revision"], row) != self.layout(info):
+            return False
+
+        def matches(old):
+            a, b, c, d = [(old, ino, born) for _, ino, born in identities]
+            prior = fingerprint([fingerprint([False, *a]), fingerprint([False, *b]), c, d])
+            return revision == fingerprint([
+                prior, self.project, self.kb, rel, edition, row["file_hash"],
+                row["chunk_count"], row["doc_id"], row["source_stamp"], row["indexed_at"],
+            ])
+
+        with self.s.db._lock:
+            return historical_device(cfg, self.project, self.s.db._conn, rel=rel, matches=matches) is not None
+
     def resolve(self, relative_path=None, *, edition="auto", revision=None, doc_id=None):
         if doc_id is not None:
             check(type(doc_id) is int and doc_id > 0 and not relative_path, MISSING)
@@ -286,7 +444,10 @@ class Catalog:
         info = self.inspect(relative_path, edition)
         check(doc_id is None or doc_id == info["doc_id"], CHANGED)
         if revision is not None:
-            check(info["revision"] == revision, CHANGED)
+            if not self.matches_revision(info, revision):
+                if legacy_hint(revision):
+                    raise InputProblem(LEGACY)
+                raise InputProblem(CHANGED)
         return info
 
     def status(self, rel):
@@ -354,6 +515,8 @@ class Catalog:
                     ),
                     CHANGED,
                 )
+                rec = _row(self.s.index.store, self.project, rel)
+                check(rec and rec["file_hash"] == pub["version"], CHANGED)
             else:
                 rec = self.raw_info(rel)
                 check(
@@ -363,3 +526,4 @@ class Catalog:
                     and rec["doc_id"] == info["doc_id"],
                     CHANGED,
                 )
+            check(self.layout(info) == _layout(info["revision"], rec), CHANGED)

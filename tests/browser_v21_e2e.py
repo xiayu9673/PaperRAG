@@ -180,6 +180,14 @@ def exercise_backup(page, engine):
     from paper_rag.config import load_config
     loc = page.locator
     home = engine.config.config_path.parent
+    # Replace a synthetic source before backup, without an intervening sync.
+    original = engine.config.theory_dir / "sample-edition.txt"
+    original.write_text("First manuscript.", encoding="utf8")
+    assert not engine.sync_theory().errors
+    engine.studio_store.upsert_annotation(kb="theory", relative_path=original.name, note="First only")
+    replacement = home / "other.txt"
+    replacement.write_text("Second manuscript.", encoding="utf8")
+    replacement.replace(original)
     with patch.object(backup, "default_folder", lambda: home / "backups"):
         page.set_viewport_size({"width":850,"height":760})
         loc("#btn-open-settings").click()
@@ -189,6 +197,8 @@ def exercise_backup(page, engine):
         expect(loc("#backup-status")).to_contain_text("已保存并校验")
         loc("#backup-inspect").click()
         expect(loc("#backup-preview")).to_contain_text("完整备份")
+        expect(loc("#backup-preview")).to_contain_text("份批注与当前文件不符，已单独保留")
+        expect(loc("#backup-preview")).not_to_contain_text("First only")
         assert loc("#modal-body").evaluate("e=>e.scrollWidth<=e.clientWidth+1")
         loc("#backup-restore").click()
         loc(".action-dialog [value=cancel]").click()
@@ -211,6 +221,7 @@ def exercise_backup(page, engine):
         expect(loc("#backup-status")).to_contain_text("已保存并校验")
         loc("#backup-inspect").click()
         expect(loc("#backup-preview")).to_contain_text("轻量备份")
+        expect(loc("#backup-preview")).to_contain_text("找回原件并放回原位置")
         page.keyboard.press("Escape")
         expect(loc("#btn-open-settings")).to_be_focused()
     print("PASS: private backup, preview, cancel, restore, switch back and lightweight archive at 850 px")

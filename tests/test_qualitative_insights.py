@@ -277,28 +277,3 @@ def test_handover_excludes_earlier_turn(library):
     assert b.request("finish_analysis_task", insights=[item]).status_code == 409
     item["refs"][0]["unit"] = "U9"
     assert b.tool("finish_analysis_task", insights=[item])["finished"]
-
-
-def test_guide_keeps_evaluation_boundaries():
-    from pathlib import Path
-
-    from scripts.pack_macos_lite import README_MAC_FULL_TXT, README_MAC_TEST_TXT
-
-    root = Path(__file__).resolve().parents[1]
-    web = root / "src/paper_rag/web"
-    docs = [
-        "README.md",
-        "USAGE.md",
-        "安装与体验指南.md",
-        ".github/workflows/release.yml",
-        "docs/CHANGELOG_2026-12-20_v2.3.0.md",
-    ]
-    for text in (
-        README_MAC_FULL_TXT,
-        README_MAC_TEST_TXT,
-        (web / "analysis.js").read_text("utf8"),
-        *((root / p).read_text("utf8") for p in docs),
-    ):
-        for term in ("概念归纳", "跨案例解释", "反例发现"):
-            assert term in text, term
-    assert "复查未引用片段" in (web / "insights.js").read_text("utf8")

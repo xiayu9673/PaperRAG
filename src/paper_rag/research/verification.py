@@ -13,7 +13,8 @@ from paper_rag.evidence_resolver import Resolver, canonical
 from paper_rag.evidence_store import check, fingerprint
 from paper_rag.feedback import InputProblem
 from paper_rag.reading import _page_bodies
-from paper_rag.research.catalog import CHANGED, MISSING
+from paper_rag.recognition_guard import identity
+from paper_rag.research.catalog import CHANGED, LEGACY, MISSING, PENDING, UNINDEXED
 from paper_rag.research.reading import page, pin
 from paper_rag.review_core import _render
 
@@ -52,22 +53,39 @@ def _near(quote, text):
     return (score, match) if score >= 0.65 else None
 
 
-def _elsewhere(cat, quote, rel):
+def _matching_paths(store, project, quote, excluded):
+    """A page of stale files or superseded raw transcripts isn't the end of the search."""
+    after = ""
+    while True:
+        with store._lock:
+            rows = store._conn.execute(
+                """SELECT DISTINCT d.relative_path FROM documents d
+                   WHERE d.project=? AND d.relative_path>? AND d.relative_path<>?
+                     AND EXISTS (SELECT 1 FROM chunks c WHERE c.doc_id=d.doc_id AND instr(c.content,?)>0)
+                   ORDER BY d.relative_path LIMIT 12""",
+                (project, after, excluded, quote),
+            ).fetchall()
+        for row in rows:
+            yield row[0]
+        if len(rows) < 12:
+            return
+        after = rows[-1][0]
+
+
+def _elsewhere(cat, quote, rel, *, snapshot=None):
     """Look up leads only, within this project. These are never proof of a quote."""
     result = []
     for store in [cat.s.index.store, cat.raw] if cat.project else [cat.raw]:
-        with store._lock:
-            rows = store._conn.execute(
-                """SELECT DISTINCT d.relative_path FROM documents d JOIN chunks c ON c.doc_id=d.doc_id
-                   WHERE d.project=? AND d.relative_path<>? AND instr(c.content,?)>0 LIMIT 12""",
-                (cat.project, rel or "", quote),
-            ).fetchall()
-        for row in rows:
+        for path in _matching_paths(store, cat.project, quote, rel or ""):
+            # A temporarily unavailable hit can become a second match without
+            # any index write. Remember its state before inspect can skip it.
+            if snapshot is not None:
+                snapshot.track(cat.s, cat.kb, path)
             try:
-                info = cat.inspect(row[0])
+                info = cat.inspect(path)
             except (OSError, InputProblem):
                 continue
-            if (store is cat.raw) == (info["edition"] == "original") and canonical(row[0]) != canonical(
+            if (store is cat.raw) == (info["edition"] == "original") and canonical(path) != canonical(
                 rel or ""
             ):
                 result.append(pin(info))
@@ -112,9 +130,16 @@ def _match(src, q):
     target_page = q.get("page")
     location = q.get("location")
     matches = []
+    choices = []
+    selection = q.get("selection")
     near = None
     mismatch = set()
-    if src.edition == "pdf" and target_page:
+    if selection is not None:
+        unit = selection["unit"]
+        if unit >= src.total or (src.edition == "pdf" and unit+1 != target_page):
+            return dict(status="location_mismatch", note="选区与原页不一致，请重新定位。")
+        units = [unit]
+    elif src.edition == "pdf" and target_page:
         check(type(target_page) is int and 0 < target_page <= src.total, MISSING)
         units = [target_page - 1]
     elif src.edition == "pdf" and src.total > 40:
@@ -131,6 +156,10 @@ def _match(src, q):
         if u.get("location") in ("批注", "笔记") or val.startswith("[批注 "):
             continue
         start = val.find(text)
+        if selection is not None:
+            start = selection["start"]
+            if val[start:selection["stop"]] != text:
+                return dict(status="location_mismatch", note="所选位置的文字不同，请按当前原文重新选择。")
         wrong = None
         if speaker and u.get("speaker") != speaker:
             wrong = "speaker_mismatch" if u.get("speaker") else "unknown_speaker"
@@ -154,31 +183,45 @@ def _match(src, q):
                     if len(leads) > 6:
                         heapq.heappop(leads)
             continue
-        if matches or val.find(text, start + 1) >= 0:
-            return dict(status="ambiguous", note="同一句有多个位置，请补充发言段或页码。")
-        sel = src.selection(i, start, start + len(text))
-        if src.edition == "scan":
-            proof, _ = src.proof(sel)
-            if not proof:
-                return dict(status="scan_unverified", note="识别稿命中，须对照影印页。")
-            if target_page and proof["page"] != target_page:
-                mismatch.add("location_mismatch")
-                continue
-            sel["selector"]["proof"] = proof["token"]
-            label = proof["label"]
-        else:
+        # Filter by the verified page of each scan occurrence before
+        # deciding whether the remaining selections are ambiguous.
+        while start >= 0:
+            sel = src.selection(i, start, start + len(text))
+            source_page = u.get("page")
             label = sel["selector"]["location"]
-        matches.append(
-            dict(
-                location=label,
-                speaker=u.get("speaker", ""),
-                segment_id=u.get("segment_id", ""),
-                unit=i,
-                start=start,
-                stop=start + len(text),
-                page=target_page or u.get("page"),
+            if src.edition == "scan":
+                proof, _ = src.proof(sel)
+                if not proof:
+                    return dict(status="scan_unverified", note="识别稿命中，须对照影印页。")
+                source_page = proof["page"]
+                if target_page and source_page != target_page:
+                    mismatch.add("location_mismatch")
+                    if selection is not None:
+                        break
+                    start = val.find(text,start+1)
+                    continue
+                sel["selector"]["proof"] = proof["token"]
+                label = proof["label"]
+            candidate = dict(unit=i, start=start, stop=start+len(text))
+            if source_page:
+                candidate["page"] = source_page
+            if u.get("segment_id"):
+                candidate["segment_id"] = u["segment_id"]
+            choices.append(candidate)
+            matches.append(dict(
+                location=label, speaker=u.get("speaker", ""), segment_id=u.get("segment_id", ""),
+                unit=i, start=start, stop=start + len(text), page=source_page,
                 proof=fingerprint([sel["source_rev"], sel["anchor_key"], sel["selector"].get("proof")]),
-            )
+            ))
+            if len(choices) >= 5 or selection is not None:
+                break
+            start = val.find(text,start+1)
+        if len(choices) >= 5:
+            break
+    if len(choices) > 1:
+        return dict(
+            status="ambiguous", choices=choices[:4], more_choices=len(choices)>4,
+            note="原话有多个位置。请先回看上下文，带原 revision、所选 selection 和原页或发言段复核。",
         )
     if matches:
         m = matches[0]
@@ -220,6 +263,7 @@ def verify(
         check(cat.project, "仅一手资料项目支持未发布草稿预核。")
         if draft_paths is not None:
             check(bool(draft_paths), "请在本机单独授权草稿预核。")
+    supplements = {}
     resolver = Resolver(cat.s.engine, cat.s.core, cat.project)
     rows = []
     for num, raw in enumerate(quotes, 1):
@@ -245,6 +289,8 @@ def verify(
             "location",
             "page",
             "proof",
+            "selection",
+            "layout",
             "source_version",
             "review_version",
         }:
@@ -264,19 +310,59 @@ def verify(
             continue
         quote = q["quote"]
         rel = q.get("relative_path") or q.get("source_hint")
+        if "selection" in q:
+            selected = q["selection"]
+            if not (
+                isinstance(selected, dict) and {"unit", "start", "stop"} <= selected.keys()
+                and selected.keys() <= {"unit","start","stop","page","segment_id"}
+                and rel and isinstance(q.get("revision"),str) and q["revision"]
+                and all(type(selected[k]) is int and selected[k]>=0 for k in ("unit","start","stop"))
+                and selected["stop"] - selected["start"] == len(quote)
+                and ("page" not in selected or type(selected["page"]) is int and selected["page"]>0)
+                and ("segment_id" not in selected or isinstance(selected["segment_id"],str) and selected["segment_id"])
+                and all(k not in selected or k not in q or selected[k] == q[k] for k in ("page","segment_id"))
+            ):
+                rows.append(dict(number=num,verified=False,status="invalid_reference",
+                                 note="请使用同一稿本返回的选区、出处与版本。"))
+                continue
+            q = {**q, **{k:selected[k] for k in ("page","segment_id") if k in selected}}
         item = {"number": num, "verified": False}
         try:
             if not rel:
                 item.update(status="needs_source", candidates=_elsewhere(cat, quote, None))
             else:
                 info = cat.resolve(rel, edition=q.get("edition", edition), revision=q.get("revision"))
+                if "layout" in q and q["layout"] != cat.layout(info):
+                    item.update(status="stale",note="索引位置已改变，请重新检索并核对原句。")
+                    rows.append(item)
+                    continue
                 if any(k in q and q[k] != info[k] for k in ("review_version", "source_version")):
                     item.update(status="stale", note="稿件版本不一致。")
                     rows.append(item)
                     continue
                 item.update(pin(info))
+                if q.get("revision") and q["revision"] != info["revision"]:
+                    item["previous_revision"] = q["revision"]
                 src = _source(cat, resolver, info)
                 item.update(_match(src, q))
+                # Page supplements never constitute a native-text proof. Load only
+                # after a miss, once per referenced PDF in this verification batch.
+                if src.edition == "pdf" and item["status"] in (
+                    "not_found", "normalized_match", "near_match", "needs_page"
+                ) and not (q.get("speaker_hint") or q.get("segment_id")):
+                    from paper_rag.page_ocr import record
+                    if rel not in supplements:
+                        raw = cat.s.db.page_ocr_record(cat.kb, cat.project, rel)
+                        supplements[rel] = record(raw, info["source_version"]).get("texts", {})
+                    pages = [int(n) for n, body in supplements[rel].items()
+                             if (not q.get("page") or q["page"] == int(n)) and quote in body]
+                    if pages:
+                        for field in ("matched_excerpt", "diff", "location"):
+                            item.pop(field, None)
+                        item.update(status="scan_unverified", layer="page_ocr", pages=sorted(pages)[:12],
+                                    note="按页补扫文字命中，请核对 PDF 影印页。")
+                        if len(pages) == 1:
+                            item.update(page=pages[0], location=f"PDF 第 {pages[0]} 页 · 按页补扫")
                 if item["status"] == "not_found":
                     leads = _elsewhere(cat, quote, rel)
                     if leads:
@@ -314,7 +400,13 @@ def verify(
                         status="original_only",
                         note="仅原始转录命中，请回听并确认校对稿。",
                     )
-        except (InputProblem, OSError, KeyError, IndexError, ValueError):
+        except (InputProblem, OSError, KeyError, IndexError, ValueError) as exc:
+            if isinstance(exc, InputProblem) and str(exc) in (PENDING, UNINDEXED):
+                rows.append(dict(number=num, status="pending_index", verified=False, note=str(exc)))
+                continue
+            if isinstance(exc, InputProblem) and str(exc) == LEGACY:
+                rows.append(dict(number=num, status="needs_recheck", verified=False, note=LEGACY))
+                continue
             item.update(
                 status="stale" if q.get("revision") else "unavailable",
                 verified=False,
@@ -337,12 +429,95 @@ def verify(
     )
 
 
+class QuoteSnapshot:
+    """Session-only dependencies for unregistered quotes, never the unmasked query.
+
+    A new match can invalidate a previously unique result or a reported miss.
+    Check both searchable collections, but touch files only for actual candidates.
+    """
+
+    def __init__(self):
+        self.version = None
+        self.files = {}
+        self.stale = False
+
+    @staticmethod
+    def _version(scope):
+        parts = [scope.binding, scope.library_id, scope.epoch]
+        for store, project in (
+            (scope.engine.primary_store, scope.project),
+            (scope.index.store, scope.project),
+            (scope.engine.theory_store, ""),
+        ):
+            with store._lock:
+                # Sync can make an unchanged text available by refreshing only
+                # its source stamp, without rebuilding any search rows.
+                parts.append([tuple(r) for r in store._conn.execute(
+                    """SELECT relative_path, file_hash, source_stamp, chunk_count, indexed_at FROM documents
+                       WHERE project=? ORDER BY relative_path""", (project,)
+                )])
+        # Withdrawal of a publication or a scan proof needn't modify the raw index.
+        with scope.db._lock:
+            parts.append([tuple(r) for r in scope.db._conn.execute(
+                """SELECT relative_path, published_id FROM review_documents
+                   WHERE project=? AND active=1 ORDER BY relative_path""", (scope.project,)
+            )])
+            parts.append([tuple(r) for r in scope.db._conn.execute(
+                """SELECT relative_path, material_kind FROM doc_annotations
+                   WHERE kb='primary' AND project=? AND material_kind<>'' ORDER BY relative_path""",
+                (scope.project,)
+            )])
+            parts.append([r[0] for r in scope.db._conn.execute(
+                """SELECT token FROM scan_citations
+                   WHERE (kb='primary' AND project=?) OR (kb='theory' AND project='')
+                   ORDER BY token""", (scope.project,)
+            )])
+        return fingerprint(parts)
+
+    def begin(self, scope):
+        if self.version is None:
+            self.version = self._version(scope)
+
+    @staticmethod
+    def _stamp(scope, kb, rel):
+        try:
+            return identity(scope.path(kb, rel).stat())
+        except (InputProblem, OSError):
+            # A missing companion (e.g. an OCR text without its PDF) must not
+            # suppress the rest of the report. Its later availability matters.
+            return None
+
+    def track(self, scope, kb, rel):
+        base = canonical(rel)
+        paths = {rel, base}
+        if rel.lower().endswith(".snapshot.md"):
+            paths.add(Path(rel).with_suffix(".html").as_posix())
+        for path in paths:
+            if (kb, path) not in self.files:
+                self.files[kb, path] = self._stamp(scope, kb, path)
+        if base != rel and self.files[kb, base] is None:
+            # Recognition also accepts .PDF on case-sensitive volumes.
+            upper = base[:-4] + ".PDF"
+            if (kb, upper) not in self.files:
+                self.files[kb, upper] = self._stamp(scope, kb, upper)
+
+    def validate(self, scope):
+        if self.version is None:
+            return
+        # A second disappearance must not revive a report already invalidated.
+        self.stale = self.stale or self.version != self._version(scope) or any(
+            self._stamp(scope, kb, rel) != stamp for (kb, rel), stamp in self.files.items()
+        )
+        check(not self.stale, "引语来源或检索范围有变化，请在工作台重新核稿并授权新结果。")
+
+
 def lookup_unregistered_quote(
     scope,
     quote: str,
     *,
     include_unpublished_review: bool = False,
     draft_paths=None,
+    snapshot=None,
 ) -> dict:
     """Best-effort read-only KB verification for manuscript quotes not yet in the ledger."""
     if len(normalized(quote)) < 4:
@@ -353,24 +528,27 @@ def lookup_unregistered_quote(
             in_ledger=False,
             note="短术语或概念词，跳过原话核验。",
         )
-    for kb in ("primary", "theory"):
-        cat = scope.catalog(kb)
-        leads = _elsewhere(cat, quote, None)
-        if not leads:
-            continue
-        if len(leads) > 1:
-            return dict(
-                status="kb_ambiguous",
-                verified=False,
-                source_match=False,
-                in_ledger=False,
-                kb=kb,
-                candidates=leads,
-                note="知识库存在多处匹配，请核对具体出处。",
-            )
+    if snapshot is not None:
+        snapshot.begin(scope)
+    catalogs = {kb: scope.catalog(kb) for kb in ("primary", "theory")}
+    leads = [hit for cat in catalogs.values()
+             for hit in _elsewhere(cat, quote, None, snapshot=snapshot)]
+    if len(leads) > 1:
+        origins = {row["kb"] for row in leads}
+        return dict(
+            status="kb_ambiguous",
+            verified=False,
+            source_match=False,
+            in_ledger=False,
+            **(dict(kb=leads[0]["kb"]) if len(origins) == 1 else {}),
+            candidates=leads,
+            note="知识库存在多处匹配，请核对具体出处。",
+        )
+    if leads:
         cand = leads[0]
+        kb = cand["kb"]
         outcome = verify(
-            cat,
+            catalogs[kb],
             [dict(quote=quote, **cand)],
             include_unpublished_review=False,
             draft_paths=None,
@@ -387,7 +565,7 @@ def lookup_unregistered_quote(
                 edition=outcome.get("edition", cand["edition"]),
                 location=outcome.get("location", ""),
                 speaker=outcome.get("speaker", ""),
-                note="知识库原件/确认稿唯一匹配（尚未登记入研究本）。",
+                note="本次检索仅在一份原件或确认稿中匹配，尚未登记入研究本。",
             )
         mapped = {
             "original_only": "kb_original_only",

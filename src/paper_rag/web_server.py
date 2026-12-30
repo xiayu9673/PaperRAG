@@ -32,7 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import anyio
 import uvicorn
@@ -43,6 +43,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
+from paper_rag import recognition_guard
 from paper_rag import backup, materials, scan_pages, evidence_store, page_ocr
 from paper_rag.evidence_routes import Evidence
 from paper_rag.clipper import _get_dest_lock, import_clipped_item, unpacked_clipper_origin, validate_downloads_pdf_path
@@ -59,7 +60,7 @@ from paper_rag.config import (
     set_reranker_enabled,
     validate_project_name,
 )
-from paper_rag.feedback import InputProblem, document_issue, explain, sync_issues, validate_query
+from paper_rag.feedback import InputProblem, OperationProblem, document_issue, explain, sync_issues, validate_query
 from paper_rag.gap_diagnosis import GapJobs, plan_diagnosis
 from paper_rag.indexer import (
     compute_file_sha256,
@@ -84,7 +85,7 @@ from paper_rag.local_ocr import (
     locate_batch_page,
     parse_pdf_with_local_ocr,
 )
-from paper_rag.oxr_client import parse_pdf_with_oxr
+from paper_rag.oxr_client import parse_pdf_with_oxr, recognize_visible_page
 from paper_rag.parsers import SUPPORTED_EXTENSIONS, parse_document
 from paper_rag.review_text import is_transcript_json_path
 from paper_rag.pdf_tools import inspect_pdf_toc, printed_start_hint, slice_pdf_pages
@@ -122,6 +123,7 @@ from paper_rag.studio_db import (
     is_policy_path,
     normalize_relative_path,
 )
+from paper_rag import scan_proof
 from paper_rag.summary_batch import SummaryBatch, SummarySource, SummaryTargetChanged, summary_revision
 from paper_rag.task_tracker import TaskTracker
 from paper_rag.web_snapshot import MAX_REQUEST, PAGE_POLICY, read_snapshot, save_snapshot, snapshot_companion
@@ -313,7 +315,7 @@ class _LibraryGate:
         try:
             # Keep a checked export and a simultaneous revoke/move in a defined order.
             guarded = (path.startswith(("/api/evidence/", "/api/review-eval/", "/api/consistency/", "/api/privacy/", "/api/project/", "/api/subkb/")) or
-                       path in ("/api/file/trash", "/api/file/move", "/api/file/scan-citation",
+                       path in ("/api/file/trash", "/api/file/move", "/api/file/scan-citation", "/api/file/scan-proof",
                                 "/api/annotations",
                                 "/api/review/confirm", "/api/review/publish_item",
                                 "/api/review/unconfirm", "/api/review/rebase"))
@@ -523,7 +525,41 @@ def _open_unique_file_exclusive(dest_dir: Path, filename: str) -> tuple[Path, An
         return cand, os.fdopen(fd, "wb")
 
 
-def _save_theory_pdf(root: Path, dest_dir: Path, filename: str, stream) -> tuple[Path, bool]:
+def _commit_upload(staged: Path, dest_dir: Path, root: Path, filename: str, expected_size, studio, kb, project):
+    """Publish a complete file without replacing either a file or a reserved annotation path."""
+    check_unlinked(staged, root)
+    if expected_size is not None and staged.stat().st_size != expected_size:
+        raise OSError("上传未完成")
+    base = Path(filename)
+    project = project if kb == "primary" else ""
+    digest = None
+    for index in range(10000):
+        name = filename if index == 0 else f"{base.stem}_{index}{base.suffix}"
+        target = dest_dir / name
+        if target.exists() or target.is_symlink():
+            continue
+        if target.suffix.lower() == ".pdf" and any(
+            target.with_suffix(suffix).exists() for suffix in (".ocr.md", ".oxr.md")
+        ):
+            continue
+        rel = _canonical_rel_path(target, root)
+        if studio is not None and studio.occupied_path(kb, project, rel):
+            digest = digest or compute_file_sha256(staged)
+            if not studio.same_material(kb, project, rel, digest):
+                continue
+        try:
+            # Windows rename and POSIX link both fail on an existing target.
+            if os.name == "nt":
+                os.rename(staged, target)
+            else:
+                os.link(staged, target)
+        except FileExistsError:
+            continue
+        return target
+    raise FileExistsError(filename)
+
+
+def _save_theory_pdf(root: Path, dest_dir: Path, filename: str, stream, studio=None) -> tuple[Path, bool]:
     """Check only this folder, under the same lock as the clipper. Never merge different files by name."""
     with _get_dest_lock(dest_dir):
         check_unlinked(dest_dir, root)
@@ -543,14 +579,16 @@ def _save_theory_pdf(root: Path, dest_dir: Path, filename: str, stream) -> tuple
                     return candidate, True
             except FileNotFoundError:
                 continue
-        target, output = _open_unique_file_exclusive(dest_dir, filename)
+        fd, tmp = tempfile.mkstemp(dir=dest_dir, prefix=".import-", suffix=".tmp")
+        staged = Path(tmp)
         try:
-            with output:
+            with os.fdopen(fd, "wb") as output:
                 shutil.copyfileobj(stream, output, UPLOAD_CHUNK_BYTES)
-        except BaseException:
-            target.unlink(missing_ok=True)
-            raise
-        return target, False
+                output.flush()
+                os.fsync(output.fileno())
+            return _commit_upload(staged, dest_dir, root, filename, size, studio, "theory", ""), False
+        finally:
+            staged.unlink(missing_ok=True)
 
 
 def _reserve_unique_path(dest_dir: Path, filename: str) -> Path:
@@ -885,15 +923,17 @@ def create_app(
         return JSONResponse(body, status_code=status_code)
 
     async def _sync_saved(
-        kb: str, project: str, saved: list[str], sync_cb: Callable | None = None
+        kb: str, project: str, saved: list[str], sync_cb: Callable | None = None,
+        *, ocr_pair: tuple[Path, Path] | None = None,
     ) -> dict[str, Any]:
         # Files have already been written. A sync exception must not prompt a second upload.
         try:
+            options = {"ocr_pair": ocr_pair} if ocr_pair else {}
             if kb == "theory":
-                rep = await anyio.to_thread.run_sync(lambda: active_engine.sync_theory(event_cb=sync_cb))
+                rep = await anyio.to_thread.run_sync(lambda: active_engine.sync_theory(event_cb=sync_cb, **options))
             else:
                 rep = await anyio.to_thread.run_sync(
-                    lambda: active_engine.sync_primary(project=project, event_cb=sync_cb)
+                    lambda: active_engine.sync_primary(project=project, event_cb=sync_cb, **options)
                 )
             prefix = f"{project}/" if kb == "primary" else ""
             submitted = {unicodedata.normalize("NFC", prefix + p) for p in saved}
@@ -958,7 +998,7 @@ def create_app(
                      "curation.css", "curation.js", "arguments.css", "arguments.js", "focus.js",
                      "explore.css", "explore.js", "diagrams.js",
                      "exchange.css", "exchange.js", "independent.js", "cross.js",
-                     "workflow.css", "workflow.js", "page_ocr.css", "page_ocr.js", "research.js"):
+                     "workflow.css", "workflow.js", "scan_proof.css", "scan_proof.js", "page_ocr.css", "page_ocr.js", "paper_links.css", "paper_links.js", "research.js"):
             file = WEB_ASSETS_DIR / name
             if file.is_file():
                 url = f"/assets/{name}?v={file.stat().st_mtime_ns}"
@@ -1048,8 +1088,15 @@ def create_app(
             "presets": PROVIDER_PRESETS,
         }
 
+    def _fallback_host():
+        try:
+            base = urlsplit(active_engine.config.oxr.base_url)
+            return base.netloc if base.scheme == "https" and base.hostname and not base.username and not base.password else ""
+        except ValueError:
+            return ""
+
     async def api_overview(request: Request) -> JSONResponse:
-        data = await anyio.to_thread.run_sync(active_engine.get_studio_overview)
+        data = await anyio.to_thread.run_sync(lambda: active_engine.get_studio_overview(include_ocr=True))
         for info in data["primary"]["projects"]:
             info["project_ref"] = _project_ref(info["project"], Path(info["directory"]))
         data["llm"] = _llm_public_dict()
@@ -1057,6 +1104,7 @@ def create_app(
         data["platform"] = platform_labels()
         parsing_cfg = active_engine.config.parsing
         data["local_ocr"] = {
+            "fallback_host": _fallback_host(),
             "available": is_local_ocr_available() or local_ocr_override is not None,
             "engine": get_local_ocr_engine_name() or ("Local Offline OCR" if local_ocr_override is not None else ""),
             "auto_enabled": parsing_cfg.auto_local_ocr_enabled,
@@ -1257,13 +1305,17 @@ def create_app(
                     if saved:
                         page_state = {"done": len(saved["texts"]), "ignored": len(saved["ignored"]),
                                       "total": len(saved["pages"])}
+                        if saved.get("drafts"):
+                            page_state["drafts"] = len(saved["drafts"])
                 cand_oxr = target.with_name(f"{target.stem}.oxr.md")
-                if cand_oxr.exists() and is_path_within(cand_oxr, root):
+                if (cand_oxr.exists() and is_path_within(cand_oxr, root)
+                        and recognition_guard.matches(cand_oxr, target, active_engine.get_store(kb), project, root)):
                     oxr_derived_rel = cand_oxr.relative_to(root).as_posix()
                 cand_ocr = target.with_name(f"{target.stem}.ocr.md")
-                if cand_ocr.exists() and is_path_within(cand_ocr, root):
+                if (cand_ocr.exists() and is_path_within(cand_ocr, root)
+                        and recognition_guard.matches(cand_ocr, target, active_engine.get_store(kb), project, root)):
                     ocr_derived_rel = cand_ocr.relative_to(root).as_posix()
-                derived_text_rel = find_valid_derived_text(target, root)
+                derived_text_rel = find_valid_derived_text(target, root, active_engine.get_store(kb), project)
                 if derived_text_rel:
                     derived_path = _assert_within_root(root / derived_text_rel, root)
                     derived_text_kind = (
@@ -1309,6 +1361,7 @@ def create_app(
                     "page_count": int(idx_rec["page_count"]) if idx_rec else 0,
                     "chunk_count": effective_chunk_count,
                     "page_ocr": page_state,
+                    "pdf_revision": idx_rec["file_hash"] if idx_rec and ext == ".pdf" else "",
                     "chunks_source_rel_path": chunks_source_rel,
                     "warning_kind": document_issue(warnings)[0],
                     "warnings": document_issue(warnings)[1],
@@ -1568,7 +1621,7 @@ def create_app(
         if action.startswith(("qa/exchange/", "qa/panel/", "research/")):
             raw=bytearray()
             async for chunk in request.stream():
-                if len(raw)+len(chunk)>(46 if action=="research/audit" else 34)*1024*1024:
+                if len(raw)+len(chunk)>(46 if action in ("research/audit","research/paper-preview","research/paper-confirm") else 34)*1024*1024:
                     return _err("文件过大，请缩小材料范围后再试。",413)
                 raw.extend(chunk)
             try:
@@ -1675,6 +1728,20 @@ def create_app(
     async def api_review(request):
         return await review_endpoint(active_engine, review, review_index, review_jobs,
                                      _read_json_dict, _err, transcriptions=transcriptions)(request)
+
+    async def api_scan_proof(request: Request) -> JSONResponse:
+        if request.headers.get("x-paperrag-library") != library["id"]:
+            return _err("请在当前资料库重新打开原图核对。", 409)
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        try:
+            result = await anyio.to_thread.run_sync(scan_proof.inspect, active_engine, body, _resolve_scope_root)
+            return JSONResponse(result, headers={"Cache-Control":"no-store"})
+        except InputProblem as exc:
+            return _err(exc,409,action="file")
+        except Exception:
+            return _err("无法核对这份资料，请确认原文件仍在、完成同步后重试。",409)
 
     async def api_scan_citation(request: Request) -> JSONResponse:
         body, err = await _read_json_dict(request)
@@ -1911,28 +1978,34 @@ def create_app(
                         dest_dir.mkdir(parents=True, exist_ok=True)
                         if kb == "theory" and Path(fname).suffix.lower() == ".pdf":
                             dest_path, duplicate = await anyio.to_thread.run_sync(
-                                _save_theory_pdf, root, dest_dir, fname, item.file
+                                _save_theory_pdf, root, dest_dir, fname, item.file, active_engine.studio_store
                             )
                             (duplicates if duplicate else saved).append(_canonical_rel_path(dest_path, root))
                             continue
-                        dest_path, out_f = _open_unique_file_exclusive(dest_dir, fname)
-                        try:
-                            with out_f:
+                        with tempfile.TemporaryDirectory(dir=dest_dir, prefix=".import-") as tmp:
+                            staged, stream = _open_unique_file_exclusive(Path(tmp), fname)
+                            with stream as out_f:
                                 while chunk := await item.read(UPLOAD_CHUNK_BYTES):
                                     out_f.write(chunk)
-                            if dest_path.suffix.lower() == ".json" and not is_transcript_json_path(dest_path):
-                                dest_path.unlink(missing_ok=True)
+                                out_f.flush()
+                                await anyio.to_thread.run_sync(os.fsync, out_f.fileno())
+                            if Path(fname).suffix.lower() == ".json" and not is_transcript_json_path(staged):
                                 rejected.append({
                                     "file": display_name,
                                     "reason": "这份 JSON 不是常见转写格式（支持 Whisper、通义听悟、飞书妙记、讯飞听见及标准分段 JSON）。",
                                 })
                                 continue
+                            if kb == "primary" and "project_ref" in form:
+                                _check_project_write(project, form.get("project_ref"))
+                            dest_path = _commit_upload(staged, dest_dir, root, fname, item.size,
+                                                       active_engine.studio_store, kb, project)
                             if kind:
-                                active_engine.studio_store.set_material_kind(
-                                    project, _canonical_rel_path(dest_path, root), kind)
-                        except BaseException:
-                            dest_path.unlink(missing_ok=True)
-                            raise
+                                try:
+                                    active_engine.studio_store.set_material_kind(
+                                        project, _canonical_rel_path(dest_path, root), kind)
+                                except BaseException:
+                                    dest_path.unlink(missing_ok=True)
+                                    raise
                     except OSError as exc:
                         rejected.append({"file": display_name, "reason": explain(exc, "upload")})
                         continue
@@ -2024,6 +2097,7 @@ def create_app(
                     "SELECT 1 FROM review_documents WHERE project=? AND relative_path=? AND active=1",
                     (project, new_rel)).fetchone():
                 raise InputProblem("目标位置有另一份文稿的校对记录，请先核对，原件没有移动。")
+            studio.check_destination("primary", project, new_rel)
             evidence_store.check_move(studio._conn, "primary", project, old_rel, new_rel)
             before_stamp = source_stamp(src.stat())
             old_src = str(src.resolve())
@@ -2102,6 +2176,8 @@ def create_app(
                         _classify_primary, project, old_rel, target_sub, kind, body.get("ticket")))
             studio = active_engine.studio_store
             with studio._lock:
+                for moving in [src, *companions]:
+                    studio.check_destination(kb, project, _canonical_rel_path(dest_dir / moving.name, root))
                 evidence_store.check_move(studio._conn, kb, project, old_rel, _canonical_rel_path(dest, root))
             dest_dir.mkdir(parents=True, exist_ok=True)
             paths = [(src, dest)] + [(c, dest_dir / c.name) for c in companions]
@@ -2437,6 +2513,7 @@ def create_app(
 
                 studio = active_engine.studio_store
                 with studio._lock:
+                    studio.check_destination(kb, project, new_sub, folder=True)
                     evidence_store.check_move(studio._conn, kb, project, old_sub, new_sub, folder=True)
                 dst_path.parent.mkdir(parents=True, exist_ok=True)
                 if is_case_only:
@@ -3548,7 +3625,7 @@ def create_app(
         effective_target = target
         derived_rel = None
         if target.suffix.lower() == ".pdf":
-            derived_rel = find_valid_derived_text(target, root)
+            derived_rel = find_valid_derived_text(target, root, active_engine.get_store(kb), project)
             if derived_rel:
                 effective_target = _assert_within_root(root / derived_rel, root)
 
@@ -3625,7 +3702,8 @@ def create_app(
         def send_summary():
             if approved is not None:
                 latest = active_engine.studio_store.get_annotation(kb, rel_path, eff_proj)
-                current = SummarySource.capture(root, rel_path, approved.published, latest, approved.revision)
+                current = SummarySource.capture(root, rel_path, approved.published, latest, approved.revision,
+                                                active_engine.get_store(kb), project)
                 if (current != approved or _resolve_scope_root(active_engine, kb, project)[0] != root
                         or SummarySource.bibliography(ann) != approved.metadata
                         or active_engine.config.llm != llm_cfg
@@ -3743,7 +3821,8 @@ def create_app(
                 published = review.published_keys() if kb == "primary" else {}
                 return {
                     p: SummarySource.capture(root, p, published.get((project, p)),
-                                             active_engine.studio_store.get_annotation(kb, p, project), allowed[p])
+                                             active_engine.studio_store.get_annotation(kb, p, project), allowed[p],
+                                             active_engine.get_store(kb), project)
                     for p in paths
                 }
 
@@ -4071,6 +4150,13 @@ def create_app(
                     meta_update=meta_up,
                 )
 
+            def protect_output(staged, pages):
+                if target.with_suffix(".ocr.md").exists():
+                    minimum = max(1, pages) * active_engine.config.parsing.auto_local_ocr_min_chars_per_page
+                    if count_effective_ocr_chars(staged) < minimum:
+                        raise InputProblem("识别出的文字太少，已保留已有识别稿。请核对扫描质量。")
+
+            epoch = active_engine.studio_store.scan_epoch
             res = await anyio.to_thread.run_sync(
                 lambda: parse_pdf_with_local_ocr(
                     target,
@@ -4079,9 +4165,12 @@ def create_app(
                     batch_pages=parsed_batch_pages,
                     printed_page_start=parsed_printed_start,
                     progress_cb=_ocr_cb,
+                    validate_output=protect_output,
                     ocr_images_fn=local_ocr_override,
                 )
             )
+            await anyio.to_thread.run_sync(scan_proof.store_ocr, active_engine.studio_store, kb, project,
+                                           _canonical_rel_path(target,root), res, epoch)
             output_rel = res.output_md.relative_to(root).as_posix()
 
             sync_report = None
@@ -4094,7 +4183,8 @@ def create_app(
                     percent=ocr_ceiling,
                 )
                 sync_cb = _make_sync_cb(tid, ocr_ceiling, 100.0, step_id="sync")
-                sync_report = await _sync_saved(kb, project, [output_rel], sync_cb)
+                sync_report = await _sync_saved(kb, project, [output_rel], sync_cb,
+                                                ocr_pair=(target, res.output_md))
 
             issues = sync_issues(sync_report, project=project, saved=[output_rel])
             feedback = _finish(
@@ -4156,9 +4246,15 @@ def create_app(
                 result = await anyio.to_thread.run_sync(page_reviews.open, active_engine, kb, project, root, rel, ro)
             else:
                 if action == "save":
-                    job = task_tracker.start_task("page_ocr", "按页补扫", steps=[("save", "合并入库")], stage_label="正在合并核对后的文字",
-                                                  indeterminate=True)
-                result = await anyio.to_thread.run_sync(page_reviews.run, active_engine, body, _resolve_scope_root)
+                    job = task_tracker.start_task("page_ocr", "按页补扫", steps=[("save", "合并入库")],
+                                                  task_id=_get_client_task_id(request, body),
+                                                  stage_label="正在核对原件和页码", indeterminate=True)
+
+                def on_save(stage, label):
+                    task_tracker.update_task(job.task_id, stage=stage, stage_label=label, force=True)
+
+                result = await anyio.to_thread.run_sync(
+                    page_reviews.run, active_engine, body, _resolve_scope_root, on_save if job else None)
             if job:
                 task_tracker.finish_task(job.task_id, summary=f"已补入 {len(body['pages'])} 页，可在原资料中检索")
             headers = {"Cache-Control": "no-store"}
@@ -4194,7 +4290,17 @@ def create_app(
                 return _err("单批最多选择 100 份扫描 PDF，请分批处理。")
 
             overwrite = body.get("overwrite", False)
+            scope = body.get("scope", "pending")
+            if scope not in ("pending", "whole"):
+                return _err("请选择仅识别待补扫页或整本识别。")
             listed = body.get("revisions")
+            use_cloud = body.get("cloud_fallback", False)
+            cloud_cfg = active_engine.config.oxr
+            if type(use_cloud) is not bool or (use_cloud and (
+                    scope != "pending" or overwrite or not isinstance(listed, dict)
+                    or not _fallback_host() or body.get("confirmed_host") != _fallback_host()
+                    or request.headers.get("x-paperrag-library") != library["id"])):
+                return _err("请重新核对资料和云端接收地址，再授权按页补扫。", 409)
             if type(overwrite) is not bool or (listed is not None and not isinstance(listed, dict)):
                 return _err("请刷新列表，重新选择要识别的 PDF。")
             parsed_dpi = _parse_int_param(body.get("dpi"), "dpi", default=180, min_value=120, max_value=300)
@@ -4231,7 +4337,7 @@ def create_app(
                         raise InputProblem(changed)
                     source = check_unlinked(root / rel, root)
                     dest = check_unlinked(source.with_suffix(".ocr.md"), root)
-                    derived = find_valid_derived_text(source, root)
+                    derived = find_valid_derived_text(source, root, active_engine.get_store(kb), project)
                     page_revision = active_engine.studio_store.get_annotation(kb, rel, project)["page_revision"]
                     revision = summary_revision(root, rel, derived, None, page_revision)
                     if listed is not None and listed.get(rel) != revision:
@@ -4249,12 +4355,39 @@ def create_app(
             except InputProblem:
                 return _err(changed, 409)
 
+            cloud_error = ""
+
+            def fallback(path, number, verify):
+                nonlocal cloud_error
+                if cloud_error:
+                    raise OperationProblem(cloud_error)
+                def before_send():
+                    verify()
+                    if ocr_batches.stopping or active_engine.config.oxr != cloud_cfg:
+                        raise OperationProblem("已停止后续云端请求，请核对剩余页。")
+                try:
+                    return recognize_visible_page(path, number, cloud_cfg, verify, oxr_transport_override,
+                                                  before_send=before_send)
+                except OperationProblem as exc:
+                    cloud_error = str(exc)
+                    raise
+
             def recognize(rel, progress_cb):
-                if capture(rel) != approved[rel]:
-                    raise InputProblem(changed)
+                def validate_selection():
+                    if capture(rel) != approved[rel]:
+                        raise InputProblem(changed)
+
+                validate_selection()
                 target = root / rel
-                if not overwrite and find_valid_derived_text(target, root) is not None:
+                if not overwrite and find_valid_derived_text(target, root, active_engine.get_store(kb), project) is not None:
                     return None
+                if scope == "pending":
+                    result = page_ocr.draft_batch(
+                        active_engine, kb, project, root, rel, approved[rel][1],
+                        validate_selection, progress_cb, local_ocr_override, parsed_batch_pages, parsed_dpi,
+                        fallback if use_cloud else None)
+                    if result is not None:
+                        return result
 
                 def validate(staged, pages):
                     chars = count_effective_ocr_chars(staged)
@@ -4263,23 +4396,36 @@ def create_app(
                     if chars < max(1, pages) * min_cpp:
                         raise InputProblem("识别出的文字太少，已保留已有资料。请核对扫描质量后重试。")
 
-                return parse_pdf_with_local_ocr(
+                epoch = active_engine.studio_store.scan_epoch
+                result = parse_pdf_with_local_ocr(
                     target, cache_dir=active_engine.config.model_cache_dir, dpi=parsed_dpi,
                     batch_pages=parsed_batch_pages, progress_cb=progress_cb,
                     ocr_images_fn=local_ocr_override, validate_output=validate,
                 )
+                scan_proof.store_ocr(active_engine.studio_store,kb,project,rel,result,epoch)
+                return result
 
             async def _run_one(rel: str, progress_cb: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
                 res = await anyio.to_thread.run_sync(recognize, rel, progress_cb)
                 if res is None:
                     return {"status": "skipped"}
+                if isinstance(res, dict):
+                    return res
                 progress_cb({"substage": "syncing", "page_count": res.total_pages, "recognized_pages": res.recognized_pages})
                 output_rel = res.output_md.relative_to(root).as_posix()
-                await _sync_saved(kb, project, [output_rel], None)
+                report = await _sync_saved(kb, project, [output_rel], progress_cb,
+                                           ocr_pair=(root / rel, res.output_md))
+                if not report.get("saved_searchable_count"):
+                    return {"status": "failed", "reason": "识别稿已保存，尚未更新检索。请运行增量同步，无需重新识别。"}
                 return {"status": "succeeded", "output_rel_path": output_rel}
 
             job_id = ocr_batches.start(
                 clean_paths,
+                cloud_fallback=use_cloud,
+                doc_ids=await anyio.to_thread.run_sync(lambda: [
+                    (active_engine.get_store(kb).indexed_source(str((root / rel).resolve())) or {}).get("doc_id")
+                    for rel in clean_paths
+                ]),
                 engine_label=engine_label,
                 kb=kb,
                 project=project,
@@ -5090,6 +5236,7 @@ def create_app(
         Route("/api/file/preview", api_file_preview, methods=["GET"]),
         Route("/api/backup/list", api_backup_list, methods=["POST"]),
         Route("/api/backup/run", api_backup_run, methods=["POST"]),
+        Route("/api/file/scan-proof", api_scan_proof, methods=["POST"]),
         Route("/api/file/scan-citation", api_scan_citation, methods=["POST"]),
         Route("/api/settings/scan-cache", api_scan_cache, methods=["GET", "POST"]),
         Route("/api/file/locate-page", api_file_locate_page, methods=["POST"]),

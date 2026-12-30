@@ -5,9 +5,51 @@ on:
     branches: ["main", "master", "codex/audit-fixes-20261216", "codex/release-*"]
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_candidate:
+        type: boolean
+        required: true
+
+permissions:
+  contents: read
 
 jobs:
+  scope:
+    name: Select checks and validate documentation
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.diff.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: diff
+        name: Detect documentation-only changes
+        if: >-
+          !inputs.release_candidate && !startsWith(github.ref, 'refs/heads/codex/release-') &&
+          (github.event_name == 'push' || github.event_name == 'pull_request')
+        env:
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # Missing history, renames from code, and anything outside this list get full CI.
+          if git cat-file -e "$BEFORE^{commit}" 2>/dev/null &&
+             git diff --quiet --no-renames "$BEFORE" HEAD -- . \
+               ':(exclude)README.md' ':(exclude)USAGE.md' ':(exclude)安装与体验指南.md' \
+               ':(exclude)browser_extension/README.md' ':(exclude,glob)docs/*.md' \
+               ':(exclude,glob).agents/skills/paper-rag-ui-design/**/*.md'; then
+            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: astral-sh/setup-uv@v5
+        if: steps.diff.outputs.docs_only == 'true'
+      - name: Check documentation, version, privacy and release links
+        if: steps.diff.outputs.docs_only == 'true'
+        run: uv run --locked --python 3.12 pytest -q tests/test_release_copy.py tests/test_p2_ops_and_docs.py::test_p2_24_docs_and_handover_instructions
+
   test:
+    needs: scope
+    if: inputs.release_candidate || needs.scope.outputs.docs_only != 'true'
     name: Pytest (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -28,7 +70,7 @@ jobs:
         uses: astral-sh/setup-uv@v5
 
       - name: Set up Python 3.12 and sync dependencies
-        run: uv sync --python 3.12
+        run: uv sync --python 3.12 --locked
 
       - name: Check shell entry points
         shell: bash
@@ -65,7 +107,7 @@ jobs:
         run: uv run python -u -m tests.windows_desktop_smoke
 
       - name: Verify and restore offline models for release candidates
-        if: startsWith(github.ref, 'refs/heads/codex/release-')
+        if: inputs.release_candidate || startsWith(github.ref, 'refs/heads/codex/release-')
         shell: bash
         timeout-minutes: 8
         run: |
@@ -101,11 +143,11 @@ jobs:
           assert all(default_cache_status(cache).values())
           PYMODELS
 
-      - name: Run full offline test suite
+      - name: Run full offline test suite including both Lite archive checks
         run: uv run pytest -v
 
       - name: Compare offline ranking and verify persistent OCR on scanned pages
-        if: startsWith(github.ref, 'refs/heads/codex/release-')
+        if: inputs.release_candidate || startsWith(github.ref, 'refs/heads/codex/release-')
         timeout-minutes: 15
         shell: bash
         run: |
@@ -135,108 +177,13 @@ jobs:
         shell: bash
         run: |
           uv run --with playwright==1.56.0 python -m playwright install chromium --no-shell
-          failed=0
-          for suite in browser_research_e2e browser_feedback_e2e browser_clipper_e2e browser_review_e2e browser_review_more_e2e browser_review_batch_e2e browser_review_eval_e2e browser_pilot_e2e browser_v21_e2e browser_evidence_e2e browser_consistency_e2e; do
-            uv run --with playwright==1.56.0 python -m "tests.$suite" || failed=1
-          done
-          for suite in browser_qualitative_e2e browser_comparison_e2e browser_findings_e2e browser_analysis_e2e browser_insights_e2e browser_curation_e2e browser_arguments_e2e browser_explore_e2e browser_exchange_e2e browser_closing_e2e browser_scale_e2e; do
-            uv run --with playwright==1.56.0 python -m "tests.$suite" || failed=1
-          done
           export PRIVACY_BROWSER=chromium
-          for suite in browser_consistency_retrieval_e2e browser_consistency_decision_e2e browser_transcription_e2e browser_privacy_e2e browser_reader_e2e browser_page_ocr_e2e browser_project_switch_e2e browser_paper_workspace_e2e; do
-            uv run --with playwright==1.56.0 python -m "tests.$suite" || failed=1
+          failed=0
+          for file in tests/browser_*_e2e.py; do
+            suite="${file##*/}"
+            uv run --with playwright==1.56.0 python -m "tests.${suite%.py}" || failed=1
           done
           exit "$failed"
-
-      - name: Verify macOS & Windows packaging guardrails
-        shell: bash
-        run: |
-          uv run python - <<'PY'
-          import os
-          import re
-          import subprocess
-          import sys
-          import tempfile
-          import tomllib
-          from pathlib import Path
-          from zipfile import ZipFile
-          from scripts.check_package import check_review_files
-
-          changelogs = sorted(p.as_posix() for p in Path("docs").glob("CHANGELOG_*.md") if p.is_file())
-          assert changelogs, "No docs/CHANGELOG_*.md files found"
-          latest_changelog = changelogs[-1]
-
-          # Detect any non-placeholder macOS/Windows personal user paths (Chinese placeholders like 你的用户名 are allowed)
-          personal_path_rx = re.compile(r"/Users/([A-Za-z0-9._-]+)")
-          text_suffixes = {".toml", ".md", ".txt", ".sh", ".command", ".bat", ".ps1", ".py", ".m", ".cs", ".js", ".html", ".css", ".json"}
-
-          def assert_common_guardrails(zf: ZipFile, root: str, label: str) -> None:
-              names = zf.namelist()
-              name_set = set(names)
-              check_review_files(zf, root, label)
-              for req in (f"{root}/config.example.toml", f"{root}/LICENSE", f"{root}/{latest_changelog}"):
-                  assert req in name_set, f"[{label}] Missing required entry: {req}"
-              assert not any(Path(n).name.casefold() == "config.toml" for n in names), f"[{label}] Upgrade would overwrite user settings"
-
-              forbidden_substrings = (".venv/", ".git/", "knowledge_base/.index/", "knowledge_base/.cache/")
-              allowed_kb_files = {
-                  f"{root}/knowledge_base/theory/_README.md",
-                  f"{root}/knowledge_base/primary/_README.md",
-              }
-              for entry in names:
-                  assert not any(bad in entry for bad in forbidden_substrings), f"[{label}] Forbidden entry: {entry}"
-                  assert not entry.lower().endswith(".vbs"), f"[{label}] Forbidden .vbs entry: {entry}"
-                  if entry.startswith((f"{root}/knowledge_base/theory/", f"{root}/knowledge_base/primary/")):
-                      assert entry in allowed_kb_files, f"[{label}] Leaked private KB file: {entry}"
-
-                  suffix = Path(entry).suffix.lower()
-                  if suffix in text_suffixes:
-                      text = zf.read(entry).decode("utf-8-sig", errors="replace")
-                      match = personal_path_rx.search(text)
-                      assert not match, f"[{label}] Personal path leaked in {entry}: {match.group(0)}"
-
-              cfg_text = zf.read(f"{root}/config.example.toml").decode("utf-8-sig")
-              cfg = tomllib.loads(cfg_text)
-              assert cfg.get("oxr", {}).get("api_key", "") == "", f"[{label}] oxr.api_key not sanitized"
-              assert cfg.get("llm", {}).get("api_key", "") == "", f"[{label}] llm.api_key not sanitized"
-              assert cfg.get("primary_projects", {}) == {}, f"[{label}] primary_projects not sanitized"
-
-          temp_parent = os.environ.get("RUNNER_TEMP") or None
-          with tempfile.TemporaryDirectory(dir=temp_parent) as tmpdir:
-              tmp = Path(tmpdir)
-              mac_zip = tmp / "PaperRAG_macOS_Lite.zip"
-              win_zip = tmp / "PaperRAG_Windows_Lite.zip"
-
-              subprocess.run(
-                  [sys.executable, "scripts/pack_macos_lite.py", "-o", str(mac_zip)],
-                  check=True,
-              )
-              subprocess.run(
-                  [sys.executable, "scripts/pack_windows_lite.py", "-o", str(win_zip)],
-                  check=True,
-              )
-
-              with ZipFile(mac_zip, "r") as zf:
-                  assert_common_guardrails(zf, "PaperRAG_macOS_Lite", "macOS")
-                  for script_name in ("PaperRAG_macOS_Lite/install.sh", "PaperRAG_macOS_Lite/双击安装.command"):
-                      info = zf.getinfo(script_name)
-                      assert info.create_system == 3, f"[macOS] Expected Unix create_system on {script_name}"
-                      mode = (info.external_attr >> 16) & 0o777
-                      assert mode == 0o755, f"[macOS] Expected 0o755 on {script_name}, got {oct(mode)}"
-                      raw = zf.read(script_name)
-                      assert b"\r\n" not in raw, f"[macOS] CRLF found in {script_name}"
-
-              with ZipFile(win_zip, "r") as zf:
-                  assert_common_guardrails(zf, "PaperRAG_Windows_Lite", "Windows")
-                  bat_raw = zf.read("PaperRAG_Windows_Lite/双击安装_Windows.bat")
-                  assert b"\r\n" in bat_raw, "[Windows] Expected CRLF in 双击安装_Windows.bat"
-                  assert b"\n" not in bat_raw.replace(b"\r\n", b""), "[Windows] Bare LF found in 双击安装_Windows.bat"
-                  ps1_raw = zf.read("PaperRAG_Windows_Lite/install.ps1")
-                  assert ps1_raw.startswith(b"\xef\xbb\xbf"), "[Windows] install.ps1 missing UTF-8 BOM"
-                  assert not ps1_raw.startswith(b"\xef\xbb\xbf\xef\xbb\xbf"), "[Windows] install.ps1 has duplicate UTF-8 BOM"
-
-          print(f"Packaging guardrails passed (latest changelog: {latest_changelog})")
-          PY
 
       - name: Verify Windows ICO generator & PowerShell script syntax (Windows)
         if: runner.os == 'Windows'
@@ -257,7 +204,7 @@ jobs:
 
   export-fixture:
     name: Create synthetic backup (${{ matrix.os }})
-    if: startsWith(github.ref, 'refs/heads/codex/release-')
+    if: inputs.release_candidate || startsWith(github.ref, 'refs/heads/codex/release-')
     strategy:
       fail-fast: false
       matrix:

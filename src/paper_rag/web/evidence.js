@@ -66,11 +66,11 @@
     return sel.toString();
   }
 
-  async function capture(ref, hint="", proof="", supersedes_id="", coding=false) {
+  async function capture(ref, hint="", proof="", supersedes_id="", coding=false, onSaved=null) {
     const project=ref.kb==="primary" ? ref.project : active()?currentProject():state.selectedProject || "";
     const source={kb:ref.kb,source_project:ref.kb==="primary"?project:"",rel_path:ref.relative_path,
       edition:ref.edition || "",review_version:ref.review_version || "",segment_id:ref.segment_id || "",
-      page:ref.page || 1, hint:Array.from(hint).length<=16000?hint:""};
+      page:ref.page || 1, expected:ref.expected||"", hint:Array.from(hint).length<=16000?hint:""};
     const d=dialog(coding?"选取原句并编码":"保存摘录",`
       <div id="ev-target">${esc(projectName(project))} · ${esc(ref.relative_path.split("/").pop())}</div>
       <div class="ev-between"><strong id="ev-at">正在核对来源…</strong>
@@ -139,6 +139,7 @@
       if (project && getPrimaryProjectObj(project)?.is_external_mount) by("target").textContent+=" · 挂载只读，摘录保存在本机";
       if(project && project!==state.selectedProject) by("target").textContent+=" · 将保存到来源项目";
       by("place").innerHTML=opt("","暂不归类")+topicsMenu(opened.topics,"");
+      if(onSaved)by("this-doc").hidden=true;
       handle(by("this-doc"),()=>{
         d.close();
         closeDocDrawer();
@@ -165,6 +166,10 @@
           topic_id:topic?.id,statement_rev:topic?.statement_rev});
         if(!d.open)return;
         d.close();
+        if(onSaved){
+          await onSaved({id:result.id,valid:true,title:ref.relative_path,location:current.location,quote:exact});
+          return;
+        }
         if(assignments){
           toast(result.added.length?"已保存原句，新增 "+result.added.length+" 个编码。":"该句已使用所选编码，原判断保留。","success");
           if(active()&&workspace)workspace.refresh();
@@ -199,6 +204,7 @@
   let scope=null, topics=[], filters={}, selected="", entries=[], compare=[], sequence=0, controller, next;
   let analysis=false, workspace=null, drawerCapture=null;
   let returnToList=false, jumpTo=null, literatureOnly=false, lastProject="";
+  let researchReturn=null;
   const currentProject=()=>literatureOnly?"":state.selectedProject||"";
   function jump(opts){
     analysis=false;
@@ -277,6 +283,8 @@
   async function enter(){
     const target=jumpTo;
     jumpTo=null;
+    const resume=researchReturn;
+    researchReturn=null;
     if(lastProject!==state.selectedProject)literatureOnly=false;
     lastProject=state.selectedProject;
     const project=currentProject();
@@ -335,8 +343,10 @@
         by("research").disabled=false;
         by("research").onclick=()=>{
           setEvMoreOpen(false); by("more-btn")?.focus();
-          window.ResearchUI.open({...scope},projectName(project));
+          window.ResearchUI.open({...scope},projectName(project),()=>refresh());
         };
+        if(resume && !target && resume.context.project===scope.project &&
+           resume.context.space_id===scope.space_id && resume.context.generation===scope.generation)resume.show();
       }
       if(by("privacy"))by("privacy").onclick=()=>{setEvMoreOpen(false);by("more-btn")?.focus();window.PrivacyUI.open(project);};
       if(by("consistency"))by("consistency").onclick=()=>{setEvMoreOpen(false);by("more-btn")?.focus();window.ConsistencyUI.open(project);};
@@ -448,6 +458,7 @@
         <span class="ev-between"><strong>${esc(i.title_snapshot)}</strong>
         ${use?roleText(use):""}</span><span class="ev-snippet">${esc(i.exact)}</span>
         <span class="ev-note">${esc(editions[i.edition])} · ${esc(i.selector.location)}</span>
+        ${i.paper_uses?.length?`<span class="ev-note">论文判断 ${i.paper_uses.length} 条 · ${esc(i.paper_uses[0].title)}</span>`:""}
         ${i.status&&!i.status.valid?'<span class="ev-warn">待核对</span>':""}</button></div>`;
     }).join("")+(next?btn("more","再看 50 条"):"");
     list.querySelectorAll(".ev-entry").forEach((el,n)=>{
@@ -480,6 +491,7 @@
       if(!slot.isConnected||num!==detailSeq||seq!==sequence)return;
       slot.scrollTop=0;
       const sel=i.selector;
+      const paperUses=i.paper_uses||entries.find(row=>row.id===id)?.paper_uses||[];
       const ref={kb:i.kb,project:i.kb==="primary"?scope.project:"",relative_path:i.relative_path};
       slot.innerHTML=`<div class="ev-between">${btn("list-back","← 摘录列表")}
         <strong>${esc(i.title_snapshot)}</strong>${btn("source","回到原文")}</div>
@@ -501,6 +513,10 @@
         <p>${esc(p.before)}<mark>${esc(i.exact)}</mark>${esc(p.after)}</p></details>`:""}
         ${p.corrected?`<details><summary>对照原始转录</summary><p>${esc(p.original_speaker)}　${esc(p.original)}</p>
         <p>忠实校对稿　${esc(p.speaker)}　${esc(p.corrected)}</p></details>`:""}
+        ${paperUses.length?`<section class="ev-section" id="ev-paper-uses"><strong>已确认的论文判断</strong>
+          ${paperUses.map(u=>`<div class="ev-link">${roleText(u)}　${esc(u.title)}
+            <p>${esc(u.statement)}</p><div class="ev-note">${esc([u.book,u.topic,u.work,u.paragraph&&"段落 "+u.paragraph,u.note_id&&"注 "+u.note_id].filter(Boolean).join(" · "))}</div>
+          </div>`).join("")}</section>`:""}
         <div class="ev-between ev-section"><strong>用于哪些问题或论点</strong>${btn("use","＋ 添加用途","secondary")}</div>
         ${i.uses.map((u,n)=>`<div class="ev-link"><div class="ev-between">
           <button type="button" class="ev-go" data-topic="${n}">${esc(u.title)} ↗</button>
@@ -585,7 +601,7 @@
     if(seq!==sequence||!active())return;
     const titles={use:"从此问题或论点移除？",item:"删除整条摘录？",topic:"删除问题或论点？",conflict:"解除矛盾标记？"};
     const note=body.kind==="item"?"原件保持不变。摘录和备忘将被删除。":"原文摘录将保留。";
-    if(!await confirmAction(titles[body.kind],`${note}涉及 ${r.uses} 条用途和 ${r.conflicts} 处分歧。${r.coding?"还会删除 "+r.coding+" 份赋码记录及其历史。":""}${r.cases||r.notes?"将解除 "+r.cases+" 个案例和 "+r.notes+" 篇研究备忘的原句关联，已写的备忘保留。":""}${r.process||r.snapshots?"另有 "+r.process+" 条事件或解释、"+r.snapshots+" 份快照使用这句话。历史判断保留，此句不能再回查或导出。":""}${r.panels?"还有 "+r.panels+" 轮独立编码引用本条，删除后不能再交付或采纳。已下载的编码页无法收回。":""}${r.diagrams?"另有 "+r.diagrams+" 张关系图引用此句，需重新核对。":""}${r.arguments?"另有 "+r.arguments+" 个研究命题引用该句，相关判断将标为待复核。":""}${r.tasks?"涉及 "+r.tasks+" 个 AI 分析任务。任务中已交回的建议和摘引仍保留，需要时请一并删除任务。":""}`,"确认"))return;
+    if(!await confirmAction(titles[body.kind],`${note}涉及 ${r.uses} 条用途和 ${r.conflicts} 处分歧。${r.paper_uses?"另有 "+r.paper_uses+" 条论文记录关联此摘录。记录保留，相关出处需重新核对。":""}${r.coding?"还会删除 "+r.coding+" 份赋码记录及其历史。":""}${r.cases||r.notes?"将解除 "+r.cases+" 个案例和 "+r.notes+" 篇研究备忘的原句关联，已写的备忘保留。":""}${r.process||r.snapshots?"另有 "+r.process+" 条事件或解释、"+r.snapshots+" 份快照使用这句话。历史判断保留，此句不能再回查或导出。":""}${r.panels?"还有 "+r.panels+" 轮独立编码引用本条，删除后不能再交付或采纳。已下载的编码页无法收回。":""}${r.diagrams?"另有 "+r.diagrams+" 张关系图引用此句，需重新核对。":""}${r.arguments?"另有 "+r.arguments+" 个研究命题引用该句，相关判断将标为待复核。":""}${r.tasks?"涉及 "+r.tasks+" 个 AI 分析任务。任务中已交回的建议和摘引仍保留，需要时请一并删除任务。":""}`,"确认"))return;
     await post("removal/confirm",{ticket:r.ticket});
     d?.close();
     if(body.kind==="topic"){filters.topic_id="";compare=[];}
@@ -851,10 +867,20 @@
     updateNav(){ $("nav-evidence").classList.toggle("active",active()); },
     detach(){ drawerCapture=null; by("drawer")?.remove(); },
     dialog,editions,canReviewPrivacy,reviewPrivacy,
+    listenFromResearch(context,source,show){
+      if(!active() || context.project!==currentProject() || context.space_id!==scope?.space_id ||
+         context.generation!==scope.generation || !getPrimaryProjectObj(context.project))
+        throw new StudioProblem("资料项目已变化，请重新打开研究本。");
+      researchReturn={context,show};
+      returnToList=true;
+      window.openReview(context.project,source.relative_path,source.segment_id);
+    },
     impact: project=>request("impact",{project}),
     switchTo(name){
       if(name!=="evidence"){analysis=false;leave();literatureOnly=false;}
+      if(!["cleaning","evidence"].includes(name)||state.selectedProject!==scope?.project)researchReturn=null;
       if(name!=="cleaning" || state.selectedProject!==scope?.project)returnToList=false;
+      back.textContent=researchReturn?"← 返回论文研究":"← 返回证据";
       back.classList.toggle("hidden",!returnToList);
     },
     onClose(){

@@ -6,6 +6,7 @@ import pymupdf
 import pytest
 
 from paper_rag.config import OxrConfig
+from paper_rag.feedback import InputProblem
 from paper_rag.local_ocr import parse_pdf_with_local_ocr
 from paper_rag.oxr_client import parse_pdf_with_oxr
 from paper_rag.parsers import extract_file_front_metadata, get_pdf_page_count, iter_pdf_page_batches
@@ -86,3 +87,50 @@ def test_recognition_wait_does_not_block_another_pdf(sample, remote):
         finally:
             proceed.set()
         assert job.result(timeout=10).total_pages == 3
+
+
+def test_local_ocr_releases_source_before_recognition(sample, monkeypatch):
+    # POSIX permits renaming open PDFs. Check the handle as well as the Windows rename tests.
+    opened = []
+    original_open = pymupdf.open
+
+    def track(*args, **kwargs):
+        doc = original_open(*args, **kwargs)
+        opened.append(doc)
+        return doc
+
+    monkeypatch.setattr(pymupdf, "open", track)
+    batches = []
+
+    def recognize(images):
+        assert opened and all(doc.is_closed for doc in opened)
+        batches.append(len(images))
+        return ["text"] * len(images)
+
+    result = parse_pdf_with_local_ocr(sample, cache_dir=sample.parent, batch_pages=2,
+                                      ocr_images_fn=recognize)
+    assert batches == [2, 1]
+    assert result.recognized_pages == result.total_pages == 3
+
+
+@pytest.mark.parametrize("replace_at", [1, 3])
+def test_local_ocr_rejects_replacement_even_with_same_page_count(sample, replace_at):
+    replacement = sample.with_name("other.pdf")
+    replacement.write_bytes(sample.read_bytes())
+    sidecar = sample.with_suffix(".ocr.md")
+    sidecar.write_text("existing", encoding="utf-8")
+    calls = 0
+
+    def recognize(images):
+        nonlocal calls
+        calls += 1
+        if calls == replace_at:
+            replacement.replace(sample)
+        return ["text"] * len(images)
+
+    with pytest.raises(InputProblem, match="重新选择"):
+        parse_pdf_with_local_ocr(sample, cache_dir=sample.parent, batch_pages=1,
+                                 ocr_images_fn=recognize)
+    assert calls == replace_at
+    assert sidecar.read_text(encoding="utf-8") == "existing"
+    assert not list(sample.parent.glob(".recognition-*"))

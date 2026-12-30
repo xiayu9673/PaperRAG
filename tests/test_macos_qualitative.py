@@ -71,6 +71,76 @@ await wait('#po-message','已补入 1 页');
 if(document.querySelector('.page-ocr').scrollWidth>document.querySelector('.page-ocr').clientWidth+1)
   return 'page picker overflow';
 (await wait('#po-done')).click();
+await wait('#drawer-oxr-bar','已补扫 1 页');
+(await wait('#btn-scan-proof:not(.hidden)')).click();
+const proof=(id,text='')=>wait('.sp-dialog[open] [data-id="'+id+'"]',text);
+await wait('.sp-dialog .sp-image img[src]:not([hidden])');
+const proofPage=await proof('page');
+proofPage.value='2';proofPage.dispatchEvent(new Event('change'));
+const proofImage=await wait('.sp-dialog img[alt="PDF 第 2 页原图"]:not([hidden])');
+const layer=await proof('layer','按页补扫'), quote=await proof('text');
+layer.value='native';layer.dispatchEvent(new Event('change'));
+quote.setSelectionRange(0,1);quote.dispatchEvent(new Event('select'));
+const box=(await wait('.sp-dialog .sp-mark')).getBoundingClientRect();
+proofImage.dispatchEvent(new MouseEvent('click',{clientX:box.left+box.width/2,clientY:box.top+box.height/2}));
+if(quote.value.slice(quote.selectionStart,quote.selectionEnd)!=='2025')return 'wrong PDF region';
+layer.value='extra';layer.dispatchEvent(new Event('change'));
+await proof('precision','仅定位到页');
+if(quote.value!=='河岸校验原句'||document.querySelector('.sp-dialog .sp-mark'))return 'wrong OCR layer';
+quote.focus();quote.select();
+(await proof('add')).click();
+await proof('parts','河岸校验原句');
+await proof('status','尚未保存');
+const saved=await proof('saved');
+if(saved.options.length!==1)return 'quotation saved before confirmation';
+(await proof('confirm')).click();
+await proof('status','已保存核对过的原文和出处');
+if(!saved.value||saved.options.length!==2||!saved.selectedOptions[0].text.includes('PDF 第 2 页'))
+  return 'wrong saved quotation';
+await proof('parts','河岸校验原句');
+(await proof('close')).click();
+await until(()=>!document.querySelector('.sp-dialog'),'close PDF proof');
+(await wait('#btn-drawer-close')).click();
+(await wait('#file-table-body tr[data-rel="cargo.pdf"]')).click();
+(await wait('#btn-scan-proof:not(.hidden)')).click();
+(await proof('tables')).click();
+await proof('range','24 / 24');
+const cells=document.querySelectorAll('.sp-dialog [data-add]');
+cells[0].click();
+await wait('.sp-image .sp-mark');
+const contextBar=await proof('context','查看表注');
+[...contextBar.querySelectorAll('button')].find(b=>b.textContent==='查看表注').click();
+await proof('status','对照原页');
+await wait('.sp-image.sp-review-region .sp-mark');
+(await wait('.sp-dialog [data-id="context"] button','返回原位置')).click();
+if(cells[0].getAttribute('aria-pressed')!=='true' || document.querySelector('.sp-review-region'))
+  return 'selection lost after inspecting notes';
+(await proof('regions','待核')).click();
+const area=await wait('.sp-dialog [data-region]');
+area.click();
+await wait('.sp-image.sp-review-region .sp-mark');
+if(!document.querySelector('.sp-dialog [data-id="cells"]').hidden)return 'cells mix with gaps';
+(await proof('regions','返回格子')).click();
+if(cells[0].getAttribute('aria-pressed')!=='true'||document.querySelector('.sp-review-region'))
+  return 'selection or review region retained incorrectly';
+cells[1].click();
+(await proof('direction')).value='下降';
+(await proof('calc')).click();
+await proof('answer','与文中方向不符');
+if(!document.querySelector('.sp-dialog footer').hidden)return 'table accidentally confirms a quotation';
+(await proof('tables')).click();
+if((await proof('text')).hidden)return 'source view not restored';
+(await proof('close')).click();
+await until(()=>!document.querySelector('.sp-dialog'),'close tables');
+(await wait('#btn-drawer-close')).click();
+(await wait('#file-table-body tr[data-rel="layout.pdf"]')).click();
+const tocButton=await wait('.pr-reader [data-pr-action="outline"]');
+tocButton.click();
+await wait('.pr-reader .pr-outline-body','第二章桥梁与水位观测');
+const sections=document.querySelectorAll('.pr-reader .pr-toc-item');
+if(sections.length!==7 || !sections[2].textContent.includes('1–2'))return 'wrong title join';
+sections[5].click();
+await until(()=>document.querySelector('.pr-page-input')?.value==='2','detected section start');
 (await wait('#btn-drawer-close')).click();
 (await wait('#nav-cleaning')).click();
 await wait('#review-files-toggle');
@@ -101,7 +171,152 @@ await wait('#ev-research');
 await wait('#paper-book','研究接续试验');
 (await wait('#paper-access summary')).click();
 await wait('#paper-settings');
+(await wait('#paper-compose summary')).click();
+(await wait('#paper-title')).value='一次代送';
+(await wait('#paper-statement')).value='本次有代送。';
+(await wait('#paper-note')).value='2';
+(await wait('#paper-excerpt')).value='本次有代送。';
+const evPick=await wait('#paper-pick');
+evPick.selectedIndex=1;
+evPick.dispatchEvent(new Event('change'));
+(await wait('#paper-add')).click();
+await wait('#paper-added [data-item]');
+(await wait('#paper-propose')).click();
+await wait('.paper-list','一次代送');
+(await wait('#paper-context-0-0')).click();
+await wait('#paper-source-0-0 mark','这次有人代送。');
+(await wait('#paper-review-0 summary')).click();
+(await wait('#paper-statement-0')).value='仅能核实本次代送。';
+(await wait('#paper-role-0-0')).value='限定';
+(await wait('#paper-accepted0')).click();
+await wait('.paper-list','仅能核实本次代送。');
+await wait('.paper-list','已确认');
+(await wait('.pl-note summary')).click();
+(await wait('#paper-why-0')).value='限本次回访，不宜扩大范围。';
+(await wait('#paper-condition-0')).value='如新增相同场景再议。';
+(await wait('#paper-note-save-0')).click();
+await wait('.pl-note summary','已留存');
+(await wait('#paper-export')).click();
+const handoffPreview=await wait('textarea[aria-label="交接摘要"]');
+if(!handoffPreview.value.includes('仅能核实本次代送。')||
+   !handoffPreview.value.includes('1 限定')||handoffPreview.value.includes('这次有人代送。')||handoffPreview.value.includes('限本次回访'))
+   return 'handoff leaked source or omitted limit';
+(await wait('dialog[aria-label="导出交接摘要"] [data-dismiss]')).click();
+await until(()=>!document.querySelector('textarea[aria-label="交接摘要"]'),'close handoff');
 if(document.querySelector('.paper-research').scrollWidth>document.querySelector('.paper-research').clientWidth+1)return 'research overflow';
+const draft=async(selector,name,text)=>{
+  const field=await wait(selector), files=new DataTransfer();
+  files.items.add(new File([text],name,{type:'text/markdown'}));
+  field.files=files.files;
+  for(const type of ['input','change'])field.dispatchEvent(new Event(type,{bubbles:true}));
+};
+(await wait('#paper-word')).click();
+const modeField=await wait('#pl-mode');
+modeField.value='link';
+modeField.dispatchEvent(new Event('change'));
+await draft('#pl-file','校验.md','仅能核实本次代送。[^2]\\n\\n[^2]: 访谈摘录。');
+(await wait('#pl-preview')).click();
+await wait('#pl-count','1 处注释');
+await wait('#pl-note-choice','脚注');
+(await wait('#pl-link')).click();
+await wait('#pl-links','一次代送');
+(await wait('#pl-commit')).click();
+await wait('.pl-association','仅能核实本次代送。');
+if(document.querySelector('.pl-dialog[open]'))return 'binding dialog did not close';
+(await wait('#paper-audit summary')).click();
+const claim='银杏村部分农户可能获得代送服务。', revised='银杏村所有农户均获得代送服务。';
+const compareDrafts=async()=>{
+  await draft('#paper-before','对照.md',claim+'\\n但柳树组未参加。');
+  await draft('#paper-file','当前.md',revised);
+  (await wait('#paper-focus')).value=claim;
+  (await wait('#paper-mask')).value='银杏村\\n柳树组';
+  (await wait('#paper-compare')).click();
+  return wait('#paper-pairs article:first-child','指定核心原句');
+};
+const core=await compareDrafts();
+const audit=await wait('#paper-result','核心原句在对照稿第 1 段');
+if(/银杏村|柳树组/.test(audit.textContent))return 'unmasked draft excerpt';
+const sides=core.querySelectorAll('.paper-sides > div');
+if(!sides[0].textContent.includes('〔已遮蔽〕部分农户可能')||
+   !sides[1].textContent.includes('〔已遮蔽〕所有农户均')||
+   !core.querySelector('.paper-flags').textContent.includes('否定与限定'))return 'missing qualification change';
+const counter=await wait('#paper-pairs article:last-child','但〔已遮蔽〕未参加');
+if(!counter.textContent.includes('反例与分歧')||!counter.textContent.includes('删除或未配对'))
+  return 'missing deleted counterexample';
+// The native probe has a fixed viewport. Exercise the dialog's own responsive grid.
+const paper=await wait('.paper-research');
+if(sides[1].getBoundingClientRect().left<sides[0].getBoundingClientRect().right)return 'wide revision layout';
+paper.style.width='420px';
+if(sides[1].getBoundingClientRect().top<sides[0].getBoundingClientRect().bottom||
+   [...paper.querySelectorAll('.ev-dialog-body,#paper-audit,#paper-pairs,.paper-sides,.paper-boundary .paper-tools')]
+     .some(x=>!x.clientWidth||x.scrollWidth>x.clientWidth+1))return 'narrow revision layout';
+paper.style.removeProperty('width');
+const decision=core.querySelector('select[aria-label="作者标记"]'), order=await wait('#paper-order');
+if(decision.selectedOptions[0].text!=='待核对')return 'unexpected automatic decision';
+decision.selectedIndex=[...decision.options].findIndex(x=>x.text==='保留原判断');
+decision.dispatchEvent(new Event('change'));
+order.value='left';order.dispatchEvent(new Event('change'));
+const remaining=audit.querySelectorAll('#paper-pairs article');
+if(remaining.length!==1||!remaining[0].textContent.includes('反例与分歧'))return 'wrong unmarked item';
+order.value='all';order.dispatchEvent(new Event('change'));
+if((await wait('#paper-pairs select')).selectedOptions[0].text!=='保留原判断')return 'decision lost on filter';
+await draft('#paper-file','另稿.md','第三稿。');
+await wait('#paper-result','请重新核对稿件');
+if(document.querySelector('#paper-pairs'))return 'stale revision report';
+if((await compareDrafts()).querySelector('select').selectedOptions[0].text!=='待核对')return 'stale author decision';
+// An unchanged claim loses its exception in a different chapter. The two
+// passages only become connected through the author's local alias.
+const thesis='本文认为送餐上门让银杏村所有老人都能按时吃饭。';
+const chapters=['## 主要发现',thesis,'## 柳树组回访'].join('\\n');
+const compareChapters=async aliases=>{
+  await draft('#paper-before','原稿.md',chapters+'\\n然而配餐服务未能覆盖柳树组的两户。');
+  await draft('#paper-file','改稿.md',chapters);
+  (await wait('#paper-focus')).value=thesis;
+  (await wait('#paper-mask')).value='银杏村\\n柳树组';
+  (await wait('.paper-terms summary')).click();
+  (await wait('#paper-aliases')).value=aliases;
+  (await wait('#paper-compare')).click();
+  return wait('#paper-links','跨段论证核对');
+};
+const plain=await compareChapters('');
+if(plain.querySelector('#paper-argument')||!plain.textContent.includes('未找到可关联的变化'))
+  return 'unexpected link without alias';
+const alias='送餐上门=配餐服务', links=await compareChapters(alias);
+const panel=await wait('#paper-argument','指定关联词');
+const [main,exception]=panel.querySelectorAll('.paper-strand');
+if(!links.open||/银杏村|柳树组/.test(links.textContent)||
+   !panel.querySelector('.paper-flags').textContent.includes('反例移除或改写'))return 'wrong or unmasked link';
+if(!main.textContent.includes('指定核心原句')||!main.textContent.includes('显示文字相同（原第 2 段）')||
+   !main.textContent.includes('主要发现')||!main.textContent.includes(thesis.replace('银杏村','〔已遮蔽〕')))
+  return 'missing unchanged thesis';
+const related=exception.querySelectorAll('.paper-sides > div');
+if(!related[0].textContent.includes('〔已遮蔽〕回访 · 第 4 段')||
+   !related[0].textContent.includes('然而配餐服务未能覆盖〔已遮蔽〕的两户。')||
+   !related[1].textContent.includes('当前稿未唯一定位'))return 'missing exception from another chapter';
+paper.style.width='420px';
+if(related[1].getBoundingClientRect().top<related[0].getBoundingClientRect().bottom||
+   [...paper.querySelectorAll('#paper-links,#paper-argument,.paper-strand,#paper-links .paper-tools,#paper-links .paper-sides')]
+     .some(x=>!x.clientWidth||x.scrollWidth>x.clientWidth+1))return 'narrow argument layout';
+paper.style.removeProperty('width');
+const mark=panel.querySelector('select[aria-label="跨段作者标记"]');
+const reason=panel.querySelector('input[aria-label="跨段复核理由"]');
+if(mark.selectedOptions[0].text!=='待核对'||reason.value)return 'unexpected argument decision';
+mark.selectedIndex=[...mark.options].findIndex(x=>x.text==='收窄适用范围');
+mark.dispatchEvent(new Event('change'));
+reason.value='回访有例外';reason.dispatchEvent(new Event('input'));
+const linkFilter=await wait('#paper-link-filter');
+linkFilter.value='left';linkFilter.dispatchEvent(new Event('change'));
+await wait('#paper-link-count','没有符合的线索');
+if(panel.childElementCount)return 'marked link still pending';
+linkFilter.value='counter';linkFilter.dispatchEvent(new Event('change'));
+if(panel.querySelector('select').selectedOptions[0].text!=='收窄适用范围'||
+   panel.querySelector('input').value!=='回访有例外')return 'argument decision lost on filter';
+await draft('#paper-before','另一本.md','另外的论点。');
+await wait('#paper-result','请重新核对稿件');
+if(document.querySelector('#paper-links,#paper-argument'))return 'stale argument report';
+await compareChapters(alias);
+if((await wait('#paper-argument select')).selectedOptions[0].text!=='待核对'||
+   (await wait('#paper-argument input')).value)return 'stale argument decision';
 (await wait('#paper-close')).click();
 await until(()=>!document.querySelector('.paper-research'),'close notebook');
 (await wait('#ev-qa')).click();
@@ -303,6 +518,10 @@ def test_coding_in_native_webkit(tmp_path):
         (folder / "试验.txt").write_text("说话人 1 00:01:00\n这次有人代送。", "utf8")
         assert not engine.sync_primary().errors
         mixed(engine.config.theory_dir / NAME)
+        from tests.test_v27_table_review import grid
+        grid(engine.config.theory_dir / "cargo.pdf")
+        from tests.test_v27_pdf_structure import proceedings
+        proceedings(engine.config.theory_dir / "layout.pdf")
         assert not engine.sync_theory().errors
         sock.bind(("127.0.0.1", 0))
         base = f"http://127.0.0.1:{sock.getsockname()[1]}/"

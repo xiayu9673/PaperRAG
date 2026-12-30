@@ -1013,3 +1013,8 @@ body.reader-fullscreen-open {
     grid-template-rows: 38% 62%;
   }
 }
+
+.pr-outline-body .pr-toc-item:is(.active, :focus-visible, :hover) .pr-toc-title {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

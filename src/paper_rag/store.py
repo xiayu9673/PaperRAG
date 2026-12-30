@@ -17,18 +17,23 @@ import re
 import sqlite3
 import threading
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 import jieba
 import numpy as np
 
+from paper_rag import recognition_guard
+from paper_rag.pdf_worker import pdf_task
+from paper_rag.platform_utils import check_unlinked
+
 from paper_rag.chunker import TextChunk
 from paper_rag.config import RetrievalConfig
 from paper_rag.embedder import EmbedderProtocol
-from paper_rag.ranking import FOCUS_POOL, MAX_TERM_HITS, Focus
+from paper_rag.ranking import FOCUS_POOL, MAX_TERM_HITS, Focus, Memo
 
 # Silence jieba startup logging so MCP stdio stays clean
 jieba.setLogLevel(logging.ERROR)
@@ -36,13 +41,52 @@ jieba.setLogLevel(logging.ERROR)
 logger = logging.getLogger("paper_rag.store")
 
 SCHEMA_VERSION = "1"
+
+
+class PageRecordChanged(Exception):
+    """Rebuild the supplement against the latest review before replacing a PDF."""
+
+
 TOKEN_KEEP_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]+")
 HYPHEN_CODE_RE = re.compile(r"\b([A-Za-z]+)-(\d+)\b")
+
+
+# Require an entire compact record number. Years, page numbers and ordinary
+# words are not identifiers. A comparison of several codes has no single target.
+_RECORD_CODE = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:[A-Za-z]{1,12}[-_]?\d{2,12}[A-Za-z]{0,5}(?:[-_]\d{1,8})?"
+    r"|〔\d{4}〕\d{1,6}号)(?![A-Za-z0-9_-])"
+)
+
+
+def _single_identifier(query):
+    codes = {m[0].lower() for m in _RECORD_CODE.finditer(query)}
+    return next(iter(codes)) if len(codes) == 1 else None
 
 
 def normalize_nfc(text: str) -> str:
     """Normalize metadata keys and query filters to Unicode NFC."""
     return unicodedata.normalize("NFC", text) if text else ""
+
+
+class RequestKeys(frozenset):
+    """Immutable, request-local filter. Avoid serializing thousands of paths per phrasing."""
+
+    def sql_values(self, project):
+        if getattr(self, "_packed", None) is None or self._packed[0] != project:
+            self._packed = (project, _pack_keys(self, project))
+        return self._packed[1]
+
+
+def _pack_keys(keys, project):
+    if project:
+        # The project equality is already a separate SQL clause.
+        paths = sorted({normalize_nfc(rel) for p, rel in keys if normalize_nfc(p) == project})
+        return "d.relative_path IN (SELECT value FROM json_each(?))", json.dumps(paths, ensure_ascii=False)
+    values = sorted({(normalize_nfc(p), normalize_nfc(rel)) for p, rel in keys})
+    return ("(d.project, d.relative_path) IN ("
+            "SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))",
+            json.dumps(values, ensure_ascii=False))
 
 
 def _escape_like(value: str) -> str:
@@ -116,6 +160,7 @@ class SearchHit:
     segment_id: str = ""
     review_stale: bool = False
     source_revision: str = ""
+    identifier_match: bool = False
 
 
 @dataclass
@@ -130,6 +175,40 @@ class _VectorCache:
     rel_paths: list[str]
     titles: list[str]
     matrix: np.ndarray  # float32 (N, D)
+    # The coordinate map belongs to the index, not to any user's grant.
+    groups: dict = field(default_factory=dict)
+
+    def project_rows(self, project, allowed):
+        if not self.groups:
+            groups = {}
+            for pos, name in enumerate(self.projects):
+                groups.setdefault(name, []).append(pos)
+            for name, positions in groups.items():
+                keys = frozenset((name, self.rel_paths[i]) for i in positions)
+                self.groups[name] = (_positions(positions), keys)
+        pos, all_keys = self.groups.get(project, (slice(0, 0), frozenset()))
+        # A partial grant (including confirmation fallback) takes the SQL path.
+        if allowed is None or all_keys <= allowed:
+            return pos
+        return None
+
+
+def _positions(indices):
+    if not len(indices):
+        return slice(0, 0)
+    if indices[-1] - indices[0] == len(indices) - 1:
+        return slice(indices[0], indices[-1] + 1)
+    return np.asarray(indices, dtype=np.intp)
+
+
+def _select_vectors(chunk_ids, eligible):
+    # Chunk IDs are monotonically increasing, not necessarily contiguous.
+    desired = np.fromiter(eligible, dtype=np.int64, count=len(eligible))
+    desired.sort()
+    indices = np.searchsorted(chunk_ids, desired)
+    present = indices < len(chunk_ids)
+    indices = indices[present]
+    return _positions(indices[chunk_ids[indices] == desired[present]])
 
 
 def reserve_candidates(ranked, top_k, lexical_rank):
@@ -141,6 +220,42 @@ def reserve_candidates(ranked, top_k, lexical_rank):
     # Stable partition preserves the original order for semantic-only retrieval.
     tail = ranked[top_k:]
     return sorted(tail, key=lambda item: (lexical_rank(item) or float("inf")) > 20)[:extra]
+
+
+@pdf_task
+def _pdf_body_digest(content):
+    import pymupdf
+
+    # Work on a private in-memory document. Keep page objects, fonts, images,
+    # annotations, forms and drawings. Only trailer identity and Info may differ.
+    with pymupdf.open(stream=content, filetype="pdf") as doc:
+        if doc.needs_pass or doc.is_repaired:
+            return None
+        doc.set_metadata({})
+        doc.xref_set_key(-1, "ID", "null")
+        return hashlib.sha256(doc.tobytes(no_new_id=True, garbage=1)).digest()
+
+
+@lru_cache(maxsize=256)
+def _pdf_equivalence(path, rel, digest):
+    # Only compare distinct byte hashes after the full text and page checks.
+    # When comparison is expensive or inconclusive keep both versions visible.
+    try:
+        source = Path(path)
+        root = source.parents[len(Path(rel).parts) - 1]
+        if source != root / rel or not check_unlinked(source, root).is_file():
+            return digest
+        limit = 32 * 1024 * 1024
+        if source.stat().st_size > limit:
+            return digest
+        with source.open("rb") as stream:
+            data = stream.read(limit + 1)
+        if len(data) <= limit and hashlib.sha256(data).hexdigest() == digest:
+            return _pdf_body_digest(data) or digest
+    except Exception:
+        # An unreadable or malformed candidate is not proof of equivalence.
+        pass
+    return digest
 
 
 class KnowledgeBaseStore:
@@ -159,6 +274,9 @@ class KnowledgeBaseStore:
         self.retrieval_cfg = retrieval_cfg or RetrievalConfig()
         self._lock = threading.RLock()
         self._local_epoch = 0
+        self._identifier_memo = Memo(128, ttl=120)
+        self._health_key = None
+        self._incomplete = frozenset()
         self._cache: _VectorCache | None = None
         self._pdf_group_version: tuple[int, int] | None = None
         self._pdf_groups: list[list[int]] = []
@@ -205,10 +323,12 @@ class KnowledgeBaseStore:
                     page_count INTEGER NOT NULL DEFAULT 0,
                     chunk_count INTEGER NOT NULL DEFAULT 0,
                     warnings_json TEXT NOT NULL DEFAULT '[]',
-                    indexed_at TEXT NOT NULL
+                    indexed_at TEXT NOT NULL,
+                    native_layout INTEGER NOT NULL DEFAULT 1
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_documents_project ON documents(project);
+                CREATE INDEX IF NOT EXISTS idx_documents_source ON documents(project, relative_path);
                 CREATE INDEX IF NOT EXISTS idx_documents_topic ON documents(topic);
 
                 CREATE TABLE IF NOT EXISTS chunks (
@@ -246,6 +366,11 @@ class KnowledgeBaseStore:
             str(r["name"])
             for r in self._conn.execute("PRAGMA table_info(documents)").fetchall()
         }
+        if "native_layout" not in cols:
+            # One marker per document. A project-only or interrupted sync must
+            # not make unsanitized legacy text eligible for retrieval.
+            self._conn.execute("ALTER TABLE documents ADD COLUMN native_layout INTEGER NOT NULL DEFAULT 1")
+        self._install_pdf_write_guards()
         if "source_stamp" not in cols:
             self._conn.execute("ALTER TABLE documents ADD COLUMN source_stamp TEXT NOT NULL DEFAULT ''")
         if "sub_kb" not in cols:
@@ -267,6 +392,41 @@ class KnowledgeBaseStore:
         self._conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_documents_sub_kb ON documents(project, sub_kb)"
         )
+
+    def _install_pdf_write_guards(self) -> None:
+        """Invalidate the old PDF index *in the writing transaction*.
+
+        Older Studio and MCP processes can keep a database connection open
+        during an upgrade. They omit native_layout on insert and preserve an
+        earlier reader's flag on update. Persistent triggers also run on those
+        connections. Only a complete current reindex, current page append or
+        verified restore can finish the transaction with a trusted index.
+        """
+        guards = {
+            "pdf_doc_insert_v2": "INSERT ON documents",
+            "pdf_doc_reindex_v2": "UPDATE OF indexed_at,file_hash ON documents",
+            "pdf_chunk_insert_v2": "INSERT ON chunks",
+            "pdf_chunk_edit_v2": "UPDATE OF content,doc_id,section ON chunks",
+        }
+        names = {row[0] for row in self._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger'"
+        )}
+        if names.issuperset(guards):
+            return
+        # An earlier build's flag does not prove that a later write was safe.
+        # Installation is atomic with the schema migration, not a per-open scan.
+        self._conn.execute(
+            "UPDATE documents SET native_layout=0 WHERE lower(substr(relative_path,-4))='.pdf'"
+        )
+        for name, event in guards.items():
+            self._conn.execute(f"""
+                CREATE TRIGGER IF NOT EXISTS {name} AFTER {event}
+                BEGIN
+                    UPDATE documents SET native_layout=0
+                    WHERE doc_id=NEW.doc_id AND native_layout<>0
+                      AND lower(substr(relative_path,-4))='.pdf';
+                END
+            """)
 
     def _set_meta_if_absent(self, key: str, value: str) -> None:
         self._conn.execute(
@@ -336,6 +496,45 @@ class KnowledgeBaseStore:
         with self._lock:
             row = self._conn.execute("SELECT * FROM documents WHERE source_path=?", (source_path,)).fetchone()
             return dict(row) if row else None
+
+    def incomplete_documents(self) -> frozenset[int]:
+        """Check all rows once per DB generation, never once per query or document."""
+        with self._lock:
+            key = (self._conn.total_changes, self._current_data_version())
+            if self._health_key != key:
+                dim = int(self.get_meta("embedding_dim") or 0)
+                rows = self._conn.execute(
+                    """SELECT d.doc_id FROM documents d
+                       LEFT JOIN chunks c ON c.doc_id=d.doc_id
+                       LEFT JOIN chunks_fts f ON f.rowid=c.chunk_id
+                       GROUP BY d.doc_id
+                       HAVING count(c.chunk_id) <> d.chunk_count
+                          OR count(f.rowid) <> d.chunk_count
+                          OR (d.chunk_count > 0 AND
+                              (min(c.chunk_index) <> 0 OR max(c.chunk_index) <> d.chunk_count-1
+                               OR min(length(c.embedding)) <> ? OR max(length(c.embedding)) <> ?
+                               OR ? <= 0))""", (4*dim, 4*dim, dim)
+                )
+                self._incomplete = frozenset(r[0] for r in rows)
+                self._health_key = key
+            return self._incomplete
+
+    def previous_pdf_vectors(self, previous, digest, model):
+        """Reuse only identical input to the same embedder, within one legacy PDF."""
+        if not previous or previous.get("native_layout", 1) or previous["file_hash"] != digest:
+            return {}
+        with self._lock:
+            if self.get_meta("embedding_model") != model:
+                return {}
+            dim = int(self.get_meta("embedding_dim") or 0)
+            if dim <= 0:
+                return {}
+            rows = self._conn.execute(
+                """SELECT c.content,c.embedding FROM chunks c JOIN documents d ON d.doc_id=c.doc_id
+                   WHERE d.doc_id=? AND d.file_hash=? AND d.native_layout=0
+                     AND length(c.embedding)=? AND c.section<>'按页补扫' LIMIT 4096""",
+                (previous["doc_id"], digest, dim * 4))
+            return {r[0]: np.frombuffer(r[1], dtype=np.float32) for r in rows}
 
     def has_search_rows(self, doc_id: int, version: str) -> bool:
         """Verify the current document's chunk, full-text and vector rows together."""
@@ -581,6 +780,7 @@ class KnowledgeBaseStore:
         warnings: list[str],
         chunks: list[TextChunk],
         embeddings: np.ndarray,
+        page_guard=None,
     ) -> int:
         """Atomically replace a document's metadata, chunks, FTS index, and vectors."""
         if len(chunks) != int(embeddings.shape[0]):
@@ -594,10 +794,16 @@ class KnowledgeBaseStore:
         sub_kb = normalize_nfc(sub_kb)
 
         now_iso = datetime.now(timezone.utc).isoformat()
-        with self._lock:
+        # Same lock order as moves and page commits. BEGIN IMMEDIATE also
+        # serializes with page writers in other processes before this check.
+        with (page_guard[0]._lock if page_guard else contextlib.nullcontext()), self._lock:
             cur = self._conn.cursor()
             try:
                 cur.execute("BEGIN IMMEDIATE")
+                if page_guard:
+                    studio, expected = page_guard
+                    if studio.page_ocr_record(self.kb_type, project, relative_path) != expected:
+                        raise PageRecordChanged
                 existing = cur.execute(
                     "SELECT doc_id FROM documents WHERE source_path = ?", (source_path,)
                 ).fetchone()
@@ -694,6 +900,8 @@ class KnowledgeBaseStore:
                         (chunk_id, tokenized),
                     )
 
+                if relative_path.lower().endswith(".pdf"):
+                    cur.execute("UPDATE documents SET native_layout=1 WHERE doc_id=?", (doc_id,))
                 self._conn.commit()
                 self._local_epoch += 1
                 self._cache = None
@@ -703,13 +911,13 @@ class KnowledgeBaseStore:
                     self._conn.rollback()
                 raise
 
-    def append_pdf_pages(self, studio, record, before, after, warnings, chunks, vectors, verify):
+    def append_pdf_pages(self, studio, record, before, after, update_warnings, chunks, vectors, verify):
         """Commit page decisions, FTS and vectors together without renumbering native passages."""
         doc_id = record["doc_id"]
         scope = self.kb_type, record["project"], record["relative_path"]
         if len(chunks) != len(vectors):
             raise ValueError("补扫文字未能完整入库，请重试。")
-        with self._lock, studio._lock:
+        with studio._lock, self._lock:
             db = self._conn
             db.execute("ATTACH DATABASE ? AS page_studio", (str(studio.db_path),))
             try:
@@ -720,9 +928,20 @@ class KnowledgeBaseStore:
                         "WHERE kb=? AND project=? AND relative_path=?", scope,
                     ).fetchone()
                     if (not live or any(live[k] != record[k] for k in
-                            ("file_hash", "source_path", "project", "relative_path", "chunk_count", "indexed_at"))
+                            ("file_hash", "source_path", "project", "relative_path", "page_count"))
                             or (old[0] if old else "") != before):
                         raise ValueError("资料或核对记录已变化。请重新打开文件后再试。")
+                    if not live["native_layout"]:
+                        raise ValueError("这份 PDF 的索引需要更新。请关闭旧版程序，同步后再补扫。")
+                    # A clean reindex can replace every native chunk while the
+                    # user reviews a page. Append to the live revision only.
+                    warnings = update_warnings(json.loads(live["warnings_json"]))
+                    if chunks:
+                        count, last = db.execute(
+                            "SELECT COUNT(*), MAX(chunk_index) FROM chunks WHERE doc_id=?", (doc_id,)
+                        ).fetchone()
+                        if count != live["chunk_count"] or (count and last != count - 1):
+                            raise ValueError("原索引不完整。请先同步。")
                     for index, (chunk, vector) in enumerate(zip(chunks, vectors, strict=True), live["chunk_count"]):
                         vec = np.asarray(vector, dtype=np.float32)
                         if vec.ndim != 1 or len(vec) != int(self.get_meta("embedding_dim")) or not np.isfinite(vec).all():
@@ -736,7 +955,7 @@ class KnowledgeBaseStore:
                         tokenized = tokenize_for_fts(f"{live['title']} {chunk.section} {chunk.content}")
                         db.execute("INSERT INTO chunks_fts(rowid,tokenized_content) VALUES(?,?)",
                                    (row.lastrowid, tokenized))
-                    db.execute("UPDATE documents SET warnings_json=?,chunk_count=chunk_count+? WHERE doc_id=?",
+                    db.execute("UPDATE documents SET warnings_json=?,chunk_count=chunk_count+?,native_layout=1 WHERE doc_id=?",
                                (json.dumps(warnings, ensure_ascii=False), len(chunks), doc_id))
                     db.execute(
                         "INSERT INTO page_studio.doc_annotations(kb,project,relative_path,page_ocr_json,updated_at)"
@@ -770,6 +989,7 @@ class KnowledgeBaseStore:
                    d.topic, d.project, d.sub_kb, d.relative_path, d.title
             FROM chunks c
             JOIN documents d ON d.doc_id = c.doc_id
+            WHERE d.native_layout=1
             ORDER BY c.chunk_id ASC
             """
         ).fetchall()
@@ -826,7 +1046,7 @@ class KnowledgeBaseStore:
         exact_phrase: str | None = None,
         allowed_doc_keys: set[tuple[str, str]] | None = None,
     ) -> tuple[str, list[Any]]:
-        clauses: list[str] = []
+        clauses: list[str] = ["d.native_layout=1"]
         params: list[Any] = []
         if project:
             clauses.append("d.project = ?")
@@ -862,22 +1082,71 @@ class KnowledgeBaseStore:
             if not allowed_doc_keys:
                 clauses.append("1=0")
             else:
-                norm_keys = sorted(
-                    {(normalize_nfc(proj), normalize_nfc(rel)) for proj, rel in allowed_doc_keys}
+                normalized = normalize_nfc(project or "")
+                predicate, encoded = (
+                    allowed_doc_keys.sql_values(normalized) if isinstance(allowed_doc_keys, RequestKeys)
+                    else _pack_keys(allowed_doc_keys, normalized)
                 )
-                clauses.append(
-                    "(d.project, d.relative_path) IN ("
-                    "SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') "
-                    "FROM json_each(?))"
-                )
-                params.append(
-                    json.dumps(
-                        [[proj, rel] for proj, rel in norm_keys],
-                        ensure_ascii=False,
-                    )
-                )
+                clauses.append(predicate)
+                params.append(encoded)
         where_sql = (" AND ".join(clauses)) if clauses else "1=1"
         return where_sql, params
+
+    def literal_sources(self, phrase, *, project, topic=None, sub_kb=None):
+        """Exhaustive project-scoped substring filter, before reading any source files.
+
+        Use the same normalization as search(), including matches between FTS tokens.
+        Never apply top-k here: a stale or superseded source may be discarded later.
+        """
+        where, params = self._build_doc_filter_sql(
+            project=project, topic=topic, sub_kb=sub_kb, exact_phrase=phrase,
+        )
+        fold = not phrase.isascii()
+        needle = normalize_nfc(phrase).casefold()
+        columns = "d.relative_path,c.content" if fold else "DISTINCT d.relative_path"
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT {columns} FROM chunks c JOIN documents d ON d.doc_id=c.doc_id WHERE {where}",
+                params,
+            )
+            return {row[0] for row in rows if not fold or needle in normalize_nfc(row[1]).casefold()}
+
+    def _scan_identifiers(self, code, where, params):
+        """Look beyond the BM25/dense limits, but never beyond the original scope."""
+        rows = self._conn.execute(
+            f"""SELECT c.doc_id,c.chunk_id,c.content FROM chunks c
+                JOIN documents d ON d.doc_id=c.doc_id
+                WHERE {where} AND instr(lower(c.content), ?) > 0""", [*params, code],
+        )
+        owner, matches = None, set()
+        for doc_id, chunk_id, content in rows:
+            if not any(m[0].lower() == code for m in _RECORD_CODE.finditer(content)):
+                continue
+            if owner is not None and owner != doc_id:
+                return set()
+            owner = doc_id
+            matches.add(chunk_id)
+        return matches
+
+    def _identifier_chunks(self, code, where, params):
+        """Reuse only numeric coordinates under exactly the rebuilt SQL scope.
+
+        Changes on this connection, external WAL commits, replacement of the
+        index, filter or edition selection all make old coordinates unusable.
+        """
+        if self._conn.in_transaction:
+            return self._scan_identifiers(code, where, params)
+        epoch = (self._local_epoch, self._conn.total_changes, self._current_data_version())
+        key = epoch, hashlib.sha256(json.dumps(
+            [code, where, params], ensure_ascii=False, separators=(",", ":")
+        ).encode()).digest()
+        cached = self._identifier_memo.get(key)
+        if cached is not None:
+            return set(cached)
+        ids = self._scan_identifiers(code, where, params)
+        if len(ids) <= 128:
+            self._identifier_memo.put(key, tuple(ids))
+        return ids
 
     def _matching_theory_pdfs(self) -> list[list[int]]:
         """Cache only IDs. Match complete native text with the same page and chunk boundaries."""
@@ -917,7 +1186,21 @@ class KnowledgeBaseStore:
                 # Sparse or partly scanned documents may share only their cover or running headers.
                 if n == count and through_page == pages:
                     by_text.setdefault(digest.digest(), []).append(doc_id)
-            groups.extend(group for group in by_text.values() if len(group) > 1)
+            for group in by_text.values():
+                if len(group) < 2:
+                    continue
+                copies = self._conn.execute(
+                    "SELECT doc_id,source_path,relative_path,file_hash FROM documents "
+                    "WHERE doc_id IN (SELECT value FROM json_each(?))", (json.dumps(group),)
+                ).fetchall()
+                if len({r["file_hash"] for r in copies}) == 1:
+                    groups.append(group)
+                    continue
+                by_body = {}
+                for doc_id, path, rel, doc_hash in copies:
+                    key = _pdf_equivalence(path, rel, doc_hash)
+                    by_body.setdefault(key, []).append(doc_id)
+                groups.extend(same for same in by_body.values() if len(same) > 1)
         self._pdf_group_version = version
         self._pdf_groups = groups
         return groups
@@ -997,7 +1280,18 @@ class KnowledgeBaseStore:
             )
             eligible_ids: set[int] | None = None
             eligible_ids_json: str | None = None
-            if (
+            dense = mode in ("hybrid", "semantic") and query.strip() and (
+                query_vec is not None or embedder is not None
+            )
+            project_rows = None
+            cache = None
+            if dense and project and not (topic or sub_kb or doc_filter or exclude_doc_filter
+                                          or exact_phrase or redundant):
+                cache = self._load_vector_cache()
+                project_rows = cache.project_rows(normalize_nfc(project), allowed_doc_keys)
+            # Sparse-only searches already apply these same clauses in SQLite.
+            # Non-ASCII exact filters additionally require Python case folding.
+            if (py_exact_needle is not None or (dense and project_rows is None)) and (
                 exact_phrase
                 or project
                 or topic
@@ -1041,10 +1335,8 @@ class KnowledgeBaseStore:
             bm25_ranks: dict[int, int] = {}
 
             # 1. Dense semantic leg
-            if mode in {"hybrid", "semantic"} and query.strip() and (
-                query_vec is not None or embedder is not None
-            ):
-                cache = self._load_vector_cache()
+            if dense:
+                cache = cache or self._load_vector_cache()
                 if cache.matrix.shape[0] > 0:
                     q_vec = (
                         query_vec
@@ -1064,10 +1356,9 @@ class KnowledgeBaseStore:
                         if mode == "semantic":
                             raise RuntimeError(msg)
                     else:
-                        if eligible_ids is not None:
-                            mask = np.array(
-                                [int(cid) in eligible_ids for cid in cache.chunk_ids],
-                                dtype=bool,
+                        if project_rows is not None or eligible_ids is not None:
+                            mask = project_rows if project_rows is not None else _select_vectors(
+                                cache.chunk_ids, eligible_ids
                             )
                             sub_ids = cache.chunk_ids[mask]
                             sub_mat = cache.matrix[mask]
@@ -1174,7 +1465,12 @@ class KnowledgeBaseStore:
                                     break
 
             # 3. Fuse via Reciprocal Rank Fusion (RRF)
-            all_ids = set(vector_ranks.keys()) | set(bm25_ranks.keys())
+            code = _single_identifier(query) if mode != "semantic" and not exact_phrase else None
+            literal = self._identifier_chunks(code, where_sql, where_params) if code else set()
+            all_ids = set(vector_ranks) | set(bm25_ranks)
+            if literal and literal.isdisjoint(all_ids):
+                # A single additional passage suffices even for a code in a running header.
+                all_ids.add(min(literal))
             if not all_ids:
                 return []
 
@@ -1194,6 +1490,15 @@ class KnowledgeBaseStore:
                 scored.append((score, cid))
 
             scored.sort(key=lambda pair: (-pair[0], pair[1]))
+            matched_id = None
+            if literal:
+                for pos, (_, cid) in enumerate(scored):
+                    if cid in literal:
+                        matched_id = cid
+                        # Preserve native reranker batch order when already in the pool.
+                        if fusion_tokens is None and (reserve is None or pos >= top_k):
+                            scored.insert(0 if reserve is None else top_k - 1, scored.pop(pos))
+                        break
             # Studio merges the two candidate pools before applying top_k.
             # Keep per-store IDs separate and preserve full vector precision.
             if fusion_tokens is not None and bm25_ranks:
@@ -1205,6 +1510,11 @@ class KnowledgeBaseStore:
             if reserve is not None and fusion_tokens is None:
                 top_pairs += reserve_candidates(scored, top_k, lambda pair: bm25_ranks.get(pair[1]))
             hits = self._read_hits(top_pairs, vector_ranks, bm25_ranks, precise=fusion_tokens is not None)
+            if matched_id is not None:
+                for hit in hits:
+                    if hit.chunk_id == matched_id and hit.section not in ("历史识别稿", "批注", "笔记"):
+                        hit.identifier_match = True
+                        break
             if reserve is not None and fusion_tokens is None:
                 reserve.extend(hits[top_k:])
                 return hits[:top_k]
@@ -1222,7 +1532,7 @@ class KnowledgeBaseStore:
                    d.title, d.author, d.source_path, d.relative_path, d.topic, d.project, d.sub_kb, d.file_hash
             FROM chunks c
             JOIN documents d ON d.doc_id = c.doc_id
-            WHERE c.chunk_id IN ({placeholders})
+            WHERE d.native_layout=1 AND c.chunk_id IN ({placeholders})
             """,
             top_ids,
         ).fetchall()
@@ -1233,6 +1543,7 @@ class KnowledgeBaseStore:
             row = by_id.get(cid)
             if not row:
                 continue
+            stale_ocr = not recognition_guard.valid_record(self, row)
             v_info = vector_ranks.get(cid)
             hits.append(
                 SearchHit(
@@ -1248,9 +1559,10 @@ class KnowledgeBaseStore:
                     topic=str(row["topic"]),
                     project=str(row["project"]),
                     sub_kb=str(row["sub_kb"]),
-                    section=str(row["section"]),
-                    location=str(row["location"]),
-                    content=str(row["content"]),
+                    section="历史识别稿" if stale_ocr else str(row["section"]),
+                    location="" if stale_ocr else str(row["location"]),
+                    content=("原件已变化，旧识别稿不可引用。请同步并重新核对。"
+                             if stale_ocr else str(row["content"])),
                     score=round(rrf_score, 6),
                     vector_score=(v_info[1] if precise else round(v_info[1], 4)) if v_info else None,
                     vector_rank=v_info[0] if v_info else None,
@@ -1302,7 +1614,7 @@ class KnowledgeBaseStore:
             doc = self._conn.execute(
                 "SELECT * FROM documents WHERE doc_id = ?", (doc_id,)
             ).fetchone()
-            if not doc:
+            if not doc or not doc["native_layout"] or not recognition_guard.valid_record(self, doc):
                 return None
             rows = self._conn.execute(
                 """
@@ -1347,7 +1659,7 @@ class KnowledgeBaseStore:
             doc = self._conn.execute(
                 "SELECT * FROM documents WHERE doc_id = ?", (doc_id,)
             ).fetchone()
-            if not doc:
+            if not doc or not doc["native_layout"] or not recognition_guard.valid_record(self, doc):
                 return None
             rows = self._conn.execute(
                 """
@@ -1421,7 +1733,7 @@ class KnowledgeBaseStore:
             rows = self._conn.execute(
                 f"""
                 SELECT doc_id, title, author, source_path, relative_path,
-                       topic, project, sub_kb, page_count, chunk_count, warnings_json, indexed_at
+                       topic, project, sub_kb, page_count, chunk_count, warnings_json, indexed_at, native_layout
                 FROM documents
                 {where_sql}
                 ORDER BY project ASC, sub_kb ASC, topic ASC, relative_path ASC
@@ -1431,6 +1743,8 @@ class KnowledgeBaseStore:
             result: list[dict[str, Any]] = []
             for r in rows:
                 warnings = json.loads(str(r["warnings_json"])) if r["warnings_json"] else []
+                if not r["native_layout"]:
+                    warnings.append("这份 PDF 的版面索引待更新。请运行增量同步，完成后可检索正文。")
                 result.append(
                     {
                         "doc_id": int(r["doc_id"]),
@@ -1442,7 +1756,7 @@ class KnowledgeBaseStore:
                         "project": str(r["project"]),
                         "sub_kb": str(r["sub_kb"]),
                         "page_count": int(r["page_count"]),
-                        "chunk_count": int(r["chunk_count"]),
+                        "chunk_count": int(r["chunk_count"]) if r["native_layout"] else 0,
                         "warnings": warnings,
                         "indexed_at": str(r["indexed_at"]),
                     }

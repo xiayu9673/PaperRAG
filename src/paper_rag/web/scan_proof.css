@@ -1,0 +1,172 @@
+.sp-mapped,.sp-image { position:relative; }
+.sp-mapped img { cursor:crosshair; }
+.sp-mark {
+  position:absolute;
+  pointer-events:none;
+  background:rgba(239,174,41,.28);
+  outline:2px solid var(--primary);
+  border-radius:2px;
+}
+.sp-dialog {
+  width:min(1180px,96vw);
+  height:min(900px,94vh);
+  max-width:96vw;
+  max-height:94vh;
+  overflow:hidden;
+  padding:0;
+  color:var(--ink);
+  background:var(--bg-surface);
+  border:1px solid var(--border);
+  border-radius:var(--radius-lg);
+  font-size:14px;
+  box-shadow:var(--shadow-lg);
+  font-variant-numeric:tabular-nums;
+}
+.sp-dialog[open] {display:flex;flex-direction:column}
+.sp-dialog::backdrop {background:rgba(28,25,23,.35)}
+.sp-dialog[open] [hidden] {display:none}
+.sp-dialog :is(header,footer,.sp-toolbar,.sp-toolbar div,form,section>div,.sp-candidates,.sp-candidates div) {
+  display:flex;
+  gap:8px;
+  align-items:center;
+  min-width:0;
+}
+.sp-dialog header,.sp-dialog footer {padding:12px 18px;flex-shrink:0}
+.sp-dialog header {border-bottom:1px solid var(--border)}
+.sp-dialog header strong {font-size:20px;flex-shrink:0}
+.sp-dialog header span,.sp-dialog [data-id=precision] {
+  color:var(--ink-secondary);
+  text-overflow:ellipsis;
+  overflow:hidden;
+  white-space:nowrap;
+  font-size:13px;
+}
+.sp-dialog [data-id=close],.sp-dialog [data-id=confirm] {margin-left:auto; flex-shrink:0}
+.sp-toolbar {padding:12px 18px 4px;justify-content:space-between;flex-wrap:wrap}
+.sp-toolbar form {flex:1 1 230px;max-width:420px}
+.sp-dialog :is(input,select) {font-size:14px;min-width:0;padding:5px 7px;min-height:32px}
+.sp-dialog [data-id=query] {flex:1}
+.sp-dialog [data-id=page] {width:66px}
+.sp-dialog [data-id=printed] {flex:1;width:110px}
+.sp-dialog [data-id=role] {width:76px}
+.sp-dialog [data-id=layer] {max-width:50%}
+.sp-dialog [role=status] {max-height:18%;overflow:auto;padding:5px 18px 10px;line-height:1.5;color:var(--ink-secondary);overflow-wrap:anywhere}
+.sp-dialog .sp-candidates {overflow:auto;flex-shrink:0;white-space:nowrap}
+.sp-dialog .sp-candidates:not(:empty) {padding:0 18px 10px;gap:24px}
+.sp-main {
+  display:grid;
+  grid-template-columns:minmax(0,1.55fr) minmax(306px,1fr);
+  border-block:1px solid var(--border);
+  min-height:0;
+  flex:1;
+}
+.sp-image {overflow:auto;background:var(--bg-canvas);min-height:0;min-width:0}
+.sp-image img {width:100%;height:100%;object-fit:contain;display:block}
+.sp-image.zoom img {width:max(1080px,100%);height:auto;max-width:none}
+.sp-main section {
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+  min-height:0;
+  min-width:0;
+  padding:12px;
+  border-left:1px solid var(--border);
+}
+.sp-main textarea {font-size:16px;line-height:1.8;padding:12px;resize:none;flex:1;min-height:0;width:100%}
+.sp-main textarea::selection {color:var(--ink);background:var(--primary-border)}
+.sp-dialog section>div[data-id=parts] {display:block; max-height:38%;overflow:auto}
+.sp-dialog [data-id=parts] div {display:flex;border-top:1px solid var(--border);align-items:baseline;gap:6px}
+.sp-dialog [data-id=parts] button {
+  font-size:13px;
+  line-height:1.6;
+  text-align:left;
+  background:none;
+  color:var(--theory-strong);
+  border:none;
+  cursor:pointer;
+  padding:6px 2px;
+  overflow-wrap:anywhere;
+}
+.sp-dialog [data-id=parts] button+button {margin-left:auto;flex-shrink:0;color:var(--ink-secondary)}
+.sp-dialog footer {flex-wrap:wrap}
+.sp-dialog [data-id=saved] {max-width:235px}
+.drawer-tabs:has(#btn-scan-proof:not(.hidden)) {column-gap:10px;flex-wrap:wrap}
+@media(max-width:700px){
+  .sp-main {grid-template-columns:100%;grid-template-rows:minmax(0,1fr) minmax(170px,1fr)}
+  .sp-main section {padding:6px;border:none;gap:5px}
+  .sp-toolbar {padding:6px;gap:5px}
+  .sp-toolbar div {flex-wrap:wrap}
+  .sp-dialog header,.sp-dialog footer,.sp-dialog [role=status] {padding:6px 8px}
+}
+.sp-dialog [data-id=grid] {overflow:auto}
+.sp-dialog [data-id=terms] {flex:1; width:0}
+.sp-dialog [data-id=last] {width:62px}
+.sp-dialog [data-id=range] {margin:0;color:var(--ink-secondary);font-size:13px}
+.sp-dialog [data-id=grid] :is([data-id=cells],[data-id=selected]) {
+  display:block;
+  overflow:auto;
+  overflow-wrap:anywhere;
+}
+.sp-dialog [data-id=cells] {flex:1;min-height:116px}
+.sp-dialog [data-id=cells]>div {
+  display:flex;
+  align-items:baseline;
+  gap:6px;
+  padding:5px 0;
+  border-bottom:1px solid var(--border);
+}
+.sp-dialog [data-id=cells] [data-cell],.sp-dialog [data-id=selected] button {
+  flex:1;
+  white-space:normal;
+  text-align:left;
+  justify-content:flex-start;
+  border-color:transparent;
+  padding:6px;
+  line-height:1.55;
+  height:auto;
+}
+.sp-dialog [data-id=selected] {max-height:24%;flex-shrink:0}
+.sp-dialog [data-id=selected]:empty,.sp-dialog output:empty {display:none}
+.sp-dialog [data-id=grid] button[aria-pressed=true] {border-color:var(--primary);color:var(--primary)}
+.sp-dialog .sp-calc {flex-wrap:wrap}
+.sp-dialog output {line-height:1.6;overflow:auto;max-height:26%;min-height:2em;overflow-wrap:anywhere}
+.sp-dialog [data-id=grid] label {white-space:nowrap}
+.sp-dialog [data-id=grid] form,.sp-dialog .sp-calc {flex-shrink:0}
+@media(max-width:700px) {
+  .sp-dialog [data-id=grid] {display:block}
+  .sp-dialog [data-id=grid][hidden] {display:none}
+  .sp-dialog [data-id=cells] {height:clamp(116px,15vh,160px);margin:4px 0}
+  .sp-dialog output:not(:empty) {display:block;position:sticky;bottom:0;background:var(--bg-surface);padding:3px 0}
+  .sp-dialog [data-id=selected] {max-height:100px}
+}
+.sp-dialog .sp-range {justify-content:space-between;flex-wrap:wrap}
+.sp-dialog .sp-range p {flex:1;min-width:120px}
+.sp-dialog .sp-range button {flex-shrink:0}
+.sp-dialog .sp-review-region .sp-mark {outline-style:dashed}
+.sp-dialog [data-id=grid] :is([data-id=cells],[data-id=gaps])[hidden] {display:none}
+.sp-dialog [data-id=gaps]:not([hidden]) {
+  display:block;
+  flex:1;
+  min-height:116px;
+  overflow:auto;
+}
+.sp-dialog [data-region] {
+  display:block;
+  width:100%;
+  height:auto;
+  text-align:left;
+  white-space:normal;
+  padding:8px;
+  margin-bottom:6px;
+  line-height:1.6;
+  overflow-wrap:anywhere;
+}
+@media(max-width:700px){
+  .sp-dialog [data-id=gaps] {height:clamp(116px,15vh,160px);margin:4px 0}
+}
+.sp-dialog .sp-context:not([hidden]) {
+  display:flex;
+  flex-wrap:wrap;
+  flex-shrink:0;
+  gap:6px;
+}

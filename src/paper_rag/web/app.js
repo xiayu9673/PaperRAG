@@ -448,17 +448,20 @@ function renderTaskProgressHtml(task, { compact = false, showSteps = true, isQue
   if (!task) return "";
   const status = task.status || "running";
   const isDone = status === "done";
+  const stopped = status === "stopped";
+  const stopping = status === "running" && Boolean(task.meta?.stopping);
+  const stoppedLabel = task.meta?.cancelled_from_queue ? "已取消排队" : "已停止";
   const isErr = status === "error";
   const attention = status === "attention";
   const queued = status === "running" && (task.stage === "queued" || Boolean(isQueued));
   const hasPct = typeof task.percent === "number" && Number.isFinite(task.percent);
-  const pct = isDone ? 100 : queued ? null : hasPct ? Math.max(0, Math.min(100, task.percent)) : null;
+  const pct = isDone ? 100 : queued || stopping ? null : hasPct ? Math.max(0, Math.min(100, task.percent)) : null;
   const fillClasses = ["task-progress-fill"];
   if (isDone) fillClasses.push("done");
   else if (isErr) fillClasses.push("error");
   else if (pct === null) fillClasses.push("indeterminate");
 
-  const pctText = attention ? "" : isDone
+  const pctText = stopped ? stoppedLabel : stopping ? "正在停止" : attention ? "" : isDone
     ? "100%"
     : isErr
     ? "失败"
@@ -474,7 +477,7 @@ function renderTaskProgressHtml(task, { compact = false, showSteps = true, isQue
       : "";
   const timingParts = [];
   if (task.elapsed_ms) timingParts.push(`已耗时 ${formatDuration(task.elapsed_ms)}`);
-  if (status === "running" && !queued && task.eta_ms) {
+  if (status === "running" && !queued && !stopping && task.eta_ms) {
     timingParts.push(`预计剩余 ${formatDuration(task.eta_ms)}`);
   }
 
@@ -482,7 +485,7 @@ function renderTaskProgressHtml(task, { compact = false, showSteps = true, isQue
     ? task.stage === "queued" && task.stage_label
       ? task.stage_label
       : "排队等待中"
-    : task.stage_label || task.title || "任务进行中";
+    : task.stage_label || task.title || (stopped ? stoppedLabel : "任务进行中");
 
   const displayDetail = isErr
     ? task.error || task.detail
@@ -505,12 +508,12 @@ function renderTaskProgressHtml(task, { compact = false, showSteps = true, isQue
   return `
     <div class="task-card-head">
       <div class="task-card-title">${esc(displayStageLabel)}</div>
-      ${attention ? "" : `<div class="task-card-pct">${esc([countText, pctText].filter(Boolean).join(" · "))}</div>`}
+      ${attention || (stopped && displayStageLabel===stoppedLabel) ? "" : `<div class="task-card-pct">${esc([countText, pctText].filter(Boolean).join(" · "))}</div>`}
     </div>
-    ${attention || isErr ? "" : trackHtml}
+    ${attention || isErr || stopped ? "" : trackHtml}
     ${!attention && displayDetail && displayDetail !== displayStageLabel ? `<div class="task-card-detail">${esc(displayDetail)}</div>` : ""}
-    ${!attention && !isErr && timingParts.length ? `<div class="task-card-foot"><span>${esc(timingParts.join(" · "))}</span><span>${esc(queued ? "排队等待中" : task.status === "running" ? "处理中" : "已完成")}</span></div>` : ""}
-    ${showSteps ? renderTaskStepsHtml(task.steps) : ""}
+    ${!attention && !isErr && timingParts.length ? `<div class="task-card-foot"><span>${esc(timingParts.join(" · "))}</span><span>${esc(stopped || stopping ? "" : queued ? "排队等待中" : status === "running" ? "处理中" : "已完成")}</span></div>` : ""}
+    ${showSteps && !stopped ? renderTaskStepsHtml(task.steps) : ""}
   `;
 }
 
@@ -668,7 +671,7 @@ function renderTaskDock() {
   ].filter(Boolean).join(" · ");
   const working = items.some(t => t.status === "running" && !isQueuedActive(t) && (t.percent > 0 || t.current > 0));
   const isTaskQueued = t => isQueuedActive(t) ||
-    (t.status === "running" && working && !t.percent && (t.stage === "scan" || t.stage === "sync"));
+    (t.kind !== "local_ocr_batch" && t.status === "running" && working && !t.percent && (t.stage === "scan" || t.stage === "sync"));
 
   state.tasks.dockMap = map;
   const nextHtml = `
@@ -823,11 +826,24 @@ function applyTaskSnapshot(snap) {
     invalidateFrontendSearchCache();
     if (state.activeView === "browser") refreshBrowserView({ propagate: false });
   }
+  const ocrState = active.filter(t => t.kind==="local_ocr_batch").map(t =>
+    [t.task_id, t.current, t.stage==="queued", !!t.meta?.stopping]);
+  const ocrKey = JSON.stringify(ocrState);
+  const changedOcr = state.ocrKey !== ocrKey;
+  state.ocrKey = ocrKey;
   const latestOcrBatch = recent.find(t => t.kind === "local_ocr_batch");
   if (latestOcrBatch && latestOcrBatch.task_id !== state.lastOcrBatch) {
+    clearTimeout(state.ocrRefresh);
     state.lastOcrBatch = latestOcrBatch.task_id;
     invalidateFrontendSearchCache();
     refreshOverview().catch(() => {});
+  } else if (changedOcr && ocrState.length && state.overview) {
+    if (state.activeView === "browser" && state.loadedBrowserScope) renderFileTable();
+    // Only refresh at document boundaries, never for every page or vector.
+    clearTimeout(state.ocrRefresh);
+    if (ocrState.some(([,done])=>done>0)) {
+      state.ocrRefresh=setTimeout(()=>refreshOverview().catch(()=>{}),350);
+    }
   }
 
   const byId = new Map();
@@ -1387,6 +1403,45 @@ function hasRunningTasks() {
   return false;
 }
 
+function ocrReservations() {
+  const keys=new Map();
+  for (const task of state.tasks.active || []) {
+    if (task.kind!=="local_ocr_batch" || task.status!=="running") continue;
+    const meta=task.meta||{}, first=task.current||0;
+    (meta.doc_ids||[]).forEach((id,i)=>{
+      if (!id || i<first || (meta.stopping && i>first)) return;
+      const key=JSON.stringify([meta.kb,meta.project||"",id]);
+      const working=i===first && task.stage!=="queued" && !meta.queued;
+      if (working || !keys.has(key)) keys.set(key,working?"识别中":"已排队");
+    });
+  }
+  return f=>keys.get(JSON.stringify([f.kb,f.project||"",f.doc_id]));
+}
+
+function ocrNotice(summary) {
+  if (!summary.ocr_items?.length) return null;
+  const reserved=ocrReservations();
+  let running=0,queued=0,review=0,drafts=0,pending=0;
+  for (const row of summary.ocr_items) {
+    const status=reserved(row);
+    if (status==="识别中") running++;
+    else if (status) queued++;
+    else {
+      if (row.ocr_draft_pages) {review++;drafts+=row.ocr_draft_pages;}
+      pending+=row.ocr_pending_pages||0;
+    }
+  }
+  const other=Math.max(0,summary.warning_count-running-queued-review);
+  if (!running && !queued && !review) return null;
+  const parts=[];
+  if (running) parts.push(`OCR 处理中 ${running} 份`);
+  if (queued) parts.push(`已排队 ${queued} 份`);
+  if (review) parts.push(`${review} 份资料有 ${drafts} 页补扫草稿待核对`);
+  if (pending) parts.push(`${pending} 页暂无补扫文字`);
+  if (other) parts.push(`另有 ${other} 份资料需检查`);
+  return {text:parts.join(" · "),review,onlyRunning:!other&&!review};
+}
+
 function renderSyncBanner() {
   if (!state.overview?.summary) return;
   const s = state.overview.summary;
@@ -1403,15 +1458,16 @@ function renderSyncBanner() {
     }
     banner.classList.toggle("hidden", busy);
   } else if (s.warning_count > 0) {
+    const ocr=ocrNotice(s);
     const warnScopes = getWarningScopes(state.overview);
     const breakdown = warnScopes.length
       ? `（${warnScopes.map((sc) => `${sc.label} ${sc.count}`).join(" · ")}）`
       : "";
-    syncStatusText = `${s.warning_count} 份资料需要检查${breakdown}`;
-    $("pending-banner-text").textContent = `有 ${s.warning_count} 份资料需要检查${breakdown}。点开资料可以查看原因和处理办法。`;
+    syncStatusText = ocr?.text || `${s.warning_count} 份资料需要检查${breakdown}`;
+    $("pending-banner-text").textContent = ocr?.text || `有 ${s.warning_count} 份资料需要检查${breakdown}。点开资料可以查看原因和处理办法。`;
     if (bannerBtn) {
-      bannerBtn.dataset.mode = "warning";
-      if (!bannerBtn.disabled) bannerBtn.textContent = "查看需检查的资料";
+      bannerBtn.dataset.mode = ocr?.onlyRunning?"ocr":"warning";
+      if (!bannerBtn.disabled) bannerBtn.textContent = ocr?.onlyRunning?"查看 OCR 进度":ocr?.review?"查看待核对资料":"查看需检查的资料";
     }
     banner.classList.remove("hidden");
   } else {
@@ -1422,7 +1478,8 @@ function renderSyncBanner() {
     banner.classList.add("hidden");
   }
 
-  const reminder = `${s.pending_sync_count}:${s.warning_count}`;
+  const reminder = `${s.pending_sync_count}:${s.warning_count}` + (s.ocr_items?.length ? syncStatusText : "");
+  state.reminderKey=reminder;
   if (reminder !== state.hiddenReminder) state.hiddenReminder = "";
   if (state.hiddenReminder) banner.classList.add("hidden");
   const emb = state.overview.embedding;
@@ -2534,20 +2591,24 @@ function renderFileTable() {
   $("table-count-label").textContent = `${filtered.length} / ${state.browserFiles.length} 份资料`;
   state.summaryCandidates = filtered;
   if ($("btn-batch-summary")) $("btn-batch-summary").disabled = !state.browserFiles.length;
+  const reserved=ocrReservations();
   const ocrCandidates = state.browserFiles.filter(
-    (f) => f.extension === ".pdf" && f.has_warning && !f.derived_text_rel_path
+    (f) => f.extension === ".pdf" && f.has_warning && !f.derived_text_rel_path && !reserved(f) &&
+      (f.ocr_pending_pages > 0 || (f.ocr_pending_pages == null && ["扫描件", "未读到正文"].includes(f.warning_kind)))
   );
   state.ocrCandidates = ocrCandidates;
   const batchOcrBtn = $("btn-batch-ocr");
   if (batchOcrBtn) {
     const showOcrBatch = !isReadOnly && ocrCandidates.length > 0;
     batchOcrBtn.classList.toggle("hidden", !showOcrBatch);
-    batchOcrBtn.textContent = `批量离线 OCR（${ocrCandidates.length}）`;
+    batchOcrBtn.textContent = ocrCandidates.length && ocrCandidates.every(f=>f.ocr_draft_pages)
+      ? `重试未识别页（${ocrCandidates.reduce((n,f)=>n+(f.ocr_pending_pages||0),0)} 页）`
+      : `批量离线 OCR（${ocrCandidates.length}）`;
     batchOcrBtn.disabled = state.overview?.local_ocr?.available === false;
     batchOcrBtn.title =
       state.overview?.local_ocr?.available === false
         ? "当前电脑未检测到可用的本地离线 OCR 引擎，请点开单篇使用云端 OXR"
-        : "对当前范围的待检查扫描 PDF 排队执行本机免费离线 OCR 并自动入库";
+        : "默认只识别待补扫页。混合 PDF 保留待核对草稿，纯扫描件生成整本识别稿。";
   }
   const tbody = $("file-table-body");
   const emptyState = $("file-empty-state");
@@ -2614,7 +2675,10 @@ function renderFileTable() {
                 }
                 ${showMaterialBadge ? `<span class="badge badge-neutral">${esc(materialLabel)}</span>` : ""}
                 ${pendingBadge}
-                ${f.has_warning ? `<span class="badge badge-danger" title="${esc(f.warnings.join("；"))}">⚠ ${esc(f.warning_kind || "需检查")}</span>` : ""}
+                ${f.ocr_draft_pages ? `<span class="badge badge-warn">按页补扫 · 待核对 ${Number(f.ocr_draft_pages)} 页</span>` : ""}
+                ${reserved(f) ? `<span class="badge badge-neutral">OCR ${reserved(f)}</span>` :
+                  f.ocr_draft_pages && f.ocr_pending_pages ? `<span class="badge badge-neutral">${Number(f.ocr_pending_pages)} 页暂无补扫文字</span>` :
+                  f.has_warning && (!f.ocr_draft_pages || f.warning_kind !== "扫描件") ? `<span class="badge badge-danger" title="${esc(f.warnings.join("；"))}">⚠ ${esc(f.warning_kind || "需检查")}</span>` : ""}
               </div>
               ${showFilename ? `<span class="doc-filename">${esc(f.filename)}</span>` : ""}
             </div>
@@ -3193,6 +3257,8 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
   if (initAiSlot) initAiSlot.innerHTML = "";
   const fallbackName = String(rel_path || "").split("/").pop() || "文档详情";
   state.drawerDoc = null;
+  const oldProof = $("btn-scan-proof");
+  if (oldProof) { oldProof.onclick = null; oldProof.classList.add("hidden"); }
   for (const id of ["ann-year", "ann-author", "ann-tags", "ann-note", "ann-reading-note", "ann-clean-status"]) {
     const field = $(id);
     if (field) { field.value = ""; field.disabled = true; }
@@ -3240,6 +3306,16 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
       throw new StudioProblem("资料项目已变化，请刷新后重新打开。");
     }
     state.drawerDoc = doc;
+    const scanProofBtn = $("btn-scan-proof");
+    if (scanProofBtn) {
+      const canCompare = doc.extension === ".pdf" && doc.doc_id && window.ScanProof;
+      scanProofBtn.classList.toggle("hidden", !canCompare);
+      scanProofBtn.onclick = canCompare ? () => {
+        const page = window.PaperReader?.getCurrentPage?.() || doc.focus?.page || pdfPage || 1;
+        const hint = options?.evidence?.item?.exact || options?.initialQuote || hit?.phrase || "";
+        window.ScanProof.open(doc, page, hint, scanProofBtn);
+      } : null;
+    }
     const reviewBtn = $("btn-drawer-clean");
     const materialKind=doc.annotation?.material_kind;
     const nonInterview=materialKind && materialKind!=="interview";
@@ -3315,6 +3391,7 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
                 ? "✦ 已由本地离线 OCR 识别（原扫描 PDF 保持只读）· 竖排/双栏/复杂表可改用云端 OXR 覆盖"
                 : "✦ 已完成文字识别（原扫描 PDF 保持只读）"
               : doc.read_only ? "当前项目只读，可查看疑似扫描页。"
+              : doc.page_ocr?.drafts ? `有 ${doc.page_ocr.drafts} 页草稿，请点「按页补扫」核对后入库。`
               : managed ? `已补扫 ${doc.page_ocr.done} 页 · 无需识别 ${doc.page_ocr.ignored} 页`
               : "可先核对疑似扫描页，只识别选中的页面。"
           }</span>
@@ -3394,8 +3471,19 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
           insertBtn.textContent = `+ p.${initPg}`;
           insertBtn.classList.remove("hidden");
         }
+        const outlineLibrary = document.documentElement.dataset.library;
         window.PaperReader.mountPdf(prevPane, doc, {
           initialPage: initPg,
+          loadLayout: doc.pdf_revision && doc.doc_id ? async () => {
+            const current = () => state.drawerDoc === doc && document.documentElement.dataset.library === outlineLibrary;
+            if (!current()) return [];
+            const data = await api("/api/file/scan-proof", {
+              method: "POST", headers: {"Content-Type":"application/json"},
+              body: JSON.stringify({kb:doc.kb, project:doc.project || "", rel_path:doc.relative_path,
+                doc_id:doc.doc_id, pdf_revision:doc.pdf_revision, action:"outline"}),
+            });
+            return current() ? data.sections : [];
+          } : null,
           isFullscreen: state.drawerFullscreen,
           isInspectorOpen: state.drawerInspectorOpen,
           hideEvidenceActions: state.drawerHideEvidence,
@@ -3833,6 +3921,7 @@ async function saveReadingNoteNow({ silent = true } = {}) {
 }
 
 function closeDocDrawer() {
+  document.querySelector(".sp-dialog[open]")?.close();
   if (state.drawerDoc) {
     captureAndFlushReadingPosition({ keepalive: true });
   }
@@ -6021,29 +6110,41 @@ function openBatchLocalOcr() {
     return;
   }
   const filteredSet = new Set(state.summaryCandidates || candidates);
-  const preChecked = candidates.some(f => filteredSet.has(f)) ? filteredSet : new Set(candidates);
+  const preChecked = new Set(candidates.filter(f => filteredSet.has(f)));
   const scopeName = (kb === "primary" ? "一手资料 · " + formatProjectName(project) : "理论文献")
     + (sub_kb ? " / " + (sub_kb === "__root__" ? "未归类" : formatSubKbName(sub_kb)) : "");
   const engineLabel = ocrInfo.engine || "本机离线 OCR";
-  const totalPages = candidates.reduce((acc, f) => acc + Number(f.page_count || 0), 0);
-  openModal("批量本地离线 OCR", `
+  const scopeLabel = (f, whole) => whole
+    ? (f.page_count ? `整本 ${f.page_count} 页` : "整本识别")
+    : f.ocr_pending_pages == null ? "先检查文字层"
+    : f.ocr_pending_pages === f.page_count ? `纯扫描 · ${f.page_count} 页`
+    : `补扫 ${f.ocr_pending_pages} / ${f.page_count} 页`;
+  openModal("批量文字识别", `
     <form class="modal-form" id="batch-ocr-form">
       <div class="batch-context"><strong>${esc(scopeName)}</strong>
-        <span>使用 ${esc(engineLabel)} 在本机逐份识别，免费且不修改原 PDF。结果自动入库，已变更的资料需重新选择。${hasActiveOcr ? "本批将自动排队。" : ""}</span>
+        <span>默认用 ${esc(engineLabel)} 在本机免费识别，原 PDF 保持不变。${hasActiveOcr ? "本批将自动排队。" : ""}</span>
       </div>
-      <div class="ocr-choice-tip">
-        <div><strong>选型提示：</strong>单栏印刷件与一手资料优先用本地离线 OCR；竖排、双栏或复杂表格建议跑完抽查，效果不佳或未识别出正文的可对单篇改用云端 OXR 覆盖。</div>
-      </div>
+      <label class="batch-row">识别范围
+        <select id="ocr-batch-scope">
+          <option value="pending" selected>仅待识别页（推荐）</option>
+          <option value="whole">整本识别（包括已有文字的页）</option>
+        </select>
+      </label>
+      <div class="ocr-choice-tip" id="ocr-batch-hint"></div>
+      ${ocrInfo.fallback_host ? `<label class="primary-consent" id="ocr-cloud-choice">
+        <input type="checkbox" id="ocr-batch-cloud">
+        本机未读到新增文字时，将混合 PDF 的相应单页发送至云端 OXR（${esc(ocrInfo.fallback_host)}）。云端确认无新增文字时，标记为无需识别。
+      </label>` : ""}
       <div class="batch-row">
         <button type="button" class="btn btn-xs btn-secondary" id="ocr-batch-all">全选待识别（${candidates.length}）</button>
         ${preChecked.size !== candidates.length ? `<button type="button" class="btn btn-xs btn-secondary" id="ocr-batch-filtered">只选当前筛选（${preChecked.size}）</button>` : ""}
         <button type="button" class="btn btn-xs btn-ghost" id="ocr-batch-clear">清空</button>
-        <span id="ocr-batch-count" role="status">${totalPages ? `共约 ${totalPages} 页` : ""}</span>
+        <span id="ocr-batch-count" role="status"></span>
       </div>
       <div class="batch-list">
         ${candidates.map((f, i) => `<label class="batch-item"><input type="checkbox" value="${i}" ${preChecked.has(f) ? "checked" : ""} />
           <span>${esc(f.title || f.filename)}<small title="${esc(f.relative_path)}">${esc(formatSubKbName(f.sub_kb) || "根目录")} · ${esc(f.filename)}${f.page_count ? ` · ${f.page_count} 页` : ""}</small></span>
-          <span class="badge badge-warn">${esc(f.warning_kind || "扫描件")}</span>
+          <span class="badge badge-warn ocr-scope-label"></span>
         </label>`).join("")}
       </div>
       <div class="modal-footer">
@@ -6054,13 +6155,30 @@ function openBatchLocalOcr() {
     const form = root.querySelector("#batch-ocr-form");
     const rows = Array.from(form.querySelectorAll(".batch-item input"));
     const start = form.querySelector("#ocr-batch-start");
+    const scope = form.querySelector("#ocr-batch-scope");
+    const cloud = form.querySelector("#ocr-batch-cloud");
+    if(cloud)cloud.checked=false;
+    scope.value = "pending";
     const chosen = () => rows.filter(r => r.checked).map(r => candidates[Number(r.value)]);
     const update = () => {
       const docs = chosen();
-      const pages = docs.reduce((acc, f) => acc + Number(f.page_count || 0), 0);
-      form.querySelector("#ocr-batch-count").textContent = `已选 ${docs.length} 份${pages ? ` · 约 ${pages} 页` : ""}`;
-      start.disabled = !docs.length;
-      start.textContent = docs.length ? `开始离线识别（${docs.length} 份）` : "开始识别";
+      const whole = scope.value === "whole";
+      if(cloud){
+        form.querySelector("#ocr-cloud-choice").hidden=whole;
+        cloud.disabled=whole;
+        if(whole)cloud.checked=false;
+      }
+      const counts = docs.map(f => whole ? f.page_count || null : f.ocr_pending_pages);
+      const pages = counts.reduce((n, p) => n + Number(p || 0), 0);
+      const unknown = counts.filter(p => p == null).length;
+      form.querySelector("#ocr-batch-hint").textContent = whole
+        ? "将识别所选 PDF 的所有页面，包括已有文字和标记无需识别的页。生成整本识别稿并入库。"
+        : "跳过已有文字、已补扫、待核对和标记无需识别的页。混合 PDF 请到「按页补扫」核对草稿后入库，纯扫描件自动入库。";
+      form.querySelectorAll(".ocr-scope-label").forEach((tag,i) => {tag.textContent=scopeLabel(candidates[i], whole);});
+      form.querySelector("#ocr-batch-count").textContent = `已选 ${docs.length} 份` +
+        (pages ? ` · 预计识别 ${pages} 页` : "") + (unknown ? ` · ${unknown} 份待检查` : "");
+      start.disabled = !docs.length || !!form.dataset.busy;
+      start.textContent = docs.length ? `${cloud?.checked?"核对云端范围":"开始离线识别"}（${docs.length} 份）` : "开始识别";
     };
     const select = matches => {
       rows.forEach((row, i) => { row.checked = matches(candidates[i]); });
@@ -6076,6 +6194,11 @@ function openBatchLocalOcr() {
       if (start.disabled || form.dataset.busy) return;
       const docs = chosen();
       if (!docs.length) return;
+      const useCloud = scope.value==="pending" && !!cloud?.checked;
+      if(useCloud && !await confirmAction("确认云端按页补扫",
+        `已选 ${docs.length} 份。仅将混合 PDF 中本机未读到新增文字的单页图像逐页发送至 ${ocrInfo.fallback_host}，可能产生费用。云端无新增文字的页会标记为无需识别，服务异常时保留待处理状态。请确认有权外发这些页面。`,
+        "允许本批发送"))return;
+      if(!form.isConnected || form.dataset.busy)return;
       form.dataset.busy = "1";
       start.disabled = true;
       start.textContent = "正在核对所选 PDF…";
@@ -6083,11 +6206,12 @@ function openBatchLocalOcr() {
         const res = await api("/api/ocr/batch", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ kb, project, project_ref: originalRef, paths: docs.map(f => f.relative_path),
+          body: JSON.stringify({ kb, project, project_ref: originalRef, scope: scope.value, paths: docs.map(f => f.relative_path),
+            ...(useCloud?{cloud_fallback:true,confirmed_host:ocrInfo.fallback_host}:{}),
             revisions: Object.fromEntries(docs.map(f => [f.relative_path, f.summary_revision])) }),
         });
         if (form.isConnected) closeModal();
-        toast(res.queued ? `已加入离线 OCR 后台队列（${res.total} 份），前序完成后自动衔接，进度见通知中心。` : `已排队 ${res.total} 份离线 OCR，进度见通知中心，可随时停止。`, "success");
+        toast(`已${res.queued?"排队":"提交"} ${res.total} 份${useCloud?"本机识别及云端补扫":"离线 OCR"}，进度见通知中心。`, "success");
         showNotificationCenter(true);
         await refreshTasksOnce();
       } catch (err) {
@@ -8036,7 +8160,7 @@ function wireEvents() {
 
   $("dismiss-pending")?.addEventListener("click", () => {
     const s = state.overview.summary;
-    state.hiddenReminder = `${s.pending_sync_count}:${s.warning_count}`;
+    state.hiddenReminder = state.reminderKey || `${s.pending_sync_count}:${s.warning_count}`;
     $("pending-banner").classList.add("hidden");
   });
   $("dismiss-offline")?.addEventListener("click", () => {
@@ -8072,6 +8196,7 @@ function wireEvents() {
   });
   $("btn-banner-sync").addEventListener("click", async () => {
     const btn = $("btn-banner-sync");
+    if (btn?.dataset?.mode === "ocr") return showNotificationCenter(true);
     const s = state.overview?.summary || {};
     const isWarningOnly =
       btn?.dataset?.mode === "warning" ||
@@ -8099,7 +8224,7 @@ function wireEvents() {
       if (s.pending_sync_count > 0) {
         msg = `盘点已刷新：发现 ${s.pending_sync_count} 处本地文件变动待同步`;
       } else if (s.warning_count > 0) {
-        msg = `盘点已刷新：当前有 ${s.warning_count} 份资料需要检查`;
+        msg = ocrNotice(s)?.text || `盘点已刷新：当前有 ${s.warning_count} 份资料需要检查`;
       }
       toast(msg, s.pending_sync_count > 0 ? "info" : "success", 3000);
     } catch (err) {
@@ -8869,6 +8994,10 @@ window.closeModal = closeModal;
 
 // Keep only navigation coordinates across a native reload. No text or audio is serialized.
 window.prepareStudioReload = () => {
+  if (window.PageOCR?.hasPending?.()) {
+    toast("按页补扫仍在保存或有未保存的修改。请返回原资料的「按页补扫」核对后再重新载入。","error");
+    return false;
+  }
   if (Array.from(state.tasks.clientUploads.values()).some(t=>t.kind==="review_publish" && t.status==="running")) {
     toast("正在批量发布校对稿。请等待完成，或在通知中心停止后续处理后再重新载入。","error");
     return false;

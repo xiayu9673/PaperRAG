@@ -1,0 +1,529 @@
+"""R1. Read the authorized edition itself, never index snippets or ranked candidates.
+
+Offsets are half-open character ranges in decoded text, extracted Word/PDF body
+or one utterance. PDF pages and Word paragraphs are joined by one LF. Gaps,
+different speakers and excluded regions are hard boundaries, even in folded mode.
+A cursor is only a position: every request checks scope and scans again.
+"""
+from __future__ import annotations
+
+import re
+import unicodedata
+from array import array
+from bisect import bisect_right
+from dataclasses import dataclass
+from zipfile import BadZipFile
+
+from docx.text.paragraph import Paragraph
+
+from paper_rag import page_ocr, parsers
+from paper_rag.evidence_resolver import canonical, relative
+from paper_rag.evidence_store import check, fingerprint, string
+from paper_rag.feedback import InputProblem
+from paper_rag.indexer import _strip_ocr_header, compute_file_sha256
+from paper_rag.office_input import read_word
+from paper_rag.pdf_worker import pdf_session
+from paper_rag.research.catalog import CHANGED, PENDING, UNINDEXED
+from paper_rag.research.reading import pin, size
+from paper_rag.review_text import mark_times, parse_turns, seconds, time_label
+from paper_rag.store import normalize_nfc
+from paper_rag.web_snapshot import read_snapshot
+
+_CURSOR = "筛选范围、资料或版本发生变化，请从第一页重新查找。"
+_BUDGET = "本页无法容纳一条完整记录，请提高 max_bytes 或缩小范围。"
+_PUNCT = str.maketrans("“”‘’，。！？：；", "\"\"'',.!?:;")
+# In this subset every non-space code point folds to one character. Leave
+# expansions, combining sequences and other scripts to the span-aware loop.
+_SIMPLE = re.compile(r"[\x00-\x7f\u3400-\u4dbf\u4e00-\u9fff“”‘’，。！？：；、　《》【】]*")
+_SCAN = (".ocr.md", ".oxr.md")
+_EMPTY_SCAN = {"<!-- 本地 OCR 未识别到文本内容 -->", "<!-- OXR 未识别到文本内容 -->"}
+_SCAN_HEADING = re.compile(r"(?m)^## \[.*?\]\r?$")
+
+
+def _fold(text):
+    """Normalize a base and its combining accents together, preserving the full source span."""
+    if len(text) >= 256 and _SIMPLE.fullmatch(text):
+        # Use whole-string operations for long runs of plain Han/ASCII.
+        # Positions are rebuilt from this request's verified original.
+        folded = text.casefold()
+        for src, dst in _PUNCT.items():
+            folded = folded.replace(chr(src), chr(dst))
+        if not re.search(r"\s", folded):
+            return folded, range(len(text)), {}
+        origins = array("I")
+        for run in re.finditer(r"\S+", folded):
+            origins.extend(range(*run.span()))
+        return "".join(folded.split()), origins, {}
+    chars, origins, ends = [], array("I"), {}
+    start = 0
+    for i, char in enumerate(text):
+        if i + 1 < len(text) and unicodedata.combining(text[i + 1]):
+            continue
+        if i != start:
+            char = text[start:i + 1]
+            ends[start] = i + 1
+        for c in unicodedata.normalize("NFKC", char).casefold().translate(_PUNCT):
+            if not c.isspace():
+                chars.append(c)
+                origins.append(start)
+        start = i + 1
+    return "".join(chars), origins, ends
+
+
+def _matches(text, needle, normalized):
+    origins = None
+    if normalized:
+        text, origins, ends = _fold(text)
+    pos = text.find(needle)
+    while pos >= 0:
+        stop = pos + len(needle)
+        if origins is None:
+            yield pos, stop
+        elif ((not pos or origins[pos - 1] != origins[pos])
+              and (stop == len(text) or origins[stop - 1] != origins[stop])):
+            # "ss" can locate "ß", but a single "s" must not count it twice.
+            last = origins[stop - 1]
+            yield origins[pos], ends.get(last, last + 1)
+        pos = text.find(needle, pos + 1)
+
+
+@dataclass
+class _Body:
+    text: str
+    kind: str
+    starts: list
+    first: int = 1
+    base: int = 0
+    meta: dict | None = None
+    supplements: tuple = ()
+
+    def hit(self, start, end, *, lower=0, upper=None):
+        result = dict(self.meta or {})
+        if self.starts:
+            lo = bisect_right(self.starts, start) + self.first - 1
+            hi = bisect_right(self.starts, end - 1) + self.first - 1
+            result[self.kind + "_start"] = lo
+            result[self.kind + "_end"] = hi
+            if any(lo <= p <= hi for p in self.supplements):
+                result["page_check"] = "含按页补扫，请对照影印页。"
+            label = {"line": "L", "paragraph": "¶", "page": "PDF p."}[self.kind]
+            result["location"] = label + str(lo) + (f"–{hi}" if hi != lo else "")
+        left = max(lower, start - 32)
+        right = min(start + 4096, end + 32, len(self.text) if upper is None else upper)
+        result.update(
+            start=self.base + start, end=self.base + end,
+            text=self.text[start:min(start + 4096, end)],
+            context_start=self.base + left, context=self.text[left:right],
+        )
+        if end - start > 4096:
+            result["truncated"] = True
+        return result
+
+
+def _joined(parts, kind, first=1, base=0, meta=None):
+    starts, pos = [], 0
+    for part in parts:
+        starts.append(pos)
+        pos += len(part) + 1
+    return _Body("\n".join(parts), kind, starts, first, base, meta)
+
+
+def _pdf_batch(doc, start):
+    for_page = []
+    for i in range(start, min(len(doc), start + 16)):
+        page = doc[i]
+        text = parsers._pdf_reading_order(page)
+        for_page.append((i + 1, text, not text or parsers.is_scan_page(page, text)))
+    return for_page
+
+
+def _pdf(cat, path, info, gaps, saved):
+    rel = info["relative_path"]
+    raw = cat.s.db.page_ocr_record(cat.kb, cat.project, rel)
+    saved[rel] = fingerprint(raw)
+    extra = page_ocr.record(raw, info["source_version"]).get("texts", {})
+    # Do not infer continuity across a page with no usable text, even if it
+    # has a printed page number or watermark. Draft OCR is never consulted.
+    bodies, run = [], []
+    first, base = 1, 0
+
+    def flush():
+        nonlocal base
+        if run:
+            body = _joined(run, "page", first, base)
+            body.supplements = tuple(p for p in range(first, first + len(run)) if str(p) in extra)
+            bodies.append(body)
+            base += len(body.text) + 1
+            run.clear()
+
+    with pdf_session(path, "查找正文") as (count, apply):
+        check(count == info["page_count"], CHANGED)
+        for start in range(0, count, 16):
+            for number, native, possible_gap in apply(_pdf_batch, start):
+                supplement = extra.get(str(number), "")
+                text = (native + "\n" + supplement).strip() if supplement else native
+                if possible_gap and not supplement:
+                    gaps.append(number)
+                    flush()
+                    if text:
+                        bodies.append(_joined([text], "page", number, base))
+                        base += len(text) + 1
+                    else:
+                        base += 1
+                    first = number + 1
+                else:
+                    run.append(text)
+    flush()
+    return bodies
+
+
+def _turns(cat, path, info, speaker, lower, upper):
+    confirmed = info["edition"] == "confirmed"
+    if confirmed:
+        pub = cat.s.core.published(cat.project, info["relative_path"])
+        check(pub and pub["version"] == info["review_version"], CHANGED)
+        turns = pub["segments"]
+    else:
+        turns = parse_turns(path)
+        mark_times(turns, {})
+    bodies, unknown = [], []
+    timed = lower is not None or upper is not None
+    for turn in turns:
+        who = turn.get("corrected_speaker", turn["speaker"]) if confirmed else turn["speaker"]
+        when = None if turn.get("time_warning") else turn["start"]
+        # A known mismatch excludes the turn even if the other filter is
+        # undecidable. Report only uncertain turns, without their contents.
+        if speaker and who and speaker != who:
+            continue
+        if when is not None and ((lower is not None and when < lower) or (upper is not None and when >= upper)):
+            continue
+        reasons = []
+        if speaker and not who:
+            reasons.append("缺少发言人")
+        if timed and when is None:
+            reasons.append("时码有误" if turn.get("time_warning") else "缺少起始时码")
+        if reasons:
+            unknown.append((turn["id"], turn["location"], when, "、".join(reasons)))
+            continue
+        text = turn["corrected" if confirmed else "original"]
+        meta = dict(segment_id=turn["id"], speaker=who, time=time_label(when), location=turn["location"])
+        bodies.append(_Body(text, "turn", [], meta=meta))
+    return bodies, unknown
+
+
+class _ScanRun:
+    """Search adjacent OCR bodies with one LF, but locate hits in the original Markdown."""
+    def __init__(self, raw, pages):
+        self.raw, self.pages = raw, pages
+        self.starts, parts, offset = [], [], 0
+        for a, b, _, _ in pages:
+            self.starts.append(offset)
+            parts.append(raw.text[a:b])
+            offset += b - a + 1
+        self.text = "\n".join(parts)
+
+    def hit(self, start, end):
+        i = bisect_right(self.starts, start) - 1
+        j = bisect_right(self.starts, end - 1) - 1
+        left, _, first, _ = self.pages[i]
+        origin, right, _, last = self.pages[j]
+        lo = left + start - self.starts[i]
+        hi = origin + end - self.starts[j]
+        if hi > right:  # A literal query ending on the LF between pages.
+            hi = right = right + (2 if self.raw.text.startswith("\r\n", right) else 1)
+        hit = self.raw.hit(lo, hi, lower=left, upper=right)
+        hit.update(page_start=first, page_end=last, text=self.text[start:min(start + 4096, end)])
+        if i != j:
+            # The receipt covers exactly the returned raw context, including
+            # the page heading. Only the searchable passage skips that heading.
+            hit["page_check"] = "跨页识别稿，命中文字略去页标，位置按原稿计算。请对照原页。"
+        return hit
+
+
+def _scan_bodies(text, breaks, gaps):
+    raw = _Body(text, "line", breaks, meta=dict(page_check="识别稿仅作线索，请逐句对照原页。"))
+    start = len(text) - len(_strip_ocr_header(text))
+    labels = []
+    for marker in _SCAN_HEADING.finditer(text, start):
+        if match := parsers._DERIVED_PAGE.fullmatch(marker[0].strip()):
+            labels.append((marker.start(), marker.end(), int(match[3]), int(match[4] or match[3])))
+    bodies, pages = [], []
+    stop = labels[0][0] if labels else len(text)
+    prefix = text[start:stop].strip()
+    if prefix and prefix not in _EMPTY_SCAN:
+        first = bisect_right(breaks, start)
+        offsets = [n - start for n in breaks[first - 1:bisect_right(breaks, stop)]]
+        bodies.append(_Body(text[start:stop], "line", offsets, first, start, raw.meta))
+    for i, (_, a, first, last) in enumerate(labels):
+        check(0 < first <= last, CHANGED)
+        previous = labels[i - 1][3] if i else first - 1
+        b = labels[i + 1][0] if i + 1 < len(labels) else len(text)
+        section = text[a:b].lstrip("\r\n")
+        a = b - len(section)
+        clean = section.strip()
+        empty = not clean or clean in _EMPTY_SCAN
+        if pages and (empty or first != previous + 1):
+            bodies.append(_ScanRun(raw, pages))
+            pages = []
+        # A skipped label and an explicit empty page both interrupt coverage.
+        # Bound expansion of untrusted page numbers in a single Markdown line.
+        missing = range(min(previous + 1, first), last + 1 if empty else first)
+        check(len(gaps) + len(missing) <= 100_000, "请核对识别稿页码范围。")
+        gaps.extend(missing)
+        if not empty:
+            pages.append((a, a + len(section.rstrip("\r\n")), first, last))
+    if pages:
+        bodies.append(_ScanRun(raw, pages))
+    check(bodies or gaps, "未读到可靠正文。")
+    return bodies
+
+
+def _text(path, root, gaps):
+    text, warnings = parsers._read_text_with_fallback(path)
+    check(not warnings and text.strip(), "未读到可靠正文。")
+    breaks = [0] + [m.end() for m in re.finditer(r"\r\n?|\n", text)]
+    if path.name.lower().endswith(_SCAN):
+        return _scan_bodies(text, breaks, gaps)
+    start = 0
+    if path.name.lower().endswith(".snapshot.md"):
+        read_snapshot(path, root)
+        marker = re.search(r"(?m)^## 网页正文\r?\n", text)
+        check(marker, CHANGED)
+        start = marker.end()
+    check(text[start:].strip(), "未读到可靠正文。")
+    first = bisect_right(breaks, start)
+    offsets = [n - start for n in breaks[first - 1:]]
+    return [_Body(text[start:], "line", offsets, first, start)]
+
+
+def _read(cat, info, speaker, lower, upper, gaps, saved):
+    rel = info["relative_path"]
+    path = cat.s.path(cat.kb, rel)
+    if info["edition"] == "confirmed":
+        # Location (for example a field-notes sublibrary) is a retrieval
+        # priority, never a reason to substitute the original transcript.
+        return _turns(cat, path, info, speaker, lower, upper)
+    check(compute_file_sha256(path) == info["source_version"], CHANGED)
+    if (info["source_tier"] in ("cleaned_transcript", "raw_transcript")
+            or speaker or lower is not None or upper is not None):
+        check(cat.project and info["source_tier"] in ("cleaned_transcript", "raw_transcript", "unclassified")
+              and path.suffix.lower() != ".pdf" and not rel.lower().endswith((*_SCAN, ".snapshot.md")),
+              "缺少发言人或时码。")
+        return _turns(cat, path, info, speaker, lower, upper)
+    ext = path.suffix.lower()
+    if ext == ".pdf":
+        return _pdf(cat, path, info, gaps, saved), ()
+    if ext == ".docx":
+        items = parsers._iter_docx_items(read_word(path))
+        parts = [x.text if isinstance(x, Paragraph) else parsers._format_docx_table(x) for x in items]
+        parts = [x for x in parts if x.strip()]
+        check(parts, "未提取到正文。")
+        return [_joined(parts, "paragraph")], ()
+    check(ext in (".txt", ".md", ".markdown"), "缺少可读的正文。")
+    return _text(path, cat.s.roots[cat.kb], gaps), ()
+
+
+def _names(cat, edition, topic, sub_kb, doc_filter):
+    # No exact_phrase SQL filter: that would lose cross-chunk matches.
+    names = set(cat.search_names(topic, sub_kb, edition, None, doc_filter))
+    if cat.project and edition != "original":
+        # Confirming a transcript does not require an existing raw index.
+        # Include the publication even while the confirmed index is pending:
+        # inspect() will then report missing coverage, not a false zero.
+        prefix = normalize_nfc(sub_kb or "").casefold()
+        token = normalize_nfc(doc_filter or "").casefold()
+        for rel, turn in cat.turns.items():
+            if not turn.get("published_id") or (prefix and not rel.casefold().startswith(prefix + "/")):
+                continue
+            if not token or token in rel.casefold() or token in (cat.ann(rel).get("title") or "").casefold():
+                names.add(rel)
+    if edition == "confirmed":
+        return sorted(n for n in names if cat.turns.get(n, {}).get("published_id"))
+    # An unsynced file cannot be assigned a revision. Surface its name, never
+    # its contents, and do not silently turn an empty index into a full scan.
+    root = cat.s.roots[cat.kb]
+    folder = normalize_nfc(topic or sub_kb or "").strip("/").casefold()
+    needle = normalize_nfc(doc_filter or "").casefold()
+    def inaccessible(_):
+        raise InputProblem("目录不可读取，无法确认查找范围。请核对权限或缩小范围。")
+
+    # is_indexable_file reads JSON to distinguish transcripts. Filter first.
+    for directory, dirs, files in root.walk(on_error=inaccessible):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and not (directory / d).is_symlink()
+                   and not (directory / d).is_junction()]
+        if folder:
+            prefix = normalize_nfc(directory.relative_to(root).as_posix()).casefold()
+            if prefix == "." or folder.startswith(prefix + "/"):
+                sub = folder if prefix == "." else folder[len(prefix) + 1:]
+                dirs[:] = [d for d in dirs if normalize_nfc(d).casefold() == sub.split("/")[0]]
+                continue
+        for filename in files:
+            path = directory / filename
+            rel = normalize_nfc(path.relative_to(root).as_posix())
+            if rel not in names and needle in rel.casefold() and parsers.is_indexable_file(path):
+                names.add(rel)
+    return sorted(names)
+
+
+class _Results:
+    """Count the entire scan, retaining at most one byte-limited page of records."""
+    def __init__(self, cursor, budget):
+        self.skip = 0
+        if cursor is not None:
+            match = isinstance(cursor, str) and re.fullmatch(r"[a-f0-9]{24}:(\d{1,15})", cursor)
+            check(match, _CURSOR)
+            self.skip = int(match[1])
+        self.position = self.total = self.offset = self.unread = self.missing = 0
+        self.left, self.rows = budget, []
+
+    def append(self, key, row):
+        if self.position >= self.skip and self.left > 0:
+            cost = size(row) + 1
+            self.rows.append((key, row, cost))
+            self.left -= cost
+        self.position += 1
+
+    def scan(self, bodies, needle, normalized, source):
+        before = self.total
+        for body in bodies:
+            for start, end in _matches(body.text, needle, normalized):
+                if self.position < self.skip:
+                    self.offset += 1
+                if self.position >= self.skip and self.left > 0:
+                    self.append("hits", dict(source, **body.hit(start, end)))
+                else:
+                    self.position += 1
+                self.total += 1
+        return self.total > before
+
+    def page(self, cursor, budget, signature, **data):
+        def token(position):
+            return fingerprint([signature, position])[:24] + ":" + str(position)
+
+        check(cursor is None or (self.skip < self.position and cursor == token(self.skip)), _CURSOR)
+        data.update(total=self.total, offset=self.offset, unread_count=self.unread,
+                    missing_page_count=self.missing, hits=[], unread=[], missing_pages=[],
+                    unknown_ranges=[], next_cursor=None)
+        left = budget - size(data) - 110  # cursor and optional delivery_id
+        delivered = self.skip
+        for key, row, cost in self.rows:
+            if cost > left and delivered == self.skip and key == "hits":
+                # Context may shrink, but never silently drop any matched text.
+                begin = row["start"] - row["context_start"]
+                context = row["context"][begin:begin + row["end"] - row["start"]]
+                row = dict(row, context=context, context_start=row["start"])
+                cost = size(row) + 1
+            if cost > left:
+                break
+            data[key].append(row)
+            left -= cost
+            delivered += 1
+        if delivered < self.position:
+            check(delivered > self.skip, _BUDGET)
+            data["next_cursor"] = token(delivered)
+        check(size(data) <= budget - 64, _BUDGET)
+        return data
+
+
+def _clock(value):
+    if value is None:
+        return None
+    result = seconds(value) if isinstance(value, str) else None
+    check(result is not None, "请用 HH:MM:SS 或 MM:SS 填写发言起始时间。")
+    return result
+
+
+def options(args, *, default_grouping):
+    """Drop only defaults belonging to ranked modes. Never widen a filtered request."""
+    params = args.copy()
+    if params.get("detail") == "auto":
+        params.pop("detail")
+    ranked = {
+        "queries": None, "top_k": 6, "exact_phrase": None, "exclude_doc_filter": None,
+        "tag": None, "clean_status": None, "source_tier": None, "use_glossary_aliases": False,
+        "detail": "compact", "max_chars": 10000, "group_by_source": default_grouping,
+    }
+    unsupported = [key for key, value in ranked.items() if params.pop(key, value) != value]
+    if params.pop("rerank", None) not in (None, False):
+        unsupported.append("rerank")
+    check(not unsupported, "literal 不支持 " + "、".join(unsupported)
+          + "。请只用 query 指定原文，按 max_bytes 续页，或改用其他模式。")
+    return params
+
+
+def search(
+    cat, query, *, edition="auto", sub_kb=None, topic=None, doc_filter=None, speaker=None,
+    start_time=None, end_time=None, normalized=False, cursor=None, max_bytes=8192,
+):
+    """Find every occurrence, including overlaps. Time filters apply to utterance starts."""
+    string(query, 4096, required=True)
+    check(type(normalized) is bool and edition in ("auto", "original", "confirmed"),
+          "请核对检索方式和稿本。")
+    check(type(max_bytes) is int and 1024 <= max_bytes <= 60000, "请将返回上限设为 1024 至 60000 字节。")
+    for value in (topic, sub_kb, doc_filter, speaker):
+        if value is not None:
+            string(value, 1000, required=True)
+    if topic or sub_kb:
+        relative(topic or sub_kb)
+    lower, upper = _clock(start_time), _clock(end_time)
+    check(upper is None or upper > (lower or 0), "结束时间应晚于开始时间。")
+    check(not topic if cat.project else not (sub_kb or speaker or lower is not None or upper is not None
+                                             or edition == "confirmed"), "请核对资料库与筛选条件。")
+    needle = _fold(query)[0] if normalized else query
+    check(needle, "请输入有效的检索文字。")
+    output = _Results(cursor, max_bytes)
+    scope = cat.s
+    scope.ensure()
+    names = _names(cat, edition, topic, sub_kb, doc_filter)
+    scans, versions, saved, groups = set(), [], {}, set()
+    files = unknown = 0
+    for rel in names:
+        gaps = []
+        try:
+            info = cat.inspect(rel, edition)
+            check(edition != "auto" or info["state"] != "stale", CHANGED)
+            bodies, unresolved = _read(cat, info, speaker, lower, upper, gaps, saved)
+            # Only byte-identical originals or validated PDF/recognition pairs
+            # share a group. Matching prose does not establish shared origin.
+            original = cat.turns[rel]["digest"] if info["edition"] == "confirmed" else info["source_version"]
+            if canonical(rel) != rel and (parent := cat.raw_info(canonical(rel))):
+                original = parent["file_hash"]
+        except (ValueError, OSError, RuntimeError, KeyError, TypeError, IndexError, BadZipFile) as exc:
+            reason = str(exc) if str(exc) in (PENDING, UNINDEXED, CHANGED) else "无法读取正文，请核对资料与筛选条件。"
+            output.unread += 1
+            output.append("unread", dict(relative_path=rel, reason=reason))
+            versions.append((rel, reason))
+            continue
+        scans.add(rel)
+        missing = len(unresolved)
+        unknown += missing
+        versions.append((rel, info["revision"], cat.layout(info), info["source_tier"], original, gaps, missing))
+        output.missing += len(gaps)
+        for number in gaps:
+            output.append("missing_pages", dict(relative_path=rel, page=number))
+        # Page the diagnostics too. Requested bounds are not inferred audio times.
+        for segment_id, location, when, reason in unresolved:
+            output.append("unknown_ranges", dict(
+                pin(info), segment_id=segment_id, location=location, reason=reason,
+                time=time_label(when) or None, requested_start=time_label(lower) or None,
+                requested_end=time_label(upper) or None,
+            ))
+        group = fingerprint([scope.library_id, cat.kb, cat.project, original])[:24]
+        source = dict(pin(info), layout=cat.layout(info), source_group=group)
+        if output.scan(bodies, needle, normalized, source):
+            files += 1
+            groups.add(group)
+    cat.validate(scans)
+    for rel, version in saved.items():
+        check(version == fingerprint(scope.db.page_ocr_record(cat.kb, cat.project, rel)), CHANGED)
+    scope.ensure()
+    signature = fingerprint([
+        scope.binding, scope.library_id, scope.project, scope.epoch, scope.space, cat.kb, query,
+        edition, topic, sub_kb, doc_filter, speaker, lower, upper, normalized, versions, saved,
+        output.total, output.position,
+    ])
+    return output.page(
+        cursor, max_bytes, signature, mode="literal", kb=cat.kb, project=scope.project, normalized=normalized,
+        files=files, sources=len(groups), scanned=len(scans), unknown_segments=unknown,
+        partial=bool(output.unread or output.missing or unknown),
+    )
