@@ -243,13 +243,24 @@ if(!sides[0].textContent.includes('〔已遮蔽〕部分农户可能')||
 const counter=await wait('#paper-pairs article:last-child','但〔已遮蔽〕未参加');
 if(!counter.textContent.includes('反例与分歧')||!counter.textContent.includes('删除或未配对'))
   return 'missing deleted counterexample';
-// The native probe has a fixed viewport. Exercise the dialog's own responsive grid.
+// The native probe has a fixed viewport. Exercise the dialog's own wrapping.
 const paper=await wait('.paper-research');
 if(sides[1].getBoundingClientRect().left<sides[0].getBoundingClientRect().right)return 'wide revision layout';
 paper.style.width='420px';
-if(sides[1].getBoundingClientRect().top<sides[0].getBoundingClientRect().bottom||
-   [...paper.querySelectorAll('.ev-dialog-body,#paper-audit,#paper-pairs,.paper-sides,.paper-boundary .paper-tools')]
-     .some(x=>!x.clientWidth||x.scrollWidth>x.clientWidth+1))return 'narrow revision layout';
+// Wait for the actual dialog resize. WebKit may defer scrollbar layout
+// for an offscreen view. Assert both cards and all original width limits.
+await new Promise(resolve=>{
+  const observer=new ResizeObserver(()=>{
+    if(paper.getBoundingClientRect().width<=420){observer.disconnect();resolve();}
+  });
+  observer.observe(paper);
+  setTimeout(()=>{observer.disconnect();resolve();},600);
+});
+const narrowAreas=[...paper.querySelectorAll('.ev-dialog-body,#paper-audit,#paper-pairs,.paper-sides,.paper-boundary .paper-tools')];
+const narrowGap=sides[1].getBoundingClientRect().top-sides[0].getBoundingClientRect().bottom;
+if(narrowGap<0 || paper.getBoundingClientRect().width>420 ||
+   narrowAreas.some(x=>!x.clientWidth||x.scrollWidth>x.clientWidth+1))
+  return 'narrow revision layout '+JSON.stringify([narrowGap,narrowAreas.map(x=>[x.id||x.className,x.clientWidth,x.scrollWidth])]);
 paper.style.removeProperty('width');
 const decision=core.querySelector('select[aria-label="作者标记"]'), order=await wait('#paper-order');
 if(decision.selectedOptions[0].text!=='待核对')return 'unexpected automatic decision';

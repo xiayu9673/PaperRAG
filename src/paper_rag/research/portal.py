@@ -301,9 +301,17 @@ def audit_local_manuscript(
         check(suffix in (".docx", ".md"), "仅支持只读核对 .docx 或 .md 稿件。")
         source = identity(p.stat())
         with p.open("rb") as stream:
-            check(identity(os.fstat(stream.fileno())) == source and p.resolve() == p, DENIED)
+            descriptor = os.fstat(stream.fileno())
+            opened = identity(descriptor)
+            # Windows path and handle APIs can report different ctime fields.
+            # Still require matching file identity, size, mtime and a single
+            # link. Each API must be stable across the read, including ctime.
+            check((opened[:4] == source[:4] if os.name == "nt" else opened == source)
+                  and descriptor.st_nlink == 1 and p.resolve() == p, DENIED)
             raw = stream.read(16 * 1024**2 + 1)
-            check(identity(os.fstat(stream.fileno())) == source and identity(p.stat()) == source, DENIED)
+            after = os.fstat(stream.fileno())
+            check(identity(after) == opened and after.st_nlink == 1
+                  and identity(p.stat()) == source and p.resolve() == p, DENIED)
         check(0 < len(raw) <= 16 * 1024**2, "请选择 16 MB 以内的 DOCX 或 Markdown 稿件。")
         return {"suffix": suffix, "data": base64.b64encode(raw).decode("ascii")}
 

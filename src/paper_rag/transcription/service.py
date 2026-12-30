@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
@@ -168,13 +169,38 @@ def _verified_digest(path, stamp):
         return actual if identity(os.fstat(stream.fileno())) == stamp else None
 
 
-def _playable(path, expected):
-    stamp = identity(path.stat())
-    # Windows ctime can be creation time, not the metadata change clock.
-    verify = _verified_digest.__wrapped__ if os.name == "nt" else _verified_digest
-    if verify(path, stamp) == expected and identity(path.stat()) == stamp:
-        return stamp
-    return None
+def _use_cached_digest():
+    # File replacement and Windows timestamp aliases must not reuse a digest.
+    return os.name != "nt"
+
+
+def _playable(path, expected, *, keep=None):
+    """Check the name and descriptor independently, then retain the checked handle.
+
+    On Windows stat(path) and fstat(fd) need not expose identical metadata
+    immediately after replacing a temporary recording. Never trust the name
+    alone: verify the bytes read through the handle used for playback.
+    """
+    path_stamp = identity(path.stat())
+    cached = _use_cached_digest()
+    if cached and _verified_digest(path, path_stamp) != expected:
+        return None
+    with ExitStack() as opened:
+        stream = opened.enter_context(path.open("rb"))
+        handle_stamp = identity(os.fstat(stream.fileno()))
+        if cached:
+            if handle_stamp != path_stamp:
+                return None
+        elif (handle_stamp[:3] != path_stamp[:3]
+              or hashlib.file_digest(stream, "sha256").hexdigest() != expected):
+            return None
+        if (identity(os.fstat(stream.fileno())) != handle_stamp
+                or identity(path.stat()) != path_stamp or path.is_symlink()):
+            return None
+        if keep is not None:
+            keep(stream)
+            opened.pop_all()
+        return handle_stamp
 
 
 class _VerifiedAudio(StreamingResponse):
@@ -1710,7 +1736,7 @@ class Transcriptions:
             raise InputProblem("这份访谈稿已更改。请先重新打开并核对原件。")
         return row["version"] if row else ""
 
-    def resolve_bound_audio(self, project: str, rel_path: str) -> dict | None:
+    def resolve_bound_audio(self, project: str, rel_path: str, *, keep=None) -> dict | None:
         """Resolve local-only bound recording for a transcript in a writable project."""
         if not project or not rel_path:
             return None
@@ -1773,7 +1799,7 @@ class Transcriptions:
                 audio_dir = _audio_dir(root)
                 cand = check_unlinked(audio_dir / stored, audio_dir)
                 if cand.is_file() and not cand.is_symlink() and cand.suffix.lower() in _AUDIO_SUFFIXES:
-                    stamp = _playable(cand, sha)
+                    stamp = _playable(cand, sha, keep=keep)
                     if stamp:
                         audio_path = cand
             except (InputProblem, OSError):
@@ -1782,7 +1808,7 @@ class Transcriptions:
             try:
                 cand = Path(str(meta["source_path"]))
                 if cand.is_absolute() and not cand.is_symlink() and cand.is_file() and cand.suffix.lower() in _AUDIO_SUFFIXES:
-                    stamp = _playable(cand, sha)
+                    stamp = _playable(cand, sha, keep=keep)
                     if stamp:
                         audio_path = cand
             except OSError:
@@ -1882,11 +1908,24 @@ class Transcriptions:
             raise InputProblem("工作台已切换资料库，请刷新后再回听。")
         project = str(request.query_params.get("project") or "")
         rel_path = str(request.query_params.get("rel_path") or "")
-        resolved = self.resolve_bound_audio(project, rel_path)
+        with ExitStack() as handles:
+            opened = []
+
+            def keep(stream):
+                handles.callback(stream.close)
+                opened.append(stream)
+
+            resolved = self.resolve_bound_audio(project, rel_path, keep=keep)
+            response = self._audio_response(request, resolved, opened)
+            if isinstance(response, _VerifiedAudio):
+                handles.pop_all()  # response closes in finally, including disconnects
+            return response
+
+    @staticmethod
+    def _audio_response(request, resolved, opened):
         expected = request.query_params.get("v")
         if not resolved or not resolved.get("available") or (expected and expected != resolved["audio_sha256"]):
             return JSONResponse({"error": "未找到已关联的本机录音。", "user_message": "未找到已关联的本机录音。"}, status_code=404)
-        audio_path: Path = resolved["path"]
         headers = {
             "Cache-Control": "no-store",
             "Content-Disposition": f"inline; filename*=UTF-8''{quote(resolved['name'])}",
@@ -1906,19 +1945,11 @@ class Transcriptions:
             status = 206
             headers["Content-Range"] = f"bytes {start}-{end-1}/{size}"
         headers["Content-Length"] = str(end - start)
-        try:
-            stream = audio_path.open("rb")
-        except OSError:
+        stream, = opened
+        stamp = resolved["verified_stamp"]
+        if identity(os.fstat(stream.fileno())) != stamp:
             return Response(status_code=404)
-        try:
-            stamp = resolved["verified_stamp"]
-            if identity(os.fstat(stream.fileno())) != stamp:
-                stream.close()
-                return Response(status_code=404)
-            return _VerifiedAudio(stream, stamp, start, end, status, resolved["mime"], headers)
-        except BaseException:
-            stream.close()
-            raise
+        return _VerifiedAudio(stream, stamp, start, end, status, resolved["mime"], headers)
 
     async def _bind_audio(self, request) -> dict:
         length = int(request.headers.get("content-length", "0"))

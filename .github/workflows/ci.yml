@@ -106,6 +106,30 @@ jobs:
         shell: pwsh
         run: uv run python -u -m tests.windows_desktop_smoke
 
+      - name: Verify persistent recording and byte ranges on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          uv run python - <<'PY'
+          import hashlib, io, os, tempfile
+          from pathlib import Path
+          from tests.test_transcription import recording
+          from paper_rag.transcription import service
+          with tempfile.TemporaryDirectory() as folder:
+              root = Path(folder)
+              sample = recording(1)
+              digest = hashlib.sha256(sample).hexdigest()
+              service._persist_audio_binding(root, sha256=digest, name="clip.wav",
+                                             suffix=".wav", stream=io.BytesIO(sample))
+              path = service._audio_dir(root) / (digest + ".wav")
+              with path.open("rb") as stream:
+                  named, opened = path.stat(), os.fstat(stream.fileno())
+                  fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
+                  print("Different Windows metadata fields:", [k for k in fields if getattr(named,k)!=getattr(opened,k)])
+              assert service._playable(path, digest)
+          PY
+          uv run python -m pytest -q tests/test_v27_audio_identity.py tests/test_transcription.py::test_external_imported_transcript_persistent_audio_bind_move_and_unbind tests/test_v27_revision.py::test_direct_clients_resume_exact_review
+
       - name: Verify and restore offline models for release candidates
         if: inputs.release_candidate || startsWith(github.ref, 'refs/heads/codex/release-')
         shell: bash

@@ -115,7 +115,7 @@
   width:min(780px,94vw); height:min(680px,90vh); font-size:14px;
   font-variant-numeric:tabular-nums;
 }
-.paper-research .ev-dialog-body { scrollbar-gutter:stable; overflow-x:hidden; }
+.paper-research .ev-dialog-body { min-width:0; overflow-y:scroll; overflow-x:hidden; }
 .paper-research .ev-dialog-body > * { min-width:0; max-width:100%; }
 .paper-research .paper-tools { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
 .paper-research .paper-tools select { flex:1; min-width:130px; }
@@ -171,12 +171,19 @@
 .paper-research .paper-boundary {margin-block:16px}
 .paper-research .paper-boundary h4 {margin:0}
 .paper-research .paper-flags {color:var(--theory-strong);font-size:14px}
+.paper-research :is(#paper-audit,#paper-result,#paper-pairs,.paper-boundary,.paper-tools,.paper-sides) {
+  min-width:0;
+  max-width:100%;
+  overflow-wrap:anywhere;
+}
 .paper-research .paper-sides {
-  display:grid;
-  grid-template-columns:repeat(auto-fit,minmax(min(100%,236px),1fr));
+  display:flex;
+  flex-wrap:wrap;
   gap:12px;
 }
 .paper-research .paper-sides>div {
+  flex:1 1 236px;
+  max-width:100%;
   background:var(--bg-surface-warm);
   border-radius:var(--radius-sm);
   padding:10px 12px;
