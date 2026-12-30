@@ -48,8 +48,14 @@ jobs:
         run: uv run --locked --python 3.12 pytest -q tests/test_release_copy.py tests/test_p2_ops_and_docs.py::test_p2_24_docs_and_handover_instructions
 
   test:
-    needs: scope
-    if: inputs.release_candidate || needs.scope.outputs.docs_only != 'true'
+    needs: [scope, export-fixture]
+    # For non-release pushes the synthetic exchange is intentionally skipped.
+    # Do not let a failed export turn release testing into a successful skip.
+    if: >-
+      ${{ !cancelled() && needs.scope.result == 'success' &&
+      (needs.export-fixture.result == 'success' ||
+       (needs.export-fixture.result == 'skipped' && !inputs.release_candidate &&
+        !startsWith(github.ref, 'refs/heads/codex/release-') && needs.scope.outputs.docs_only != 'true')) }}
     name: Pytest (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -71,6 +77,34 @@ jobs:
 
       - name: Set up Python 3.12 and sync dependencies
         run: uv sync --python 3.12 --locked
+
+      # Use a single hosted Mac for all three macOS checks. Each direction
+      # still crosses machines and the two archives use independent projects.
+      - name: Retrieve Windows fixture
+        if: runner.os == 'macOS' && needs.export-fixture.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: synthetic-windows-latest
+          path: ${{ runner.temp }}/synthetic-in
+      - name: Restore Windows backup on macOS
+        if: runner.os == 'macOS' && needs.export-fixture.result == 'success'
+        run: uv run --frozen python -m tests.portable_backup consume "${{ runner.temp }}/synthetic-in"
+      - name: Create synthetic backup (macos-latest)
+        if: runner.os == 'macOS' && needs.export-fixture.result == 'success'
+        run: uv run --frozen python -m tests.portable_backup produce "${{ runner.temp }}/synthetic-out"
+      - name: Save synthetic macOS backup for Windows
+        if: runner.os == 'macOS' && needs.export-fixture.result == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-macos-latest
+          path: |
+            ${{ runner.temp }}/synthetic-out/PaperRAG-*.zip
+            ${{ runner.temp }}/synthetic-out/synthetic-evaluation.json
+            ${{ runner.temp }}/synthetic-out/synthetic-consistency.json
+            ${{ runner.temp }}/synthetic-out/synthetic-consistency.html
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
 
       - name: Check shell entry points
         shell: bash
@@ -227,13 +261,9 @@ jobs:
           Write-Host "install.ps1 syntax OK"
 
   export-fixture:
-    name: Create synthetic backup (${{ matrix.os }})
+    name: Create synthetic backup (windows-latest)
     if: inputs.release_candidate || startsWith(github.ref, 'refs/heads/codex/release-')
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     env:
       PYTHONUTF8: "1"
       HF_HUB_OFFLINE: "1"
@@ -244,7 +274,7 @@ jobs:
       - run: uv run --frozen python -m tests.portable_backup produce "${{ runner.temp }}/synthetic-out"
       - uses: actions/upload-artifact@v4
         with:
-          name: synthetic-${{ matrix.os }}
+          name: synthetic-windows-latest
           path: |
             ${{ runner.temp }}/synthetic-out/PaperRAG-*.zip
             ${{ runner.temp }}/synthetic-out/synthetic-evaluation.json
@@ -255,17 +285,10 @@ jobs:
           overwrite: true
 
   import-fixture:
-    name: Restore ${{ matrix.source }} backup on ${{ matrix.os }}
-    needs: export-fixture
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            source: macos-latest
-          - os: macos-latest
-            source: windows-latest
+    name: Restore macOS backup on Windows
+    if: inputs.release_candidate || startsWith(github.ref, 'refs/heads/codex/release-')
+    needs: [test, export-fixture]
+    runs-on: windows-latest
     env:
       PYTHONUTF8: "1"
       HF_HUB_OFFLINE: "1"
@@ -275,6 +298,6 @@ jobs:
       - run: uv sync --python 3.12 --frozen
       - uses: actions/download-artifact@v4
         with:
-          name: synthetic-${{ matrix.source }}
+          name: synthetic-macos-latest
           path: ${{ runner.temp }}/synthetic-in
       - run: uv run --frozen python -m tests.portable_backup consume "${{ runner.temp }}/synthetic-in"

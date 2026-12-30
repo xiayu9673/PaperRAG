@@ -590,7 +590,12 @@ def main(checks=exercise):
         sock.bind(("127.0.0.1", 0))
         base = f"http://127.0.0.1:{sock.getsockname()[1]}"
         app = create_app(engine=engine, llm_transport_override=fake)
-        server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+        # Closing Chromium can reset a streaming connection while Windows is
+        # still delivering the final event. Give requests time to drain, then
+        # cancel only this fixture's abandoned connections and run ASGI shutdown.
+        server = uvicorn.Server(uvicorn.Config(
+            app, log_level="warning", lifespan="on", timeout_graceful_shutdown=3,
+        ))
         thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
         thread.start()
         try:
@@ -609,12 +614,24 @@ def main(checks=exercise):
                     page.set_default_navigation_timeout(30000)
                     checks(page, engine, base, requests)
                     assert not errors, errors
+                    # Dispose contexts before the browser process, so event
+                    # streams and downloads can close in their owning page.
+                    for context in list(browser.contexts):
+                        context.close()
                 finally:
                     browser.close()
         finally:
             server.should_exit = True
-            thread.join(10)
+            thread.join(20)
+            assert not thread.is_alive(), "Studio fixture did not finish shutdown"
+            assert server.lifespan.shutdown_event.is_set() and not server.lifespan.shutdown_failed
             engine.close()
+            # Check on Windows that the corrected index is no longer open.
+            corrected = cfg.index_dir / "corrected.db"
+            if corrected.is_file():
+                probe = corrected.with_suffix(".closed")
+                corrected.rename(probe)
+                probe.rename(corrected)
 
 
 if __name__ == "__main__":

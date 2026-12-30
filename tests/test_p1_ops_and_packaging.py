@@ -421,12 +421,24 @@ def test_release_requires_same_commit_cross_platform_checks() -> None:
     assert "workflow_call" in ci.get("on", ci.get(True, {}))  # PyYAML parses "on" as True
     checks = ci["jobs"]
     platforms = {"macos-latest", "windows-latest"}
-    for name in ("test", "export-fixture"):
-        assert platforms <= set(checks[name]["strategy"]["matrix"]["os"])
-    restore = checks["import-fixture"]
-    assert restore["needs"] == "export-fixture"
-    directions = {(pair["source"], pair["os"]) for pair in restore["strategy"]["matrix"]["include"]}
-    assert {("macos-latest", "windows-latest"), ("windows-latest", "macos-latest")} <= directions
+    assert platforms <= set(checks["test"]["strategy"]["matrix"]["os"])
+    win_export, mac, win_restore = (checks[k] for k in ("export-fixture", "test", "import-fixture"))
+    assert win_export["runs-on"] == win_restore["runs-on"] == "windows-latest"
+    assert "export-fixture" in mac["needs"] and "test" in win_restore["needs"]
+    assert "inputs.release_candidate" in win_restore["if"]
+    assert "needs.export-fixture.result == 'success'" in mac["if"]
+    for sender, receiver, name in [(win_export, mac, "synthetic-windows-latest"),
+                                   (mac, win_restore, "synthetic-macos-latest")]:
+        for job, tool, stage in [(sender, "upload-artifact", "produce"),
+                                 (receiver, "download-artifact", "consume")]:
+            artifact, = [s for s in job["steps"] if tool in s.get("uses", "") and s["with"]["name"] == name]
+            command, = [s for s in job["steps"] if "tests.portable_backup " + stage in s.get("run", "")]
+            for step in (artifact, command):
+                assert not step.get("continue-on-error")
+                if job is mac:
+                    assert "runner.os == 'macOS'" in step["if"]
+                    assert "needs.export-fixture.result == 'success'" in step["if"]
+            assert (job["steps"].index(command) < job["steps"].index(artifact)) == (stage == "produce")
     assert not any(checks[key].get("continue-on-error") for key in ("test", "export-fixture", "import-fixture"))
     assert "inputs.release_candidate" in checks["export-fixture"]["if"]
     assert any("pytest" in step.get("run", "") and not step.get("continue-on-error")
