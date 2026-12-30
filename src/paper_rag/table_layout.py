@@ -434,6 +434,39 @@ def _heading(row):
     return all(_DATE.fullmatch(s) for s in numbers)
 
 
+def _year_subhead(upper, lower, first):
+    """A repeated, unmerged year may have a labelled second header tier."""
+    if (
+        len(upper) < 3
+        or not (lower[0] and lower[0].text and first[0] and first[0].text)
+        or not _numbers(first)
+        or not all(
+            p and p.text and p.colspan == p.rowspan == 1
+            for row in (upper, lower)
+            for p in row[1:]
+        )
+    ):
+        return False
+    years = [p.text for p in upper[1:]]
+    labels = [p.text for p in lower[1:]]
+    if (
+        len(set(years)) == len(years)
+        or not all(re.fullmatch(r"(?:19|20)\d{2}(?:年度?)?", s) for s in years)
+        or any(_NUMBER.fullmatch(s) for s in labels)
+        or len(set(zip(years, labels))) != len(labels)
+    ):
+        return False
+    # A named observation with categorical values must remain in the body.
+    # Require a header stub and period cues, or an explicit metric axis.
+    stub = lower[0].text
+    if stub in {"指标", "指标名称", "统计指标", "时段", "时期"}:
+        return True
+    return (
+        (upper[0] and upper[0].text in {"年度", "年份", "年", stub})
+        or stub in {"项目", "名称", "类别", "品名", "地区", "区域", "分项"}
+    ) and all(_DATE.search(s) or re.search(r"当期|累计|本年", s) for s in labels)
+
+
 def _header_depth(matrix):
     """Cross a baseline only if it continues the header, never a data span."""
     if not _heading(matrix[0]):
@@ -454,7 +487,12 @@ def _header_depth(matrix):
             and any(p and p.text for p in following[1:])
             and _numbers(matrix[i + 2])
         )
-        if not (reach > depth or any(p and p.colspan > 1 for p in row) or wrapped):
+        if not (
+            reach > depth
+            or any(p and p.colspan > 1 for p in row)
+            or wrapped
+            or (i == 0 and len(matrix) >= 3 and _year_subhead(row, following, matrix[2]))
+        ):
             break
         depth += 1
     return depth

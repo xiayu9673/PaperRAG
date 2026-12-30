@@ -368,7 +368,9 @@ def _cell_period(table, col_header, label, time_fields):
         word = _flat(value)
         if field in ("月份", "月") and re.fullmatch(r"\d{1,2}", word):
             word += "月"
-        if field.lower() in ("季度", "quarter") and re.fullmatch(r"[一二三四1-4]", word):
+        if field.lower() in ("季度", "quarter") and re.fullmatch(
+            r"[一二三四1-4]", word
+        ):
             word += "季度"
         if not _PERIOD.fullmatch(word):
             return "待核", printed
@@ -396,7 +398,9 @@ def _measure(cell):
     if match := _NON_ADDITIVE.search(words):
         return match[0]
     for note in cell.get("notes", ()):
-        if re.search(r"平均|均值|中位", note) and re.search(r"均为|均按|本表|各项", note):
+        if re.search(r"平均|均值|中位", note) and re.search(
+            r"均为|均按|本表|各项", note
+        ):
             return "平均或中位数"
     if _CUMULATIVE.search(words):
         return "累计"
@@ -417,6 +421,52 @@ def _sum_warning(cell, kind):
     if kind not in ("", "时点数", "时点存量", "累计"):
         return f"「{kind}」不能直接加总，请按原表口径核对。"
     return ""
+
+
+_BASIS_BREAK = re.compile(
+    r"不(?:应|可|宜|能|得|作|具)(?:直接|简单|进行|作)?(?:同比|环比|比较|对比|可比)|"
+    r"无可比性|不可比|不能横比|"
+    r"(?:分母|统计范围|调查对象|样本范围|计算基数|口径)(?:由[^。；]{1,32}?(?:改为|变为|改用|调整为)|"
+    r"(?:发生|已有|有所|已|有|存在|前后|各年|年度间|并)?(?:不同|不一|变化|改变|变动|调整|改为|改用|已变|变更|差异))|"
+    r"(?:改用|改变|调整|更换|变更)(?:统计)?(?:分母|口径|基数)|"
+    r"not\s+(?:directly\s+)?comparable",
+    re.I,
+)
+
+
+def _flag_basis_changes(output, gaps):
+    """Warn only within the supplied pages, never bind an unverified detached note."""
+
+    def conflict(words):
+        text = "".join(words)
+        return bool(
+            _BASIS_BREAK.search(text) or _BASIS_BREAK.search(re.sub(r"\s+", "", text))
+        )
+
+    blocked = {}
+    hints = {}
+    for gap in gaps:
+        if not gap.get("note") or not conflict([gap["note"]]):
+            continue
+        # Only use the adjacent, unambiguous reference resolved by cells().
+        # A note with no matching table number stays a separate review region.
+        prev = gap.get("previous_hint")
+        if prev:
+            hints[(gap["layer"], prev["page"], prev["table"])] = gap["page"]
+    for c in output:
+        here = c["layer"], c["page"], c["table"]
+        group = c["layer"], *c["origin"]
+        if conflict(c["notes"]):
+            blocked[group] = f"第 {c['page']} 页表注提示统计口径变化，请核对后再比较。"
+        elif here in hints:
+            blocked[group] = (
+                f"第 {hints[here]} 页有同号表注提示口径可能变化，请先对照原页。"
+            )
+    for c in output:
+        reason = blocked.get((c["layer"], *c["origin"]))
+        if reason:
+            c["basis_warning"] = reason
+            c["warning"] += reason
 
 
 def cells(pages, binding, *, unresolved=None):
@@ -716,7 +766,9 @@ def cells(pages, binding, *, unresolved=None):
                     else:
                         _unit_warning(entry, t, row, source, labels)
                         if date == "待核":
-                            entry["warning"] += "日期缺失、无效或与行列不符，请核对原表时点。"
+                            entry["warning"] += (
+                                "日期缺失、无效或与行列不符，请核对原表时点。"
+                            )
                         kind = _measure(entry)
                         if kind:
                             entry["measure_kind"] = kind
@@ -732,6 +784,7 @@ def cells(pages, binding, *, unresolved=None):
                     reason="未能确定表格行列，请核对原页",
                 )
             )
+    _flag_basis_changes(output, unresolved)
     return output
 
 
@@ -792,6 +845,8 @@ def calculate(chosen, op, direction=""):
         "相减或算变化率要先后选两格，合计可选两至十六格。",
     )
     first = chosen[0]
+    for cell in chosen:
+        check(not cell.get("basis_warning"), cell.get("basis_warning", ""))
     check(
         not any(c.get("value_kind") == "text" for c in chosen),
         "选中的格子含文字，请只选取口径一致的数值。",
@@ -802,10 +857,7 @@ def calculate(chosen, op, direction=""):
     )
     check(
         all(
-            not c.get("ambiguous")
-            and c["box"]
-            and c["header"]
-            and c["label"]
+            not c.get("ambiguous") and c["box"] and c["header"] and c["label"]
             for c in chosen
         ),
         "时点、行名、表头或格子位置不明确，请回看原页。",
