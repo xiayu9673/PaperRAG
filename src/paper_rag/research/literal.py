@@ -31,7 +31,7 @@ from paper_rag.review_text import mark_times, parse_turns, seconds, time_label
 from paper_rag.store import normalize_nfc
 from paper_rag.web_snapshot import read_snapshot
 
-_CURSOR = "筛选范围、资料或版本发生变化，请从第一页重新查找。"
+_CURSOR = "筛选范围、资料版本或缺页展开方式发生变化，请从第一页重新查找。"
 _BUDGET = "本页无法容纳一条完整记录，请提高 max_bytes 或缩小范围。"
 _PUNCT = str.maketrans("“”‘’，。！？：；", "\"\"'',.!?:;")
 # In this subset every non-space code point folds to one character. Leave
@@ -40,6 +40,7 @@ _SIMPLE = re.compile(r"[\x00-\x7f\u3400-\u4dbf\u4e00-\u9fff“”‘’，。！
 _SCAN = (".ocr.md", ".oxr.md")
 _EMPTY_SCAN = {"<!-- 本地 OCR 未识别到文本内容 -->", "<!-- OXR 未识别到文本内容 -->"}
 _SCAN_HEADING = re.compile(r"(?m)^## \[.*?\]\r?$")
+_PAGE_SAMPLE = 3
 
 
 def _fold(text):
@@ -370,62 +371,109 @@ def _names(cat, edition, topic, sub_kb, doc_filter):
     return sorted(names)
 
 
-class _Results:
-    """Count the entire scan, retaining at most one byte-limited page of records."""
-    def __init__(self, cursor, budget):
-        self.skip = 0
-        if cursor is not None:
-            match = isinstance(cursor, str) and re.fullmatch(r"[a-f0-9]{24}:(\d{1,15})", cursor)
-            check(match, _CURSOR)
-            self.skip = int(match[1])
-        self.position = self.total = self.offset = self.unread = self.missing = 0
-        self.left, self.rows = budget, []
+class _Window:
+    """Keep only the rows that could be delivered in this request."""
+    def __init__(self, skip, budget):
+        self.skip, self.left = skip, budget
+        self.count, self.rows = 0, []
 
     def append(self, key, row):
-        if self.position >= self.skip and self.left > 0:
+        if self.count >= self.skip and self.left > 0:
             cost = size(row) + 1
             self.rows.append((key, row, cost))
             self.left -= cost
-        self.position += 1
+        self.count += 1
+
+    def pages(self, rel, numbers):
+        # Skip an arbitrarily long prefix/suffix without building page rows.
+        stop = self.count + len(numbers)
+        index = min(len(numbers), max(0, self.skip - self.count))
+        self.count += index
+        while index < len(numbers) and self.left > 0:
+            self.append("missing_pages", dict(relative_path=rel, page=numbers[index]))
+            index += 1
+        self.count = stop
+
+
+class _Results:
+    """Scan once per request. Keep diagnostics separate so they never displace hits."""
+    def __init__(self, cursor, budget):
+        position, self.diagnostics_only = 0, False
+        if cursor is not None:
+            match = isinstance(cursor, str) and re.fullmatch(r"[a-f0-9]{24}:(d?)(\d{1,15})", cursor)
+            check(match, _CURSOR)
+            self.diagnostics_only, position = bool(match[1]), int(match[2])
+        self.hits = _Window(0, 0) if self.diagnostics_only else _Window(position, budget)
+        self.diagnostics = _Window(position if self.diagnostics_only else 0, budget)
+        self.unread = self.missing = 0
+        self.summaries = []
+
+    def add_gaps(self, rel, gaps, expand):
+        if not gaps:
+            return
+        # Overlapping or repeated OCR labels do not represent extra pages.
+        pages = sorted(set(gaps))
+        self.missing += len(pages)
+        if expand:
+            self.diagnostics.pages(rel, pages)
+        else:
+            self.summaries.append(dict(
+                relative_path=rel, missing_page_count=len(pages), sample_pages=pages[:_PAGE_SAMPLE],
+            ))
+
+    def finish_gaps(self):
+        # The entire response uses one row format. Preserve legacy rows for
+        # small totals, even if they belong to several different files.
+        for row in self.summaries:
+            if self.missing > _PAGE_SAMPLE:
+                self.diagnostics.append("missing_pages", row)
+            else:
+                self.diagnostics.pages(row["relative_path"], row["sample_pages"])
 
     def scan(self, bodies, needle, normalized, source):
-        before = self.total
+        hits = self.hits
+        before = hits.count
         for body in bodies:
             for start, end in _matches(body.text, needle, normalized):
-                if self.position < self.skip:
-                    self.offset += 1
-                if self.position >= self.skip and self.left > 0:
-                    self.append("hits", dict(source, **body.hit(start, end)))
+                if hits.count >= hits.skip and hits.left > 0:
+                    hits.append("hits", dict(source, **body.hit(start, end)))
                 else:
-                    self.position += 1
-                self.total += 1
-        return self.total > before
+                    hits.count += 1
+        return hits.count > before
 
     def page(self, cursor, budget, signature, **data):
-        def token(position):
-            return fingerprint([signature, position])[:24] + ":" + str(position)
+        def token(window, position):
+            suffix = ("d" if window is self.diagnostics else "") + str(position)
+            return fingerprint([signature, suffix])[:24] + ":" + suffix
 
-        check(cursor is None or (self.skip < self.position and cursor == token(self.skip)), _CURSOR)
-        data.update(total=self.total, offset=self.offset, unread_count=self.unread,
+        windows = (self.diagnostics,) if self.diagnostics_only else (self.hits, self.diagnostics)
+        first = windows[0]
+        check(cursor is None or (first.skip < first.count and cursor == token(first, first.skip)), _CURSOR)
+        offset = self.hits.count if self.diagnostics_only else self.hits.skip
+        data.update(total=self.hits.count, offset=offset, unread_count=self.unread,
                     missing_page_count=self.missing, hits=[], unread=[], missing_pages=[],
                     unknown_ranges=[], next_cursor=None)
         left = budget - size(data) - 110  # cursor and optional delivery_id
-        delivered = self.skip
-        for key, row, cost in self.rows:
-            if cost > left and delivered == self.skip and key == "hits":
-                # Context may shrink, but never silently drop any matched text.
-                begin = row["start"] - row["context_start"]
-                context = row["context"][begin:begin + row["end"] - row["start"]]
-                row = dict(row, context=context, context_start=row["start"])
-                cost = size(row) + 1
-            if cost > left:
+        delivered = 0
+        for window in windows:
+            position = window.skip
+            for key, row, cost in window.rows:
+                if cost > left and not delivered and key == "hits":
+                    # Context may shrink, but never silently drop any matched text.
+                    begin = row["start"] - row["context_start"]
+                    context = row["context"][begin:begin + row["end"] - row["start"]]
+                    row = dict(row, context=context, context_start=row["start"])
+                    cost = size(row) + 1
+                if cost > left:
+                    break
+                data[key].append(row)
+                left -= cost
+                delivered += 1
+                position += 1
+            if position < window.count:
+                check(delivered, _BUDGET)
+                data["next_cursor"] = token(window, position)
                 break
-            data[key].append(row)
-            left -= cost
-            delivered += 1
-        if delivered < self.position:
-            check(delivered > self.skip, _BUDGET)
-            data["next_cursor"] = token(delivered)
         check(size(data) <= budget - 64, _BUDGET)
         return data
 
@@ -459,11 +507,13 @@ def options(args, *, default_grouping):
 def search(
     cat, query, *, edition="auto", sub_kb=None, topic=None, doc_filter=None, speaker=None,
     start_time=None, end_time=None, normalized=False, cursor=None, max_bytes=8192, exclude_drafts=None,
+    expand_missing_pages=False,
 ):
     """Find every occurrence, including overlaps. Time filters apply to utterance starts."""
     string(query, 4096, required=True)
     check(type(normalized) is bool and edition in ("auto", "original", "confirmed"),
           "请核对检索方式和稿本。")
+    check(type(expand_missing_pages) is bool, "expand_missing_pages 请用 true 或 false。")
     check(type(max_bytes) is int and 1024 <= max_bytes <= 60000, "请将返回上限设为 1024 至 60000 字节。")
     for value in (topic, sub_kb, doc_filter, speaker):
         if value is not None:
@@ -507,20 +557,21 @@ def search(
         except (ValueError, OSError, RuntimeError, KeyError, TypeError, IndexError, BadZipFile) as exc:
             reason = str(exc) if str(exc) in (PENDING, UNINDEXED, CHANGED) else "无法读取正文，请核对资料与筛选条件。"
             output.unread += 1
-            output.append("unread", dict(relative_path=rel, reason=reason))
+            output.diagnostics.append("unread", dict(relative_path=rel, reason=reason))
             versions.append((rel, reason))
             continue
         scans.add(rel)
         missing = len(unresolved)
         unknown += missing
+        # Bind even the non-sampled gaps to the cursor without retaining whole
+        # page lists for every document until the end of a library-wide scan.
+        gap_version = fingerprint(gaps) if gaps else None
         versions.append((rel, info["revision"], cat.layout(info), info["source_tier"],
-                         cat.ann(rel).get("material_kind") or "", original, gaps, missing))
-        output.missing += len(gaps)
-        for number in gaps:
-            output.append("missing_pages", dict(relative_path=rel, page=number))
+                         cat.ann(rel).get("material_kind") or "", original, gap_version, missing))
+        output.add_gaps(rel, gaps, expand_missing_pages)
         # Page the diagnostics too. Requested bounds are not inferred audio times.
         for segment_id, location, when, reason in unresolved:
-            output.append("unknown_ranges", dict(
+            output.diagnostics.append("unknown_ranges", dict(
                 pin(info), segment_id=segment_id, location=location, reason=reason,
                 time=time_label(when) or None, requested_start=time_label(lower) or None,
                 requested_end=time_label(upper) or None,
@@ -532,6 +583,7 @@ def search(
         if output.scan(bodies, needle, normalized, source):
             files += 1
             groups.add(group)
+    output.finish_gaps()
     cat.validate(scans)
     for rel, version in saved.items():
         check(version == fingerprint(scope.db.page_ocr_record(cat.kb, cat.project, rel)), CHANGED)
@@ -539,7 +591,7 @@ def search(
     signature = fingerprint([
         scope.binding, scope.library_id, scope.project, scope.epoch, scope.space, cat.kb, query,
         edition, topic, sub_kb, doc_filter, speaker, lower, upper, normalized, versions, saved,
-        output.total, output.position, excluded_by_type, exclude, excluded_drafts,
+        output.hits.count, output.diagnostics.count, expand_missing_pages, excluded_by_type, exclude, excluded_drafts,
     ])
     return output.page(
         cursor, max_bytes, signature, mode="literal", kb=cat.kb, project=scope.project, normalized=normalized,

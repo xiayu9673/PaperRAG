@@ -6,8 +6,9 @@ import functools
 import threading
 from typing import Literal
 
-from mcp.server.mcpserver import MCPServer
+from paper_rag.mcp_registry import KnowledgeServer
 from mcp.types import ToolAnnotations
+from pydantic import StrictBool
 
 from paper_rag import __version__
 from paper_rag.evidence_resolver import canonical
@@ -270,6 +271,8 @@ class Local:
                 args.pop("mode")
                 check(not args.pop("cross_interview", False), "逐字检索不拆问，请关闭跨访谈分查。")
                 return literal.search(cat, **literal.options(args, default_grouping=True))
+            check(args.pop("expand_missing_pages", False) is False,
+                  "expand_missing_pages 只适用于 mode='literal'。")
             for key, default in (("normalized", False), ("start_time", None), ("end_time", None)):
                 check(args.pop(key, default) == default, f"{key} 只适用于 mode='literal'。")
             return reading.search(cat, receipt=self.records_delivery, **args)
@@ -304,7 +307,7 @@ class Local:
 def server(project, dispatch, *, write=False, studio=False):
     if isinstance(dispatch, Local):
         write = write and dispatch.write
-    mcp = MCPServer(name="paper-rag", version=__version__, log_level="ERROR", instructions=INSTRUCTIONS)
+    mcp = KnowledgeServer(name="paper-rag", version=__version__, log_level="ERROR", instructions=INSTRUCTIONS)
 
     def register(fn):
         @functools.wraps(fn)
@@ -315,6 +318,20 @@ def server(project, dispatch, *, write=False, studio=False):
             values.apply_defaults()
             args = dict(values.arguments)
             try:
+                if fn.__name__ == "kb_status" and args.pop("connection_only", False):
+                    # Describe only this registry, never a grant. In particular a
+                    # diagnostic must not create a pending Studio authorization.
+                    from paper_rag.mcp_check import identity
+                    if isinstance(dispatch, Local):
+                        dispatch.s.ensure()
+                    return reading.pack(identity(mcp, "studio" if studio else "project",
+                                                 "write" if write else "read"))
+                # Do not send a new default-only argument to a running
+                # older Studio bridge. Never drop an explicit detail request.
+                if fn.__name__ in ("search_primary", "search_theory") and args.get("expand_missing_pages") is False:
+                    args.pop("expand_missing_pages")
+                if fn.__name__ == "search_primary" and args.get("exclude_drafts") is None:
+                    args.pop("exclude_drafts", None)
                 data = dispatch(fn.__name__, args)
                 if fn.__name__ == "get_research_brief" and not write and data.get("can_submit"):
                     # A host may expose a read-only subset of a writable dispatcher.
@@ -344,8 +361,9 @@ def server(project, dispatch, *, write=False, studio=False):
         return run
 
     @register
-    def kb_status() -> str:
-        """当前研究项目和理论库内的文件与独立资料数。"""
+    def kb_status(connection_only: StrictBool = False) -> str:
+        """当前研究项目和理论库内的文件与独立资料数。仅检查助手连接可传 connection_only=true，
+        只说明本进程的工具、版本和接入范围，不读取资料、不发起授权，也不能证明项目授权有效。"""
 
     @register
     def list_primary_projects() -> str:
@@ -416,6 +434,7 @@ def server(project, dispatch, *, write=False, studio=False):
         end_time: str | None = None,
         cross_interview: bool = False,
         exclude_drafts: bool | None = None,
+        expand_missing_pages: bool = False,
     ) -> str:
         """最多六种问法，优先确认稿。cross_interview=True 跨访谈分查并按来源分组。可用 queries 指定各方分问，省略时尝试拆分整问。
         interview.queries 按顺序列出实际问法，not_visible 只标记本页未逐字出现的编号。whole_outside 是整问前列未入选的来源数。
@@ -430,7 +449,9 @@ def server(project, dispatch, *, write=False, studio=False):
         节选的 omitted_before/after 是前后省略字数。visible_questions 和 omitted_questions 标注已见和未见的逐字问法编号。
         mode="literal" 逐项查找单个 query 的全部出现位置，可选 sub_kb、doc_filter、edition、speaker，
         按发言段起点筛选 [start_time,end_time)，格式 HH:MM:SS。normalized 可忽略大小写、空白并规范常用标点。
-        不按 top_k 截断或合并同源结果。保留原参数传 cursor=next_cursor，partial 为真时仍有范围未查全。"""
+        不按 top_k 截断或合并同源结果。保留原参数传 cursor=next_cursor，partial 为真时仍有范围未查全。
+        literal 先返回命中。缺页总数超过 3 时，missing_pages 按文件列出 missing_page_count 和前 3 个页码 sample_pages。
+        设 expand_missing_pages=true 从头逐页列出。缺页不能判定为无命中。"""
 
     @register
     def search_theory(
@@ -449,6 +470,7 @@ def server(project, dispatch, *, write=False, studio=False):
         max_bytes: int = 8192,
         cursor: str | None = None,
         normalized: bool = False,
+        expand_missing_pages: bool = False,
     ) -> str:
         """检索理论与相反观点。命中条目可用 relative_path、edition、revision 展开。
         detail="auto" 在预算内补全已选片段。按来源分组时，additional_hits 是同一稿本的其他命中，
@@ -458,7 +480,9 @@ def server(project, dispatch, *, write=False, studio=False):
         节选的 omitted_before/after 是前后省略字数。visible_questions 和 omitted_questions 标注已见和未见的逐字问法编号。
         mode="literal" 逐项查找单个 query 的全部位置，可选 topic、doc_filter。
         normalized 可忽略大小写、空白并规范常用标点。不按 top_k 截断或合并同源结果。
-        保留原参数传 cursor=next_cursor，partial 为真时仍有范围未查全，识别稿请核对影印页。"""
+        保留原参数传 cursor=next_cursor，partial 为真时仍有范围未查全，识别稿请核对影印页。
+        literal 先返回命中。缺页总数超过 3 时，missing_pages 按文件列出 missing_page_count 和前 3 个页码 sample_pages。
+        设 expand_missing_pages=true 从头逐页列出。缺页不能判定为无命中。"""
 
     @register
     def get_document_outline(
@@ -629,6 +653,7 @@ def server(project, dispatch, *, write=False, studio=False):
         ) -> str:
             """只读核对本地 DOCX 或 Markdown 稿件：位置级脚注、顺序引注、改稿差异与引语核验（自动先查研究本再直查双库）。
             quote_view 可选 priority（疑似原话优先）、likely（疑似引语按稿序）、all（全部引号）。默认综合报告用 priority，section="quotes" 用 all。
+            短概念和专名可在 all 查看。短答、否定、数值及带出处的候选需核实语境，排序本身不代表已核实。
             focus 指定对照稿（单稿时为当前稿）的核心原句，aliases 传关联词组，如 ["别称=全称"]。section="argument" 查跨段线索。section="revision" 分页核对论点及证据边界变化，改判由作者决定。"""
 
         if write:
@@ -686,8 +711,15 @@ def remote(project, port, readonly):
                     f"http://127.0.0.1:{port}/api/evidence/research/bridge",
                     json=dict(session=token, project=project, readonly=readonly, tool=tool, args=args),
                 )
-                check(response.is_success, DENIED)
-                return response.json()
+                if response.status_code == 403:
+                    raise InputProblem("项目授权或记录已变化，请在「论文研究」中重新核对。")
+                check(response.is_success, "工作台未能处理该请求，请核对两端版本和项目授权。")
+                result = response.json()
+                if not response.headers.get("X-PaperRAG-Research") and "hits" in result:
+                    if tool == "search_primary" and args.get("mode") != "literal":
+                        # A pre-2.8 Studio did not distinguish author drafts.
+                        result["draft_notice"] = "工作台版本较旧，可能包含作者旧稿。引用前请另核原始证据。"
+                return result
         except httpx.HTTPError:
             raise InputProblem("未连接工作台，请检查本机端口。重试提交时沿用原请求编号。") from None
 

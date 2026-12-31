@@ -1659,7 +1659,10 @@ def create_app(
                 result = await anyio.to_thread.run_sync(evidence.handle, action, body)
             if isinstance(result, Response):
                 return result
-            return JSONResponse(result, headers={"Cache-Control": "no-store"})
+            headers = {"Cache-Control": "no-store"}
+            if action == "research/bridge":
+                headers["X-PaperRAG-Research"] = "draft-filter"
+            return JSONResponse(result, headers=headers)
         except sqlite3.IntegrityError:
             return _err("关联已存在或已失效，请刷新后核对。", 409)
         except Exception as exc:
@@ -3552,23 +3555,38 @@ def create_app(
         except Exception as exc:
             return _err(exc, 400, action="save")
 
+    from paper_rag import mcp_check
+    checking_mcp = False
+
+    async def api_settings_mcp_check(request: Request) -> JSONResponse:
+        """Check only the local installation shown in this workspace."""
+        nonlocal checking_mcp
+        if request.headers.get("x-paperrag-library") != library["id"]:
+            return _err("当前窗口的资料库无法确认，请刷新后再检查连接。", 409)
+        body, err = await _read_json_dict(request)
+        if err is not None:
+            return err
+        if set(body) - {"mode", "symptom"}:
+            return _err("只需选择连接权限和遇到的问题。")
+        if checking_mcp:
+            return _err("本机正在检查连接，请等待这次检查结束。", 409)
+        checking_mcp = True
+        try:
+            cfg = active_engine.config
+            result = await mcp_check.diagnose(cfg.config_path, **body, active=cfg)
+            return JSONResponse(result, headers={"Cache-Control":"no-store"})
+        except InputProblem as exc:
+            return _err(exc)
+        finally:
+            checking_mcp = False
+
     async def api_settings_mcp(request: Request) -> JSONResponse:
         """Build copyable snippets for this installation without exporting model credentials."""
         mode = request.query_params.get("mode", "read")
         if mode not in ("read", "full"):
             return _err("不支持的 MCP 权限模式。")
-        bin_dir = Path(sys.executable).absolute().parent
-        command = bin_dir / ("paper-rag-mcp.exe" if sys.platform == "win32" else "paper-rag-mcp")
-        args = []
-        if not command.is_file():
-            command = bin_dir / "python.exe" if sys.platform == "win32" else Path(sys.executable)
-            args = ["-m", "paper_rag.mcp_server"]
-        env = {
-            "PAPER_RAG_CONFIG": str(active_engine.config.config_path.resolve()),
-            "HF_HUB_OFFLINE": "1",
-            "PAPER_RAG_MCP_READ_ONLY": "1" if mode == "read" else "0",
-        }
-        spec = {"command": str(command), "args": args, "env": env}
+        spec = mcp_check.local_spec(active_engine.config.config_path, mode)
+        command, args, env = spec["command"], spec["args"], spec["env"]
         lines = [
             "[mcp_servers.paper-rag]",
             "command = " + json.dumps(str(command), ensure_ascii=False),
@@ -5358,6 +5376,7 @@ def create_app(
         Route("/api/search", api_search, methods=["POST"]),
         Route("/api/settings/reranker", api_settings_reranker_put, methods=["PUT"]),
         Route("/api/settings/mcp", api_settings_mcp, methods=["GET"]),
+        Route("/api/settings/mcp/check", api_settings_mcp_check, methods=["POST"]),
         Route("/api/settings/llm", api_settings_llm_get, methods=["GET"]),
         Route("/api/settings/llm", api_settings_llm_put, methods=["PUT"]),
         Route("/api/settings/llm/test", api_settings_llm_test, methods=["POST"]),

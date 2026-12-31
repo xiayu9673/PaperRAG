@@ -18,12 +18,13 @@ from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
-from pydantic import StrictInt
+from pydantic import StrictBool, StrictInt
 
 from paper_rag import __version__
 from paper_rag.config import load_config, validate_project_name
 from paper_rag.feedback import InputProblem, explain, OperationProblem
 from paper_rag import scan_pages, source_roles
+from paper_rag.mcp_registry import KnowledgeServer
 from paper_rag.indexer import DualKnowledgeEngine, gap_destination
 from paper_rag.research.legacy_bibliography import legacy_ris_fields
 from paper_rag.review_core import ReviewCore
@@ -497,7 +498,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         "写入需核对本次客户端实际开放的工具和授权。可用 save_research_entry 提交候选，交由研究者确认。"
         "可用 add_kb_gap、update_kb_gap 管理待补清单。"
     )
-    mcp = MCPServer(
+    mcp = KnowledgeServer(
         name="paper-rag",
         version=__version__,
         instructions=instructions,
@@ -543,6 +544,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         normalized: bool = False,
         cursor: str | None = None,
         max_bytes: int | None = None,
+        expand_missing_pages: bool = False,
     ) -> str:
         """检索全局【理论文献库】（theory_kb，中英混合检索 + 可开关本地重排器，支持多问法、来源去重与紧凑预算）。
 
@@ -563,15 +565,19 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
             normalized: 仅 literal 可选，忽略大小写、空白并规范常用标点，仍返回原文位置。
             cursor: 仅 literal，保留原参数传 next_cursor 续取。partial 为真时仍有范围未查全。
             max_bytes: 仅 literal，按字节分页（默认 8192，范围 1024..60000），不按 top_k 截断或合并同源结果。
+            expand_missing_pages: 仅 literal，先返回命中。缺页总数超过 3 时，missing_pages 按文件列出 missing_page_count 和前 3 个页码 sample_pages。设为 true 从头逐页列出。缺页不能判定为无命中。
         """
         if mode == "literal":
             return _literal_result(
                 "theory", query=query, topic=topic, doc_filter=doc_filter, normalized=normalized,
+                expand_missing_pages=expand_missing_pages,
                 cursor=cursor, max_bytes=8192 if max_bytes is None else max_bytes,
                 queries=queries, top_k=top_k, exclude_doc_filter=exclude_doc_filter, tag=tag,
                 exact_phrase=exact_phrase, rerank=rerank, group_by_source=group_by_source,
                 detail=detail, max_chars=max_chars,
             )
+        if expand_missing_pages is not False:
+            return _json_error("expand_missing_pages 只适用于 mode='literal'。")
         if normalized or cursor is not None or max_bytes is not None:
             return _json_error("normalized、cursor 和 max_bytes 只适用于 mode='literal'。")
         try:
@@ -648,6 +654,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         end_time: str | None = None,
         cross_interview: bool = False,
         exclude_drafts: bool | None = None,
+        expand_missing_pages: bool = False,
     ) -> str:
         """检索按「论文项目 -> 一手子库」分区的【一手资料库】（primary_kb）。
 
@@ -676,10 +683,13 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
             normalized: 仅 literal 可选，忽略大小写、空白并规范常用标点，仍返回原文位置。
             cursor: 仅 literal，保留原参数传 next_cursor 续取。partial 为真时仍有范围未查全。
             max_bytes: 仅 literal，按字节分页（默认 8192，范围 1024..60000），不按 top_k 截断或合并同源结果。
+            expand_missing_pages: 仅 literal，先返回命中。缺页总数超过 3 时，missing_pages 按文件列出 missing_page_count 和前 3 个页码 sample_pages。设为 true 从头逐页列出。缺页不能判定为无命中。
             start_time: 仅 literal，筛选发言段起点，含本时刻（HH:MM:SS 或 MM:SS）。
             end_time: 仅 literal，筛选发言段起点，不含本时刻。
             cross_interview: 指定项目后跨访谈分查，queries 可列各方分问。按来源分组，返回 JSON，可按 max_bytes 和 cursor 续页。interview.whole_outside 表示整问前列未入选的来源数。
         """
+        if mode != "literal" and expand_missing_pages is not False:
+            return _json_error("expand_missing_pages 只适用于 mode='literal'。")
         if cross_interview:
             from paper_rag.research import reading
             if not (project or "").strip() or mode == "literal":
@@ -701,6 +711,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         if mode == "literal":
             return _literal_result(
                 "primary", project=project, query=query, sub_kb=sub_kb, doc_filter=doc_filter,
+                expand_missing_pages=expand_missing_pages,
                 exclude_drafts=exclude_drafts,
                 edition=edition, speaker=speaker, start_time=start_time, end_time=end_time,
                 normalized=normalized, cursor=cursor, max_bytes=8192 if max_bytes is None else max_bytes,
@@ -1545,13 +1556,20 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
             return _json_error(explain(exc, "sync"))
 
     @mcp.tool(annotations=read_only)
-    def kb_status(task_id: str | None = None, request_id: str | None = None) -> str:
+    def kb_status(task_id: str | None = None, request_id: str | None = None,
+                  connection_only: StrictBool = False) -> str:
         """查看本机版本、双库状态及最近同步。传 task_id 或 request_id 中的一项查看进度、失败项及结果。
         task.meta.searchable_count 为本次已可检索的资料数，remaining_count 未知时为 null。
         重试任务仅统计本次处理范围。未传编号时返回运行中任务和最近五项记录。
         连接超时不等于同步失败。stage=interrupted 表示执行进程已中断，retryable 表示可重试。
+        仅检查助手连接时单独传 connection_only=true，只返回服务范围、版本、权限模式和工具标识，不打开资料库或查询任务。
         """
         from paper_rag import sync_jobs
+        if connection_only:
+            if task_id is not None or request_id is not None:
+                return _json_error("检查连接时请去掉任务和请求编号。")
+            from paper_rag.mcp_check import identity
+            return json.dumps(identity(mcp, "general", "read" if retrieval_only else "full"))
         try:
             engine = get_engine()
             if task_id is not None or request_id is not None:
@@ -1734,6 +1752,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
     ) -> str:
         """只读核对本地 DOCX 或 Markdown 稿件：位置级脚注、顺序引注、改稿差异与引语核验（先查研究本，未登记者自动直查双库）。
         quote_view 可选 priority（疑似原话优先）、likely（疑似引语按稿序）、all（全部引号）。默认综合报告用 priority，section="quotes" 用 all。
+            短概念和专名可在 all 查看。短答、否定、数值及带出处的候选需核实语境，排序本身不代表已核实。
         focus 指定对照稿（单稿时为当前稿）的核心原句，aliases 传关联词组，如 ["别称=全称"]。section="argument" 查跨段线索。section="revision" 分页核对论点及证据边界变化，改判由作者决定。"""
         try:
             from paper_rag.research import reading

@@ -751,7 +751,7 @@
         const hint=partial?[`仅收到 ${rows.length} / ${report.quote_count} 处，请重新核对稿件。`]:[];
         if(count)hint.push(`研究记录 ${count.bound} 处，发言或引注线索 ${count.strong} 处，其他疑似引语 ${count.possible} 处。`);
         if(rows.length>likely.length)hint.push(picker.value==="all"
-          ?`疑似概念或短语 ${rows.length-likely.length} 处。`
+          ?`疑似概念或短语 ${rows.length-likely.length} 处。请按语境检查人名、专名和简短回答。`
           :`另有 ${rows.length-likely.length} 处疑似概念或短语，可选「所有引号」查看。`);
         el("quote-hint").textContent=hint.join(" ");
         el("quote-rows").innerHTML=list.slice(start,end).map(quoteRow).join("");

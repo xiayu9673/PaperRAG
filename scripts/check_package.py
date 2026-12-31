@@ -8,7 +8,7 @@ _MODULES = (
     "review_edits", "review_export", "review_index", "review_jobs", "review_mcp",
     "review_policy", "review_routes", "review_rules", "review_text", "review_web",
     "cli", "indexer", "store", "sync_jobs", "sync_locks", "sync_worker",
-    "embedder", "reranker", "model_loading", "ranking", "source_roles",
+    "embedder", "reranker", "model_loading", "ranking", "source_roles", "mcp_check", "mcp_registry",
 )
 
 

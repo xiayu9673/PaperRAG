@@ -6313,6 +6313,82 @@ function mcpAgentPrompt(connection) {
   return paragraphs.join("\n\n");
 }
 
+function bindMcpCheck(root, configMode) {
+  const panel = root.querySelector("#mcp-check");
+  const mode = panel.querySelector("#mcp-check-mode");
+  const symptom = panel.querySelector("#mcp-check-symptom");
+  const run = panel.querySelector("#btn-mcp-check");
+  const status = panel.querySelector("#mcp-check-status");
+  const result = panel.querySelector("#mcp-check-result");
+  let sequence = 0;
+  function clear() {
+    sequence++;
+    status.textContent = "";
+    result.replaceChildren();
+    run.disabled = false;
+    run.textContent = "运行诊断";
+  }
+  configMode.addEventListener("change", () => {
+    mode.value = configMode.value;
+    clear();
+  });
+  mode.addEventListener("change", clear);
+  symptom.addEventListener("change", clear);
+  panel.addEventListener("toggle", () => { if (!panel.open) clear(); });
+
+  run.addEventListener("click", async () => {
+    if (run.disabled || !panel.open) return;
+    clear();
+    const seq = sequence;
+    const choice = {mode: mode.value, symptom: symptom.value};
+    const current = () => panel.isConnected && panel.open && seq === sequence;
+    run.disabled = true;
+    status.textContent = "正在本机检查服务和工具列表…";
+    try {
+      const data = await api("/api/settings/mcp/check", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(choice),
+      });
+      if (!current()) return;
+      if (data.ok !== true || data.mode !== choice.mode || typeof data.passed !== "boolean" ||
+          !data.summary || !data.copy_text || !data.assistant_prompt) {
+        throw new Error();
+      }
+      const count = data.tool_count == null ? "未取得工具列表" : `列出 ${data.tool_count} 个工具`;
+      const state = value => value === "pass" ? "通过" : value === "fail" ? "未通过" : "未检查";
+      result.innerHTML = `
+        <ol class="settings-steps">${data.next_steps.map(step => `<li>${esc(step)}</li>`).join("")}</ol>
+        <div class="settings-action-row">
+          <button type="button" class="btn btn-sm btn-secondary" id="btn-copy-mcp-check">复制脱敏结果</button>
+          <button type="button" class="btn btn-sm btn-secondary" id="btn-copy-mcp-assistant">复制助手核对指令</button>
+        </div>
+        <details class="settings-card" id="mcp-check-details">
+          <summary class="settings-card-title">逐项结果与复制内容</summary>
+          <p class="settings-note">工作台 ${esc(data.version)} · ${esc(count)}，预期 ${esc(data.expected_count)} 个${data.tool_signature ? " · 工具标识 " + esc(data.tool_signature) : ""}</p>
+          <ul class="settings-steps">${data.checks.map(item =>
+            `<li><strong>${esc(item.label)}（${state(item.state)}）</strong> ${esc(item.detail)}</li>`
+          ).join("")}</ul>
+          <label>脱敏结果<textarea readonly rows="4" spellcheck="false">${esc(data.copy_text)}</textarea></label>
+          <label>助手核对指令<textarea readonly rows="4" spellcheck="false">${esc(data.assistant_prompt)}</textarea></label>
+        </details>`;
+      result.querySelector("#btn-copy-mcp-check").addEventListener("click", () =>
+        copyPlainText(data.copy_text, "已复制脱敏结果"));
+      result.querySelector("#btn-copy-mcp-assistant").addEventListener("click", () =>
+        copyPlainText(data.assistant_prompt, "已复制助手核对指令"));
+      status.textContent = data.summary;
+      run.textContent = data.passed ? "重新诊断" : "重试诊断";
+    } catch (err) {
+      if (!current()) return;
+      status.textContent = [400, 409].includes(err.status) ? issueMessage(err)
+        : "未收到有效的诊断结果。请确认本机工作台正在运行，再点「重试诊断」。";
+      run.textContent = "重试诊断";
+    } finally {
+      if (current()) run.disabled = false;
+    }
+  });
+  return clear;
+}
+
 async function openSettingsModal(initialTab = "clipper", onClose = null) {
   const validTab = ["clipper", "llm", "transcription", "reranker", "mcp", "backup"].includes(initialTab) ? initialTab : "clipper";
   let savedModel = false;
@@ -6499,6 +6575,33 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
           <button type="button" id="btn-copy-mcp" class="btn btn-primary" disabled>复制本机配置</button>
         </div>
       </details>
+      <section aria-label="通用 MCP 服务">
+        <details class="settings-card" id="mcp-check">
+          <summary class="settings-card-title">连接诊断</summary>
+          <p class="settings-note">只检查本机通用 MCP 服务，不检查项目专用连接。诊断不会读写研究资料、更改权限或重启助手。本机检查通过不代表助手已注册工具。</p>
+          <div class="settings-action-row">
+            <label>检查模式
+              <select id="mcp-check-mode" class="select-sm">
+                <option value="read">只读模式 · 16 个工具</option>
+                <option value="full">完整模式 · 20 个工具</option>
+              </select>
+            </label>
+            <label>遇到的问题
+              <select id="mcp-check-symptom" class="select-sm">
+                <option value="unknown">不确定，先检查</option>
+                <option value="not_found">助手找不到服务</option>
+                <option value="disconnected">连接中断</option>
+                <option value="missing_tools">工具或参数不全</option>
+                <option value="timeout">等待超时</option>
+                <option value="permission">权限不足</option>
+              </select>
+            </label>
+            <button type="button" class="btn btn-primary" id="btn-mcp-check">运行诊断</button>
+          </div>
+          <p id="mcp-check-status" class="settings-card-title" role="status"></p>
+          <div id="mcp-check-result"></div>
+        </details>
+      </section>
       <div id="review-agent-settings"></div>
       <div class="modal-footer">
         <button type="button" class="btn btn-ghost" onclick="closeModal()">关闭</button>
@@ -6598,16 +6701,22 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
       };
       format.addEventListener("change", showMcp);
       mode.addEventListener("change", showMcp);
+      let clearMcpCheck;
+      const openMcp = () => {
+        clearMcpCheck ??= bindMcpCheck(root, mode);
+        showMcp();
+      };
       copy.addEventListener("click", () => {
         preview.select();
         copyPlainText(preview.value, "已复制本机 MCP 配置");
       });
       if (validTab === "transcription") window.TranscriptionUI?.settings(root);
-      if (validTab === "mcp") showMcp();
+      if (validTab === "mcp") openMcp();
       if (validTab === "backup") backupSettings(root);
       const switchSettingsTab = (tabName) => {
+        if (tabName !== "mcp") clearMcpCheck?.();
         if (tabName === "transcription") window.TranscriptionUI?.settings(root);
-        if (tabName === "mcp") showMcp();
+        if (tabName === "mcp") openMcp();
         if (tabName === "backup") backupSettings(root);
         tabBtns.forEach((b) => {
           const isAct = b.dataset.settingsTab === tabName;

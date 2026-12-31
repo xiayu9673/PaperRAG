@@ -3510,7 +3510,8 @@ html, body {
 }
 
 #mcp-preview,
-#mcp-prompt {
+#mcp-prompt,
+#mcp-check textarea {
   display: block;
   resize: vertical;
   width: 100%;
@@ -3523,12 +3524,29 @@ html, body {
   max-height: 210px;
 }
 
-#mcp-prompt {
+#mcp-prompt,
+#mcp-check textarea {
   font: 13px/1.65 var(--font-sans);
   overflow-wrap: anywhere;
   field-sizing: content;
   max-height: 148px;
 }
+
+#mcp-check { overflow-wrap: anywhere; }
+#mcp-check label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  color: var(--ink-secondary);
+  font-size: 13px;
+}
+#mcp-check > .settings-action-row { align-items: end; }
+#mcp-check > .settings-action-row label { flex: 1 1 155px; }
+#mcp-check .select-sm { min-width: 0; }
+#mcp-check-result > * + * { margin-top: 10px; }
+#mcp-check-details { background: var(--bg-surface); }
+#mcp-check-status { margin-bottom: 0; }
+#mcp-check-status:empty, #mcp-check-result:empty { margin: 0; }
 
 .settings-tab-btn {
   border: none;

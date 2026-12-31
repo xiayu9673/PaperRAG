@@ -171,6 +171,15 @@ def _cmd_seed_templates(args: argparse.Namespace) -> int:
         engine.close()
 
 
+def _cmd_mcp_check(args: argparse.Namespace) -> int:
+    import anyio
+    from paper_rag.mcp_check import diagnose
+
+    result = anyio.run(diagnose, args.config, args.mode, args.symptom)
+    print(json.dumps(result, ensure_ascii=False, indent=2) if args.json else result["copy_text"])
+    return 0 if result["passed"] else 1
+
+
 def _cmd_studio(args: argparse.Namespace) -> int:
     from paper_rag.web_server import create_app
     import uvicorn
@@ -251,6 +260,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_seed = sub.add_parser("seed-templates", help="初始化社科学术标准理论子库与一手子库模板")
     p_seed.add_argument("--project", default="default", help="一手库目标项目名（默认 default）")
     p_seed.set_defaults(func=_cmd_seed_templates)
+
+    from paper_rag.mcp_check import MODES, SYMPTOMS
+    probe = sub.add_parser("mcp-check", help="独立检查本机通用 MCP 服务，不读取资料或修改助手配置")
+    probe.add_argument("--mode", choices=MODES, default="read", help="只读 read 或完整 full，不改变当前助手权限")
+    probe.add_argument("--symptom", choices=SYMPTOMS, default="unknown", help="选择遇到的问题以查看对应建议")
+    probe.add_argument("--json", action="store_true", help="返回脱敏检查结果和助手核对指令")
+    probe.set_defaults(func=_cmd_mcp_check)
 
     p_studio = sub.add_parser("studio", help="启动 Paper RAG Studio 本地可视化工作台服务")
     p_studio.add_argument("--host", default="127.0.0.1")
