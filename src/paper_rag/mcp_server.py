@@ -12,6 +12,8 @@ import logging
 import os
 import re
 import sys
+import threading
+from contextlib import contextmanager
 from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
@@ -21,7 +23,7 @@ from pydantic import StrictInt
 from paper_rag import __version__
 from paper_rag.config import load_config, validate_project_name
 from paper_rag.feedback import InputProblem, explain, OperationProblem
-from paper_rag import scan_pages
+from paper_rag import scan_pages, source_roles
 from paper_rag.indexer import DualKnowledgeEngine, gap_destination
 from paper_rag.research.legacy_bibliography import legacy_ris_fields
 from paper_rag.review_core import ReviewCore
@@ -58,7 +60,17 @@ _engine: DualKnowledgeEngine | None = None
 _review_bundle: tuple[DualKnowledgeEngine, ReviewCore, ReviewIndex] | None = None
 
 
+_init_lock = threading.RLock()
+
+
 def get_engine() -> DualKnowledgeEngine:
+    # Simultaneous first MCP calls arrive on different SDK worker threads.
+    # Share initialization only. Searches and model inference run outside it.
+    with _init_lock:
+        return _current_engine()
+
+
+def _current_engine() -> DualKnowledgeEngine:
     global _engine
     if _engine is None:
         cfg = load_config()
@@ -74,8 +86,12 @@ def get_engine() -> DualKnowledgeEngine:
 
 def get_review_bundle() -> tuple[ReviewCore, ReviewIndex]:
     """Return a ReviewCore + ReviewIndex bound to the current active engine."""
+    with _init_lock:
+        return _current_review(get_engine())
+
+
+def _current_review(eng):
     global _review_bundle
-    eng = get_engine()
     if _review_bundle is None or _review_bundle[0] is not eng:
         if _review_bundle is not None:
             try:
@@ -86,6 +102,32 @@ def get_review_bundle() -> tuple[ReviewCore, ReviewIndex]:
         rindex = ReviewIndex(eng, core)
         _review_bundle = (eng, core, rindex)
     return _review_bundle[1], _review_bundle[2]
+
+
+@contextmanager
+def _primary_batch(engine, questions, mode, rerank):
+    """Give a costly group a chance to deliver before the next cold group.
+
+    Single questions, non-ranked work, custom backends and already encoded
+    groups bypass this queue. The query-vector hint is used for scheduling
+    only. Every call still resolves filters, permissions and results afresh.
+    """
+    from paper_rag.ranking import digest
+    from paper_rag.reranker import DEFAULT_RERANKER_MODEL, LocalReranker
+
+    model = getattr(engine, "reranker", None)
+    if (len(questions) < 2 or mode not in ("hybrid", "semantic")
+            or type(model) is not LocalReranker or model.model_name != DEFAULT_RERANKER_MODEL
+            or not (engine.config.reranker.enabled if rerank is None else rerank)
+            or all(engine._vectors.get((engine.embedder.model_name, digest(q))) is not None
+                   for q in questions)):
+        yield
+        return
+    with engine._primary_queries_lock:
+        # A library switch while waiting invalidates this invocation.
+        if get_engine() is not engine:
+            raise InputProblem("资料库已切换，请重新连接后再查。")
+        yield
 
 
 _BACKTICK_RUN_RE = re.compile(r"`+")
@@ -146,6 +188,7 @@ def _format_hits(
     exact_phrase=None,
     speaker=None,
     source_tiers=None,
+    drafts_excluded=False,
 ) -> str:
     requested = top_k if top_k is not None else len(hits)
     effective = max(1, requested)
@@ -160,7 +203,7 @@ def _format_hits(
         else:
             reason = (f"在 `{kb}` 知识库中未检索到匹配片段。"
                       "可核对同步状态、放宽筛选范围或改用关键词检索。")
-        return counts(0, 0) + "\n" + reason
+        return counts(0, 0) + "\n" + reason + (source_roles.NOTICE if drafts_excluded else "")
 
     from paper_rag.evidence_resolver import canonical as _canonical
     from paper_rag.ranking import primary_source_tier
@@ -209,6 +252,8 @@ def _format_hits(
         )
     else:
         header_note = "[一手资料库检索结果 — 原话只读溯源：严禁擅自改写/润色引号内受访者原话]"
+    if drafts_excluded:
+        header_note += " " + source_roles.NOTICE
     blocks: list[str] = []
     upgrades = []
     catalogs = {}
@@ -259,7 +304,10 @@ def _format_hits(
             if h.sub_kb:
                 meta_parts.append(f"一手子库={h.sub_kb}")
             tier = (source_tiers or {}).get(source_key(h)) or primary_source_tier(h)
-            if tier:
+            if tier == "working_draft":
+                label = source_roles.LABELS.get(h.draft_basis, "作者旧稿")
+                meta_parts.append(f"资料用途={label}，请另核原始证据")
+            elif tier:
                 meta_parts.append(f"证据层级={tier_labels.get(tier, tier)}")
             if h.review_version:
                 meta_parts.append("版本=忠实校对稿")
@@ -268,6 +316,8 @@ def _format_hits(
                     meta_parts.append(f"segment_id={h.segment_id}")
             elif h.review_stale:
                 meta_parts.append("版本=原始资料（原件已更新，旧校对稿待重新核对）")
+            elif tier=="working_draft":
+                meta_parts.append("版本=文件原文")
             elif edition == "auto":
                 meta_parts.append("版本=原始资料（尚无确认校对稿）")
             else:
@@ -582,7 +632,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         tag: str | None = None,
         clean_status: Literal["raw", "needs_review", "cleaned", "verified"] | None = None,
         speaker: str | None = None,
-        source_tier: Literal["policy", "fieldnotes", "cleaned_transcript", "raw_transcript"] | None = None,
+        source_tier: Literal["policy", "fieldnotes", "cleaned_transcript", "raw_transcript", "unclassified", "working_draft"] | None = None,
         mode: Literal["hybrid", "semantic", "keyword", "literal"] = "hybrid",
         exact_phrase: str | None = None,
         rerank: bool | None = None,
@@ -597,6 +647,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         start_time: str | None = None,
         end_time: str | None = None,
         cross_interview: bool = False,
+        exclude_drafts: bool | None = None,
     ) -> str:
         """检索按「论文项目 -> 一手子库」分区的【一手资料库】（primary_kb）。
 
@@ -611,7 +662,9 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
             tag: 可选，按桌面工作台标注的自定义标签筛选。
             clean_status: 可选，按清洗校对状态筛选（raw/needs_review/cleaned/verified）。
             speaker: 可选，按发言人姓名/标签过滤。明确标为书面材料的文件不参与发言人筛选。
-            source_tier: 可选，按四层证据性质筛选（policy/fieldnotes/cleaned_transcript/raw_transcript）。
+            source_tier: 可按材料性质筛选，working_draft 仅查作者旧稿与疑似稿件，原话请核对一手来源。
+            exclude_drafts: 排序检索默认排除标为作者旧稿或按名称识别的疑似稿件，false 可一并检索。
+                literal 默认查全，true 才排除。名称判断可在工作台标注中纠正。
             mode: "hybrid"（默认）、"semantic"、"keyword" 或 "literal"（按单个 query 逐项查全文，须传 project，可选 sub_kb、doc_filter、edition、speaker）。
             exact_phrase: 可选，精确匹配原话片段或特定代号，最多 4096 字。
             rerank: 可选，是否启用本地 Cross-Encoder 重排精排（默认 None 跟随 config.toml 全局开关，传 True/False 可单次覆盖）。
@@ -641,12 +694,14 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
                     use_glossary_aliases=use_glossary_aliases, group_by_source=True, detail=detail,
                     normalized=normalized, start_time=start_time, end_time=end_time, cursor=cursor,
                     max_bytes=max_chars if max_bytes is None else max_bytes, cross_interview=True,
+                    exclude_drafts=exclude_drafts,
                 )))
             except Exception as exc:
                 return _json_error(explain(exc, "search"))
         if mode == "literal":
             return _literal_result(
                 "primary", project=project, query=query, sub_kb=sub_kb, doc_filter=doc_filter,
+                exclude_drafts=exclude_drafts,
                 edition=edition, speaker=speaker, start_time=start_time, end_time=end_time,
                 normalized=normalized, cursor=cursor, max_bytes=8192 if max_bytes is None else max_bytes,
                 queries=queries, top_k=top_k, exclude_doc_filter=exclude_doc_filter, tag=tag,
@@ -702,56 +757,64 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
             from paper_rag.research.catalog import allows_speaker, material
             from paper_rag.review_text import _header as _parse_speaker_header
 
+            draft_scope = source_roles.mode(exclude_drafts, source_tier)
+            stats = {}
             merged: list[SearchHit] = []
             kinds = {}
             tiers = {}
             seen_keys: set[tuple[str, str, str, str | int]] = set()
-            for q_item, is_alias in expanded_jobs:
-                batch = eng.search_primary(
-                    query=q_item,
-                    project=project,
-                    sub_kb=sub_kb,
-                    top_k=fetch_k,
-                    doc_filter=doc_filter,
-                    exclude_doc_filter=exclude_doc_filter,
-                    tag=tag,
-                    clean_status=clean_status,
-                    mode="keyword" if is_alias else mode,
-                    exact_phrase=exact_phrase,
-                    rerank=False if is_alias else rerank,
-                    review_index=rindex,
-                )
-                for h in batch:
-                    key = h.project, canonical(h.relative_path)
-                    if key not in kinds:
-                        kinds[key] = eng.studio_store.material_kind(*key)
-                    kind = kinds[key]
-                    if kind:
-                        tiers[key] = material("primary", key[1], {"material_kind": kind},
-                                              "confirmed" if h.review_version else "original")
-                    if source_tier and (tiers.get(key) or primary_source_tier(h)) != source_tier:
-                        continue
-                    if speaker:
-                        if not allows_speaker(key[1], kind):
+            with _primary_batch(eng, q_list, mode, rerank):
+                for q_item, is_alias in expanded_jobs:
+                    batch = eng.search_primary(
+                        query=q_item,
+                        project=project,
+                        sub_kb=sub_kb,
+                        top_k=fetch_k,
+                        doc_filter=doc_filter,
+                        exclude_doc_filter=exclude_doc_filter,
+                        tag=tag,
+                        clean_status=clean_status,
+                        mode="keyword" if is_alias else mode,
+                        exact_phrase=exact_phrase,
+                        rerank=False if is_alias else rerank,
+                        review_index=rindex, draft_scope=draft_scope, timing_out=stats,
+                    )
+                    for h in batch:
+                        key = h.project, canonical(h.relative_path)
+                        if key not in kinds:
+                            kinds[key] = eng.studio_store.material_kind(*key)
+                        kind = kinds[key]
+                        if h.draft_basis:
+                            tiers[key] = "working_draft"
+                            if speaker or is_alias:
+                                continue
+                        elif kind:
+                            tiers[key] = material("primary", key[1], {"material_kind": kind},
+                                                  "confirmed" if h.review_version else "original")
+                        if source_tier and (tiers.get(key) or primary_source_tier(h)) != source_tier:
                             continue
-                        active = False
-                        utterance = []
-                        for line in h.content.splitlines():
-                            parsed = _parse_speaker_header(line)
-                            if parsed:
-                                active = parsed[0] == speaker
-                            if active:
-                                utterance.append(line)
-                        if not utterance or (exact_phrase and exact_phrase not in "\n".join(utterance)):
-                            continue
-                        h.content = "\n".join(utterance)
-                    position = (h.chunk_index if detail=="auto" and group_by_source and not speaker
-                                else h.segment_id or h.chunk_index)
-                    k = (h.project, h.relative_path, h.review_version or "", position)
-                    if k not in seen_keys:
-                        seen_keys.add(k)
-                        merged.append(h)
+                        if speaker:
+                            if not allows_speaker(key[1], kind):
+                                continue
+                            active = False
+                            utterance = []
+                            for line in h.content.splitlines():
+                                parsed = _parse_speaker_header(line)
+                                if parsed:
+                                    active = parsed[0] == speaker
+                                if active:
+                                    utterance.append(line)
+                            if not utterance or (exact_phrase and exact_phrase not in "\n".join(utterance)):
+                                continue
+                            h.content = "\n".join(utterance)
+                        position = (h.chunk_index if detail=="auto" and group_by_source and not speaker
+                                    else h.segment_id or h.chunk_index)
+                        k = (h.project, h.relative_path, h.review_version or "", position)
+                        if k not in seen_keys:
+                            seen_keys.add(k)
+                            merged.append(h)
 
+            source_roles.verify_hits(eng.studio_store, merged)
             return _format_hits(
                 merged,
                 top_k=top_k,
@@ -760,7 +823,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
                 speaker=speaker,
                 kb="primary",
                 edition=edition,
-                source_tiers=tiers,
+                source_tiers=tiers, drafts_excluded=stats.get("drafts_excluded", False),
                 engine=eng,
                 detail=detail,
                 max_chars=safe_budget,
@@ -800,76 +863,85 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         return _project_local(project)
 
     def _read_target(kb, project, relative_path, doc_id, edition, revision, review_version=None):
-        """Numeric IDs are local to one index. Never infer a project from a conflicting ID."""
+        """Resolve once and keep the checked scope until the response is ready."""
+        from paper_rag.research.catalog import CHANGED, MISSING, numbered_source
+
+        if kb not in ("primary", "theory") or edition not in ("auto", "original", "confirmed"):
+            raise InputProblem("请核对知识库和稿本。")
         if edition == "confirmed" and kb != "primary":
             raise InputProblem("理论文献库没有校对稿版本，请选择原件。")
+        if review_version:
+            if kb != "primary" or edition == "original":
+                raise InputProblem("确认稿版本与请求稿本不符。请重新检索。")
+            edition = "confirmed"
         if relative_path:
             if doc_id is not None:
                 raise InputProblem("请使用相对路径和版本，勿同时指定数字编号。")
             if kb == "primary" and not (project or "").strip():
                 raise InputProblem("按路径读取一手材料时请指定项目。")
-            return project, relative_path, edition
-        if type(doc_id) is not int or doc_id <= 0:
+        elif type(doc_id) is not int or not 0 < doc_id < 2**63:
             raise InputProblem("资料编号无效。请提供有效的 doc_id 或 relative_path。")
-        if review_version and (kb != "primary" or edition == "original"):
-            raise InputProblem("确认稿版本与请求稿本不符。请重新检索。")
-        eng = get_engine()
-        def lookup(store):
-            with store._lock:
-                return store._conn.execute(
-                    "SELECT project,relative_path FROM documents WHERE doc_id=?", (doc_id,)
-                ).fetchone()
+        elif kb == "primary" and project is not None and not project.strip():
+            raise InputProblem(MISSING)
 
-        rec = None
-        if kb == "primary" and edition != "original":
-            idx = get_review_bundle()[1]
-            if edition == "confirmed" or review_version:
-                idx.refresh(project)
-                rec = lookup(idx.store)
-                if not rec:
-                    raise InputProblem("没有找到对应的确认校对稿，可能已撤回或原件已变更。请重新检索。")
-                edition = "confirmed"
-            elif lookup(idx.store):
-                raise InputProblem("原稿与确认稿可能同号。请用项目、相对路径和版本重新读取。")
-        if not rec:
-            rec = lookup(eng.get_store(kb))
-            edition = "original"
-        if not rec or (kb == "primary" and project is not None and
-                       normalize_nfc(project.strip()) != rec["project"]):
-            raise InputProblem("当前范围没有这份资料。请核对项目并重新检索。")
-        project, rel = rec["project"], rec["relative_path"]
-        if revision is not None:
-            cat = _local_for_read(kb, project or None).s.catalog(kb)
-            cat.resolve(doc_id=doc_id, edition=edition, revision=revision)
-        return project, rel, edition
+        try:
+            inferred = None
+            if kb == "primary" and doc_id is not None and project is None:
+                # There is no default project for a numeric reference. Recheck
+                # this identity inside the chosen scope, including any collision.
+                (project, inferred), _ = numbered_source(
+                    get_engine().primary_store, get_review_bundle()[1], doc_id, edition
+                )
+            cat = _local_for_read(kb, project if kb == "primary" else None).s.catalog(kb)
+            cat.s.ensure()
+            info = cat.resolve(relative_path, doc_id=doc_id, edition=edition, revision=revision)
+            if inferred is not None and inferred != info["relative_path"]:
+                raise InputProblem(CHANGED)
+        except InputProblem as exc:
+            if doc_id is not None and edition == "confirmed" and str(exc) in (MISSING, CHANGED):
+                raise InputProblem("没有找到对应的确认校对稿，可能已撤回或原件已变更。请重新检索。") from None
+            raise
+        if review_version is not None and info["review_version"] != review_version:
+            raise InputProblem("所指定的校对稿版本（review_version）已过期或已撤回，请重新检索。")
+        return cat, info
 
-    def _check_read(row, expected_project, expected_path):
-        if row and (row["project"] != expected_project or row["relative_path"] != expected_path):
+    def _check_read(cat, info, row):
+        if row and (row["project"], row["relative_path"], row["doc_id"]) != (
+            cat.project, info["relative_path"], info["doc_id"]
+        ):
             raise InputProblem("资料已变化，请重新检索并核对出处。")
+        cat.validate()
+        cat.s.ensure()
 
-    def _read_json(kb, project, path, edition, review_version, revision, layout, cursor,
-                   max_bytes, **params):
+    def _read_position(cat, info):
+        project = f" | project={cat.project}" if cat.project else ""
+        notice = f"\n- {info['source_notice']}" if info.get("source_notice") else ""
+        return (f"- edition={info['edition']}{project} | revision={info['revision']} "
+                f"| layout={cat.layout(info)}{notice}")
+
+    def _next_read(cat, info, next_chunk, limit):
+        project = f"project={cat.project!r}, " if cat.project else ""
+        reviewed = f"review_version={info['review_version']!r}, " if info["review_version"] else ""
+        return (
+            f"提示：文档尚未读完，可继续调用 `read_document_excerpt(kb={cat.kb!r}, "
+            f"{project}doc_id={info['doc_id']}, start_chunk={next_chunk}, limit={limit}, "
+            f"edition={info['edition']!r}, {reviewed}revision={info['revision']!r}, "
+            f"layout={cat.layout(info)!r})`。"
+        )
+
+    def _read_json(cat, info, revision, layout, cursor, max_bytes, **params):
         from paper_rag.research import reading
 
         # The general connection permits an initial lookup by path. Continuations
         # must carry the returned revision even if the client only kept the cursor.
         if cursor is not None and not revision:
             raise InputProblem("续读请携带 source 中的 revision 和 layout。")
-        from paper_rag.research.catalog import theory_catalog
-
-        cat = (_project_local(project).s.catalog(kb) if kb == "primary"
-               else theory_catalog(get_engine()))
-        scope = cat.s
-        scope.ensure()
-        info = cat.resolve(path, edition=edition, revision=revision)
-        if review_version and info.get("review_version") != review_version:
-            raise InputProblem("所指定的校对稿版本（review_version）已过期或已撤回，请重新检索。")
         data = reading.read(
             cat, info, layout=layout, cursor=cursor, max_bytes=max_bytes,
             reserve_receipt=False, **params
         )
         cat.validate()
-        scope.ensure()
+        cat.s.ensure()
         return reading.pack(data)
 
     @mcp.tool(annotations=read_only)
@@ -889,7 +961,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
     ) -> str:
         """展开某个检索命中片段的前后相邻切片，还原完整语境，防止引用断章取义。
 
-        按 relative_path 和 project 定位，或传 doc_id。仅用数字编号时沿用文本输出。
+        按 relative_path 和 project 定位，或传 doc_id。仅用数字编号时沿用文本输出。auto 按同一来源优先读有效确认稿，同号异件请指定稿本或路径。
         传 max_bytes 返回 JSON，优先交付焦点。沿用 revision、layout 与原参数传 cursor=next_cursor 续读。
         """
         structured = relative_path or any(x is not None for x in (revision, layout, max_bytes, cursor))
@@ -903,40 +975,25 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         if edition == "confirmed" and kb != "primary":
             return error("理论文献库没有校对稿版本，请使用默认原件读取（edition='original'）。")
         try:
-            project, expected_path, edition = _read_target(
+            cat, info = _read_target(
                 kb, project, relative_path, doc_id, edition, revision, review_version)
             if structured:
                 return _read_json(
-                    kb, project, expected_path, edition, review_version, revision, layout, cursor,
+                    cat, info, revision, layout, cursor,
                     12000 if max_bytes is None else max_bytes, chunk_index=chunk_index, window=window,
                 )
         except Exception as exc:
             return error(explain(exc, "file"))
-        if doc_id is None or doc_id <= 0:
-            return "资料编号无效。请提供有效的 doc_id 或 relative_path。"
-        effective_edition = edition
-        if effective_edition == "auto":
-            effective_edition = "confirmed" if (kb == "primary" and review_version) else "original"
+        doc_id = info["doc_id"]
         try:
-            if effective_edition == "confirmed":
-                core, rindex = get_review_bundle()
-                rindex.refresh()
-                ctx = rindex.store.get_chunk_context(doc_id=doc_id, chunk_index=chunk_index, window=window)
-                _check_read(ctx, project, expected_path)
+            if info["edition"] == "confirmed":
+                ctx = cat.s.index.store.get_chunk_context(doc_id=doc_id, chunk_index=chunk_index, window=window)
                 if ctx is None:
-                    return (
-                        "没有找到对应的确认校对稿（可能已撤回、更新或原件已变更）。"
-                        "请重新调用 `search_primary(..., edition='confirmed')` 或 `list_primary_sources` 核对最新版本。"
-                    )
-                try:
-                    pub = core.published(ctx["project"], ctx["relative_path"])
-                except InputProblem:
-                    pub = None
-                indexed = rindex.store.get_indexed_documents(project=ctx["project"]).get(ctx["source_path"])
-                if not pub or not indexed or indexed["file_hash"] != pub["version"]:
+                    return "没有找到对应的确认校对稿。请重新检索。"
+                pub = cat.s.core.published(cat.project, info["relative_path"])
+                if not pub or pub["version"] != info["review_version"]:
                     return "该校对稿已撤回或原件已变更，请重新检索核对最新版本。"
-                if review_version and pub["version"] != review_version:
-                    return "所指定的校对稿版本（review_version）已过期或已撤回，请重新检索获取最新校对稿。"
+                _check_read(cat, info, ctx)
                 total_chunks = int(ctx["total_chunks"])
                 if total_chunks == 0:
                     return "这份校对稿还没有可检索的正文，请在工作台重新核对。"
@@ -946,6 +1003,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
                 lines = [
                     f"# 上下文展开（忠实校对稿）：{ctx['title']} (`{ctx['relative_path']}`)",
                     f"- 知识库: `primary` | 版本: 忠实校对稿 | review_version=`{pub['version']}` | doc_id={ctx['doc_id']} | 总切片数={total_chunks} | 焦点切片=#{ctx['target_chunk_index']}",
+                    _read_position(cat, info),
                     f"- 论文项目: `{ctx['project']}` | [忠实校对稿：仅人工确认修改，不改写原始文件]",
                     "",
                 ]
@@ -971,9 +1029,8 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
                     lines.append("")
                 return "\n".join(lines)
 
-            store = get_engine().get_store(kb)
-            ctx = store.get_chunk_context(doc_id=doc_id, chunk_index=chunk_index, window=window)
-            _check_read(ctx, project, expected_path)
+            ctx = cat.raw.get_chunk_context(doc_id=doc_id, chunk_index=chunk_index, window=window)
+            _check_read(cat, info, ctx)
         except Exception as exc:
             return explain(exc, "file")
         if ctx is None:
@@ -987,6 +1044,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         lines = [
             f"# 上下文展开：{ctx['title']} (`{ctx['relative_path']}`)",
             f"- 知识库: `{kb}` | doc_id={ctx['doc_id']} | 总切片数={ctx['total_chunks']} | 焦点切片=#{ctx['target_chunk_index']}",
+            _read_position(cat, info),
         ]
         if kb == "primary":
             lines.append(f"- 论文项目: `{ctx['project']}` | [原话只读溯源：严禁改写]")
@@ -1036,7 +1094,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         max_bytes 限制整包 JSON 字节（1024 至 60000）。同时传入时先到的限制生效。
         单页只传 max_chars 时整包最多 60000 字节。均不传沿用 10000 字节。
         单页若 status 为 partial，查看 truncated_by、delivered_chars 和 next_cursor。
-        多页、章节和批量精读请用 max_bytes。仅用数字编号时沿用文本输出。
+        多页、章节和批量精读请用 max_bytes。仅用数字编号时沿用文本输出。auto 按同一来源优先读有效确认稿，同号异件请指定稿本或路径。
         单段携带 revision 和 layout，先传 cursor=next_cursor 续取本页，再按 next_start_chunk 读下一段。
         局部待核见 unresolved_pages。用 table_request={"coverage":true} 单独按游标查阅 unresolved_regions。
         多段只传 kb、project、max_bytes 和 ranges（最多 8 项）。各项含 relative_path、实际 edition、
@@ -1080,50 +1138,32 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
                     **opts,
                 ))
                 return reading.pack(data)
-            project, expected_path, edition = _read_target(
+            cat, info = _read_target(
                 kb, project, relative_path, doc_id, edition, revision, review_version)
             if structured:
                 if (page_start is not None and page_start == page_end and table_request is None
-                        and expected_path.lower().endswith(".pdf") and requested_chars is not None):
+                        and info["relative_path"].lower().endswith(".pdf") and requested_chars is not None):
                     if type(requested_chars) is not int or requested_chars < 1:
                         return error("单页正文上限 max_chars 请填写正整数。")
                     opts["max_chars"] = requested_chars
                     if max_bytes is None:
                         budget = 60000
                 return _read_json(
-                    kb, project, expected_path, edition, review_version, revision, layout, cursor,
+                    cat, info, revision, layout, cursor,
                     budget, table_request=table_request, **opts,
                 )
         except Exception as exc:
             return error(explain(exc, "file"))
 
-        if doc_id is None or doc_id <= 0:
-            return "资料编号无效。请重新检索并选择一份资料。"
-        effective_edition = edition
-        if effective_edition == "auto":
-            effective_edition = "confirmed" if (kb == "primary" and review_version) else "original"
+        doc_id = info["doc_id"]
         try:
-            if effective_edition == "confirmed":
-                core, rindex = get_review_bundle()
-                rindex.refresh()
-                data = rindex.store.read_document_excerpt(
+            if info["edition"] == "confirmed":
+                data = cat.s.index.store.read_document_excerpt(
                     doc_id=doc_id, start_chunk=start_chunk, limit=limit
                 )
-                _check_read(data, project, expected_path)
+                _check_read(cat, info, data)
                 if data is None:
-                    return (
-                        "没有找到对应的确认校对稿（可能已撤回、更新或原件已变更）。"
-                        "请重新调用 `search_primary(..., edition='confirmed')` 或 `list_primary_sources` 核对最新版本。"
-                    )
-                try:
-                    pub = core.published(data["project"], data["relative_path"])
-                except InputProblem:
-                    pub = None
-                indexed = rindex.store.get_indexed_documents(project=data["project"]).get(data["source_path"])
-                if not pub or not indexed or indexed["file_hash"] != pub["version"]:
-                    return "该校对稿已撤回或原件已变更，请重新检索核对最新版本。"
-                if review_version and pub["version"] != review_version:
-                    return "所指定的校对稿版本（review_version）已过期或已撤回，请重新检索获取最新校对稿。"
+                    return "没有找到对应的确认校对稿。请重新检索。"
                 total_chunks = int(data["total_chunks"])
                 if total_chunks == 0:
                     return "这份校对稿还没有可检索的正文，请在工作台重新核对。"
@@ -1131,7 +1171,8 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
                     return f"选择的片段超出文档范围，请改选第 0 至 {total_chunks - 1} 段。"
                 lines = [
                     f"# 文档顺序阅读（忠实校对稿）：{data['title']} (`{data['relative_path']}`)",
-                    f"- 知识库: `primary` | 版本: 忠实校对稿 | review_version=`{pub['version']}` | doc_id={data['doc_id']} | 当前切片: {data['start_chunk']}..{data['start_chunk'] + data['returned_chunks'] - 1} / 共 {total_chunks} 片",
+                    f"- 知识库: `primary` | 版本: 忠实校对稿 | review_version=`{info['review_version']}` | doc_id={data['doc_id']} | 当前切片: {data['start_chunk']}..{data['start_chunk'] + data['returned_chunks'] - 1} / 共 {total_chunks} 片",
+                    _read_position(cat, info),
                     "",
                 ]
                 total_len = sum(len(x) + 1 for x in lines)
@@ -1148,17 +1189,13 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
                     lines.extend(blk)
                     total_len += blk_len
                 if next_ch is not None:
-                    lines.append(
-                        f"提示：文档尚未读完，可继续调用 `read_document_excerpt(kb='primary', doc_id={doc_id}, "
-                        f"start_chunk={next_ch}, limit={limit}, edition='confirmed', review_version='{pub['version']}')`。"
-                    )
+                    lines.append(_next_read(cat, info, next_ch, limit))
                 return "\n".join(lines)
 
-            store = get_engine().get_store(kb)
-            data = store.read_document_excerpt(
+            data = cat.raw.read_document_excerpt(
                 doc_id=doc_id, start_chunk=start_chunk, limit=limit
             )
-            _check_read(data, project, expected_path)
+            _check_read(cat, info, data)
         except Exception as exc:
             return explain(exc, "file")
         if data is None:
@@ -1172,6 +1209,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         lines = [
             f"# 文档顺序阅读：{data['title']} (`{data['relative_path']}`)",
             f"- 知识库: `{kb}` | doc_id={data['doc_id']} | 当前切片: {data['start_chunk']}..{data['start_chunk'] + data['returned_chunks'] - 1} / 共 {data['total_chunks']} 片",
+            _read_position(cat, info),
             "",
         ]
         total_len = sum(len(x) + 1 for x in lines)
@@ -1192,9 +1230,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
             total_len += blk_len
 
         if next_ch is not None:
-            lines.append(
-                f"提示：文档尚未读完，可继续调用 `read_document_excerpt(kb='{kb}', doc_id={doc_id}, start_chunk={next_ch}, limit={limit})`。"
-            )
+            lines.append(_next_read(cat, info, next_ch, limit))
         return "\n".join(lines)
 
     @mcp.tool(annotations=read_only)
@@ -1335,6 +1371,9 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
                     d["author_or_role"] = ann["author_or_role"]
                     d["year_or_date"] = ann["year_or_date"]
                     d["has_ai_summary"] = bool(ann.get("ai_summary"))
+                why = source_roles.current(eng.studio_store, *key)
+                if why:
+                    d.update(source_tier="working_draft",draft_basis=why,source_notice=source_roles.LABELS[why])
                 if key in norm_valid and key in confirmed_doc_ids:
                     d["has_confirmed_edition"] = True
                     d["confirmed_doc_id"] = confirmed_doc_ids[key]
@@ -1538,22 +1577,10 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         try:
             from paper_rag.research import reading
 
-            resolved_proj, resolved_rel, edition = _read_target(
-                kb, project, relative_path, doc_id, edition, revision)
-            loc = _local_for_read(kb, resolved_proj if kb == "primary" else None)
-            data = loc(
-                "get_document_outline",
-                dict(
-                    kb=kb,
-                    relative_path=resolved_rel,
-                    project=resolved_proj if kb == "primary" else None,
-                    edition="original" if kb == "theory" else edition,
-                    revision=revision,
-                    doc_id=None,
-                    max_bytes=max_bytes,
-                    cursor=cursor,
-                ),
-            )
+            cat, info = _read_target(kb, project, relative_path, doc_id, edition, revision)
+            data = reading.outline(cat, info, max_bytes=max_bytes, cursor=cursor)
+            cat.validate()
+            cat.s.ensure()
             return reading.pack(data)
         except Exception as exc:
             return _json_error(explain(exc, "file"))

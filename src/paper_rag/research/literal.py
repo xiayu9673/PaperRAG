@@ -7,6 +7,8 @@ A cursor is only a position: every request checks scope and scans again.
 """
 from __future__ import annotations
 
+from paper_rag import source_roles
+
 import re
 import unicodedata
 from array import array
@@ -456,7 +458,7 @@ def options(args, *, default_grouping):
 
 def search(
     cat, query, *, edition="auto", sub_kb=None, topic=None, doc_filter=None, speaker=None,
-    start_time=None, end_time=None, normalized=False, cursor=None, max_bytes=8192,
+    start_time=None, end_time=None, normalized=False, cursor=None, max_bytes=8192, exclude_drafts=None,
 ):
     """Find every occurrence, including overlaps. Time filters apply to utterance starts."""
     string(query, 4096, required=True)
@@ -481,9 +483,14 @@ def search(
     scans, versions, saved, groups = set(), [], {}, set()
     files = unknown = excluded_by_type = 0
     by_turn = bool(speaker) or lower is not None or upper is not None
+    exclude=source_roles.mode(exclude_drafts,literal=True)=="exclude"
+    excluded_drafts=0
     for rel in names:
         # An intentionally excluded written source is not a failed read. In
         # contrast, keep reporting missing speaker/time data in actual turns.
+        if cat.project and (by_turn or exclude) and cat.draft_basis(rel):
+            excluded_drafts+=1
+            continue
         if by_turn and not allows_speaker(rel, cat.ann(rel).get("material_kind")):
             excluded_by_type += 1
             continue
@@ -520,6 +527,8 @@ def search(
             ))
         group = fingerprint([scope.library_id, cat.kb, cat.project, original])[:24]
         source = dict(pin(info), layout=cat.layout(info), source_group=group)
+        if info.get("draft_basis"):
+            source.update(source_tier="working_draft",draft_basis=info["draft_basis"],source_notice=info["source_notice"])
         if output.scan(bodies, needle, normalized, source):
             files += 1
             groups.add(group)
@@ -530,11 +539,12 @@ def search(
     signature = fingerprint([
         scope.binding, scope.library_id, scope.project, scope.epoch, scope.space, cat.kb, query,
         edition, topic, sub_kb, doc_filter, speaker, lower, upper, normalized, versions, saved,
-        output.total, output.position, excluded_by_type,
+        output.total, output.position, excluded_by_type, exclude, excluded_drafts,
     ])
     return output.page(
         cursor, max_bytes, signature, mode="literal", kb=cat.kb, project=scope.project, normalized=normalized,
         files=files, sources=len(groups), scanned=len(scans), unknown_segments=unknown,
         **({"excluded_by_type": excluded_by_type} if excluded_by_type else {}),
+        **({"excluded_drafts": excluded_drafts} if excluded_drafts else {}),
         partial=bool(output.unread or output.missing or unknown),
     )

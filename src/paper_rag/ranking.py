@@ -166,6 +166,8 @@ def primary_source_tier(hit, cleaned_keys=None):
     from paper_rag.store import normalize_nfc
     from paper_rag.studio_db import is_fieldnotes_path, is_policy_path, normalize_relative_path
 
+    if getattr(hit, "draft_basis", ""):
+        return "working_draft"
     rel = normalize_relative_path(getattr(hit, "relative_path", ""))
     if is_policy_path(rel):
         return "policy"

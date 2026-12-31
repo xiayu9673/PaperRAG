@@ -52,6 +52,7 @@ class LocalReranker:
         self._cache_dir = cache_dir
         self._idle_unload_seconds = max(0, int(idle_unload_seconds))
         self._lock = threading.RLock()
+        self._prefetch: threading.Thread | None = None
         self._model = None
         self._last_used_at: float = 0.0
         self._timer: threading.Timer | None = None
@@ -116,10 +117,10 @@ class LocalReranker:
                 downloaded.replace(directory / file_name)
 
     def _schedule_idle_check(self) -> None:
-        if self._idle_unload_seconds <= 0:
+        # _maybe_unload checks the latest timestamp. Reuse a single timer
+        # instead of spawning two timer threads for every scored batch.
+        if self._model is None or self._idle_unload_seconds <= 0 or self._timer is not None:
             return
-        if self._timer is not None:
-            self._timer.cancel()
         timer = threading.Timer(self._idle_unload_seconds, self._maybe_unload)
         timer.daemon = True
         timer.start()
@@ -155,6 +156,7 @@ class LocalReranker:
     def unload(self) -> None:
         """Manually release the ONNX reranker from memory."""
         with self._lock:
+            self._prefetch = None
             if self._timer is not None:
                 self._timer.cancel()
                 self._timer = None
@@ -162,41 +164,63 @@ class LocalReranker:
                 self._model = None
                 gc.collect()
 
+    def _load_backend(self, *, cached_only: bool):
+        from fastembed.rerank.cross_encoder import TextCrossEncoder
+
+        default = self._model_name.lower() == DEFAULT_RERANKER_MODEL.lower()
+        if default and self._cache_dir is not None:
+            cache = fastembed_cache_dir(self._cache_dir)
+            snapshot = bge_cache_files(cache)
+            if snapshot and not invalid_model_files(*snapshot):
+                # A runtime failure with a complete snapshot is no reason to
+                # retry online. Pin this exact path even if refs/main changes.
+                return TextCrossEncoder(
+                    model_name=self._model_name, cache_dir=str(cache),
+                    specific_model_path=str(snapshot[0]), local_files_only=True,
+                )
+        if cached_only:
+            raise FileNotFoundError("BGE 本地模型缓存不可用。")
+
+        # Keep the installation/repair path for missing files and custom models.
+        kwargs = {"model_name": self._model_name}
+        resolved_cache = self._resolve_cache_dir()
+        if resolved_cache is not None:
+            kwargs["cache_dir"] = resolved_cache
+            if default:
+                self._repair_truncated_cache(Path(resolved_cache))
+        try:
+            return TextCrossEncoder(**kwargs, local_files_only=True)
+        except Exception as exc:
+            from huggingface_hub import constants as hf_constants
+
+            if hf_constants.HF_HUB_OFFLINE:
+                raise RuntimeError(
+                    f"重排模型 {self._model_name!r} 本地缓存缺失，且当前处于离线模式（HF_HUB_OFFLINE=1），"
+                    "请联网运行预热/安装程序下载模型，或在配置中关闭重排器。"
+                ) from exc
+            return TextCrossEncoder(**kwargs, local_files_only=False)
+
     def _ensure_loaded(
-        self, progress_cb: Callable[[dict[str, Any]], None] | None = None
+        self, progress_cb: Callable[[dict[str, Any]], None] | None = None,
+        *, cached_only: bool = False,
     ):
         with self._lock:
+            notify = progress_cb if self._model is None else None
+            if notify is not None:
+                notify({"event": "reranker_loading", "model": self._model_name})
+            # A foreground progress callback may have re-entered score().
             if self._model is None:
-                if progress_cb is not None:
-                    progress_cb({"event": "reranker_loading", "model": self._model_name})
                 os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
                 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
                 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
                 with _redirect_stdout_to_stderr():
-                    from fastembed.rerank.cross_encoder import TextCrossEncoder
-
-                    kwargs: dict = {"model_name": self._model_name}
-                    resolved_cache = self._resolve_cache_dir()
-                    if resolved_cache is not None:
-                        kwargs["cache_dir"] = resolved_cache
-                        if self._model_name.lower() == DEFAULT_RERANKER_MODEL.lower():
-                            self._repair_truncated_cache(Path(resolved_cache))
-                    try:
-                        self._model = TextCrossEncoder(**kwargs, local_files_only=True)
-                    except Exception as exc:
-                        from huggingface_hub import constants as hf_constants
-
-                        if hf_constants.HF_HUB_OFFLINE:
-                            raise RuntimeError(
-                                f"重排模型 {self._model_name!r} 本地缓存缺失，且当前处于离线模式（HF_HUB_OFFLINE=1），"
-                                "请联网运行预热/安装程序下载模型，或在配置中关闭重排器。"
-                            ) from exc
-                        self._model = TextCrossEncoder(**kwargs, local_files_only=False)
-                if progress_cb is not None:
-                    progress_cb({"event": "reranker_loaded", "model": self._model_name})
+                    self._model = self._load_backend(cached_only=cached_only)
+            model = self._model
             self._last_used_at = time.monotonic()
             self._schedule_idle_check()
-            return self._model
+            if notify is not None:
+                notify({"event": "reranker_loaded", "model": self._model_name})
+            return model
 
     def warmup(self) -> bool:
         """Download (if needed) and load the reranker model."""
@@ -218,8 +242,15 @@ class LocalReranker:
         validate_query(query)
         bs = max(1, int(batch_size))
         total = len(documents)
+        # Report any remaining wait to the foreground caller only. The
+        # background loader has no access to the request's callbacks.
+        waiting = progress_cb if self._prefetch is not None and not self.is_loaded else None
+        if waiting is not None:
+            waiting({"event": "reranker_loading", "model": self._model_name})
         with self._lock:
-            model = self._ensure_loaded(progress_cb=progress_cb)
+            model = self._ensure_loaded(progress_cb=progress_cb if waiting is None else None)
+            if waiting is not None:
+                waiting({"event": "reranker_loaded", "model": self._model_name})
             raw_scores: list[float] = []
             with _redirect_stdout_to_stderr():
                 for start in range(0, total, bs):

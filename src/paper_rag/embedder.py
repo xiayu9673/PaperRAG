@@ -287,7 +287,7 @@ class LocalEmbedder:
         return "e5-" in self._model_name.lower() or "/e5" in self._model_name.lower()
 
     def _schedule_idle_check(self) -> None:
-        if self._idle_unload_seconds <= 0:
+        if self._model is None or self._idle_unload_seconds <= 0:
             return
         if self._timer is not None:
             # The timer consults _last_used_at and reschedules itself. Avoid
@@ -339,9 +339,11 @@ class LocalEmbedder:
         self, progress_cb: Callable[[dict[str, Any]], None] | None = None
     ):
         with self._lock:
+            notify = progress_cb if self._model is None else None
+            if notify is not None:
+                notify({"event": "model_loading", "model": self._model_name})
+            # Recheck after feedback: it can re-enter a search on this RLock.
             if self._model is None:
-                if progress_cb is not None:
-                    progress_cb({"event": "model_loading", "model": self._model_name})
                 os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
                 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
                 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
@@ -361,11 +363,12 @@ class LocalEmbedder:
                             self._model = TextEmbedding(**kwargs, local_files_only=True)
                         except Exception:
                             self._model = TextEmbedding(**kwargs, local_files_only=False)
-                if progress_cb is not None:
-                    progress_cb({"event": "model_loaded", "model": self._model_name})
+            model = self._model
             self._last_used_at = time.monotonic()
             self._schedule_idle_check()
-            return self._model
+            if notify is not None:
+                notify({"event": "model_loaded", "model": self._model_name})
+            return model
 
     def warmup(self) -> int:
         """Download (if needed) and load the model, returning vector dimensionality."""

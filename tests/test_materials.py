@@ -258,4 +258,11 @@ def test_report_docx_with_colon_headings_and_real_transcript_import(library):
     assert engine.studio_store.get_annotation("primary", path, "Alpha")["material_kind"] == "report"
     review = client.post("/api/review/list", json=dict(project="Alpha")).json()
     assert [r["rel_path"] for r in review["files"]] == ["01_访谈转录/记录.txt"]
-    assert engine.search_primary("青桥", project="Alpha", mode="keyword", rerank=False)
+    # The report must still be indexed and readable. This exact filename
+    # also signals an author draft, so an evidence search leaves it out.
+    opts = dict(project="Alpha", mode="keyword", rerank=False)
+    assert not engine.search_primary("青桥", **opts)
+    hits = engine.search_primary("青桥", draft_scope="include", **opts)
+    assert hits and {hit.relative_path for hit in hits} == {path}
+    assert all(hit.draft_basis == "name" for hit in hits)
+    assert any("青桥老化" in hit.content for hit in hits)

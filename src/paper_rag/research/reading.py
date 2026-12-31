@@ -7,7 +7,7 @@ import re
 from collections import Counter, defaultdict
 from itertools import zip_longest
 
-from paper_rag import scan_pages
+from paper_rag import scan_pages, source_roles
 from paper_rag.evidence_resolver import canonical, relative
 from paper_rag.platform_utils import check_unlinked
 from paper_rag.store import RequestKeys
@@ -216,6 +216,7 @@ def search(
     receipt=False,
     cursor=None,
     cross_interview=False,
+    exclude_drafts=None,
 ):
     questions = list(dict.fromkeys(x.strip() for x in [query, *(queries or [])] if x and x.strip()))
     check(
@@ -237,11 +238,20 @@ def search(
     excluded = [p.strip().casefold() for p in re.split("[,，]", exclude_doc_filter or "") if p.strip()]
     valid, prepared, skipped = {}, {}, Counter()
     parents = {}
+    draft_scope=source_roles.mode(exclude_drafts, source_tier)
+    excluded_drafts = set()
     defer_details = edition != "confirmed" and not (source_tier or use_glossary_aliases)
     for rel in cat.search_names(topic, sub_kb, edition, exact_phrase, doc_filter):
         if any(x in rel.casefold() for x in excluded):
             skipped["excluded"] += 1
             continue
+        if cat.project:
+            why = cat.draft_basis(rel)
+            if why and (draft_scope=="exclude" or speaker):
+                excluded_drafts.add(canonical(rel))
+                continue
+            if not why and draft_scope=="only":
+                continue
         try:
             if defer_details and cat.prepare_original(rel, parents):
                 valid[cat.project, rel] = None
@@ -250,7 +260,7 @@ def search(
         except (InputProblem, OSError):
             skipped["unavailable"] += 1
             continue
-        if source_tier and source_tier != d["source_tier"]:
+        if source_tier and source_tier != ("working_draft" if d.get("draft_basis") else d["source_tier"]):
             continue
         key = (cat.project, rel)
         if d["edition"] == "confirmed":
@@ -271,7 +281,7 @@ def search(
             project=cat.project,
             sub_kb=sub_kb,
             clean_status=clean_status,
-            review_index=Prepared(cat.s.index, prepared),
+            review_index=Prepared(cat.s.index, prepared), draft_scope=draft_scope,
         )
     else:
         find = cat.s.engine.search_theory
@@ -296,7 +306,7 @@ def search(
             and x["source_pattern"]
         ]
         for key, d in valid.items():
-            if d["edition"] != "original" or d["source_tier"] not in ("raw_transcript", "unclassified"):
+            if d.get("draft_basis") or d["edition"] != "original" or d["source_tier"] not in ("raw_transcript", "unclassified"):
                 continue
             for term in effective_terms(allowed, key[1]):
                 for qi, question in enumerate(questions):
@@ -383,7 +393,8 @@ def search(
                 hits[uid] = dict(
                     **pin(d),
                     title=d["title"],
-                    source_tier=d["source_tier"],
+                    source_tier="working_draft" if d.get("draft_basis") else d["source_tier"],
+                    **({k:d[k] for k in ("draft_basis","source_notice")} if "draft_basis" in d else {}),
                     state=d["state"],
                     location=h.location,
                     chunk_index=h.chunk_index,
@@ -445,7 +456,7 @@ def search(
         whole.update(text=text, offset=0, truncated=False)
         extended[pos] = whole
     cat.validate({x["relative_path"] for x in chosen})
-    salt = [cat.s.binding, questions]
+    salt = [cat.s.binding, questions, draft_scope, source_tier, sorted(excluded_drafts)]
     if adaptive:
         # Pin the complete ordered pool too. A stale cursor must not silently
         # pick up another version or different filtered same-document hits.
@@ -454,6 +465,9 @@ def search(
         dict(
             project=cat.project,
             **interview_fields,
+            **(dict(excluded_drafts=len(excluded_drafts),
+                    draft_notice=source_roles.NOTICE if not speaker else "作者旧稿不作为发言人原话。")
+               if excluded_drafts else {}),
             query_count=len(questions),
             requested_top_k=requested_top_k,
             effective_top_k=top_k,
@@ -890,6 +904,8 @@ def _read_page(cat, info, *, layout, cursor, max_bytes, params, range_index=None
     check(layout is None or layout == current, "切片位置已变化，请重新检索并携带新的 layout。")
     rows, next_start, gaps = _read_rows(cat, info, **params)
     source = dict(pin(info), layout=current)
+    if info.get("draft_basis"):
+        source.update(source_tier="working_draft",draft_basis=info["draft_basis"],source_notice=info["source_notice"])
     # The offset is inside a real source row, independent of budget and of the
     # number or order of other ranges on retry. It never substitutes for a grant.
     signature = fingerprint([cat.s.binding, cat.s.project, source, params, rows])[:24]

@@ -3301,6 +3301,7 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
   $("drawer-title").title = "";
   $("drawer-path").title = "";
   $("ann-clean-wrap")?.classList.add("hidden");
+  $("ann-role-wrap")?.classList.add("hidden");
   $("drawer-title").textContent = fallbackName;
   const inspector = document.querySelector?.(".drawer-inspector");
   if (inspector) inspector.scrollTop = 0;
@@ -3468,7 +3469,24 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
     $("ann-clean-status").title=policyDoc?"已核验的权威参考资料，不参与访谈清洗":"";
     $("ann-clean-status").value = policyDoc?"verified":ann.clean_status || "raw";
     $("ann-clean-wrap").classList.toggle("hidden", kb !== "primary" || Boolean(nonInterview && !policyDoc));
-    $("ann-tags").value = (ann.tags || []).join(", ");
+    const tagsInput = $("ann-tags");
+    tagsInput.value = (ann.tags || []).join(", ");
+    const role = $("ann-role");
+    const showRole = kb === "primary" && !/\.(oxr|ocr)\.md$/i.test(rel_path);
+    $("ann-role-wrap")?.classList.toggle("hidden", !showRole);
+    tagsInput.oninput = null;
+    if (role && showRole) {
+      // Keep a single, visible source of truth. Saving the form persists normal tags.
+      const reserved = ["作者旧稿", "原始资料"];
+      const tags = () => tagsInput.value.split(/[,，]/).map(t => t.trim()).filter(Boolean);
+      const syncRole = () => { role.value = reserved.find(t => tags().includes(t)) || ""; };
+      if (role.options?.[0]) role.options[0].textContent = doc.draft_hint ? "自动 · 疑似旧稿" : "自动判断";
+      syncRole();
+      tagsInput.oninput = syncRole;
+      role.onchange = () => {
+        tagsInput.value = [...tags().filter(t => !reserved.includes(t)), role.value].filter(Boolean).join(", ");
+      };
+    }
     $("ann-note").value = ann.note || "";
     const rnEl = $("ann-reading-note");
     if (rnEl) rnEl.value = ann.reading_note || "";
@@ -4011,6 +4029,12 @@ function setDrawerTab(tab) {
    ========================================================================= */
 function syncSearchSelectors({ forceProject = null } = {}) {
   $("search-edition")?.classList.toggle("hidden", state.searchKb === "theory");
+  const drafts = $("search-drafts");
+  if (drafts) {
+    drafts.classList.toggle("hidden", state.searchKb === "theory");
+    if (drafts.options?.[2]) drafts.options[2].disabled = state.searchKb !== "primary";
+    if (state.searchKb !== "primary" && drafts.value === "only") drafts.value = "exclude";
+  }
   const ov = state.overview;
   if (!ov) return;
   $("search-kb-toggle")
@@ -4103,7 +4127,9 @@ function handleSearchScopeChange() {
 function renderSearchHits(resp, exact_phrase, query) {
   const box = $("search-results");
   if (!resp.hits.length) {
-    box.innerHTML = `<div class="empty-state">未命中相关片段。请确认对应资料已同步入库，或放宽子库/标签过滤条件。</div>`;
+    box.innerHTML = `<div class="empty-state">未命中相关片段。${resp.drafts_excluded
+      ? "本次排除了作者旧稿和按名称判断的疑似稿件。可改选「包含作者旧稿」。"
+      : "请确认对应资料已同步入库，或放宽筛选条件。"}</div>`;
     return;
   }
   box.innerHTML = resp.hits
@@ -4124,6 +4150,7 @@ function renderSearchHits(resp, exact_phrase, query) {
             <div class="hit-title">[${idx + 1}] ${esc(h.title)}</div>
             <div class="hit-meta">
               <span class="badge ${h.kb === "theory" ? "badge-theory" : "badge-primary"}">${h.kb === "theory" ? `理论 · ${esc(formatSubKbName(h.topic) || "根目录")}` : `一手 · ${esc(formatProjectName(h.project))}${h.sub_kb ? ` / ${esc(formatSubKbName(h.sub_kb))}` : ""}`}</span>
+              ${h.draft_label ? `<span class="badge badge-warn">${esc(h.draft_label)} · 请另核原始证据</span>` : ""}
               ${h.review_stale ? `<span class="badge badge-warn">${updatedTranscriptNotice}</span>` : ""}
               ${h.section ? `<span class="badge badge-neutral">${esc(h.section)}</span>` : ""}
               ${h.citations?.length ? '<span class="badge badge-success">含已核实引文</span>' : ""}
@@ -4202,6 +4229,7 @@ async function runSearch(e, { force = false } = {}) {
       progressive: true,
       query,
       mode: $("search-mode").value,
+      draft_scope: state.searchKb === "theory" ? "exclude" : ($("search-drafts")?.value || "exclude"),
       tag: $("search-tag").value.trim() || null,
       exact_phrase: exact_phrase || null,
       edition: $("search-edition")?.value || "confirmed",
@@ -4230,6 +4258,7 @@ async function runSearch(e, { force = false } = {}) {
     if (bar && resp.timing_ms) {
       const tm = resp.timing_ms;
       const pills = [`<span class="timing-pill">找到 ${resp.count ?? resp.hits.length} 条相关内容</span>`];
+      if (resp.drafts_excluded) pills.push('<span class="timing-pill">已排除旧稿及疑似稿件</span>');
       bar.title = `总耗时 ${formatDuration(tm.total_ms)} · 准备 ${formatDuration(tm.embed_ms)} · 检索 ${formatDuration(tm.recall_ms)} · 排序 ${formatDuration(tm.rerank_ms)}`;
       bar.classList.remove("hidden");
       bar.classList.add("is-done");
@@ -7957,7 +7986,8 @@ function _buildGlobalSearchItems(rawQuery) {
         f.kb === "theory"
           ? `理论 · ${formatSubKbName(f.sub_kb) || "根目录"}`
           : `一手 · ${formatProjectName(f.project)}${f.sub_kb ? ` / ${formatSubKbName(f.sub_kb)}` : ""}`;
-      const extra = [f.author || f.author_or_role, f.year_or_date, (f.tags || []).slice(0, 3).join("、")]
+      const extra = [f.draft_label, f.author || f.author_or_role, f.year_or_date,
+        (f.tags || []).filter(t => t !== f.draft_label).slice(0, 3).join("、")]
         .filter(Boolean)
         .join(" · ");
       return {
@@ -8148,7 +8178,8 @@ async function runGlobalFulltextSearch() {
       if (resp.timing_ms) {
         const tm = resp.timing_ms;
         gbar.classList.remove("hidden");
-        gbar.textContent = `已找到 ${resp.count ?? (resp.hits || []).length} 条相关内容`;
+        gbar.textContent = `已找到 ${resp.count ?? (resp.hits || []).length} 条相关内容` +
+          (resp.drafts_excluded ? " · 已排除旧稿及疑似稿件" : "");
         gbar.title = `耗时 ${formatDuration(tm.total_ms)}`;
       } else {
         gbar.classList.add("hidden");
@@ -8611,6 +8642,7 @@ function wireEvents() {
   });
   $("search-subkb")?.addEventListener("change", handleSearchScopeChange);
   $("search-edition")?.addEventListener("change", handleSearchScopeChange);
+  $("search-drafts")?.addEventListener("change", handleSearchScopeChange);
   $("search-mode")?.addEventListener("change", handleSearchScopeChange);
   $("form-search").addEventListener("submit", runSearch);
   for (const id of ["search-query-input", "search-exact"]) {

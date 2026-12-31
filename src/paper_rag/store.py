@@ -161,6 +161,7 @@ class SearchHit:
     review_stale: bool = False
     source_revision: str = ""
     identifier_match: bool = False
+    draft_basis: str = ""
 
 
 @dataclass
@@ -1201,6 +1202,14 @@ class KnowledgeBaseStore:
                 params.append(encoded)
         where_sql = (" AND ".join(clauses)) if clauses else "1=1"
         return where_sql, params
+
+    def has_candidates(self, **filters) -> bool:
+        """Cheap admission check before speculatively loading a local scoring model."""
+        where, params = self._build_doc_filter_sql(**filters)
+        with self._lock:
+            return self._conn.execute(
+                f"SELECT 1 FROM documents d WHERE d.chunk_count>0 AND {where} LIMIT 1", params
+            ).fetchone() is not None
 
     def literal_sources(self, phrase, *, project, topic=None, sub_kb=None):
         """Exhaustive project-scoped substring filter, before reading any source files.

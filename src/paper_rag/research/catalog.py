@@ -16,7 +16,7 @@ from paper_rag.feedback import InputProblem
 from paper_rag.indexer import source_stamp
 from paper_rag.materials import KINDS, supported as supports_transcript
 from paper_rag.platform_utils import check_unlinked
-from paper_rag import recognition_guard
+from paper_rag import recognition_guard, source_roles
 from paper_rag.review_text import STRUCTURED_TRANSCRIPT_FORMATS
 from paper_rag.store import normalize_nfc
 from paper_rag.studio_db import is_fieldnotes_path, is_policy_path
@@ -78,6 +78,34 @@ def _row(store, project, rel):
             "SELECT * FROM documents WHERE project=? AND relative_path=?", (project, rel)
         ).fetchone()
     return dict(row) if row else None
+
+
+def numbered_source(raw, index, doc_id, edition, project=None):
+    """Resolve the identity before choosing an edition. Index IDs are independent."""
+    check(type(doc_id) is int and 0 < doc_id < 2**63, MISSING)
+    check(edition in ("auto", "original", "confirmed"), CHANGED)
+    check(index is not None or edition != "confirmed", "理论文献没有校对稿。")
+
+    def lookup(store):
+        # A project-scoped call only needs a collision signal for a foreign
+        # row. Keep its project and relative path inside the database.
+        with store._lock:
+            row = store._conn.execute(
+                """SELECT CASE WHEN :scope IS NULL OR project=:scope THEN project END,
+                          CASE WHEN :scope IS NULL OR project=:scope THEN relative_path END
+                     FROM documents WHERE doc_id=:id""",
+                dict(scope=project, id=doc_id),
+            ).fetchone()
+        return tuple(row) if row else None
+
+    original = lookup(raw) if edition != "confirmed" else None
+    reviewed = lookup(index.store) if index is not None and edition != "original" else None
+    keys = {key for key in (original, reviewed) if key}
+    check(keys and (project is None or any(k[0] == project for k in keys)), MISSING)
+    # A locked project must not reinterpret an ID from a different project, even
+    # if the relative paths match. Never include the other row in the error.
+    check(len(keys) == 1, "原稿与确认稿同号但来源不同。请指定稿本，或使用项目、相对路径和版本。")
+    return keys.pop(), original is not None
 
 
 class Scope:
@@ -178,6 +206,7 @@ class Catalog:
         self.project = scope.project if kb == "primary" else ""
         self.raw = scope.engine.get_store(kb)
         self.records = {}
+        self._auto_ids = {}
         self._layouts = {}
         self._legacy = {}
         self.annotations = {}
@@ -202,6 +231,13 @@ class Catalog:
         if base not in self.annotations:
             self.annotations[base] = self.s.db.get_annotation(self.kb, base, self.project)
         return self.annotations[base]
+
+    def draft_basis(self, rel):
+        if not self.project:
+            return ""
+        if canonical(rel) != rel:
+            return source_roles.current(self.s.db, self.project, rel)
+        return source_roles.basis(rel, self.ann(rel))
 
     def _review_allowed(self, rel):
         return allows_speaker(rel, self.ann(rel).get("material_kind"))
@@ -230,24 +266,26 @@ class Catalog:
         return [r["relative_path"] for r in rows]
 
     def search_names(self, topic, sub_kb, edition, exact_phrase, doc_filter=None):
-        if doc_filter:
-            # Apply the same SQLite predicate as search before inspecting files.
-            # A confirmed title may differ from the original. Union the candidate
-            # paths but leave edition choice and final ranking to the normal checks.
-            def matching(store):
-                where, args = store._build_doc_filter_sql(
-                    project=self.project, topic=topic, sub_kb=sub_kb, doc_filter=doc_filter
-                )
-                with store._lock:
-                    return {row[0] for row in store._conn.execute(
-                        f"SELECT d.relative_path FROM documents d WHERE {where}", args
-                    )}
+        scope = dict(project=self.project, topic=topic, sub_kb=sub_kb)
+        published = (
+            {rel for rel, row in self.turns.items() if row["published_id"]}
+            if self.project and edition != "original" else set()
+        )
 
+        def matching(store):
+            where, args = store._build_doc_filter_sql(**scope, doc_filter=doc_filter)
+            with store._lock:
+                return {row[0] for row in store._conn.execute(
+                    f"SELECT d.relative_path FROM documents d WHERE {where}", args
+                )}
+
+        # Publication can precede the first raw sync. Apply the same project
+        # and folder filters to both indexes, then let inspect() verify each
+        # publication, original file and index before it can enter retrieval.
+        if doc_filter:
             names = matching(self.raw)
-            if self.project and edition != "original" and self.turns:
-                for rel in matching(self.s.index.store) & self.turns.keys():
-                    if rel not in names and _row(self.raw, self.project, rel):
-                        names.add(rel)
+            if published:
+                names.update(matching(self.s.index.store) & published)
             if exact_phrase:
                 names.intersection_update(self.search_names(topic, sub_kb, edition, exact_phrase))
             if len(names) >= 64 and not self._indexed:
@@ -255,22 +293,19 @@ class Catalog:
             return sorted(names)
         if not exact_phrase:
             self.prefetch()
-            return self.names(topic, sub_kb) if topic or sub_kb else self._indexed.keys()
+            originals = self.names(topic, sub_kb) if topic or sub_kb else self._indexed.keys()
+            if not published:
+                return originals
+            return sorted(set(originals) | (matching(self.s.index.store) & published))
         check(isinstance(exact_phrase, str) and len(exact_phrase) <= 4096, "请核对精确短语。")
-        scope = dict(project=self.project, topic=topic, sub_kb=sub_kb)
         names = set()
         if edition != "confirmed":
             names.update(self.raw.literal_sources(exact_phrase, **scope))
-        if self.project and edition != "original" and self.turns:
+        if published:
             # A correction may introduce the only match, or remove the phrase from
             # a raw transcript. inspect() still chooses the active edition below.
             reviewed = self.s.index.store.literal_sources(exact_phrase, **scope)
-            reviewed.intersection_update(self.turns)
-            if len(reviewed) > 64:
-                self.prefetch()
-                names.update(reviewed.intersection(self._indexed))
-            else:
-                names.update(rel for rel in reviewed if _row(self.raw, self.project, rel))
+            names.update(reviewed & published)
         if len(names) > 64 and not self._indexed:
             self.prefetch()
         return sorted(names)
@@ -317,12 +352,14 @@ class Catalog:
             self.annotations = {
                 r["relative_path"]: dict(r)
                 for r in self.s.db._conn.execute(
-                    """SELECT relative_path, title, author_or_role, year_or_date, material_kind,
+                    """SELECT relative_path, title, author_or_role, year_or_date, material_kind, tags_json,
                               bibliography_json<>'' AS has_bibliography
                   FROM doc_annotations WHERE kb=? AND project=?""",
                     (self.kb, self.project),
                 )
             }
+        for item in self.annotations.values():
+            item["tags"] = json.loads(item.pop("tags_json"))
         if self.kb == "theory":
             for rel, item in self.annotations.items():
                 if item.get("has_bibliography"):
@@ -422,6 +459,10 @@ class Catalog:
             doc_id=row["doc_id"],
             source_version=version,
         )
+        # A research role can affect retrieval but never the transcript
+        # verification contract (including legacy untyped interviews).
+        if self.project and (why := self.draft_basis(rel)):
+            data.update(draft_basis=why, source_notice=source_roles.LABELS[why] + "，请另核原始证据")
         self.records[key] = data
         return data
 
@@ -460,24 +501,32 @@ class Catalog:
         with self.s.db._lock:
             return historical_device(cfg, self.project, self.s.db._conn, rel=rel, matches=matches) is not None
 
+    def _check_auto_id(self, doc_id, info, original):
+        if info["state"] == "stale":
+            raise InputProblem("原件或校对稿已变化，请重新检索并核对稿本。")
+        if original and info["edition"] == "confirmed":
+            # A raw ID can lead to a different ID in the confirmed index. Check
+            # that both still describe the very same bytes at this location.
+            rel = info["relative_path"]
+            row = self.raw_info(rel)
+            check(row and row["doc_id"] == doc_id
+                  and row["file_hash"] == self.turns[rel]["digest"], CHANGED)
+        else:
+            check(info["doc_id"] == doc_id, CHANGED)
+
     def resolve(self, relative_path=None, *, edition="auto", revision=None, doc_id=None):
         if doc_id is not None:
-            check(type(doc_id) is int and doc_id > 0 and not relative_path, MISSING)
-            check(
-                not (self.project and edition == "auto"),
-                "原稿与确认稿可能同号。请使用文件相对位置及版本，或明确指定稿本。",
+            check(not relative_path, MISSING)
+            (_, relative_path), original = numbered_source(
+                self.raw, self.s.index if self.project else None, doc_id, edition, self.project
             )
-            store = self.s.index.store if edition == "confirmed" else self.raw
-            with store._lock:
-                rec = store._conn.execute(
-                    "SELECT relative_path FROM documents WHERE project=? AND doc_id=?",
-                    (self.project, doc_id),
-                ).fetchone()
-            check(rec, MISSING)
-            relative_path = rec[0]
         check(relative_path, MISSING)
         info = self.inspect(relative_path, edition)
-        check(doc_id is None or doc_id == info["doc_id"], CHANGED)
+        if doc_id is not None and self.project and edition == "auto":
+            self._check_auto_id(doc_id, info, original)
+            self._auto_ids[doc_id] = info
+        else:
+            check(doc_id is None or doc_id == info["doc_id"], CHANGED)
         if revision is not None:
             if not self.matches_revision(info, revision):
                 if legacy_hint(revision):
@@ -499,6 +548,8 @@ class Catalog:
         )
         try:
             row.update(self.inspect(rel))
+            if row.get("draft_basis"):
+                row["source_tier"] = "working_draft"
             row["searchable"] = bool(row["chunk_count"])
             if not row["searchable"]:
                 row["state"] = "no_text"
@@ -529,9 +580,18 @@ class Catalog:
 
     def validate(self, only=None):
         self._indexed.clear()
+        for doc_id, info in self._auto_ids.items():
+            if only is not None and info["relative_path"] not in only:
+                continue
+            key, original = numbered_source(self.raw, self.s.index, doc_id, "auto", self.project)
+            check(key == (self.project, info["relative_path"]), CHANGED)
+            self._check_auto_id(doc_id, info, original)
         for (rel, requested), info in self.records.items():
             if only is not None and rel not in only:
                 continue
+            if self.project:
+                current_role = source_roles.current(self.s.db, self.project, rel)
+                check(current_role == info.get("draft_basis", ""), CHANGED)
             if self.project and supports_transcript(rel):
                 # A type-only change can switch readers without changing the file or revision.
                 kind = self.s.db.material_kind(self.project, rel)

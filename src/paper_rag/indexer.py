@@ -15,7 +15,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from paper_rag import journal_index, journal_pdf, page_ocr, recognition_guard
+from paper_rag import journal_index, journal_pdf, page_ocr, recognition_guard, source_roles
 from paper_rag.chunker import TextChunk, chunk_primary_document, chunk_theory_document
 from paper_rag.cleaning import CleaningWorkbenchService
 from paper_rag.config import MountConflict, RagConfig, load_config, validate_project_name
@@ -516,6 +516,9 @@ class DualKnowledgeEngine:
         self.cleaning = CleaningWorkbenchService(self.studio_store)
         self._vectors = Memo(64)
         self._scores = Memo(2048)
+        # Local BGE already serializes scores. Avoid repeatedly handing the
+        # CPU to another cold multi-question RPC between every group of eight.
+        self._primary_queries_lock = threading.RLock()
         self._theory_sync_lock = threading.RLock()
         self._primary_sync_lock = threading.RLock()
         self._auto_ocr_fn: Callable[[list[Path]], list[str]] | None = None
@@ -2332,6 +2335,7 @@ class DualKnowledgeEngine:
         progress_cb: Callable[[dict[str, Any]], None] | None,
         *,
         check=None,
+        prefetch=False,
     ) -> tuple[np.ndarray | None, float]:
         if mode not in {"hybrid", "semantic"} or not query.strip():
             return None, 0.0
@@ -2357,9 +2361,13 @@ class DualKnowledgeEngine:
 
         embedder = self.embedder
         key = embedder.model_name, digest(query)
-        q_vec, _ = self._vectors.get_or_compute(
-            key, embedder, lambda: _call_embed_query(embedder, query, progress_cb=_on_q_emb).copy(), check,
-        )
+        def compute():
+            if prefetch and type(self.reranker) is LocalReranker and not self.reranker.is_loaded and prefetch():
+                from paper_rag.model_loading import prefetch_reranker
+                prefetch_reranker(embedder, self.reranker)
+            return _call_embed_query(embedder, query, progress_cb=_on_q_emb).copy()
+
+        q_vec, _ = self._vectors.get_or_compute(key, embedder, compute, check)
         return q_vec.copy(), (time.perf_counter() - t0) * 1000.0
 
     def search_theory(
@@ -2408,15 +2416,19 @@ class DualKnowledgeEngine:
 
         if use_rerank:
             reserve, followups = [], {}
+        if source_keys is not None:
+            allowed_keys = source_keys if allowed_keys is None else allowed_keys & source_keys
         q_vec, embed_ms = self._compute_query_vec_with_progress(
             query, mode, progress_cb, check=_stop_check(cancelled) if cancelled is not None else None,
+            prefetch=reserve is not None and not exact_phrase and
+                     (lambda: self.theory_store.has_candidates(
+                         topic=topic, doc_filter=doc_filter, exclude_doc_filter=exclude_doc_filter,
+                         allowed_doc_keys=allowed_keys)),
         )
         if progress_cb is not None:
             progress_cb({"stage": "search", "substage": "hybrid_recall", "kb": "theory"})
         t_rec = time.perf_counter()
         search = self.theory_store.search
-        if source_keys is not None:
-            allowed_keys = source_keys if allowed_keys is None else allowed_keys & source_keys
         filters = dict(
             topic=topic,
             doc_filter=doc_filter,
@@ -2473,6 +2485,7 @@ class DualKnowledgeEngine:
         rerank: bool | None = None,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
         review_index=None,
+        draft_scope: str = "exclude",
         timing_out: dict[str, Any] | None = None,
         preview=None,
         cancelled=None,
@@ -2484,7 +2497,7 @@ class DualKnowledgeEngine:
         self.reload_config_if_changed()
         top_k = max(1, min(int(top_k), 50))
         self.config.resolve_primary_projects()
-        project = normalize_nfc(project) if project else project
+        project = normalize_nfc(project) if project else None
         sub_kb = normalize_nfc(sub_kb) if sub_kb else sub_kb
         doc_filter = normalize_nfc(doc_filter) if doc_filter else doc_filter
         allowed_keys: set[tuple[str, str]] | None = None
@@ -2518,15 +2531,33 @@ class DualKnowledgeEngine:
 
         if use_rerank:
             reserve, followups = [], {}
+        if source_keys is not None:
+            allowed_keys = source_keys if allowed_keys is None else allowed_keys & source_keys
+        eligible, drafts, excluded = source_roles.selection(self, project, sub_kb, draft_scope)
+        if timing_out is not None and excluded:
+            timing_out["drafts_excluded"] = True
+        if eligible is not None:
+            allowed_keys = eligible if allowed_keys is None else allowed_keys & eligible
+        if eligible is not None and not allowed_keys:
+            return []
         q_vec, embed_ms = self._compute_query_vec_with_progress(
             query, mode, progress_cb, check=_stop_check(cancelled) if cancelled is not None else None,
+            prefetch=defer_to_rerank and not exact_phrase and
+                     (lambda: self.primary_store.has_candidates(
+                         project=project, sub_kb=sub_kb, doc_filter=doc_filter,
+                         exclude_doc_filter=exclude_doc_filter, allowed_doc_keys=allowed_keys)),
         )
         if progress_cb is not None:
             progress_cb({"stage": "search", "substage": "hybrid_recall", "kb": "primary"})
         t_rec = time.perf_counter()
-        search = (review_index or self.primary_store).search
-        if source_keys is not None:
-            allowed_keys = source_keys if allowed_keys is None else allowed_keys & source_keys
+        run = (review_index or self.primary_store).search
+        def search(**options):
+            group = run(**options)
+            if drafts:
+                for hit in [*group, *(options.get("reserve") or ())]:
+                    if hit.kb == "primary":
+                        hit.draft_basis = drafts.get((hit.project, hit.relative_path), "")
+            return group
         filters = dict(
             project=project,
             sub_kb=sub_kb,
@@ -2568,6 +2599,7 @@ class DualKnowledgeEngine:
                     "total_ms": round((time.perf_counter() - t_all) * 1000.0, 1),
                 }
             )
+        source_roles.verify_hits(self.studio_store,out_hits)
         return out_hits
 
     # ------------------------------------------------------------------
@@ -2735,6 +2767,8 @@ class DualKnowledgeEngine:
                         "year_or_date": ann["year_or_date"],
                         "author_or_role": ann["author_or_role"],
                         "tags": ann["tags"],
+                        "draft_label": (source_roles.LABELS.get(source_roles.basis(rel, ann), "")
+                                        if kb == "primary" else ""),
                         "clean_status": "verified" if kb == "primary" and is_policy_path(rel) else ann["clean_status"],
                         "material_kind": ann.get("material_kind", ""),
                         "has_ai_summary": bool((ann.get("ai_summary") or "").strip()),

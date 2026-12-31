@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from paper_rag import __version__, sync_jobs
+from paper_rag import __version__, sync_jobs, source_roles
 from paper_rag.config import add_mounted_primary_project, load_config, validate_project_name
 from paper_rag.feedback import InputProblem, explain
 from paper_rag.indexer import DualKnowledgeEngine
@@ -78,6 +78,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
             )
         else:
             hits = engine.search_primary(
+                draft_scope=args.draft_scope,
                 query=args.query,
                 project=args.project,
                 sub_kb=args.sub_kb,
@@ -92,6 +93,8 @@ def _cmd_search(args: argparse.Namespace) -> int:
             return 0
         for i, h in enumerate(hits, start=1):
             scope = f"topic={h.topic}" if args.kb == "theory" else f"project={h.project}"
+            if h.draft_basis:
+                scope += " · " + source_roles.LABELS[h.draft_basis] + "，请另核原始证据"
             rr = f" rerank={h.rerank_score:.3f}" if h.rerank_score is not None else ""
             print(
                 f"[{i}] {h.title} ({h.relative_path}) | doc_id={h.doc_id} chunk=#{h.chunk_index} "
@@ -226,6 +229,8 @@ def build_parser() -> argparse.ArgumentParser:
     rr_grp = p_search.add_mutually_exclusive_group()
     rr_grp.add_argument("--rerank", dest="rerank", action="store_true", default=None, help="强制开启重排")
     rr_grp.add_argument("--no-rerank", dest="rerank", action="store_false", help="关闭重排")
+    p_search.add_argument("--draft-scope", choices=["exclude", "include", "only"], default="exclude",
+                          help="一手库默认排除作者旧稿与疑似稿件。include 一并检索，only 仅查旧稿")
     p_search.set_defaults(func=_cmd_search)
 
     p_status = sub.add_parser("status", help="查看双库统计与项目挂载状态")

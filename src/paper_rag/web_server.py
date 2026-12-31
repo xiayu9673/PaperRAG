@@ -43,7 +43,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from paper_rag import recognition_guard, sync_locks
+from paper_rag import recognition_guard, sync_locks, source_roles
 from paper_rag import backup, materials, scan_pages, evidence_store, page_ocr
 from paper_rag.evidence_routes import Evidence
 from paper_rag.clipper import _get_dest_lock, import_clipped_item, unpacked_clipper_origin, validate_downloads_pdf_path
@@ -1378,6 +1378,8 @@ def create_app(
                     "warnings": document_issue(warnings)[1],
                     "suppressed_warnings": document_issue(suppressed_warnings)[1],
                     "annotation": ann,
+                    "draft_hint": (source_roles.basis(rel_path, {"material_kind": ann.get("material_kind")})
+                                   if kb == "primary" else ""),
                     "preview_kind": preview_kind,
                     "focus": focus,
                     "preview_text": preview_text,
@@ -2384,6 +2386,8 @@ def create_app(
         if tags_raw is not None:
             if not isinstance(tags_raw, list) or not all(isinstance(t, str) for t in tags_raw):
                 return _err("请检查标签，多项标签之间用逗号分隔。")
+            if kb == "primary" and {source_roles.DRAFT, source_roles.INCLUDE} <= {t.strip() for t in tags_raw}:
+                return _err("「作者旧稿」和「原始资料」不能同时选择。请核对检索用途后保存。")
 
         for field_name in ("title", "year_or_date", "author_or_role", "note", "reading_note"):
             val = body.get(field_name)
@@ -3324,6 +3328,10 @@ def create_app(
             "total_ms": 0.0,
         }
 
+        draft_scope = body.get("draft_scope", "exclude")
+        if draft_scope not in ("exclude", "include", "only") or (draft_scope == "only" and kb != "primary"):
+            task_tracker.fail_task(tid, "仅查旧稿时请选择一手资料库。")
+            return _err("请核对检索范围。仅查旧稿时请选择一手资料库。")
         selected_index = None if body.get("edition") == "original" else review_index
 
         def _do_search():
@@ -3349,7 +3357,7 @@ def create_app(
                 if cancelled.is_set():
                     return []
                 primary_hits = active_engine.search_primary(
-                    review_index=selected_index,
+                    review_index=selected_index, draft_scope=draft_scope,
                     query=query,
                     project=(body.get("project") or None),
                     sub_kb=None,
@@ -3363,6 +3371,8 @@ def create_app(
                     progress_cb=_search_cb,
                     timing_out=t_pr, reserve=reserve, followups=followups,
                 )
+                if t_pr.get("drafts_excluded"):
+                    timing_info["drafts_excluded"] = True
                 timing_info.update(
                     {
                         "embed_ms": round(
@@ -3409,7 +3419,7 @@ def create_app(
                     timing_out=timing_info, preview=preview, cancelled=cancelled,
                 )
             return active_engine.search_primary(
-                review_index=selected_index,
+                review_index=selected_index, draft_scope=draft_scope,
                 query=query,
                 project=(body.get("project") or None),
                 sub_kb=(body.get("sub_kb") or None),
@@ -3425,19 +3435,22 @@ def create_app(
             )
 
         def _payload(hits, phase):
+            source_roles.verify_hits(active_engine.studio_store, hits)
             return {
                 "ok": True, "phase": phase,
                 "task_id": tid,
                 "kb": kb,
                 "reranked": any(h.rerank_score is not None for h in hits),
                 "count": len(hits),
-                "timing_ms": timing_info,
+                "timing_ms": {k: v for k, v in timing_info.items() if k != "drafts_excluded"},
+                "drafts_excluded": timing_info.get("drafts_excluded", False),
                 "hits": [
                     {
                         "kb": h.kb,
                         "chunk_id": h.chunk_id,
                         "review_version": h.review_version,
                         "review_stale": h.review_stale,
+                        "draft_label": source_roles.LABELS.get(h.draft_basis, ""),
                         "segment_id": h.segment_id,
                         "doc_id": h.doc_id,
                         "chunk_index": h.chunk_index,

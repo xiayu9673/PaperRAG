@@ -75,7 +75,7 @@ def _matching_paths(store, project, quote, excluded):
 
 def _elsewhere(cat, quote, rel, *, snapshot=None):
     """Look up leads only, within this project. These are never proof of a quote."""
-    result = []
+    result, draft_leads = [], []
     for store in [cat.s.index.store, cat.raw] if cat.project else [cat.raw]:
         for path in _matching_paths(store, cat.project, quote, rel or ""):
             # A temporarily unavailable hit can become a second match without
@@ -89,10 +89,14 @@ def _elsewhere(cat, quote, rel, *, snapshot=None):
             if (store is cat.raw) == (info["edition"] == "original") and canonical(path) != canonical(
                 rel or ""
             ):
+                if info.get("draft_basis"):
+                    if len(draft_leads)<3:
+                        draft_leads.append(dict(pin(info),source_notice=info["source_notice"]))
+                    continue
                 result.append(pin(info))
                 if len(result) == 3:
                     return result
-    return result
+    return (result + draft_leads)[:3]
 
 
 def draft_snapshot(cat, rel):
@@ -340,6 +344,8 @@ def verify(
                     rows.append(item)
                     continue
                 item.update(pin(info))
+                if info.get("draft_basis"):
+                    item["source_notice"] = info["source_notice"]
                 if q.get("revision") and q["revision"] != info["revision"]:
                     item["previous_revision"] = q["revision"]
                 src = _source(cat, resolver, info)
@@ -560,11 +566,12 @@ def lookup_unregistered_quote(
         kb = cand["kb"]
         outcome = verify(
             catalogs[kb],
-            [dict(quote=quote, **cand)],
+            [dict(quote=quote, **pin(cand))],
             include_unpublished_review=False,
             draft_paths=None,
         )["results"][0]
         st = outcome["status"]
+        notice = outcome.get("source_notice") or cand.get("source_notice")
         if st == "exact_match":
             return dict(
                 status="kb_exact_match",
@@ -576,7 +583,8 @@ def lookup_unregistered_quote(
                 edition=outcome.get("edition", cand["edition"]),
                 location=outcome.get("location", ""),
                 speaker=outcome.get("speaker", ""),
-                note="本次检索仅在一份原件或确认稿中匹配，尚未登记入研究本。",
+                note=(f"仅在{notice}。尚未登记入研究本。" if notice else
+                      "本次检索仅在一份原件或确认稿中匹配，尚未登记入研究本。"),
             )
         mapped = {
             "original_only": "kb_original_only",
@@ -592,7 +600,7 @@ def lookup_unregistered_quote(
             relative_path=outcome.get("relative_path", cand["relative_path"]),
             edition=outcome.get("edition", cand["edition"]),
             location=outcome.get("location", ""),
-            note=outcome.get("note", "请核对来源与版本。"),
+            note=outcome.get("note", "请核对来源与版本。") + (notice+"。" if notice else ""),
         )
 
     if include_unpublished_review and scope.project:

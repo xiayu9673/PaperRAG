@@ -415,11 +415,14 @@ def server(project, dispatch, *, write=False, studio=False):
         start_time: str | None = None,
         end_time: str | None = None,
         cross_interview: bool = False,
+        exclude_drafts: bool | None = None,
     ) -> str:
         """最多六种问法，优先确认稿。cross_interview=True 跨访谈分查并按来源分组。可用 queries 指定各方分问，省略时尝试拆分整问。
         interview.queries 按顺序列出实际问法，not_visible 只标记本页未逐字出现的编号。whole_outside 是整问前列未入选的来源数。
        可按发言人前缀、子库或资料类型筛选，排除文件用逗号分隔。
-        source_tier 为 policy/fieldnotes/cleaned_transcript/raw_transcript/unclassified，只表示材料性质。
+        source_tier 可选 policy/fieldnotes/cleaned_transcript/raw_transcript/unclassified/working_draft。
+        排序检索默认排除作者旧稿及按名称识别的疑似稿件。exclude_drafts=false 一并查，working_draft 仅查旧稿。
+        literal 默认查全，exclude_drafts=true 才排除。旧稿中的转述请另核原始资料。
         detail="auto" 在预算内补全已选片段。按来源分组时，additional_hits 是同一稿本的其他命中，
         继承主项的来源版本与 layout，使用自身 chunk_index 续读，不另算来源。compact 保留短节选。
         排序检索合并和分组后取 top_k 条（1 至 50）。selected_count 为入选数，delivered_count 为本页条数，

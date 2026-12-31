@@ -418,6 +418,11 @@
                 <option value="confirmed">优先确认稿</option>
                 <option value="original">仅原始资料</option>
               </select>
+              <select id="search-drafts" class="select-sm hidden" aria-label="一手库作者旧稿范围" title="旧稿包括手动标记及按文件或文件夹名称识别的疑似稿件，可在资料详情修改">
+                <option value="exclude">排除作者旧稿</option>
+                <option value="include">包含作者旧稿</option>
+                <option value="only">仅查作者旧稿</option>
+              </select>
               <select id="search-mode" class="select-sm">
                 <option value="hybrid">综合检索（语义 + 关键词）</option>
                 <option value="semantic">按语义理解检索</option>
@@ -554,6 +559,14 @@
           <label>
             <span id="ann-author-label">作者 / 受访者角色</span>
             <input type="text" id="ann-author" placeholder="如 周雪光 / 村支书A-03" />
+          </label>
+          <label id="ann-role-wrap" class="hidden" title="使用已有标签保存检索用途。不会移动原件或改变访谈的校对、核验状态。">
+            <span>检索用途</span>
+            <select id="ann-role">
+              <option value="">自动判断</option>
+              <option value="作者旧稿">作者旧稿</option>
+              <option value="原始资料">原始资料</option>
+            </select>
           </label>
           <label id="ann-clean-wrap">
             <span>清洗状态（一手）</span>
