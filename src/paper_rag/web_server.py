@@ -781,6 +781,14 @@ def create_app(
                 )
                 return
 
+            if substage == "bibliography":
+                task_tracker.update_task(
+                    task_id, stage="sync", stage_label="正在核对期刊题录",
+                    detail=f"第 {f_idx} 份 · {short_name}", indeterminate=True,
+                    step_id=step_id, meta_update=meta_up,
+                )
+                return
+
             if substage == "scanning":
                 tot = int(evt.get("file_total", 0) or 0)
                 skipped = int(evt.get("skipped", 0) or 0)
@@ -3114,6 +3122,8 @@ def create_app(
         try:
             report = await anyio.to_thread.run_sync(_do_sync)
             added = sum(r.get("added_count", 0) for r in report.values())
+            repaired = report.get("theory", {}).get("bibliography_repaired", 0)
+            bib = f"，更新 {repaired} 份存量题录" if repaired else ""
             updated = sum(r.get("updated_count", 0) for r in report.values())
             deleted = sum(r.get("deleted_count", 0) for r in report.values())
             issues = [entry for rep in report.values() for entry in sync_issues(rep)]
@@ -3121,11 +3131,11 @@ def create_app(
             feedback = _finish(
                 tid, issues=issues,
                 notice=(f"同步未完成，{failures} 份失败" if failures else "同步后有资料需要检查")
-                + f"。新增 {added} 份、更新 {updated} 份、清理 {deleted} 份"
+                + f"。新增 {added} 份、更新 {updated} 份、清理 {deleted} 份{bib}"
                 + (f"，{len(issues) - failures} 条提醒" if len(issues) > failures else ""),
-                summary=f"已同步，新增 {added} 份、更新 {updated} 份、清理 {deleted} 份",
-                detail=f"新增 {added}，更新 {updated}，清理 {deleted}",
-                meta_update={"no_changes": not (added or updated or deleted or issues)},
+                summary=f"已同步，新增 {added} 份、更新 {updated} 份、清理 {deleted} 份{bib}",
+                detail=f"新增 {added}，更新 {updated}，清理 {deleted}{bib}",
+                meta_update={"no_changes": not (added or updated or deleted or repaired or issues)},
             )
             task_settled = True
             return JSONResponse({"ok": True, "task_id": tid, "report": report, "feedback": feedback})

@@ -97,6 +97,8 @@ def document_issue(warnings: list[str]) -> tuple[str, list[str]]:
     if not warnings:
         return "", []
     text = " ".join(warnings)
+    if "期刊题录暂未读出" in text:
+        return "题录待核", ["正文索引和已有标注已保留。请核对原件，重新同步时会再次提取题录。"]
     if "已加密" in text:
         return "需密码", ["文件可能已加密。请检查能否直接打开，再重新同步。"]
     if "文本文件为空" in text or "未提取到正文或表格" in text:

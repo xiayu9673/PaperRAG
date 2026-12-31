@@ -12,7 +12,7 @@ from pathlib import Path
 from paper_rag.evidence_resolver import Resolver, canonical
 from paper_rag.evidence_store import check, fingerprint
 from paper_rag.feedback import InputProblem
-from paper_rag.reading import _page_bodies
+from paper_rag import journal_index
 from paper_rag.recognition_guard import identity
 from paper_rag.research.catalog import CHANGED, LEGACY, MISSING, PENDING, UNINDEXED
 from paper_rag.research.legacy_bibliography import legacy_ris_fields
@@ -670,24 +670,18 @@ def bibliography(
             for key, value in legacy_ris_fields(ann.get("note")).items():
                 fields[key] = value
                 provenance[key] = "旧题录格式候选"
-            if rel.lower().endswith(".pdf") and probe_pdf_pages and d["page_count"]:
-                n = d["page_count"]
-                first = _page_bodies(cat.s.path(cat.kb, rel), 1, 1)[0]
-                last = first if n == 1 else _page_bodies(cat.s.path(cat.kb, rel), n, n)[0]
-                match = re.search(r"\bdoi\s*[:：]\s*(10\.\d{4,9}/[-._;()/:A-Z0-9]+)", first, re.I)
-                if match and "doi" not in fields:
-                    fields["doi"] = match[1].rstrip(".")
-                    provenance["doi"] = "首页候选"
-                a, b = [re.findall(r"(?m)^\s*[-–]?\s*(\d{1,5})\s*[-–]?\s*$", v) for v in [first, last]]
-                if len(a) == len(b) == 1 and int(b[0]) - int(a[0]) == n - 1:
-                    fields["printed_page_candidates"] = [int(a[0]), int(b[0])]
-                    provenance["printed_page_candidates"] = "首页与末页候选，未核准"
+            conflicts = {}
+            if rel.lower().endswith(".pdf") and d["page_count"]:
+                conflicts = journal_index.enrich(
+                    cat, d, ann, fields, provenance, probe_pdf_pages=probe_pdf_pages
+                )
             entries.append(
                 dict(
                     **pin(d),
                     **fields,
                     pdf_page_count=d["page_count"] or None,
                     provenance=provenance,
+                    **({"conflicts": conflicts} if conflicts else {}),
                     missing_fields=[
                         k
                         for k in (
@@ -703,7 +697,7 @@ def bibliography(
                     ],
                 )
             )
-        except (InputProblem, OSError, ValueError):
+        except (InputProblem, OSError, ValueError, RuntimeError, IndexError, OverflowError):
             entries.append(dict(number=len(entries) + 1, status="unavailable"))
     cat.validate()
     result = page(

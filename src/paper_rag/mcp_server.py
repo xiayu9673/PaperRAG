@@ -1629,7 +1629,10 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         max_bytes: int = 8192,
         cursor: str | None = None,
     ) -> str:
-        """按主题或相对路径读取理论题录。不从自由备注猜刊名。旧格式卷期页、DOI 和印刷页仅供核对。
+        """按主题或相对路径读取理论题录。期刊 PDF 同步后可查刊名、完整署名、正式年、卷期和 DOI 候选。
+        若无缓存，可用 probe_pdf_pages=true 临时读取原页，不写回。看 provenance 与 conflicts 核对来源。
+        online_date、received_date 分别为首发和收稿日期。suggested_page_range 为边码推算，+ 表示续页，
+        不能当作正式刊页。journal_page_range 也须核对来源。缺失不代表不适用。自由备注不作刊名。
         delivered_count 是本次返回篇数。先用原 offset 和 next_cursor 续完本批，再用 next_offset 切换批次。"""
         try:
             from paper_rag.research import reading

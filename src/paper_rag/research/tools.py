@@ -553,7 +553,9 @@ def server(project, dispatch, *, write=False, studio=False):
         cursor: str | None = None,
     ) -> str:
         """按相对位置或主题查不超过50篇文献的结构化题录。不从自由备注猜刊名。
-        旧格式卷期页、DOI 仅供核对，印刷页候选不可用作正式引页。
+        有缓存直接读取，缺缓存可用 probe_pdf_pages=true 临时查原页。按 provenance 和 conflicts 核对。
+        online_date 和 received_date 不代表正式刊年。suggested_page_range 为印刷页候选，+ 表示续页，
+        不可用作正式引页。journal_page_range 和旧格式 DOI 也须核对来源。
         delivered_count 是本次返回篇数。先用原 offset 和 next_cursor 续完本批，再用 next_offset 切换批次。"""
 
     if studio:

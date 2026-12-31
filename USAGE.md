@@ -294,7 +294,24 @@
 
 `delivered_chars` 是本次交付的正文字符数。单页返回 `partial` 时看 `truncated_by`，携带 `source` 中的 `revision`、`layout` 和原页范围，传 `cursor=next_cursor` 续读。可以换预算，不能换来源、版本或折叠方式。先续完当前范围，再按需用 `next_start_chunk`。如有 `missing`、`needs_scan` 或补扫提示，请核对影印页。读完整个文字层不能证明扫描内容齐全。
 
-**题录与备注。** `get_bibliography` 返回本次实际交付的 `delivered_count`。保留原来的 `offset`，按 `next_cursor` 续完当前批次后再用 `next_offset`。只使用理论库也可以查看目录、题录、按页阅读及核对引文。
+<a name="journal-v28"></a>
+
+**中文期刊题录。** 升级后，在工作台对理论文献库执行一次普通同步。程序会在本机核对存量 PDF，按需提取题名、完整署名、刊名、正式年份、卷期和 DOI。单纯更新题录不会重新计算正文向量。请留意同步结果里的题录更新数，个别文件未读出时可以在下一次同步重试。原件、手写备注和已有人工标注保留。
+
+助手用 `get_bibliography` 查看候选和逐字段来源。下面是读取某一篇文献的示例。
+
+```json
+{"relative_paths":["期刊/示例.pdf"],"probe_pdf_pages":true,"max_bytes":8192}
+```
+
+有匹配的解析结果时直接复用。没有时，`probe_pdf_pages=true` 会临时核对原页，不改题录。保留原来的 `offset`，按 `next_cursor` 续完当前批次后再用 `next_offset`。`delivered_count` 是本次返回的篇数。只有理论库也可以查看目录、题录、按页阅读及核对引文。
+
+| 需要核对的内容 | 怎样阅读结果 |
+| --- | --- |
+| 版本和发表时间 | `year` 是正式刊年字段，另看 `online_date` 和 `received_date`。工作台原有年份栏还可显示网络首发年。收稿日期、PDF 创建时间和 DOI 尾号不能证明正式刊期。 |
+| 刊名、卷期和作者 | 查看 `venue`、`volume`、`issue`、`total_issue` 与按原顺序排列的 `author`。核对 `provenance` 中的版面位置及刊别候选。图形刊名、未印出的年份或不适用的卷号可能留空。 |
+| 页码 | `pdf_page_count` 是文件页数。`suggested_page_range` 是边码推算，例如 `21-28+47` 表示可能另有续页。连续两端候选见 `printed_page_candidates`。`journal_page_range` 只在有单独依据时提供，仍应核对来源。引用原话应回到实际稿本和原页。 |
+| 不一致或缺项 | `conflicts` 列出不同候选，`missing_fields` 标记未取得的字段。没有可靠出处时请保留待核，不用其他版次的页码补齐。 |
 
 理论库的清单、检索和题录不再把 Studio 的自由备注传作刊名。仅存在混合备注里的刊名暂列缺失，请回到原刊核对。符合旧格式的卷期页及 DOI 仍可能作为候选返回，不能据此认定已核准。私人内容请保存在阅读笔记中。已写入原件或 RIS 摘要卡正文的文字仍属于可检索内容。
 

@@ -362,6 +362,16 @@ class KnowledgeBaseStore:
 
     def _migrate_schema(self) -> None:
         """Apply idempotent forward schema migrations for existing SQLite databases."""
+        if self.kb_type == "theory":
+            # Disposable extraction cache. Backups only need the PDF and the
+            # existing Studio annotations; an older archive can rebuild this.
+            self._conn.execute("""
+                CREATE TABLE IF NOT EXISTS journal_metadata (
+                    doc_id INTEGER PRIMARY KEY REFERENCES documents(doc_id) ON DELETE CASCADE,
+                    file_hash TEXT NOT NULL, relative_path TEXT NOT NULL,
+                    parser_version INTEGER NOT NULL, payload TEXT NOT NULL
+                )
+            """)
         cols = {
             str(r["name"])
             for r in self._conn.execute("PRAGMA table_info(documents)").fetchall()
@@ -496,6 +506,60 @@ class KnowledgeBaseStore:
         with self._lock:
             row = self._conn.execute("SELECT * FROM documents WHERE source_path=?", (source_path,)).fetchone()
             return dict(row) if row else None
+
+    def journal_metadata(self, doc_id, digest, rel, version):
+        if self.kb_type != "theory":
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                """SELECT j.payload FROM journal_metadata j JOIN documents d USING(doc_id)
+                   WHERE j.doc_id=? AND j.file_hash=? AND j.relative_path=? AND j.parser_version=?
+                     AND d.file_hash=j.file_hash AND d.relative_path=j.relative_path AND d.native_layout=1""",
+                (doc_id, digest, normalize_nfc(rel), version),
+            ).fetchone()
+        if row:
+            try:
+                payload = json.loads(row[0])
+                if isinstance(payload, dict) and all(isinstance(payload.get(k), dict)
+                                                    for k in ("fields", "provenance", "conflicts")):
+                    return payload
+            except (ValueError, TypeError):
+                pass
+        return None
+
+    @contextlib.contextmanager
+    def journal_update(self, studio):
+        """Same lock order and cross-process serialization as page supplements."""
+        if self.kb_type != "theory":
+            raise ValueError("只有理论文献库可以保存期刊题录。")
+        with studio._lock, self._lock:
+            self._conn.execute("ATTACH DATABASE ? AS journal_studio", (str(studio.db_path),))
+            try:
+                with self._write_tx() as db:
+                    yield db
+            finally:
+                self._conn.execute("DETACH DATABASE journal_studio")
+
+    def save_journal_metadata(self, doc, version, data, *, title, author):
+        """Inside journal_update. Keep chunk IDs, their text, position and all vectors."""
+        doc_id = doc["doc_id"]
+        db = self._conn
+        title, author = normalize_nfc(title), normalize_nfc(author)
+        if title != doc["title"]:
+            # Title is included in the BM25 token stream, not in embedding input.
+            chunks = db.execute("SELECT chunk_id,section,content FROM chunks WHERE doc_id=?", (doc_id,))
+            db.executemany(
+                "UPDATE chunks_fts SET tokenized_content=? WHERE rowid=?",
+                ((tokenize_for_fts(f"{title} {section} {body}"), key) for key, section, body in chunks),
+            )
+        if (title, author) != (doc["title"], doc["author"]):
+            db.execute("UPDATE documents SET title=?,author=? WHERE doc_id=?", (title, author, doc_id))
+        db.execute(
+            """INSERT OR REPLACE INTO journal_metadata
+               (doc_id,file_hash,relative_path,parser_version,payload) VALUES(?,?,?,?,?)""",
+            (doc_id, doc["file_hash"], doc["relative_path"], version,
+             json.dumps(data, ensure_ascii=False, separators=(",", ":"))),
+        )
 
     def incomplete_documents(self) -> frozenset[int]:
         """Check all rows once per DB generation, never once per query or document."""

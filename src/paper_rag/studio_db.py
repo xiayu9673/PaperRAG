@@ -1335,6 +1335,45 @@ class StudioStore:
             self._conn.commit()
             return self.get_annotation(kb, norm_rel, eff_project)
 
+    @staticmethod
+    def refresh_journal_annotation(db, rel, *, year, author):
+        """Called under journal_update. Reject an old client edit even if the flag survived."""
+        row = db.execute(
+            """SELECT year_or_date,author_or_role,updated_at,metadata_auto,metadata_probed
+               FROM journal_studio.doc_annotations WHERE kb='theory' AND project='' AND relative_path=?""",
+            (rel,),
+        ).fetchone()
+        before = (row[0], row[1]) if row else ("", "")
+        if row and row["metadata_auto"] != _automatic_stamp(*before, row["updated_at"]):
+            return False
+        # Missing candidates cannot erase an earlier automatic value from
+        # another layer (e.g. a verified companion OCR file).
+        year = before[0] if year is None else year
+        author = before[1] if author is None else author
+        if (year, author) == before and (not row or row["metadata_probed"]):
+            return False
+        now = _utc_now()
+        db.execute(
+            """INSERT INTO journal_studio.doc_annotations
+                   (kb,project,relative_path,year_or_date,author_or_role,metadata_probed,updated_at,metadata_auto)
+               VALUES('theory','',?,?,?,1,?,?)
+               ON CONFLICT(kb,project,relative_path) DO UPDATE SET
+                   year_or_date=excluded.year_or_date, author_or_role=excluded.author_or_role,
+                   metadata_probed=1, updated_at=excluded.updated_at, metadata_auto=excluded.metadata_auto""",
+            (rel, year, author, now, _automatic_stamp(year, author, now)),
+        )
+        return before != (year, author)
+
+    def automatic_journal_annotation(self, rel):
+        """Unknown provenance is never permission to replace an annotation."""
+        with self._lock:
+            row = self._conn.execute(
+                """SELECT metadata_auto,year_or_date,author_or_role,updated_at FROM doc_annotations
+                   WHERE kb='theory' AND project='' AND relative_path=?""",
+                (normalize_relative_path(rel),),
+            ).fetchone()
+            return not row or row[0] == _automatic_stamp(*row[1:])
+
     def set_metadata_probed(
         self, kb: str, relative_path: str, project: str = "", probed: bool = True
     ) -> None:

@@ -1,0 +1,155 @@
+"""Keep native PDF candidates separate from Studio annotations and from the vector index."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+import hashlib
+from pathlib import Path
+import tempfile
+import unicodedata
+
+from . import journal_pdf
+from .feedback import InputProblem
+from .journal_byline import clean_pdf_author, is_placeholder
+from .parsers import clean_author_metadata
+
+
+@contextmanager
+def checked_copy(path, digest):
+    """Parse the same file bytes that were hashed, even during a rename or temporary swap."""
+    with tempfile.TemporaryDirectory(prefix="paperrag-index-") as tmp:
+        snapshot = Path(tmp) / path.name
+        h = hashlib.sha256()
+        with path.open("rb") as src, snapshot.open("xb") as dest:
+            while block := src.read(1024 * 1024):
+                dest.write(block)
+                h.update(block)
+        if h.hexdigest() != digest:
+            raise InputProblem("文件在扫描后变化，已停止本项。请重新同步。")
+        yield snapshot
+
+
+def is_article(result):
+    return bool(result and (result["conflicts"] or
+                result["fields"].keys() & {"title", "author", "year", "issue", "venue",
+                                           "online_date", "received_date"}))
+
+
+def cached(store, doc_id, digest, rel):
+    return store.journal_metadata(doc_id, digest, rel, journal_pdf.PARSER_VERSION)
+
+
+def probe(path, digest):
+    with checked_copy(path, digest) as snapshot:
+        return journal_pdf.extract(snapshot)
+
+
+def refresh(engine, path, rel, digest, stat, report, *, existing=None, extracted=None,
+            imported_title=None, event_cb=None):
+    """Run on incrementally skipped PDFs too. A failed probe must remain retryable."""
+    from .indexer import _unchanged, source_stamp
+
+    store, studio = engine.theory_store, engine.studio_store
+    row = existing or store.indexed_source(str(path.resolve()))
+    if not row or row["file_hash"] != digest or not row["native_layout"]:
+        raise InputProblem("资料已变动，请重新同步。")
+    doc_id = row["doc_id"]
+    data = cached(store, doc_id, digest, rel) if existing else extracted
+    if existing and data is not None:
+        if preferred_title(imported_title, data, row["title"], path) == row["title"]:
+            return is_article(data)
+    else:
+        report.bibliography_scanned += 1
+        if existing:
+            if event_cb:
+                event_cb({"stage": "sync", "substage": "bibliography", "file": rel,
+                          "file_index": report.bibliography_scanned})
+            try:
+                data = probe(path, digest)
+            except (OSError, ValueError, RuntimeError, IndexError, OverflowError):
+                data = None
+    if not data:
+        report.bibliography_failed += 1
+        report.warnings.append(dict(file=rel, warnings=["期刊题录暂未读出，保留原记录。下次同步会重试。"]))
+        return True
+    _unchanged(path, stat, digest)
+    fields = data["fields"]
+    article = is_article(data)
+    with store.journal_update(studio) as db:
+        current = store.indexed_source(str(path.resolve()))
+        if (not current or current["doc_id"] != doc_id or current["file_hash"] != digest
+                or not current["native_layout"] or current["relative_path"] != rel
+                or current["source_stamp"] != source_stamp(stat) or source_stamp(path.stat()) != source_stamp(stat)):
+            raise InputProblem("提取题录时文件已变化，请重新同步。")
+        ann = studio.get_annotation("theory", rel)
+        title = preferred_title(ann.get("title"), data, current["title"], path)
+        author = fields.get("author") or fallback_author(current["author"], data)
+        changed = (title, author) != (current["title"], current["author"])
+        if article:
+            # Preserve the old Studio display of an online-first year. The MCP
+            # bibliography reports the date separately from formal publication.
+            year = fields.get("year") or fields.get("online_date", "")[:4] or None
+            replacement = fields.get("author")
+            if replacement is None and ann.get("author_or_role") and not clean_pdf_author(ann["author_or_role"]):
+                replacement = ""
+            changed |= studio.refresh_journal_annotation(db, rel, year=year, author=replacement)
+        store.save_journal_metadata(current, journal_pdf.PARSER_VERSION, data, title=title, author=author)
+        if source_stamp(path.stat()) != source_stamp(stat):
+            raise InputProblem("提取题录时文件已变化，请重新同步。")
+    if existing and (changed or article):
+        report.bibliography_repaired += 1
+    return article
+
+
+def fallback_author(value, data):
+    if is_placeholder(value):
+        return ""
+    return clean_pdf_author(value) if is_article(data) else clean_author_metadata(value)
+
+
+def preferred_title(imported, data, title, path):
+    for value in (imported, (data or {}).get("fields", {}).get("title"), title, path.stem):
+        if value and (value.isdecimal() or not is_placeholder(value)):
+            return unicodedata.normalize("NFC", value)
+    return path.name
+
+
+def enrich(cat, info, ann, fields, provenance, *, probe_pdf_pages):
+    """Read-only projection. Do not let an old automatic result outrank a fresh imprint."""
+    rel = info["relative_path"]
+    data = cached(cat.raw, info["doc_id"], info["source_version"], rel)
+    if data is None and probe_pdf_pages:
+        data = probe(cat.s.path("theory", rel), info["source_version"])
+    automatic = cat.s.db.automatic_journal_annotation(rel)
+    pinned = {"title": ann.get("title")}
+    if not automatic:
+        pinned.update(author=ann.get("author_or_role"), year=ann.get("year_or_date"))
+    if is_placeholder(fields["title"]) and not fields["title"].isdecimal():
+        fields["title"] = preferred_title(None, data, "", Path(rel))
+        provenance["title"] = "文件名，待核"
+    if is_placeholder(fields["author"]) or (not pinned.get("author") and
+            not fallback_author(fields["author"], data)):
+        fields["author"] = ""
+        provenance.pop("author", None)
+    if not data:
+        return {}
+    conflicts = dict(data["conflicts"])
+    if is_article(data) and "year" not in data["fields"]:
+        # A read-position edit can revoke the automatic row marker. It cannot
+        # promote an online-first or submission year to a print publication.
+        history = {data["fields"][key][:4] for key in ("received_date", "online_date") if key in data["fields"]}
+        if automatic or fields.get("year") in history:
+            fields["year"] = ""
+            provenance.pop("year", None)
+    for key, value in data["fields"].items():
+        prior = fields.get(key)
+        if pinned.get(key) and (key == "year" or not is_placeholder(pinned[key])) and prior:
+            if prior != value:
+                conflicts[key] = list(dict.fromkeys([prior, value, *conflicts.get(key, [])]))
+            provenance[key] = "工作台已有标注"
+            continue
+        if key in ("volume", "issue", "doi", "journal_page_range") and prior and str(prior).casefold() != str(value).casefold():
+            conflicts[key] = [prior, value]
+        fields[key] = value
+        provenance[key] = data["provenance"].get(key, "PDF 版面候选")
+    return conflicts

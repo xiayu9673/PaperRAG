@@ -7,7 +7,6 @@ import inspect
 import json
 import os
 import re
-import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -16,7 +15,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from paper_rag import page_ocr, recognition_guard
+from paper_rag import journal_index, journal_pdf, page_ocr, recognition_guard
 from paper_rag.chunker import TextChunk, chunk_primary_document, chunk_theory_document
 from paper_rag.cleaning import CleaningWorkbenchService
 from paper_rag.config import MountConflict, RagConfig, load_config, validate_project_name
@@ -61,6 +60,9 @@ class SyncReport:
     errors: list[dict[str, str]] = field(default_factory=list)
     batched_files: list[dict[str, Any]] = field(default_factory=list)
     model_reset: bool = False
+    bibliography_scanned: int = 0
+    bibliography_repaired: int = 0
+    bibliography_failed: int = 0
     # Includes unchanged documents. A saved file or a document row alone is not searchable.
     searchable: set[str] = field(default_factory=set, repr=False)
 
@@ -81,6 +83,9 @@ class SyncReport:
             "errors": self.errors,
             "batched_files": self.batched_files,
             "model_reset": self.model_reset,
+            "bibliography_scanned": self.bibliography_scanned,
+            "bibliography_repaired": self.bibliography_repaired,
+            "bibliography_failed": self.bibliography_failed,
         }
 
 
@@ -749,17 +754,14 @@ class DualKnowledgeEngine:
                 report.warnings.append({"file": rel, "warnings": [
                     "此位置已换成不同资料。旧批注已单独保留，恢复相同原件并同步可重新关联。"]})
 
-    def _parse_checked(self, path, digest, *, previous=None, **kwargs):
+    def _parse_checked(self, path, digest, *, previous=None, journal=None, **kwargs):
         """Use exactly the bytes that were hashed, even if a live path is swapped twice."""
-        with tempfile.TemporaryDirectory(prefix="paperrag-index-") as tmp:
-            snapshot = Path(tmp) / path.name
-            h = hashlib.sha256()
-            with path.open("rb") as src, snapshot.open("xb") as dest:
-                while block := src.read(1024 * 1024):
-                    dest.write(block)
-                    h.update(block)
-            if h.hexdigest() != digest:
-                raise InputProblem("文件在扫描后变化，已停止本项。请重新同步。")
+        with journal_index.checked_copy(path, digest) as snapshot:
+            if journal is not None:
+                try:
+                    journal.update(journal_pdf.extract(snapshot) or {})
+                except (OSError, ValueError, RuntimeError, IndexError, OverflowError):
+                    pass  # Keep the normal text extraction available. Report a retry below.
             if previous and not previous.get("native_layout", 1):
                 store = self.get_store(kwargs["kb_type"])
                 kwargs["reuse"] = store.previous_pdf_vectors(previous, digest, self.embedder.model_name)
@@ -1325,6 +1327,9 @@ class DualKnowledgeEngine:
             self._track_material("theory", "", rel_path, self.config.theory_dir, file_stat,
                                  file_hash, prev, annotations, origins, changes, report)
             imported_title = annotations.get(("", rel_path), {}).get("title")
+            if (file_path.suffix.lower() == ".pdf" and imported_title
+                    and journal_index.is_placeholder(imported_title) and not imported_title.isdecimal()):
+                imported_title = None
             if (
                 not force_reindex
                 and prev is not None
@@ -1336,20 +1341,34 @@ class DualKnowledgeEngine:
                 and not needs_derived_page_index(file_path, prev)
                 and prev["topic"] == topic
                 and prev["relative_path"] == rel_path
-                and (not imported_title or prev["title"] == imported_title)
+                and (file_path.suffix.lower() == ".pdf" or not imported_title or prev["title"] == imported_title)
             ):
                 if prev.get("source_stamp") != source_stamp(file_stat):
                     self.theory_store.update_document_mtime(source_str, file_stat.st_mtime, source_stamp(file_stat))
-                self._maybe_backfill_front_metadata(
-                    kb="theory",
-                    project="",
-                    root_dir=self.config.theory_dir,
-                    file_path=file_path,
-                    rel_path=rel_path,
-                )
+                try:
+                    article = file_path.suffix.lower() == ".pdf" and journal_index.refresh(
+                        self, file_path, rel_path, file_hash, file_stat, report, existing=prev,
+                        imported_title=imported_title, event_cb=event_cb,
+                    )
+                    if not article:
+                        self._maybe_backfill_front_metadata(
+                            kb="theory", project="", root_dir=self.config.theory_dir,
+                            file_path=file_path, rel_path=rel_path,
+                        )
+                except (InputProblem, OSError, ValueError) as exc:
+                    report.bibliography_failed += 1
+                    report.errors.append({"file": rel_path, "error": explain(exc, "index")})
+                    continue
                 if prev["chunk_count"]:
                     report.searchable.add(rel_path)
-                report.skipped += 1
+                # A restored RIS title is an update in the import contract,
+                # even when only its BM25 tokens and no vectors changed.
+                if (imported_title and prev["title"] != normalize_nfc(imported_title)
+                        and (self.theory_store.indexed_source(source_str) or {}).get("title")
+                        == normalize_nfc(imported_title)):
+                    report.updated.append(rel_path)
+                else:
+                    report.skipped += 1
                 continue
 
             dirty_items.append(
@@ -1378,6 +1397,7 @@ class DualKnowledgeEngine:
             prev,
         ) in enumerate(dirty_items, 1):
             try:
+                journal = {} if file_path.suffix.lower() == ".pdf" else None
                 (
                     title,
                     author,
@@ -1390,6 +1410,7 @@ class DualKnowledgeEngine:
                 ) = self._parse_checked(
                     file_path, file_hash,
                     kb_type="theory",
+                    journal=journal,
                     previous=None if force_reindex else prev,
                     display_name=rel_path,
                     file_index=file_idx,
@@ -1449,13 +1470,18 @@ class DualKnowledgeEngine:
                     file_total=file_total,
                     event_cb=event_cb,
                 )
+                if journal:
+                    title = journal_index.preferred_title(
+                        annotations.get(("", rel_path), {}).get("title"), journal, title, file_path
+                    )
+                    author = journal["fields"].get("author") or journal_index.fallback_author(author, journal)
                 upsert_kwargs: dict[str, Any] = {
                     "source_path": source_str,
                     "relative_path": rel_path,
                     "file_hash": file_hash,
                     "file_mtime": file_stat.st_mtime,
                     "source_stamp": source_stamp(file_stat),
-                    "title": annotations.get(("", rel_path), {}).get("title") or title,
+                    "title": title if journal else annotations.get(("", rel_path), {}).get("title") or title,
                     "author": author,
                     "topic": topic,
                     "project": "",
@@ -1556,14 +1582,13 @@ class DualKnowledgeEngine:
                     prev=prev,
                     file_hash=file_hash,
                 )
-                self._auto_fill_doc_annotation(
-                    kb="theory",
-                    project="",
-                    rel_path=rel_path,
-                    year=year,
-                    author=author,
-                    respect_touched=False,
-                )
+                if journal is None or not journal_index.refresh(
+                    self, file_path, rel_path, file_hash, file_stat, report, extracted=journal
+                ):
+                    self._auto_fill_doc_annotation(
+                        kb="theory", project="", rel_path=rel_path, year=year,
+                        author=author, respect_touched=False,
+                    )
                 self._propagate_derived_metadata(
                     kb="theory",
                     project="",
@@ -2532,6 +2557,12 @@ class DualKnowledgeEngine:
                         summary = page_ocr.review_summary(saved, pending_pages, idx_rec["page_count"])
                         drafts = summary.get("drafts", 0)
                         pending_pages = max(0, summary["total"] - summary["done"] - summary["ignored"] - drafts)
+                display_title = ann.get("title") or (str(idx_rec["title"]) if idx_rec else file_path.stem)
+                display_author = ann.get("author_or_role") or ""
+                if kb == "theory" and idx_rec and file_path.suffix.lower() == ".pdf":
+                    display_title = journal_index.preferred_title(display_title, None, idx_rec["title"], file_path)
+                    if journal_index.is_placeholder(display_author):
+                        display_author = ""
                 records.append(
                     {
                         "kb": kb,
@@ -2545,9 +2576,9 @@ class DualKnowledgeEngine:
                         "mtime": stat.st_mtime,
                         "sync_status": effective_sync_status,
                         "doc_id": int(idx_rec["doc_id"]) if idx_rec else None,
-                        "title": ann.get("title") or (str(idx_rec["title"]) if idx_rec else file_path.stem),
+                        "title": display_title,
                         "author": (
-                            ann["author_or_role"]
+                            display_author
                             or (clean_author_metadata(str(idx_rec["author"])) if idx_rec else "")
                         ),
                         "page_count": int(idx_rec["page_count"]) if idx_rec else 0,
