@@ -11,6 +11,7 @@ import base64
 import gc
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,35 @@ from pathlib import Path
 from typing import Callable, TypeVar
 
 _T = TypeVar("_T")
+
+
+def open_wal_database(path: Path) -> sqlite3.Connection:
+    """Open one local store, retrying only SQLite's initial journal-mode race."""
+    conn = sqlite3.connect(str(path), timeout=0.25, check_same_thread=False)
+    deadline = time.monotonic() + 15
+    delay = 0.01
+    try:
+        # Two fresh clients can both hold a read lock when switching to WAL.
+        # SQLite may immediately return BUSY without running its busy handler.
+        # No schema change, transaction or user write has started here.
+        while True:
+            try:
+                conn.execute("PRAGMA journal_mode=WAL;").fetchone()
+                break
+            except sqlite3.OperationalError as exc:
+                remaining = deadline - time.monotonic()
+                if (getattr(exc, "sqlite_errorcode", 0) & 0xFF) != sqlite3.SQLITE_BUSY or remaining <= 0:
+                    raise
+                time.sleep(min(remaining, delay))
+                delay = min(0.25, delay * 2)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=10000;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        return conn
+    except BaseException:
+        conn.close()
+        raise
 
 
 def platform_labels(platform_name: str | None = None) -> dict[str, str]:

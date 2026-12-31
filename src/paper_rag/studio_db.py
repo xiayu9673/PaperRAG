@@ -19,7 +19,7 @@ from typing import Any
 
 from paper_rag import evidence_store, qualitative
 from paper_rag.feedback import InputProblem
-from paper_rag.platform_utils import check_unlinked
+from paper_rag.platform_utils import check_unlinked, open_wal_database
 
 VALID_READ_STATUSES = ("unread", "reading", "read", "core", "counterexample")
 VALID_CLEAN_STATUSES = ("raw", "needs_review", "cleaned", "verified")
@@ -164,13 +164,8 @@ class StudioStore:
         self.scan_epoch = 0
         self._project_epochs: dict[str, int] = {}
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self.db_path), timeout=15.0, check_same_thread=False)
-        self._conn.row_factory = sqlite3.Row
+        self._conn = open_wal_database(self.db_path)
         self._conn.create_function("policy_path", 1, is_policy_path, deterministic=True)
-        self._conn.execute("PRAGMA journal_mode=WAL;")
-        self._conn.execute("PRAGMA synchronous=NORMAL;")
-        self._conn.execute("PRAGMA busy_timeout=10000;")
-        self._conn.execute("PRAGMA foreign_keys=ON")
         if not self._conn.execute("PRAGMA foreign_keys").fetchone()[0]:
             raise RuntimeError("无法启用研究记录的关联检查。")
         self._init_schema()

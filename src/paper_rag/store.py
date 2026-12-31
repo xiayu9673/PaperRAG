@@ -28,7 +28,7 @@ import numpy as np
 
 from paper_rag import recognition_guard
 from paper_rag.pdf_worker import pdf_task
-from paper_rag.platform_utils import check_unlinked
+from paper_rag.platform_utils import check_unlinked, open_wal_database
 
 from paper_rag.chunker import TextChunk
 from paper_rag.config import RetrievalConfig
@@ -291,17 +291,8 @@ class KnowledgeBaseStore:
         self._pdf_groups: list[list[int]] = []
 
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = self._open_connection()
+        self._conn = open_wal_database(self.db_path)
         self._init_schema()
-
-    def _open_connection(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=15.0, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        conn.execute("PRAGMA busy_timeout=10000;")
-        conn.execute("PRAGMA foreign_keys=ON;")
-        return conn
 
     def close(self) -> None:
         with self._lock:

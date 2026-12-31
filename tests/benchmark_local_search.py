@@ -121,3 +121,4 @@ if __name__ == "__main__":
         locate(Path(sys.argv[2]))
     else:
         run()
+        subprocess.run([sys.executable, "-u", "-m", "tests.rc_offline_clients"], check=True, timeout=480)
