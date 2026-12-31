@@ -747,6 +747,11 @@ class DualKnowledgeEngine:
         old_hash = prior[0] if prior else (prev or {}).get("file_hash")
         changed = old_hash and old_hash != digest and (not prior or prior[1] != ident or not prev)
         archived = (project, ".paper-rag-history/" + digest + "/" + rel)
+        if (kb == "theory" and key in annotations and prior and prior[0] != digest
+                and (archived in annotations or self.studio_store.bibliography_state(rel))):
+            # Bibliographic decisions apply to one exact PDF, even when an
+            # editor saves a different work in place without changing inode.
+            changed = True
         if (changed and key in annotations) or archived in annotations:
             self.studio_store.separate_reused_path(kb, project, rel, old_hash if changed else "", digest)
             annotations[key] = self.studio_store.get_annotation(kb, rel, project)
@@ -1475,13 +1480,16 @@ class DualKnowledgeEngine:
                         annotations.get(("", rel_path), {}).get("title"), journal, title, file_path
                     )
                     author = journal["fields"].get("author") or journal_index.fallback_author(author, journal)
+                if journal is not None:
+                    title, author = journal_index.reviewed_heading(
+                        self.studio_store, rel_path, file_hash, title, author)
                 upsert_kwargs: dict[str, Any] = {
                     "source_path": source_str,
                     "relative_path": rel_path,
                     "file_hash": file_hash,
                     "file_mtime": file_stat.st_mtime,
                     "source_stamp": source_stamp(file_stat),
-                    "title": title if journal else annotations.get(("", rel_path), {}).get("title") or title,
+                    "title": title if journal is not None else annotations.get(("", rel_path), {}).get("title") or title,
                     "author": author,
                     "topic": topic,
                     "project": "",

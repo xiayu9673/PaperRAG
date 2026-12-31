@@ -675,12 +675,16 @@ def bibliography(
                 conflicts = journal_index.enrich(
                     cat, d, ann, fields, provenance, probe_pdf_pages=probe_pdf_pages
                 )
+            from paper_rag.bibliography import decisions, overlay
+            confirmed = decisions(cat.s.db.bibliography_state(rel), d["source_version"])
+            overlay(fields, provenance, conflicts, confirmed)
             entries.append(
                 dict(
                     **pin(d),
                     **fields,
                     pdf_page_count=d["page_count"] or None,
                     provenance=provenance,
+                    **({"confirmed_fields": sorted(confirmed)} if confirmed else {}),
                     **({"conflicts": conflicts} if conflicts else {}),
                     missing_fields=[
                         k

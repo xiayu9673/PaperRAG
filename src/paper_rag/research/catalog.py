@@ -317,11 +317,16 @@ class Catalog:
             self.annotations = {
                 r["relative_path"]: dict(r)
                 for r in self.s.db._conn.execute(
-                    """SELECT relative_path, title, author_or_role, year_or_date, material_kind
+                    """SELECT relative_path, title, author_or_role, year_or_date, material_kind,
+                              bibliography_json<>'' AS has_bibliography
                   FROM doc_annotations WHERE kb=? AND project=?""",
                     (self.kb, self.project),
                 )
             }
+        if self.kb == "theory":
+            for rel, item in self.annotations.items():
+                if item.get("has_bibliography"):
+                    self.annotations[rel] = self.s.db.get_annotation("theory", rel)
         for rel in self._indexed:
             self.annotations.setdefault(canonical(rel), {})
 

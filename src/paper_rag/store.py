@@ -542,6 +542,16 @@ class KnowledgeBaseStore:
 
     def save_journal_metadata(self, doc, version, data, *, title, author):
         """Inside journal_update. Keep chunk IDs, their text, position and all vectors."""
+        self.update_journal_heading(doc, title=title, author=author)
+        self._conn.execute(
+            """INSERT OR REPLACE INTO journal_metadata
+               (doc_id,file_hash,relative_path,parser_version,payload) VALUES(?,?,?,?,?)""",
+            (doc["doc_id"], doc["file_hash"], doc["relative_path"], version,
+             json.dumps(data, ensure_ascii=False, separators=(",", ":"))),
+        )
+
+    def update_journal_heading(self, doc, *, title, author):
+        """Update a confirmed heading in the same transaction as its field decisions."""
         doc_id = doc["doc_id"]
         db = self._conn
         title, author = normalize_nfc(title), normalize_nfc(author)
@@ -554,12 +564,6 @@ class KnowledgeBaseStore:
             )
         if (title, author) != (doc["title"], doc["author"]):
             db.execute("UPDATE documents SET title=?,author=? WHERE doc_id=?", (title, author, doc_id))
-        db.execute(
-            """INSERT OR REPLACE INTO journal_metadata
-               (doc_id,file_hash,relative_path,parser_version,payload) VALUES(?,?,?,?,?)""",
-            (doc_id, doc["file_hash"], doc["relative_path"], version,
-             json.dumps(data, ensure_ascii=False, separators=(",", ":"))),
-        )
 
     def incomplete_documents(self) -> frozenset[int]:
         """Check all rows once per DB generation, never once per query or document."""

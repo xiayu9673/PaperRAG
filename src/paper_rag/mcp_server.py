@@ -114,16 +114,22 @@ def _citation_lines(items):
     return lines
 
 
-def _sanitize_venue_note(raw_note: str) -> str:
+def _sanitize_venue_note(raw_note: str, confirmed=None) -> str:
     """Rebuild the legacy display string exclusively from allowed fields."""
     fields = legacy_ris_fields(raw_note)
+    for k, value in (confirmed or {}).items():
+        if k in ("venue", "volume", "issue", "journal_page_range", "doi"):
+            if value:
+                fields[k] = value
+            else:
+                fields.pop(k, None)
     loc = f"Vol.{fields['volume']}" if "volume" in fields else ""
     if "issue" in fields:
         loc += f"({fields['issue']})"
     if "journal_page_range" in fields:
         loc += f":{fields['journal_page_range']}"
     doi = f"DOI: {fields['doi']}" if "doi" in fields else ""
-    return " · ".join(part for part in (loc, doi) if part)
+    return " · ".join(part for part in (fields.get("venue"), loc, doi) if part)
 
 
 def _format_hits(
@@ -243,7 +249,7 @@ def _format_hits(
                 meta_parts.append(f"作者={author_disp}")
             if ann.get("year_or_date"):
                 meta_parts.append(f"年份={ann['year_or_date']}")
-            venue = _sanitize_venue_note(ann.get("note", ""))
+            venue = _sanitize_venue_note(ann.get("note", ""), ann.get("confirmed_bibliography"))
             if venue:
                 meta_parts.append(f"题录={venue}")
             if ann.get("tags"):
@@ -1222,7 +1228,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
                     d["year_or_date"] = ann["year_or_date"]
                     if ann.get("author_or_role"):
                         d["author_or_role"] = ann["author_or_role"]
-                    venue = _sanitize_venue_note(ann.get("note", ""))
+                    venue = _sanitize_venue_note(ann.get("note", ""), ann.get("confirmed_bibliography"))
                     if venue:
                         d["venue_note"] = venue
                     d["has_ai_summary"] = bool(ann.get("ai_summary"))

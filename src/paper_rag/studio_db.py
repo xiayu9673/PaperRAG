@@ -261,6 +261,7 @@ class StudioStore:
                     ai_summary_updated_at TEXT NOT NULL DEFAULT '',
                     metadata_probed INTEGER NOT NULL DEFAULT 0,
                     metadata_auto TEXT NOT NULL DEFAULT '',
+                    bibliography_json TEXT NOT NULL DEFAULT '',
                     material_kind TEXT NOT NULL DEFAULT '',
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (kb, project, relative_path)
@@ -366,7 +367,7 @@ class StudioStore:
                     str(r["name"])
                     for r in self._conn.execute("PRAGMA table_info(doc_annotations)").fetchall()
                 }
-                for col_name in ("title", "reading_note", "reading_position_json", "page_ocr_json", "ai_summary", "ai_summary_model", "ai_summary_updated_at", "metadata_auto"):
+                for col_name in ("title", "reading_note", "reading_position_json", "page_ocr_json", "ai_summary", "ai_summary_model", "ai_summary_updated_at", "metadata_auto", "bibliography_json"):
                     if col_name not in cols:
                         self._conn.execute(
                             f"ALTER TABLE doc_annotations ADD COLUMN {col_name} TEXT NOT NULL DEFAULT ''"
@@ -1082,9 +1083,17 @@ class StudioStore:
     # ------------------------------------------------------------------
     # Document Annotations (Year/Date, Author/Role, Tags, Status, Clean Status)
     # ------------------------------------------------------------------
-    def _decode_annotation(self, row: sqlite3.Row) -> dict[str, Any]:
+    def bibliography_state(self, rel):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT bibliography_json FROM doc_annotations WHERE kb='theory' AND project='' AND relative_path=?",
+                (normalize_relative_path(rel),),
+            ).fetchone()
+            return row[0] if row else ""
+
+    def _decode_annotation(self, row: sqlite3.Row, *, raw=False) -> dict[str, Any]:
         keys = set(row.keys())
-        return {
+        item = {
             "page_revision": (hashlib.sha256(row["page_ocr_json"].encode()).hexdigest()
                               if "page_ocr_json" in keys and row["page_ocr_json"] else ""),
             "kb": str(row["kb"]),
@@ -1109,6 +1118,13 @@ class StudioStore:
             "metadata_probed": bool(int(row["metadata_probed"])) if "metadata_probed" in keys else False,
             "updated_at": str(row["updated_at"]),
         }
+        if not raw and row["kb"] == "theory" and row["bibliography_json"]:
+            from .bibliography import project_annotation
+            state = json.loads(row["bibliography_json"])
+            if self.same_material("theory", "", row["relative_path"], state["digest"]):
+                project_annotation(item, state["fields"])
+                item["confirmed_bibliography"] = {k: entry["value"] for k,entry in state["fields"].items()}
+        return item
 
     def page_ocr_record(self, kb, project, rel):
         with self._lock:
@@ -1119,7 +1135,7 @@ class StudioStore:
             return row[0] if row else ""
 
     def get_annotation(
-        self, kb: str, relative_path: str, project: str = ""
+        self, kb: str, relative_path: str, project: str = "", *, raw=False
     ) -> dict[str, Any]:
         eff_project = "" if kb == "theory" else str(project or "").strip()
         norm_rel = normalize_relative_path(relative_path)
@@ -1153,7 +1169,7 @@ class StudioStore:
                     "metadata_probed": False,
                     "updated_at": "",
                 }
-            return self._decode_annotation(row)
+            return self._decode_annotation(row, raw=raw)
 
     def list_annotations(
         self, kb: str, project: str | None = None
@@ -1215,7 +1231,18 @@ class StudioStore:
                 raise ValueError("tags must be a list of strings")
 
         with self._lock:
-            cur_val = self.get_annotation(kb, norm_rel, eff_project)
+            cur_val = self.get_annotation(kb, norm_rel, eff_project, raw=True)
+            if kb == "theory" and (text := self.bibliography_state(norm_rel)):
+                active = json.loads(text)["fields"]
+                def preserve(field, value):
+                    if field not in active or value is None:
+                        return value
+                    if not _from_indexer and value.strip() != active[field]["value"]:
+                        raise InputProblem("这项题录已确认。请从「题录核对」修改或恢复自动值，原记录已保留。")
+                    return None
+                title = preserve("title", title)
+                year_or_date = preserve("year", year_or_date)
+                author_or_role = preserve("author", author_or_role)
             new_title = title.strip() if title is not None else cur_val["title"]
             new_year = year_or_date.strip() if year_or_date is not None else cur_val["year_or_date"]
             new_author = (
@@ -1425,7 +1452,7 @@ class StudioStore:
                 row = self._conn.execute(
                     """SELECT * FROM doc_annotations WHERE kb=? AND project=? AND relative_path=?
                        AND title='' AND tags_json='[]' AND note='' AND reading_note=''
-                       AND reading_position_json='' AND page_ocr_json='' AND material_kind=''
+                       AND reading_position_json='' AND page_ocr_json='' AND material_kind='' AND bibliography_json=''
                        AND ai_summary='' AND ai_summary_model='' AND ai_summary_updated_at=''
                        AND read_status='unread' AND clean_status='raw'""", key,
                 ).fetchone()
@@ -1623,6 +1650,9 @@ class StudioStore:
             for item in payload[table]:
                 item.update(project=project, relative_path=rel)
                 if table == "doc_annotations":
+                    if item.get("bibliography_json") or item.get("kb") != "primary":
+                        raise InputProblem("存档标注所属的资料库不符，请检查后再恢复。")
+                    item.setdefault("bibliography_json", "")
                     current = self._conn.execute(
                         "SELECT * FROM doc_annotations WHERE kb='primary' AND project=? AND relative_path=?",
                         (project, rel)).fetchone()

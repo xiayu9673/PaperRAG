@@ -2222,6 +2222,7 @@ async function refreshBrowserView({ propagate = true } = {}) {
 
   // Upload dropzone vs read-only shield
   $("upload-dropzone").classList.toggle("hidden", isReadOnly);
+  $("btn-bibliography")?.classList.toggle("hidden", kb !== "theory");
   $("readonly-banner").classList.toggle("hidden", !isReadOnly);
 
   // Table column visibility
@@ -3247,6 +3248,7 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
   state.readingNoteLastSaved = "";
   // Immediately open drawer with filename & lightweight loading state to avoid blank delay or stale content
   $("btn-drawer-clean")?.classList.add("hidden");
+  $("btn-drawer-bibliography")?.classList.add("hidden");
   state.drawerReturnHit = options?.returnHit || null;
   const returnHitBtn = $("btn-drawer-return-hit");
   if (returnHitBtn) {
@@ -3310,6 +3312,7 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
       throw new StudioProblem("资料项目已变化，请刷新后重新打开。");
     }
     state.drawerDoc = doc;
+    $("btn-drawer-bibliography")?.classList.toggle("hidden", kb !== "theory" || doc.extension !== ".pdf" || !doc.doc_id);
     const scanProofBtn = $("btn-scan-proof");
     if (scanProofBtn) {
       const canCompare = doc.extension === ".pdf" && doc.doc_id && window.ScanProof;

@@ -314,7 +314,7 @@ class _LibraryGate:
         self.state["busy"] = exclusive
         try:
             # Keep a checked export and a simultaneous revoke/move in a defined order.
-            guarded = (path.startswith(("/api/evidence/", "/api/review-eval/", "/api/consistency/", "/api/privacy/", "/api/project/", "/api/subkb/")) or
+            guarded = (path.startswith(("/api/evidence/", "/api/review-eval/", "/api/consistency/", "/api/privacy/", "/api/project/", "/api/subkb/", "/api/bibliography/")) or
                        path in ("/api/file/trash", "/api/file/move", "/api/file/scan-citation", "/api/file/scan-proof",
                                 "/api/annotations",
                                 "/api/review/confirm", "/api/review/publish_item",
@@ -668,6 +668,8 @@ def create_app(
     owns_engine = engine is None
     active_engine = engine or DualKnowledgeEngine(config or load_config())
     library = {"id": backup.workspace(active_engine.config)}
+    from paper_rag.bibliography import Bibliographies
+    bibliographies = Bibliographies()
     backup_dirs = set()
     backup_ticket = None
     task_tracker = TaskTracker()
@@ -1025,7 +1027,8 @@ def create_app(
                             '<link rel="stylesheet" href="/assets/privacy.css">'
                             '<script src="/assets/privacy.js"></script>')
         for asset in ("privacy.js", "privacy.css", "consistency.css", "consistency.js", "review_eval.js", "review_eval.css", "review.css", "review.js",
-                      "citations.js", "backup.js", "evidence.js", "evidence.css"):
+                      "citations.js", "backup.js", "evidence.js", "evidence.css",
+                      "bibliography.js", "bibliography.css"):
             file = WEB_ASSETS_DIR / asset
             if file.is_file():
                 html = html.replace(f"/assets/{asset}", f"/assets/{asset}?v={file.stat().st_mtime_ns}")
@@ -1536,6 +1539,7 @@ def create_app(
         with page_reviews.lock:
             page_reviews.sessions.clear()
         library["id"] = backup.workspace(target)
+        bibliographies.clear()
         inflight_syncs.clear()
         task_tracker.clear_recent()
         with contextlib.suppress(Exception):
@@ -2306,6 +2310,28 @@ def create_app(
             return _err(exc, 403, action="save")
         except Exception as exc:
             return _err(exc, 400, action="save")
+
+    async def api_bibliography(request: Request) -> JSONResponse:
+        if request.headers.get("x-paperrag-library") != library["id"]:
+            return _err("无法确认题录所属的资料库。请刷新页面后再核对。", 409)
+        try:
+            data = bytearray()
+            async for chunk in request.stream():
+                if len(data) + len(chunk) > 12 * 1024 * 1024:
+                    return _err("书目文件或所选内容过大，请分批操作。", 413)
+                data.extend(chunk)
+            try:
+                body = json.loads(data)
+            except (ValueError, RecursionError):
+                return _err("未能读到本次核对内容，请重新预览。")
+            if not isinstance(body, dict):
+                return _err("请检查题录操作。")
+            result = await anyio.to_thread.run_sync(
+                bibliographies.run, active_engine, request.path_params["action"], body
+            )
+            return JSONResponse(result, headers={"Cache-Control":"no-store"})
+        except Exception as exc:
+            return _err(exc, action="save")
 
     async def api_annotations_put(request: Request) -> JSONResponse:
         body, err = await _read_json_dict(request)
@@ -5267,6 +5293,7 @@ def create_app(
         Route("/api/pdf/slice-import", api_pdf_slice_import, methods=["POST"]),
         Route("/api/ris/preview", api_ris_preview, methods=["POST"]),
         Route("/api/ris/import", api_ris_import, methods=["POST"]),
+        Route("/api/bibliography/{action:str}", api_bibliography, methods=["POST"]),
         Route("/api/annotations", api_annotations_put, methods=["PUT"]),
         Route("/api/subkb/create", api_subkb_create, methods=["POST"]),
         Route("/api/subkb/settings", api_subkb_settings_put, methods=["PUT"]),

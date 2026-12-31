@@ -44,6 +44,17 @@ def probe(path, digest):
         return journal_pdf.extract(snapshot)
 
 
+def reviewed_heading(studio, rel, digest, title, author):
+    """A deliberate blank must not resurrect a native candidate during reindex."""
+    from .bibliography import decisions
+    selected = decisions(studio.bibliography_state(rel), digest)
+    if "title" in selected:
+        title = selected["title"]["value"] or Path(rel).stem
+    if "author" in selected:
+        author = selected["author"]["value"]
+    return title, author
+
+
 def refresh(engine, path, rel, digest, stat, report, *, existing=None, extracted=None,
             imported_title=None, event_cb=None):
     """Run on incrementally skipped PDFs too. A failed probe must remain retryable."""
@@ -56,7 +67,8 @@ def refresh(engine, path, rel, digest, stat, report, *, existing=None, extracted
     doc_id = row["doc_id"]
     data = cached(store, doc_id, digest, rel) if existing else extracted
     if existing and data is not None:
-        if preferred_title(imported_title, data, row["title"], path) == row["title"]:
+        candidate = preferred_title(imported_title, data, row["title"], path)
+        if reviewed_heading(studio, rel, digest, candidate, row["author"]) == (row["title"], row["author"]):
             return is_article(data)
     else:
         report.bibliography_scanned += 1
@@ -84,6 +96,7 @@ def refresh(engine, path, rel, digest, stat, report, *, existing=None, extracted
         ann = studio.get_annotation("theory", rel)
         title = preferred_title(ann.get("title"), data, current["title"], path)
         author = fields.get("author") or fallback_author(current["author"], data)
+        title, author = reviewed_heading(studio, rel, digest, title, author)
         changed = (title, author) != (current["title"], current["author"])
         if article:
             # Preserve the old Studio display of an online-first year. The MCP

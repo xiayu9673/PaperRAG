@@ -33,6 +33,7 @@ from paper_rag.research import ledger as research_ledger
 
 from paper_rag.research import paper_links
 
+BIBLIOGRAPHY_FORMAT = "PaperRAG/16"
 ANNOTATION_FORMAT = "PaperRAG/15"
 SCAN_FORMAT = "PaperRAG/14"
 LINKS_FORMAT = "PaperRAG/13"
@@ -86,6 +87,8 @@ SCHEMAS = {LEGACY: TABLES_V1, EVIDENCE_FORMAT: TABLES_V2, CODING_FORMAT: TABLES_
            LINKS_FORMAT: {**TABLES, "studio": STUDIO + research_ledger.TABLES},
            ANNOTATION_FORMAT: {**TABLES, "studio": STUDIO + research_ledger.TABLES + ("scan_evidence",) + paper_links.TABLES},
            SCAN_FORMAT: {**TABLES, "studio": STUDIO + research_ledger.TABLES + ("scan_evidence",)}}
+# Only the columns of doc_annotations change in format 16.
+SCHEMAS[BIBLIOGRAPHY_FORMAT] = SCHEMAS[ANNOTATION_FORMAT]
 PATHS = ("theory_dir", "primary_dir", "index_dir")
 
 
@@ -244,15 +247,46 @@ def _archive_name(kb, project, rel, included):
     return ("external/" if project in included else "primary/") + project + "/" + rel
 
 
+def _bibliography_digest(kb, project, rel, text):
+    from paper_rag.bibliography import validate_state
+
+    _check(kb == "theory" and project == "" and _safe(rel) == rel
+           and rel.lower().endswith(".pdf") and isinstance(text, str))
+    try:
+        return validate_state(text)["digest"]
+    except ValueError:
+        raise InputProblem(BAD) from None
+
+
+def _review_payload(text):
+    """Trashed primary reviews can embed full annotation rows for a later restore."""
+    _check(isinstance(text, str))
+    try:
+        payload = json.loads(text)
+    except (ValueError, RecursionError):
+        raise InputProblem(BAD) from None
+    _check(isinstance(payload, dict) and isinstance(payload.get("doc_annotations", []), list))
+    changed = False
+    for item in payload.get("doc_annotations", []):
+        _check(isinstance(item, dict))
+        if "bibliography_json" in item:
+            _check(item.pop("bibliography_json") == "")
+            changed = True
+    return _json(payload) if changed else text
+
+
 def _detached_annotations(stores, hashes, mounts, included):
     """Quarantine same-name replacements in the copy, including for older readers."""
     studio = stores["studio"]
     detached = {}
-    for kb, project, rel, digest in studio.execute("""
-            SELECT a.kb,a.project,a.relative_path,o.digest
+    for kb, project, rel, digest, bibliography in studio.execute("""
+            SELECT a.kb,a.project,a.relative_path,o.digest,a.bibliography_json
             FROM doc_annotations a LEFT JOIN material_origins o
               USING (kb,project,relative_path)
             WHERE a.relative_path NOT LIKE '.paper-rag-history/%'"""):
+        if bibliography:
+            # The human decision may predate a replacement, even without an index receipt.
+            digest = _bibliography_digest(kb, project, rel, bibliography)
         if project in mounts and project not in included:
             # These files are verified separately when the read-only mount is reconnected.
             continue
@@ -312,16 +346,20 @@ def _ocr_receipts(db, kb, hashes, manual, included):
     return receipts
 
 
-def _records(db, table, allowed, files, mounts, counts, detached):
+def _records(db, table, allowed, files, mounts, counts, detached, fmt):
     fields = "rowid,*" if table == "chunks_fts" else "*"
     for row in db.execute(f"SELECT {fields} FROM {table}"):
         record = dict(row)
         if table == "doc_annotations":
             # Deletion eligibility is local. Older backup readers need only the user fields.
             record.pop("metadata_auto", None)
+            if fmt != BIBLIOGRAPHY_FORMAT:
+                _check(record.pop("bibliography_json") == "")
             key = record["kb"], record["project"], record["relative_path"]
             if key in detached:
                 record["relative_path"] = detached[key]
+        if table == "review_trash":
+            record["payload"] = _review_payload(record["payload"])
         if table == "documents":
             proj, rel = record["project"], _safe(record["relative_path"])
             if proj in mounts:
@@ -452,11 +490,16 @@ def create(cfg, directory, progress, *, light=False, include=(), audio=None, aut
                    WHERE page_ocr_json<>'' AND json_type(page_ocr_json,'$.regions') IS NOT NULL LIMIT 1"""
             ).fetchone()
             annotated = stores["studio"].execute("SELECT 1 FROM research_annotations LIMIT 1").fetchone()
-            fmt = (ANNOTATION_FORMAT if annotated else SCAN_FORMAT if regions else LINKS_FORMAT if has_links else PAPER_FORMAT if papers else FORMAT if exchange_records else VISUAL_FORMAT if exploration else VERIFICATION_FORMAT if advanced else CURATION_FORMAT if has_curation else SYNTHESIS_FORMAT if has_insights else
+            bibliographies = stores["studio"].execute(
+                "SELECT count(*) FROM doc_annotations WHERE bibliography_json<>''").fetchone()[0]
+            fmt = (BIBLIOGRAPHY_FORMAT if bibliographies else ANNOTATION_FORMAT if annotated else
+                   SCAN_FORMAT if regions else LINKS_FORMAT if has_links else PAPER_FORMAT if papers else FORMAT if exchange_records else VISUAL_FORMAT if exploration else VERIFICATION_FORMAT if advanced else CURATION_FORMAT if has_curation else SYNTHESIS_FORMAT if has_insights else
                    TASK_FORMAT if has_tasks else FINDING_FORMAT if has_findings else FIELD_FORMAT if has_research else
                    CODING_FORMAT if has_codes else EVIDENCE_FORMAT)
             counts.update(dict.fromkeys(SCHEMAS[fmt]["studio"][len(STUDIO_V2):], 0))
-            if regions or annotated:
+            if bibliographies:
+                counts["bibliographies"] = bibliographies
+            if "scan_evidence" in SCHEMAS[fmt]["studio"]:
                 counts["scan_quotes"]=stores["studio"].execute(
                     "SELECT count(*) FROM scan_evidence WHERE kind='quotation'").fetchone()[0]
             with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED, compresslevel=2) as z:
@@ -495,7 +538,7 @@ def create(cfg, directory, progress, *, light=False, include=(), audio=None, aut
                     for table in tables:
                         if table == "chunks_fts":
                             allowed = {r[0] for r in db.execute("SELECT chunk_id,doc_id FROM chunks") if r[1] in allowed}
-                        put(z, f"records/{key}/{table}", _records(db, table, allowed, files, mounts, counts, detached))
+                        put(z, f"records/{key}/{table}", _records(db, table, allowed, files, mounts, counts, detached, fmt))
                 _mounted_evidence(cfg, stores["studio"], mounts)
                 for name in include:
                     mounts[name] = {}
@@ -540,6 +583,12 @@ def _manifest(z):
         _check(isinstance(m["research_library_id"], str)
                and re.fullmatch(r"[a-f0-9]{32}", m["research_library_id"]))
     _check(isinstance(m["directories"], list) and isinstance(m["counts"], dict))
+    if m["format"] == BIBLIOGRAPHY_FORMAT:
+        count = m["counts"].get("bibliographies")
+        _check(type(count) is int and type(m["counts"].get("doc_annotations")) is int
+               and 0 < count <= m["counts"]["doc_annotations"])
+    else:
+        _check("bibliographies" not in m["counts"])
     if "detached_annotations" in m["counts"]:
         count = m["counts"]["detached_annotations"]
         _check(type(count) is int and type(m["counts"].get("doc_annotations")) is int
@@ -624,6 +673,9 @@ def _import_table(z, name, table, db, cfg, m, skip_index, rehearsal):
                 continue
             row = json.loads(line)
             if isinstance(row, dict) and table == "doc_annotations":
+                if m["format"] != BIBLIOGRAPHY_FORMAT:
+                    _check("bibliography_json" not in row)
+                    row["bibliography_json"] = ""
                 for compat_col in ("reading_note", "reading_position_json", "page_ocr_json"):
                     if compat_col in fields and compat_col not in row:
                         row[compat_col] = ""
@@ -637,6 +689,16 @@ def _import_table(z, name, table, db, cfg, m, skip_index, rehearsal):
             _check(isinstance(row, dict) and set(row) == set(fields))
             if row.get("relative_path"):
                 _safe(row["relative_path"])
+            if table == "review_trash":
+                row["payload"] = _review_payload(row["payload"])
+            if table == "doc_annotations" and row["bibliography_json"] != "":
+                rel = row["relative_path"]
+                digest = _bibliography_digest(row["kb"], row["project"], rel, row["bibliography_json"])
+                if rel.startswith(".paper-rag-history/"):
+                    _check(rel.startswith(f".paper-rag-history/{digest}/"))
+                else:
+                    originals = m["originals"] if m["light"] else m["hashes"]
+                    _check(originals.get(f"theory/{rel}") == digest)
             if table == "documents":
                 proj, rel = row["project"], row["relative_path"]
                 if name.startswith("records/primary/"):
@@ -759,45 +821,50 @@ def populate(path, digest, engine, progress, *, rehearsal=False):
                 if key=="studio":
                     from paper_rag.scan_proof import validate_supplements
                     validate_supplements(db)
+                    if m["format"] == BIBLIOGRAPHY_FORMAT:
+                        _check(db.execute("SELECT count(*) FROM doc_annotations WHERE bibliography_json<>''").fetchone()[0]
+                               == m["counts"]["bibliographies"])
                     _restore_annotation_origins(db, m)
                 else:
                     db.executemany("INSERT OR REPLACE INTO meta VALUES(?,?)", receipts.items())
+                # The local table allowlist determines which validators apply. A new
+                # column format must not bypass checks for any existing module.
                 if key == "studio" and m["format"] != LEGACY:
                     evidence_store.validate_restore(db, engine.config, m["projects"], rehearsal)
-                    if m["format"] in (SCAN_FORMAT, ANNOTATION_FORMAT):
+                    if "scan_evidence" in tables:
                         from paper_rag.scan_proof import validate_restore
                         validate_restore(db, m["projects"])
                         _check(db.execute("SELECT count(*) FROM scan_evidence WHERE kind='quotation'").fetchone()[0]
                                == m["counts"].get("scan_quotes"))
-                    if m["format"] in (CODING_FORMAT, FIELD_FORMAT, FINDING_FORMAT, TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT, PAPER_FORMAT, LINKS_FORMAT, SCAN_FORMAT, ANNOTATION_FORMAT):
+                    if "qa_codes" in tables:
                         from paper_rag.qualitative.service import validate_restore
                         validate_restore(db)
-                    if m["format"] in (FIELD_FORMAT, FINDING_FORMAT, TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT, PAPER_FORMAT, LINKS_FORMAT, SCAN_FORMAT, ANNOTATION_FORMAT):
+                    if "qa_cases" in tables:
                         from paper_rag.qualitative.research import validate_research
                         validate_research(db)
-                    if m["format"] in (FINDING_FORMAT, TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT, PAPER_FORMAT, LINKS_FORMAT, SCAN_FORMAT, ANNOTATION_FORMAT):
+                    if "qa_process" in tables:
                         from paper_rag.qualitative.findings import validate_findings
                         validate_findings(db)
-                    if m["format"] in (TASK_FORMAT, SYNTHESIS_FORMAT, CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT, PAPER_FORMAT, LINKS_FORMAT, SCAN_FORMAT, ANNOTATION_FORMAT):
+                    if "qa_tasks" in tables:
                         if m["format"] == TASK_FORMAT:
                             _check(not db.execute("SELECT 1 FROM qa_tasks WHERE json_array_length(plan,'$.goals')>0").fetchone())
                         from paper_rag.qualitative.analysis_ledger import validate_tasks
                         validate_tasks(db)
-                    if m["format"] in (CURATION_FORMAT, VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT, PAPER_FORMAT, LINKS_FORMAT, SCAN_FORMAT, ANNOTATION_FORMAT):
+                    if "qa_arrangements" in tables:
                         from paper_rag.qualitative.curation import validate_curation
                         validate_curation(db)
-                    if m["format"] in (VERIFICATION_FORMAT, VISUAL_FORMAT, FORMAT, PAPER_FORMAT, LINKS_FORMAT, SCAN_FORMAT, ANNOTATION_FORMAT):
+                    if "qa_arguments" in tables:
                         from paper_rag.qualitative import arguments
                         arguments.validate(db)
-                    if m["format"] in (VISUAL_FORMAT, FORMAT, PAPER_FORMAT, LINKS_FORMAT, SCAN_FORMAT, ANNOTATION_FORMAT):
+                    if "qa_diagrams" in tables:
                         from paper_rag.qualitative import diagrams, explore
                         explore.validate(db)
                         diagrams.validate(db)
-                    if m["format"] in (PAPER_FORMAT, LINKS_FORMAT, SCAN_FORMAT, ANNOTATION_FORMAT):
+                    if "research_notebooks" in tables:
                         research_ledger.validate_restore(db)
-                    if m["format"] == ANNOTATION_FORMAT:
+                    if "research_annotations" in tables:
                         paper_links.validate_restore(db)
-                    if m["format"] in (FORMAT, PAPER_FORMAT, LINKS_FORMAT, SCAN_FORMAT, ANNOTATION_FORMAT):
+                    if "qa_refi_codes" in tables:
                         from paper_rag.qualitative import exchange, panel
                         exchange.validate(db)
                         panel.validate(db)

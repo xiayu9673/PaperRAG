@@ -161,7 +161,7 @@ function backupSettings(root) {
     preview.innerHTML = `<p><strong>${info.light ? "轻量" : "完整"}备份</strong> · ${esc(new Date(info.created).toLocaleString())} · 展开约 ${esc(formatBytes(info.size))}</p>
       <p>${info.projects.length} 个项目 · ${info.files} 个文件 · ${esc(c.review_documents)} 份校对版本 · ${esc(c.doc_annotations)} 条标注 · ${esc(c.scan_citations)} 条引文核验记录${c.evidence_items!=null?" · "+esc(c.evidence_items)+" 条研究摘录 · "+esc(c.evidence_uses)+" 条用途":""}</p>
       ${c.detached_annotations ? '<p class="settings-note">有 '+esc(c.detached_annotations)+' 份批注与当前文件不符，已单独保留。找回原件并放回原位置后，同步即可恢复关联。</p>' : ""}
-      ${c.research_annotations!=null?'<p class="settings-note">含 '+esc(c.research_annotations)+' 条稿件关联或交接说明。恢复请使用支持 PaperRAG/15 的版本，恢复后请重新授权。</p>':c.scan_quotes!=null?'<p class="settings-note">含原图定位记录及 '+esc(c.scan_quotes)+' 条原图核引。恢复时请使用支持 PaperRAG/14 的版本。</p>':""}
+      ${c.bibliographies!=null?'<p class="settings-note">含 '+esc(c.bibliographies)+' 份题录核对记录。恢复请使用支持 PaperRAG/16 的版本，恢复后请重新授权。</p>':c.research_annotations!=null?'<p class="settings-note">含 '+esc(c.research_annotations)+' 条稿件关联或交接说明。恢复请使用支持 PaperRAG/15 的版本，恢复后请重新授权。</p>':c.scan_quotes!=null?'<p class="settings-note">含原图定位记录及 '+esc(c.scan_quotes)+' 条原图核引。恢复时请使用支持 PaperRAG/14 的版本。</p>':""}
       <p class="settings-note">${esc(info.projects.join("、"))}</p>
       ${info.light ? '<p class="settings-note">默认从当前双库核对并复制原件。原件在别处可另选目录。</p>' : ""}
       ${info.included.length ? '<p class="settings-note">随包恢复为只读项目　'+esc(info.included.join("、"))+'</p>' : ""}

@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/assets/review.css" />
   <link rel="stylesheet" href="/assets/transcription.css" />
   <link rel="stylesheet" href="/assets/reader.css" />
+  <link rel="stylesheet" href="/assets/bibliography.css" />
 </head>
 <body>
   <div class="app-shell">
@@ -281,6 +282,12 @@
                 </svg>
                 <span>Zotero / RIS</span>
               </button>
+              <button type="button" class="import-tile-btn hidden" id="btn-bibliography" title="对照本机书目，逐字段核对和导出已同步 PDF 的题录">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M20 11V3H4v18h8M8 8h8M8 12h4M14 17l3 3 5-6"/>
+                </svg>
+                <span>题录核对</span>
+              </button>
               <button type="button" class="import-tile-btn" id="btn-pdf-slice-import" title="选择 PDF，按书签或页码导入章节，可填写原书印刷页码">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <circle cx="6" cy="6" r="3" />
@@ -520,6 +527,7 @@
           </div>
           <div class="drawer-header-actions">
             <span id="drawer-ai-trigger-slot"></span>
+            <button type="button" class="btn btn-xs btn-secondary hidden" id="btn-drawer-bibliography" title="核对本篇 PDF 的题录">题录核对</button>
             <button type="button" class="btn btn-xs btn-secondary hidden" id="btn-drawer-clean">校对访谈稿</button>
             <button class="btn btn-xs btn-ghost" id="btn-drawer-reveal">定位原件</button>
             <button class="icon-btn" id="btn-drawer-close" title="关闭">✕</button>
@@ -657,6 +665,7 @@
   <div id="global-overflow-popover" class="global-overflow-popover hidden" role="tooltip"></div>
 
   <script src="/assets/app.js"></script>
+  <script src="/assets/bibliography.js"></script>
   <script src="/assets/backup.js"></script>
   <script src="/assets/citations.js"></script>
   <script src="/assets/review.js"></script>
