@@ -7,12 +7,14 @@ _MODULES = (
     "ranking", "scan_pages", "reading", "ris_importer", "web_server", "review_agent", "review_core",
     "review_edits", "review_export", "review_index", "review_jobs", "review_mcp",
     "review_policy", "review_routes", "review_rules", "review_text", "review_web",
+    "cli", "indexer", "store", "sync_jobs", "sync_locks", "sync_worker",
 )
 
 
 def check_review_files(archive: ZipFile, root: str, platform: str) -> None:
     src = Path("src/paper_rag")
     files = {src / (name + ".py") for name in _MODULES}
+    files.add(src / "web/sync_jobs.js")
     files.update({src / "page_ocr.py", src / "web/page_ocr.js", src / "web/page_ocr.css"})
     files.update(src.glob("review_*.py"))
     files.update(src / "transcription" / name for name in ("__init__.py", "audio.py", "crosscheck.py", "doubao.py", "filetrans.py", "hunyuan.py", "ledger.py", "qwen.py", "secrets_store.py", "service.py"))

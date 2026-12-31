@@ -177,6 +177,7 @@ function showNotificationCenter(open) {
   if (open) {
     renderTaskDock();
     window.ReviewUI?.refreshNotifications?.();
+    window.SyncJobs?.refresh();
     $("btn-close-notifications").focus();
   }
 }
@@ -272,7 +273,12 @@ async function api(url, opts = {}, onPreview = null) {
   } catch {
     throw requestError(null, opts.method);
   }
-  if (!res.ok || data == null || (onPreview && data.user_message && !data.ok)) throw requestError(data, opts.method);
+  if (!res.ok || data == null || (onPreview && data.user_message && !data.ok)) {
+    const error = requestError(data, opts.method);
+    error.status = res.status;
+    error.libraryChanged = data?.library_changed === true;
+    throw error;
+  }
   return data;
 }
 
@@ -605,6 +611,7 @@ function renderTaskDock() {
     }
   }
 
+  window.SyncJobs?.merge(map);
   for (const [id, job] of state.tasks.reviewJobs) {
     if (state.tasks.dismissed.has(id)) continue;
     const task = map.get(id);
@@ -671,7 +678,7 @@ function renderTaskDock() {
   ].filter(Boolean).join(" · ");
   const working = items.some(t => t.status === "running" && !isQueuedActive(t) && (t.percent > 0 || t.current > 0));
   const isTaskQueued = t => isQueuedActive(t) ||
-    (t.kind !== "local_ocr_batch" && t.status === "running" && working && !t.percent && (t.stage === "scan" || t.stage === "sync"));
+    (!t.syncJob && t.kind !== "local_ocr_batch" && t.status === "running" && working && !t.percent && (t.stage === "scan" || t.stage === "sync"));
 
   state.tasks.dockMap = map;
   const nextHtml = `
@@ -695,7 +702,7 @@ function renderTaskDock() {
             ${t.kind === "gap_analysis" ? `
               <button type="button" class="btn btn-xs btn-ghost gap-open">查看诊断</button>
               ${t.status === "running" && !t.meta?.stopping ? '<button type="button" class="btn btn-xs btn-secondary gap-stop">停止后续请求</button>' : ""}` : ""}
-            ${t.meta?.issues?.length ? `<details class="batch-failures">
+            ${t.syncJob ? window.SyncJobs.actions(t) : t.meta?.issues?.length ? `<details class="batch-failures">
               <summary>查看详情和处理办法（${t.meta.issues.length}）</summary>
               ${t.meta.issues.map(item => `<div><strong>${esc(item.file)}</strong> · ${esc(item.reason)}</div>`).join("")}
             </details>` : ""}
@@ -711,12 +718,27 @@ function renderTaskDock() {
   }
   state.tasks.lastDockHtml = nextHtml;
   const priorScroll = dock.parentElement?.scrollTop;
+  const focused = document.activeElement;
+  const focusedTask = focused?.closest?.("#task-dock .task-card")?.dataset.taskId;
+  const focusKey = el => el.dataset.syncAction || (el.tagName === "SUMMARY" ? "summary" : "");
   const expanded = new Set();
   dock.querySelectorAll?.(".task-card details[open]").forEach(el => expanded.add(el.closest(".task-card").dataset.taskId));
   dock.innerHTML = nextHtml;
 
   dock.querySelectorAll?.(".task-card details").forEach(el => {
     el.open = expanded.has(el.closest(".task-card").dataset.taskId);
+  });
+  // A progress update replaces the card markup. Preserve keyboard access to its controls.
+  if (focusedTask && focusKey(focused)) {
+    dock.querySelectorAll?.(".task-card summary, [data-sync-action]").forEach(el => {
+      if (el.closest(".task-card").dataset.taskId === focusedTask && focusKey(el) === focusKey(focused)) {
+        el.focus({preventScroll: true});
+      }
+    });
+  }
+  dock.querySelectorAll?.("[data-sync-action]").forEach(btn => btn.onclick = () => {
+    const task = state.tasks.dockMap?.get(btn.closest(".task-card").dataset.taskId);
+    if (task?.syncJob) window.SyncJobs.action(task, btn);
   });
   dock.querySelectorAll?.("[data-transcription]").forEach(btn => btn.onclick = () => {
     const task = state.tasks.dockMap?.get(btn.closest(".task-card").dataset.taskId);
@@ -768,6 +790,7 @@ function renderTaskDock() {
     if (!t || t.status === "running") return;
     state.tasks.reviewJobs.delete(t.task_id);
     state.tasks.dismissed.add(t.task_id);
+    if (t.kind === "sync") window.SyncJobs?.dismiss(t.task_id);
     state.tasks.clientUploads.delete(t.task_id);
   };
   dock.querySelectorAll?.("[data-dismiss-problem]").forEach(btn => {
@@ -1498,9 +1521,13 @@ function renderSyncBanner() {
   if (syncBtn) {
     syncBtn.classList.toggle("has-pending", pendingCount > 0);
     if (!syncBtn.disabled) {
-      syncBtn.textContent = pendingCount > 0 ? `立即增量同步双库 (${pendingCount})` : "立即增量同步双库";
+      syncBtn.textContent = window.SyncJobs?.active("all")
+        ? "查看双库同步进度"
+        : pendingCount > 0 ? `立即增量同步双库 (${pendingCount})` : "立即增量同步双库";
     }
-    syncBtn.title = `${syncStatusText}｜本地离线引擎就绪（向量：${emb.model_name}）`;
+    syncBtn.title = window.SyncJobs?.active("all")
+      ? "打开通知中心查看进度"
+      : `${syncStatusText}｜本地离线引擎就绪（向量：${emb.model_name}）`;
   }
 
   const pUi = getPlatformUi();
@@ -3554,8 +3581,12 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
         const btn = e.currentTarget;
         if (!btn || btn.disabled) return;
         try {
-          await runSync(kb, project, { triggerBtn: btn });
-          if (state.drawerDoc === doc) await openDocDrawer(kb, project, rel_path, "chunks");
+          const result = await runSync(kb, project, { triggerBtn: btn });
+          if (result?.unconfirmed || result?.already_running) return showNotificationCenter(true);
+          if (result?.task && result.task.status !== "done") return;
+          if (state.drawerDoc === doc && state.drawerActiveTab === "chunks") {
+            await openDocDrawer(kb, project, rel_path, "chunks");
+          }
         } catch (err) {
           toast(issueMessage(err), "error");
         }
@@ -7407,7 +7438,7 @@ const _inflightSyncScopes = new Set();
 
 function findActiveSameSync(kb = "all", project = null) {
   const normProj = project || "";
-  return (state.tasks.active || []).find(
+  return window.SyncJobs?.active(kb, normProj) || (state.tasks.active || []).find(
     (t) =>
       t &&
       t.status === "running" &&
@@ -7417,7 +7448,7 @@ function findActiveSameSync(kb = "all", project = null) {
   ) || null;
 }
 
-async function runSync(kb = "all", project = null, { triggerBtn = null } = {}) {
+async function runSync(kb = "all", project = null, { triggerBtn = null, retryTaskId = "" } = {}) {
   const btn = triggerBtn || null;
   if (btn && btn.disabled) return;
 
@@ -7454,11 +7485,18 @@ async function runSync(kb = "all", project = null, { triggerBtn = null } = {}) {
   });
 
   try {
-    const resp = await api("/api/sync", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Task-Id": taskId },
-      body: JSON.stringify({ kb, project }),
-    });
+    const headers = { "Content-Type": "application/json", "X-Task-Id": taskId };
+    const resp = window.SyncJobs
+      ? await window.SyncJobs.submit({ kb, project, retryTaskId, taskId, headers })
+      : await api("/api/sync", { method: "POST", headers, body: JSON.stringify({ kb, project }) });
+    if (resp?.task || resp?.unconfirmed) {
+      if (resp.task?.status === "running" && btn?.id === "btn-drawer-sync-now") {
+        btn.textContent = "等待同步完成…";
+        return {task: await window.SyncJobs.waitFor(resp.task.task_id)};
+      }
+      return resp;
+    }
+    // Older servers complete the request inline and return a report.
     if (resp?.already_running) {
       toast(
         resp.message ||
@@ -8218,7 +8256,9 @@ function wireEvents() {
     }
   });
   $("btn-sync-all").addEventListener("click", () =>
-    runSync("all", null, { triggerBtn: $("btn-sync-all") })
+    window.SyncJobs?.active("all")
+      ? showNotificationCenter(true)
+      : runSync("all", null, { triggerBtn: $("btn-sync-all") })
   );
   $("btn-open-settings")?.addEventListener("click", () => openSettingsModal("clipper"));
   const notifications = $("notification-center");

@@ -8,11 +8,11 @@ import os
 import sys
 from pathlib import Path
 
+from paper_rag import __version__, sync_jobs
 from paper_rag.config import add_mounted_primary_project, load_config, validate_project_name
 from paper_rag.feedback import InputProblem, explain
 from paper_rag.indexer import DualKnowledgeEngine
 from paper_rag.platform_utils import ensure_utf8_console
-from paper_rag.store import normalize_nfc
 
 
 def _load_cli_config(config_arg: str | None):
@@ -48,28 +48,12 @@ def _cmd_sync(args: argparse.Namespace) -> int:
     cfg = _load_cli_config(args.config)
     engine = DualKnowledgeEngine(cfg)
     try:
-        if args.kb in {"all", "primary"}:
-            engine.config.resolve_primary_projects()
-        resolved_project = args.project
-        if args.kb in {"all", "primary"} and args.project is not None:
-            all_projects = engine.config.resolve_primary_projects()
-            norm_proj = normalize_nfc(args.project.strip())
-            matched = next(
-                (k for k in all_projects if normalize_nfc(k) == norm_proj),
-                None,
-            )
-            if not norm_proj or matched is None:
-                raise InputProblem("找不到指定的一手资料项目。请先核对工作台中的项目名称。")
-            resolved_project = matched
-        output: dict = {}
-        if args.kb in {"all", "theory"}:
-            rep = engine.sync_theory(force_reindex=args.force)
-            output["theory"] = rep.to_dict()
-        if args.kb in {"all", "primary"}:
-            rep = engine.sync_primary(project=resolved_project, force_reindex=args.force)
-            output["primary"] = rep.to_dict()
+        output = sync_jobs.submit(
+            engine, source="cli", kb=args.kb, project=args.project, force_reindex=args.force,
+            background=args.background, request_id=args.request_id, retry_task_id=args.retry_task_id,
+        )
         print(json.dumps(output, ensure_ascii=False, indent=2))
-        if any(report.get("errors") for report in output.values()):
+        if not args.background and any(report.get("errors") for report in output.values()):
             print("部分资料未同步。请核对失败的文件，再重新同步。", file=sys.stderr)
             return 1
         return 0
@@ -124,7 +108,11 @@ def _cmd_status(args: argparse.Namespace) -> int:
     cfg = _load_cli_config(args.config)
     engine = DualKnowledgeEngine(cfg)
     try:
-        print(json.dumps(engine.status(), ensure_ascii=False, indent=2))
+        if args.task_id is not None or args.request_id is not None:
+            result = sync_jobs.query(engine, task_id=args.task_id, request_id=args.request_id)
+        else:
+            result = dict(engine.status(), version=__version__, sync_tasks=sync_jobs.recent(engine, limit=5))
+        print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
     finally:
         engine.close()
@@ -132,17 +120,22 @@ def _cmd_status(args: argparse.Namespace) -> int:
 
 def _cmd_mount_primary(args: argparse.Namespace) -> int:
     cfg = _load_cli_config(args.config)
-    target = add_mounted_primary_project(
-        cfg.config_path, args.project_name, Path(args.directory)
-    )
+    from paper_rag.sync_locks import MUTATION_BUSY, mutation_lock
+
+    with mutation_lock(cfg, "primary") as owns:
+        if not owns:
+            raise InputProblem(MUTATION_BUSY)
+        target = add_mounted_primary_project(
+            cfg.config_path, args.project_name, Path(args.directory)
+        )
     print(f"已将一手资料项目 '{args.project_name}' 只读挂载至: {target}")
     print(f"配置文件已更新: {cfg.config_path}")
     if args.sync:
         engine = DualKnowledgeEngine(_load_cli_config(args.config))
         try:
-            rep = engine.sync_primary(project=args.project_name)
-            print(json.dumps(rep.to_dict(), ensure_ascii=False, indent=2))
-            if rep.errors:
+            rep = sync_jobs.submit(engine, kb="primary", project=args.project_name, source="cli")["primary"]
+            print(json.dumps(rep, ensure_ascii=False, indent=2))
+            if rep["errors"]:
                 print("文件夹已挂载，部分资料未同步。请检查相关文件后重新同步。", file=sys.stderr)
                 return 1
         finally:
@@ -215,6 +208,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("--kb", choices=["all", "theory", "primary"], default="all")
     p_sync.add_argument("--project", default=None, help="仅同步指定的一手资料项目")
     p_sync.add_argument("--force", action="store_true", help="忽略哈希缓存强制重建索引")
+    p_sync.add_argument("--background", action="store_true", help="在独立进程同步，立即返回任务编号")
+    p_sync.add_argument("--request-id", help="重连可按此请求编号找回任务，重复提交相同编号不会重复执行")
+    p_sync.add_argument("--retry-task-id", help="重试未完成项，沿用原任务范围与设置")
     p_sync.set_defaults(func=_cmd_sync)
 
     p_search = sub.add_parser("search", help="在命令行直接测试检索效果")
@@ -233,6 +229,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_search.set_defaults(func=_cmd_search)
 
     p_status = sub.add_parser("status", help="查看双库统计与项目挂载状态")
+    lookup = p_status.add_mutually_exclusive_group()
+    lookup.add_argument("--task-id", help="查看同步任务进度及最终报告")
+    lookup.add_argument("--request-id", help="按原请求编号查回任务")
     p_status.set_defaults(func=_cmd_status)
 
     p_mount = sub.add_parser(

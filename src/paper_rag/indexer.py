@@ -46,6 +46,7 @@ from paper_rag.studio_db import (
     THEORY_STARTER_SUBKBS,
     StudioStore,
 )
+from paper_rag.sync_locks import writer_lock
 
 
 @dataclass
@@ -65,12 +66,27 @@ class SyncReport:
     bibliography_failed: int = 0
     # Includes unchanged documents. A saved file or a document row alone is not searchable.
     searchable: set[str] = field(default_factory=set, repr=False)
+    # Upload verification needs individual paths, the progress display counts sources.
+    searchable_sources: set[str] = field(default_factory=set, repr=False)
+
+    def note_searchable(self, name: str, path: Path) -> None:
+        self.searchable.add(name)
+        source = name
+        if name.lower().endswith((".ocr.md", ".oxr.md")):
+            # Only called after the normal lineage check. Standalone notes
+            # with similar filenames still count separately.
+            parent = path.with_suffix("").with_suffix(".pdf")
+            if parent.is_file() or parent.with_suffix(".PDF").is_file():
+                source = name[:-7] + ".pdf"
+        elif name.lower().endswith(".pdf"):
+            source = name[:-4] + ".pdf"
+        self.searchable_sources.add(source)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "kb": self.kb,
             "project": self.project,
-            "searchable_count": len(self.searchable),
+            "searchable_count": len(self.searchable_sources),
             "failed_count": len(self.errors),
             "added_count": len(self.added),
             "updated_count": len(self.updated),
@@ -290,6 +306,84 @@ def _stop_check(cancelled):
     return check
 
 
+class _SyncPlan:
+    """One locked scan. A task receipt alone is never proof of a usable index."""
+
+    def __init__(self, engine, report, force, only_files, completed_files, event_cb):
+        self.engine = engine
+        self.report = report
+        self.event_cb = event_cb
+        self.legacy = []
+        self.force = force
+        self.allow_reset = force and only_files is None
+        self.pending = None if only_files is None else {normalize_nfc(f) for f in only_files}
+        self.completed = completed_files or {}
+        self.signatures = {pdf: engine.sync_index_signature(report.kb, pdf=pdf) for pdf in (False, True)}
+
+    def select(self, name):
+        # Match only files discovered by the normal, link-safe walk. Never
+        # resolve a caller's retry path against the filesystem directly.
+        if self.pending is None:
+            return True
+        if name not in self.pending:
+            return False
+        self.pending.remove(name)
+        return True
+
+    def signature(self, path):
+        pdf = path.suffix.lower() == ".pdf"
+        if self.signatures[pdf] != self.engine.sync_index_signature(self.report.kb, pdf=pdf):
+            raise InputProblem("同步期间索引设置已变化，请重新同步。")
+        return self.signatures[pdf]
+
+    def reusable(self, prev, path, name, file_hash, old_pages, broken):
+        if (prev["file_hash"] != file_hash or not prev.get("native_layout", 1)
+                or prev["doc_id"] in broken or needs_derived_page_index(path, prev)):
+            return False
+        pdf = path.suffix.lower() == ".pdf"
+        signature = self.signatures[pdf]
+        signed = prev["index_signature"]
+        if self.force or self.pending is not None:
+            # A previous attempt may have committed chunks, then failed during
+            # metadata updates. Only a finished file can be skipped on retry.
+            if self.completed.get(name) != file_hash or signed != signature:
+                return False
+            # A late dimension mismatch must never erase already resumed rows.
+            self.allow_reset = False
+            return True
+        if old_pages and pdf and prev["page_count"] >= min(50, self.engine.config.parsing.long_pdf_threshold_pages):
+            return False
+        if signed is None:
+            # Upgrade/restore may predate the cache. Preserve existing indexes
+            # now, but detect changes made after this first observation.
+            self.legacy.append((signature, prev["doc_id"], file_hash, prev["indexed_at"]))
+            return True
+        return signed in (signature, "legacy:" + signature)
+
+    def scanned(self, total, work=()):
+        if self.legacy:
+            self.engine.get_store(self.report.kb).observe_legacy_settings(self.legacy)
+        for name in sorted(self.pending or ()):
+            self.report.errors.append({"file": name, "error": "未找到可同步的文件，请检查文件位置和挂载状态。"})
+        if self.event_cb is not None:
+            self.event_cb({
+                "stage": "sync", "substage": "scanning", "kb": self.report.kb,
+                "file_total": total, "skipped": self.report.skipped,
+                # Only for the local coordinator. No source text, no client-supplied paths.
+                "worklist": [*work, *(e["file"] for e in self.report.errors)],
+                "searchable_count": len(self.report.searchable_sources), "failed_count": len(self.report.errors),
+            })
+
+    def finished(self, name, file_hash, index, total, success):
+        if self.event_cb is not None:
+            self.event_cb({
+                "stage": "sync", "substage": "file_done", "kb": self.report.kb,
+                "file": name, "file_hash": file_hash, "file_index": index, "file_total": total,
+                "success": success, "searchable_count": len(self.report.searchable_sources),
+                "failed_count": len(self.report.errors),
+            })
+
+
 def compute_file_sha256(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -321,7 +415,7 @@ def _selected_ocr_file(path, pair):
     return False
 
 
-def _lineage_ok(path, root, project, store, report):
+def _lineage_ok(path, root, project, store, report, *, retry=False):
     if not path.name.lower().endswith((".ocr.md", ".oxr.md")):
         return True
     pdf = path.with_suffix("").with_suffix(".pdf")
@@ -329,9 +423,13 @@ def _lineage_ok(path, root, project, store, report):
         pdf = pdf.with_suffix(".PDF")
     if recognition_guard.matches(path, pdf, store, project, root, remember=True):
         return True
-    rel = path.relative_to(root).as_posix()
-    report.warnings.append({"file": (project + "/" if project else "") + rel,
-                            "warnings": ["原 PDF 或旧识别稿已变化、移走，或缺少版本凭据。旧稿已保留，请找回配套原件与识别稿后同步，或核对后重新识别。"]})
+    rel = normalize_nfc(path.relative_to(root).as_posix())
+    name = (project + "/" if project else "") + rel
+    message = "原 PDF 或旧识别稿已变化、移走，或缺少版本凭据。旧稿已保留，请找回配套原件与识别稿后同步，或核对后重新识别。"
+    if retry:
+        report.errors.append({"file": name, "error": message})
+    else:
+        report.warnings.append({"file": name, "warnings": [message]})
     return False
 
 
@@ -610,9 +708,10 @@ class DualKnowledgeEngine:
         rel_path: str,
         year: str,
         author: str,
+        include_parent: bool = True,
     ) -> None:
         """When an OXR/OCR derived file yields year/author, also fill its sibling source PDF."""
-        parent_pdf = _companion_parent_pdf(file_path)
+        parent_pdf = _companion_parent_pdf(file_path) if include_parent else None
         if parent_pdf is None or not parent_pdf.is_file():
             return
         try:
@@ -638,13 +737,14 @@ class DualKnowledgeEngine:
         rel_path: str,
         prev: dict[str, Any] | None,
         file_hash: str,
+        include_parent: bool = True,
     ) -> None:
         """Clear `metadata_probed` when file content changes so metadata is re-probed."""
         if prev is not None and prev.get("file_hash") != file_hash:
             self.studio_store.set_metadata_probed(
                 kb=kb, relative_path=rel_path, project=project, probed=False
             )
-            parent_pdf = _companion_parent_pdf(file_path)
+            parent_pdf = _companion_parent_pdf(file_path) if include_parent else None
             if parent_pdf is not None and parent_pdf.is_file():
                 try:
                     pdf_rel = normalize_nfc(parent_pdf.relative_to(root_dir).as_posix())
@@ -662,10 +762,11 @@ class DualKnowledgeEngine:
         root_dir: Path,
         file_path: Path,
         rel_path: str,
+        include_parent: bool = True,
     ) -> None:
         """Fast backfill on skipped files that have not yet had year/author populated."""
         cur = self.studio_store.get_annotation(kb, rel_path, project)
-        parent_pdf = _companion_parent_pdf(file_path)
+        parent_pdf = _companion_parent_pdf(file_path) if include_parent else None
         pdf_rel = ""
         cur_pdf: dict[str, Any] | None = None
         if parent_pdf is not None and parent_pdf.is_file():
@@ -1204,6 +1305,18 @@ class DualKnowledgeEngine:
             updated.append("自动本地 OCR 识别失败，建议改用云端 OXR 深度解析。")
             return None, updated
 
+    def sync_index_signature(self, kb: str, *, pdf: bool = True) -> str:
+        """Stable across model load/unload. Vector dimensions are checked separately."""
+        if kb not in ("theory", "primary"):
+            raise ValueError("未知资料库")
+        chunking = self.config.theory_chunking if kb == "theory" else self.config.primary_chunking
+        settings = ("index-v1", kb, self.config.embedding.model_name, self.embedder.model_name,
+                    chunking.chunk_size, chunking.chunk_overlap)
+        if pdf:
+            parsing = self.config.parsing
+            settings += ("pdf-overlap-v2", parsing.long_pdf_threshold_pages, parsing.pdf_batch_pages)
+        return hashlib.sha256(json.dumps(settings).encode()).hexdigest()
+
     def sync_theory(
         self,
         force_reindex: bool = False,
@@ -1211,8 +1324,10 @@ class DualKnowledgeEngine:
         event_cb: Callable[[dict[str, Any]], None] | None = None,
         *,
         ocr_pair: tuple[Path, Path] | None = None,
+        only_files: set[str] | None = None,
+        completed_files: dict[str, str] | None = None,
     ) -> SyncReport:
-        """Incrementally sync `theory_dir` into physically isolated `theory.db` (serialized)."""
+        """Sync theory sources. Targeted retries take the relative names in report.errors."""
         if ocr_pair is not None and force_reindex:
             raise ValueError("批量识别仅限当前资料的增量同步。")
         acquired = self._theory_sync_lock.acquire(blocking=False)
@@ -1221,12 +1336,15 @@ class DualKnowledgeEngine:
                 event_cb({"stage": "sync", "substage": "queued", "kb": "theory"})
             self._theory_sync_lock.acquire()
         try:
-            return self._sync_theory_locked(
-                force_reindex=force_reindex,
-                progress_cb=progress_cb,
-                event_cb=event_cb,
-                ocr_pair=ocr_pair,
-            )
+            with writer_lock(self.config.index_dir, "theory", event_cb):
+                return self._sync_theory_locked(
+                    force_reindex=force_reindex,
+                    progress_cb=progress_cb,
+                    event_cb=event_cb,
+                    ocr_pair=ocr_pair,
+                    only_files=only_files,
+                    completed_files=completed_files,
+                )
         finally:
             self._theory_sync_lock.release()
 
@@ -1288,18 +1406,24 @@ class DualKnowledgeEngine:
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
         event_cb: Callable[[dict[str, Any]], None] | None = None,
         ocr_pair: tuple[Path, Path] | None = None,
+        only_files: set[str] | None = None,
+        completed_files: dict[str, str] | None = None,
     ) -> SyncReport:
         self.reload_config_if_changed()
         self.config.ensure_directories()
         report = SyncReport(kb="theory")
 
+        plan = _SyncPlan(self, report, force_reindex, only_files, completed_files, event_cb)
+        if only_files is not None and not only_files:
+            plan.scanned(0)
+            return report
         pre_reset, model_checked = self._preflight_embedding_model(
             self.theory_store,
-            force_reindex=force_reindex,
+            force_reindex=plan.allow_reset,
             report=report,
         )
 
-        existing = {} if pre_reset else self.theory_store.get_indexed_documents()
+        existing = {} if pre_reset else self.theory_store.get_indexed_documents(with_settings=True)
         annotations = _normalize_annotations_map(self.studio_store.list_annotations("theory"))
         broken = self.theory_store.incomplete_documents() if existing else frozenset()
         origins = self.studio_store.material_origins("theory")
@@ -1313,11 +1437,14 @@ class DualKnowledgeEngine:
         for file_path in current_files:
             if ocr_pair is not None and not _selected_ocr_file(file_path, ocr_pair):
                 continue
-            if not _lineage_ok(file_path, self.config.theory_dir, "", self.theory_store, report):
+            rel_path = normalize_nfc(file_path.relative_to(self.config.theory_dir).as_posix())
+            if not plan.select(rel_path):
+                continue
+            if not _lineage_ok(file_path, self.config.theory_dir, "", self.theory_store, report,
+                               retry=only_files is not None):
                 continue
             source_str = str(file_path.resolve())
             seen_sources.add(source_str)
-            rel_path = normalize_nfc(file_path.relative_to(self.config.theory_dir).as_posix())
             rel_parent = file_path.relative_to(self.config.theory_dir).parent
             topic = "" if str(rel_parent) == "." else normalize_nfc(rel_parent.as_posix())
 
@@ -1336,17 +1463,11 @@ class DualKnowledgeEngine:
                     and journal_index.is_placeholder(imported_title) and not imported_title.isdecimal()):
                 imported_title = None
             if (
-                not force_reindex
-                and prev is not None
-                and prev["file_hash"] == file_hash
-                and prev.get("native_layout", 1)
-                and prev["doc_id"] not in broken
-                and not (old_pages and file_path.suffix.lower() == ".pdf"
-                         and prev["page_count"] >= min(50, self.config.parsing.long_pdf_threshold_pages))
-                and not needs_derived_page_index(file_path, prev)
+                prev is not None
                 and prev["topic"] == topic
                 and prev["relative_path"] == rel_path
                 and (file_path.suffix.lower() == ".pdf" or not imported_title or prev["title"] == imported_title)
+                and plan.reusable(prev, file_path, rel_path, file_hash, old_pages, broken)
             ):
                 if prev.get("source_stamp") != source_stamp(file_stat):
                     self.theory_store.update_document_mtime(source_str, file_stat.st_mtime, source_stamp(file_stat))
@@ -1357,6 +1478,7 @@ class DualKnowledgeEngine:
                     )
                     if not article:
                         self._maybe_backfill_front_metadata(
+                            include_parent=only_files is None,
                             kb="theory", project="", root_dir=self.config.theory_dir,
                             file_path=file_path, rel_path=rel_path,
                         )
@@ -1365,7 +1487,7 @@ class DualKnowledgeEngine:
                     report.errors.append({"file": rel_path, "error": explain(exc, "index")})
                     continue
                 if prev["chunk_count"]:
-                    report.searchable.add(rel_path)
+                    report.note_searchable(rel_path, file_path)
                 # A restored RIS title is an update in the import contract,
                 # even when only its BM25 tokens and no vectors changed.
                 if (imported_title and prev["title"] != normalize_nfc(imported_title)
@@ -1382,15 +1504,7 @@ class DualKnowledgeEngine:
 
         self.studio_store.record_origins(report.kb, changes, self.config)
         file_total = len(dirty_items)
-        if event_cb is not None:
-            event_cb(
-                {
-                    "stage": "sync",
-                    "substage": "scanning",
-                    "file_total": file_total,
-                    "skipped": report.skipped,
-                }
-            )
+        plan.scanned(file_total, (item[2] for item in dirty_items))
 
         for file_idx, (
             file_path,
@@ -1438,7 +1552,7 @@ class DualKnowledgeEngine:
                         did_reset = self.theory_store.ensure_embedding_model(
                             self.embedder.model_name,
                             actual_dim,
-                            force_reset=force_reindex,
+                            force_reset=plan.allow_reset,
                         )
                         model_checked = True
                         if did_reset:
@@ -1467,7 +1581,7 @@ class DualKnowledgeEngine:
                                                    and prev["file_hash"] == file_hash),
                     file_path=file_path,
                     root_dir=self.config.theory_dir,
-                    read_only=False,
+                    read_only=only_files is not None,
                     page_count=page_count,
                     warnings=warnings,
                     display_name=rel_path,
@@ -1487,6 +1601,7 @@ class DualKnowledgeEngine:
                     "source_path": source_str,
                     "relative_path": rel_path,
                     "file_hash": file_hash,
+                    "index_signature": plan.signature(file_path),
                     "file_mtime": file_stat.st_mtime,
                     "source_stamp": source_stamp(file_stat),
                     "title": title if journal is not None else annotations.get(("", rel_path), {}).get("title") or title,
@@ -1502,7 +1617,7 @@ class DualKnowledgeEngine:
                 _unchanged(file_path, file_stat, file_hash)
                 page_ocr.write_index(self, "theory", upsert_kwargs, page_guard)
                 if chunks:
-                    report.searchable.add(rel_path)
+                    report.note_searchable(rel_path, file_path)
                 if not chunks and not model_checked:
                     zero_chunk_upserts.append(upsert_kwargs)
                 if batch_meta is not None:
@@ -1532,7 +1647,7 @@ class DualKnowledgeEngine:
                             model_checked = True
                         else:
                             did_reset = self.theory_store.ensure_embedding_model(
-                                self.embedder.model_name, actual_dim, force_reset=force_reindex,
+                                self.embedder.model_name, actual_dim, force_reset=plan.allow_reset,
                             )
                             model_checked = True
                             if did_reset:
@@ -1547,6 +1662,7 @@ class DualKnowledgeEngine:
                         source_path=d_source,
                         relative_path=d_rel,
                         file_hash=d_hash,
+                        index_signature=plan.signature(derived_ocr_md),
                         file_mtime=d_stat.st_mtime,
                         source_stamp=source_stamp(d_stat),
                         title=d_title,
@@ -1560,8 +1676,8 @@ class DualKnowledgeEngine:
                         embeddings=d_emb,
                     )
                     if d_chunks:
-                        report.searchable.add(rel_path)
-                        report.searchable.add(d_rel)
+                        report.note_searchable(rel_path, file_path)
+                        report.note_searchable(d_rel, derived_ocr_md)
                     eff_warnings, _ = filter_scanned_warnings(upsert_kwargs["warnings"], True)
                     if eff_warnings:
                         report.warnings.append({"file": rel_path, "warnings": eff_warnings})
@@ -1582,6 +1698,7 @@ class DualKnowledgeEngine:
                     report.updated.append(rel_path)
 
                 self._clear_metadata_probed_on_change(
+                    include_parent=only_files is None,
                     kb="theory",
                     project="",
                     root_dir=self.config.theory_dir,
@@ -1598,6 +1715,7 @@ class DualKnowledgeEngine:
                         author=author, respect_touched=False,
                     )
                 self._propagate_derived_metadata(
+                    include_parent=only_files is None,
                     kb="theory",
                     project="",
                     root_dir=self.config.theory_dir,
@@ -1606,16 +1724,16 @@ class DualKnowledgeEngine:
                     year=year,
                     author=author,
                 )
-            except RuntimeError as exc:
-                if "was indexed with model" in str(exc):
-                    raise
-                report.errors.append({"file": rel_path, "error": explain(exc, "index")})
             except Exception as exc:
                 report.errors.append({"file": rel_path, "error": explain(exc, "index")})
+                plan.finished(rel_path, file_hash, file_idx, file_total, False)
+                if isinstance(exc, RuntimeError) and "was indexed with model" in str(exc):
+                    raise
+            else:
+                plan.finished(rel_path, file_hash, file_idx, file_total, True)
 
-        # A targeted OCR update cannot infer deletions or mark a library-wide
-        # page migration complete. Leave unrelated sources for the next sync.
-        if ocr_pair is not None:
+        # A partial scan cannot infer deletions or finish a library migration.
+        if ocr_pair is not None or only_files is not None:
             return report
 
         for old_source, old_rec in existing.items():
@@ -1637,9 +1755,13 @@ class DualKnowledgeEngine:
         event_cb: Callable[[dict[str, Any]], None] | None = None,
         *,
         ocr_pair: tuple[Path, Path] | None = None,
+        only_files: set[str] | None = None,
+        completed_files: dict[str, str] | None = None,
     ) -> SyncReport:
         """Incrementally sync project-scoped primary source folders into `primary.db` (serialized).
 
+        Targeted retries take project-prefixed names in report.errors. They
+        cannot reset the store, even if the original request was a rebuild.
         When `project` is specified with `force_reindex=True`, only that project's
         documents are rebuilt while all other projects remain untouched — UNLESS the
         global embedding model or vector dimension actually changed, in which case a
@@ -1653,13 +1775,16 @@ class DualKnowledgeEngine:
                 event_cb({"stage": "sync", "substage": "queued", "kb": "primary"})
             self._primary_sync_lock.acquire()
         try:
-            return self._sync_primary_locked(
-                project=project,
-                force_reindex=force_reindex,
-                progress_cb=progress_cb,
-                event_cb=event_cb,
-                ocr_pair=ocr_pair,
-            )
+            with writer_lock(self.config.index_dir, "primary", event_cb):
+                return self._sync_primary_locked(
+                    project=project,
+                    force_reindex=force_reindex,
+                    progress_cb=progress_cb,
+                    event_cb=event_cb,
+                    ocr_pair=ocr_pair,
+                    only_files=only_files,
+                    completed_files=completed_files,
+                )
         finally:
             self._primary_sync_lock.release()
 
@@ -1671,10 +1796,16 @@ class DualKnowledgeEngine:
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
         event_cb: Callable[[dict[str, Any]], None] | None = None,
         ocr_pair: tuple[Path, Path] | None = None,
+        only_files: set[str] | None = None,
+        completed_files: dict[str, str] | None = None,
     ) -> SyncReport:
         self.reload_config_if_changed()
         self.config.ensure_directories()
         report = SyncReport(kb="primary", project=project)
+        plan = _SyncPlan(self, report, force_reindex, only_files, completed_files, event_cb)
+        if only_files is not None and not only_files:
+            plan.scanned(0)
+            return report
 
         all_projects = self.config.resolve_primary_projects()
         if project is not None:
@@ -1684,6 +1815,9 @@ class DualKnowledgeEngine:
                 None,
             )
             if matched_key is None:
+                if only_files is not None:
+                    plan.scanned(0)
+                    return report
                 raise ValueError(
                     f"Primary project {project!r} not found. "
                     f"Available projects: {list(all_projects.keys())}"
@@ -1696,13 +1830,13 @@ class DualKnowledgeEngine:
 
         pre_reset, model_checked = self._preflight_embedding_model(
             self.primary_store,
-            force_reindex=force_reindex,
+            force_reindex=plan.allow_reset,
             report=report,
             scoped_project=project,
         )
 
         existing = (
-            {} if pre_reset else self.primary_store.get_indexed_documents(project=project)
+            {} if pre_reset else self.primary_store.get_indexed_documents(project=project, with_settings=True)
         )
         annotations = _normalize_annotations_map(
             self.studio_store.list_annotations("primary", project)
@@ -1717,8 +1851,11 @@ class DualKnowledgeEngine:
         ] = []
         zero_chunk_upserts: list[dict[str, Any]] = []
 
+        selected_projects = {name.partition("/")[0] for name in plan.pending or ()}
         for raw_proj_name, proj_dir in target_projects.items():
             proj_name = normalize_nfc(raw_proj_name)
+            if only_files is not None and proj_name not in selected_projects:
+                continue
             if not proj_dir.exists() or not proj_dir.is_dir():
                 unavailable_projects.add(proj_name)
                 report.warnings.append(
@@ -1734,14 +1871,17 @@ class DualKnowledgeEngine:
             for file_path in iter_indexable_files(proj_dir):
                 if ocr_pair is not None and not _selected_ocr_file(file_path, ocr_pair):
                     continue
-                if not _lineage_ok(file_path, proj_dir, proj_name, self.primary_store, report):
+                rel_path = normalize_nfc(file_path.relative_to(proj_dir).as_posix())
+                display_name = f"{proj_name}/{rel_path}"
+                if not plan.select(display_name):
+                    continue
+                if not _lineage_ok(file_path, proj_dir, proj_name, self.primary_store, report,
+                                   retry=only_files is not None):
                     continue
                 source_str = str(file_path.resolve())
                 seen_sources.add(source_str)
-                rel_path = normalize_nfc(file_path.relative_to(proj_dir).as_posix())
                 rel_parent = file_path.relative_to(proj_dir).parent
                 sub_kb = "" if str(rel_parent) == "." else normalize_nfc(rel_parent.as_posix())
-                display_name = f"{proj_name}/{rel_path}"
 
                 try:
                     file_hash = compute_file_sha256(file_path)
@@ -1757,22 +1897,17 @@ class DualKnowledgeEngine:
                     annotations[(proj_name, rel_path)] = self.studio_store.get_annotation("primary", rel_path, proj_name)
                 imported_title = annotations.get((proj_name, rel_path), {}).get("title")
                 if (
-                    not force_reindex
-                    and prev is not None
-                    and prev["file_hash"] == file_hash
-                    and prev.get("native_layout", 1)
-                    and prev["doc_id"] not in broken
-                    and not (old_pages and file_path.suffix.lower() == ".pdf"
-                             and prev["page_count"] >= min(50, self.config.parsing.long_pdf_threshold_pages))
-                    and not needs_derived_page_index(file_path, prev)
+                    prev is not None
                     and prev["project"] == proj_name
                     and prev.get("sub_kb", "") == sub_kb
                     and prev["relative_path"] == rel_path
                     and (not imported_title or prev["title"] == imported_title)
+                    and plan.reusable(prev, file_path, display_name, file_hash, old_pages, broken)
                 ):
                     if prev.get("source_stamp") != source_stamp(file_stat):
                         self.primary_store.update_document_mtime(source_str, file_stat.st_mtime, source_stamp(file_stat))
                     self._maybe_backfill_front_metadata(
+                        include_parent=only_files is None,
                         kb="primary",
                         project=proj_name,
                         root_dir=proj_dir,
@@ -1780,7 +1915,7 @@ class DualKnowledgeEngine:
                         rel_path=rel_path,
                     )
                     if prev["chunk_count"]:
-                        report.searchable.add(display_name)
+                        report.note_searchable(display_name, file_path)
                     report.skipped += 1
                     continue
 
@@ -1801,15 +1936,7 @@ class DualKnowledgeEngine:
 
         self.studio_store.record_origins(report.kb, changes, self.config)
         file_total = len(dirty_items)
-        if event_cb is not None:
-            event_cb(
-                {
-                    "stage": "sync",
-                    "substage": "scanning",
-                    "file_total": file_total,
-                    "skipped": report.skipped,
-                }
-            )
+        plan.scanned(file_total, (item[6] for item in dirty_items))
 
         for file_idx, (
             file_path,
@@ -1858,7 +1985,7 @@ class DualKnowledgeEngine:
                         did_reset = self.primary_store.ensure_embedding_model(
                             self.embedder.model_name,
                             actual_dim,
-                            force_reset=force_reindex,
+                            force_reset=plan.allow_reset,
                         )
                         model_checked = True
                         if did_reset:
@@ -1897,7 +2024,7 @@ class DualKnowledgeEngine:
                     file_path=file_path,
                     root_dir=item_proj_dir,
                     source_project=proj_name,
-                    read_only=self.config.has_mounted_name(proj_name),
+                    read_only=only_files is not None or self.config.has_mounted_name(proj_name),
                     page_count=page_count,
                     warnings=warnings,
                     display_name=display_name,
@@ -1909,6 +2036,7 @@ class DualKnowledgeEngine:
                     "source_path": source_str,
                     "relative_path": rel_path,
                     "file_hash": file_hash,
+                    "index_signature": plan.signature(file_path),
                     "file_mtime": file_stat.st_mtime,
                     "source_stamp": source_stamp(file_stat),
                     "title": annotations.get((proj_name, rel_path), {}).get("title") or title,
@@ -1924,7 +2052,7 @@ class DualKnowledgeEngine:
                 _unchanged(file_path, file_stat, file_hash)
                 page_ocr.write_index(self, "primary", upsert_kwargs, page_guard)
                 if chunks:
-                    report.searchable.add(display_name)
+                    report.note_searchable(display_name, file_path)
                 if not chunks and not model_checked:
                     zero_chunk_upserts.append(upsert_kwargs)
                 if batch_meta is not None:
@@ -1955,7 +2083,7 @@ class DualKnowledgeEngine:
                             model_checked = True
                         else:
                             did_reset = self.primary_store.ensure_embedding_model(
-                                self.embedder.model_name, actual_dim, force_reset=force_reindex,
+                                self.embedder.model_name, actual_dim, force_reset=plan.allow_reset,
                             )
                             model_checked = True
                             if did_reset:
@@ -1970,6 +2098,7 @@ class DualKnowledgeEngine:
                         source_path=d_source,
                         relative_path=d_rel,
                         file_hash=d_hash,
+                        index_signature=plan.signature(derived_ocr_md),
                         file_mtime=d_stat.st_mtime,
                         source_stamp=source_stamp(d_stat),
                         title=d_title,
@@ -1983,8 +2112,8 @@ class DualKnowledgeEngine:
                         embeddings=d_emb,
                     )
                     if d_chunks:
-                        report.searchable.add(display_name)
-                        report.searchable.add(d_display)
+                        report.note_searchable(display_name, file_path)
+                        report.note_searchable(d_display, derived_ocr_md)
                     eff_warnings, _ = filter_scanned_warnings(upsert_kwargs["warnings"], True)
                     if eff_warnings:
                         report.warnings.append({"file": display_name, "warnings": eff_warnings})
@@ -2005,6 +2134,7 @@ class DualKnowledgeEngine:
                     report.updated.append(display_name)
 
                 self._clear_metadata_probed_on_change(
+                    include_parent=only_files is None,
                     kb="primary",
                     project=proj_name,
                     root_dir=item_proj_dir,
@@ -2022,6 +2152,7 @@ class DualKnowledgeEngine:
                     respect_touched=False,
                 )
                 self._propagate_derived_metadata(
+                    include_parent=only_files is None,
                     kb="primary",
                     project=proj_name,
                     root_dir=item_proj_dir,
@@ -2030,16 +2161,16 @@ class DualKnowledgeEngine:
                     year=year,
                     author=author,
                 )
-            except RuntimeError as exc:
-                if "was indexed with model" in str(exc):
-                    raise
-                report.errors.append({"file": display_name, "error": explain(exc, "index")})
             except Exception as exc:
                 report.errors.append({"file": display_name, "error": explain(exc, "index")})
+                plan.finished(display_name, file_hash, file_idx, file_total, False)
+                if isinstance(exc, RuntimeError) and "was indexed with model" in str(exc):
+                    raise
+            else:
+                plan.finished(display_name, file_hash, file_idx, file_total, True)
 
-        # A targeted OCR update cannot infer deletions or mark a library-wide
-        # page migration complete. Leave unrelated sources for the next sync.
-        if ocr_pair is not None:
+        # A partial scan cannot infer deletions or finish a library migration.
+        if ocr_pair is not None or only_files is not None:
             return report
 
         for old_source, old_rec in existing.items():

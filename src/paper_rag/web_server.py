@@ -43,7 +43,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from paper_rag import recognition_guard
+from paper_rag import recognition_guard, sync_locks
 from paper_rag import backup, materials, scan_pages, evidence_store, page_ocr
 from paper_rag.evidence_routes import Evidence
 from paper_rag.clipper import _get_dest_lock, import_clipped_item, unpacked_clipper_origin, validate_downloads_pdf_path
@@ -673,7 +673,8 @@ def create_app(
     backup_dirs = set()
     backup_ticket = None
     task_tracker = TaskTracker()
-    inflight_syncs: dict[tuple[str, str, bool], str] = {}
+    from paper_rag import sync_jobs
+    sync_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="studio-sync")
     review = ReviewCore(active_engine)
     evidence = Evidence(active_engine, review)
 
@@ -1026,7 +1027,7 @@ def create_app(
         html = html.replace("<!-- privacy-assets -->",
                             '<link rel="stylesheet" href="/assets/privacy.css">'
                             '<script src="/assets/privacy.js"></script>')
-        for asset in ("privacy.js", "privacy.css", "consistency.css", "consistency.js", "review_eval.js", "review_eval.css", "review.css", "review.js",
+        for asset in ("sync_jobs.js", "privacy.js", "privacy.css", "consistency.css", "consistency.js", "review_eval.js", "review_eval.css", "review.css", "review.js",
                       "citations.js", "backup.js", "evidence.js", "evidence.css",
                       "bibliography.js", "bibliography.css"):
             file = WEB_ASSETS_DIR / asset
@@ -1540,7 +1541,6 @@ def create_app(
             page_reviews.sessions.clear()
         library["id"] = backup.workspace(target)
         bibliographies.clear()
-        inflight_syncs.clear()
         task_tracker.clear_recent()
         with contextlib.suppress(Exception):
             previous_index.close()
@@ -1607,7 +1607,10 @@ def create_app(
             return result
         try:
             with anyio.CancelScope(shield=True):
-                result = await anyio.to_thread.run_sync(transfer)
+                def guarded_transfer():
+                    with sync_jobs.transfer_guard(active_engine):
+                        return transfer()
+                result = await anyio.to_thread.run_sync(guarded_transfer)
             summary = {"schedule":"定期备份设置已保存", "create":"备份已保存并校验", "inspect":"备份检查通过",
                        "restore":"已切换到恢复的副本，请刷新并同步双库", "previous":"已切回上一个资料库"}[action]
             task_tracker.finish_task(tid, summary=summary, detail=result.get("name", ""))
@@ -2085,10 +2088,26 @@ def create_app(
             if task_started and not task_settled:
                 task_tracker.fail_task(tid, "任务已取消或异常中断")
 
+    def _mutation_lock(kb):
+        local = active_engine._primary_sync_lock if kb == "primary" else active_engine._theory_sync_lock
+        return sync_locks.mutation_lock(active_engine.config, kb, local)
+
+    def _change_files(kb, operation, body):
+        # Resolve sources, companions and destinations only after both locks.
+        try:
+            with _mutation_lock(kb) as owns:
+                if not owns:
+                    return _err(sync_locks.MUTATION_BUSY, 409)
+                return operation(kb, body)
+        except PermissionError as exc:
+            return _err(exc, 403, action="save")
+        except Exception as exc:
+            return _err(exc, 400, action="save")
+
     def _classify_primary(project, old_rel, target_sub, kind, ticket):
         # Keep annotation and document paths together. Do not re-parse a private transcript.
         studio = active_engine.studio_store
-        with active_engine._primary_sync_lock, review_index.lock, studio._lock:
+        with review_index.lock, studio._lock:
             root, _ = _resolve_scope_root(active_engine, "primary", project, require_writable=True)
             src = check_unlinked(root / old_rel, root)
             dest = check_unlinked(root / target_sub / src.name, root)
@@ -2146,9 +2165,9 @@ def create_app(
             return _err(exc, 400, action="save")
         # Serialize the full mutation, including companions, with preview/start.
         async with review_jobs.lock if kb == "primary" else contextlib.nullcontext():
-            return await _move_file_group(kb, body)
+            return await anyio.to_thread.run_sync(_change_files, kb, _move_file_group, body)
 
-    async def _move_file_group(kb, body) -> JSONResponse:
+    def _move_file_group(kb, body) -> JSONResponse:
         project = str(body.get("project", ""))
         rel_path_raw = body.get("rel_path", "")
         target_sub_kb_raw = str(body.get("target_sub_kb", ""))
@@ -2183,8 +2202,8 @@ def create_app(
                 if review_jobs.uses_material(project, paths):
                     return _err("清洗正在使用这份资料或关联文件，请等任务完成或停止后再归类。", 409)
                 if not companions:
-                    return JSONResponse(await anyio.to_thread.run_sync(
-                        _classify_primary, project, old_rel, target_sub, kind, body.get("ticket")))
+                    return JSONResponse(_classify_primary(
+                        project, old_rel, target_sub, kind, body.get("ticket")))
             studio = active_engine.studio_store
             with studio._lock:
                 for moving in [src, *companions]:
@@ -2242,9 +2261,9 @@ def create_app(
             return _err(exc, 400, action="save")
         # Serialize the full mutation, including companions, with preview/start.
         async with review_jobs.lock if kb == "primary" else contextlib.nullcontext():
-            return await _trash_file_group(kb, body)
+            return await anyio.to_thread.run_sync(_change_files, kb, _trash_file_group, body)
 
-    async def _trash_file_group(kb, body) -> JSONResponse:
+    def _trash_file_group(kb, body) -> JSONResponse:
         project = str(body.get("project", ""))
         rel_path_raw = body.get("rel_path", "")
         try:
@@ -2273,7 +2292,7 @@ def create_app(
                 return moved
 
             def remove_transcript():
-                with active_engine._primary_sync_lock, review_index.lock, active_engine.studio_store._lock:
+                with review_index.lock, active_engine.studio_store._lock:
                     if _resolve_scope_root(active_engine, kb, project, require_writable=True)[0] != root:
                         raise InputProblem("项目位置已变化，请刷新后重试。")
                     return remove_file()
@@ -2283,7 +2302,7 @@ def create_app(
                 if review_jobs.uses_material(project, paths):
                     return _err("清洗正在使用这份资料或关联文件，请等任务完成或停止后再移除。", 409)
             if preserve:
-                trashed_to = await anyio.to_thread.run_sync(remove_transcript)
+                trashed_to = remove_transcript()
             else:
                 trashed_to = remove_file()
             trashed_companions: list[str] = []
@@ -2429,11 +2448,17 @@ def create_app(
         body, err = await _read_json_dict(request)
         if err is not None:
             return err
+        try:
+            kb = _validate_kb(body.get("kb"), default="theory")
+        except ValueError as exc:
+            return _err(exc, 400, action="save")
+        return await anyio.to_thread.run_sync(_change_files, kb, _create_subkb, body)
+
+    def _create_subkb(kb, body) -> JSONResponse:
         project = str(body.get("project", ""))
         sub_kb_raw = str(body.get("sub_kb", ""))
         description = str(body.get("description", ""))
         try:
-            kb = _validate_kb(body.get("kb"), default="theory")
             root, _ = _resolve_scope_root(active_engine, kb, project, require_writable=True)
             sub_kb = _sanitize_sub_kb(sub_kb_raw)
             if not sub_kb:
@@ -2508,14 +2533,10 @@ def create_app(
         if old_sub == new_sub:
             return _err("新旧子库名称相同。")
 
-        sync_lock = (
-            active_engine._theory_sync_lock
-            if kb == "theory"
-            else active_engine._primary_sync_lock
-        )
-
         def _do_subkb_rename() -> JSONResponse:
-            with sync_lock:
+            with _mutation_lock(kb) as owns:
+                if not owns:
+                    return _err(sync_locks.MUTATION_BUSY, 409)
                 root, _ = _resolve_scope_root(active_engine, kb, project, require_writable=True)
                 src_dir = check_unlinked(root / old_sub, root)
                 dst_path = root / new_sub
@@ -2611,9 +2632,15 @@ def create_app(
         body, err = await _read_json_dict(request)
         if err is not None:
             return err
-        project = str(body.get("project", ""))
         try:
             kb = _validate_kb(body.get("kb"), default="theory")
+        except ValueError as exc:
+            return _err(exc, 400, action="save")
+        return await anyio.to_thread.run_sync(_change_files, kb, _delete_subkb, body)
+
+    def _delete_subkb(kb, body) -> JSONResponse:
+        project = str(body.get("project", ""))
+        try:
             root, _ = _resolve_scope_root(active_engine, kb, project, require_writable=True)
             sub_kb = _sanitize_sub_kb(str(body.get("sub_kb", "")))
             if not sub_kb:
@@ -2661,9 +2688,14 @@ def create_app(
             return err
         raw_name = str(body.get("project", ""))
         apply_template = bool(body.get("apply_template", True))
+        return await anyio.to_thread.run_sync(_create_project, raw_name, apply_template)
+
+    def _create_project(raw_name, apply_template):
         try:
             proj = validate_project_name(raw_name)
-            with active_engine._primary_sync_lock:
+            with _mutation_lock("primary") as owns:
+                if not owns:
+                    return _err(sync_locks.MUTATION_BUSY, 409)
                 active_engine.reload_config_if_changed()
                 if active_engine.config.has_mounted_name(proj):
                     return _err(InputProblem("这个项目名已存在，请换一个名称。", "project"), 409)
@@ -2700,7 +2732,9 @@ def create_app(
             return _err(exc, 400, action="mount")
 
         def _do_mount() -> JSONResponse:
-            with active_engine._primary_sync_lock:
+            with _mutation_lock("primary") as owns:
+                if not owns:
+                    return _err(sync_locks.MUTATION_BUSY, 409)
                 active_engine.reload_config_if_changed()
                 internal_dir = active_engine.config.primary_dir / proj
                 if internal_dir.exists():
@@ -2772,7 +2806,9 @@ def create_app(
             return _err("该项目有录音正在转写或排队。请先到通知中心停止或取消排队，等当前片段返回后再改名。", 409)
 
         def _do_project_rename() -> JSONResponse:
-            with active_engine._primary_sync_lock:
+            with _mutation_lock("primary") as owns:
+                if not owns:
+                    return _err(sync_locks.MUTATION_BUSY, 409)
                 active_engine.reload_config_if_changed()
                 projects = active_engine.config.resolve_primary_projects()
                 if old_proj not in projects:
@@ -2880,7 +2916,9 @@ def create_app(
             return _err("该项目有录音正在转写或排队。请先到通知中心停止或取消排队，等当前片段返回后再移除。", 409)
 
         def _do_delete() -> JSONResponse:
-            with active_engine._primary_sync_lock:
+            with _mutation_lock("primary") as owns:
+                if not owns:
+                    return _err(sync_locks.MUTATION_BUSY, 409)
                 active_engine.reload_config_if_changed()
                 projects = active_engine.config.resolve_primary_projects()
                 if proj not in projects:
@@ -3077,73 +3115,52 @@ def create_app(
             kb = _validate_kb(body.get("kb"), allow_all=True, default="all")
         except ValueError as exc:
             return _err(exc, 400, action="sync")
-        project = body.get("project") or None
-        force = bool(body.get("force", False))
+        project = body.get("project")
+        if project == "":
+            project = None
         req_tid = _get_client_task_id(request, body)
-
-        scope_title = (
-            "增量同步双库"
-            if kb == "all"
-            else ("同步理论文献库" if kb == "theory" else f"同步一手项目 {project or ''}".strip())
-        )
-        norm_project = (
-            unicodedata.normalize("NFC", project)
-            if isinstance(project, str) and project
-            else ""
-        )
-        sync_key = (kb, norm_project, force)
-        existing_tid = inflight_syncs.get(sync_key)
-        if existing_tid:
-            existing_task = task_tracker.get_task(existing_tid)
-            if existing_task and existing_task.get("status") == "running":
-                return JSONResponse(
-                    {
-                        "ok": True,
-                        "already_running": True,
-                        "task_id": existing_tid,
-                        "stage": existing_task.get("stage", ""),
-                        "message": f"已有「{scope_title}」正在排队或运行中，无需重复触发。",
-                    }
+        background = body.get("background", False)
+        if type(background) is not bool:
+            return _err("请选择是否在后台执行。")
+        try:
+            options = dict(
+                kb=kb, project=project, source="studio", force_reindex=body.get("force", False),
+                request_id=body.get("request_id"), retry_task_id=body.get("retry_task_id"),
+                preferred_id=req_tid if req_tid and not task_tracker.get_task(req_tid) else None,
+            )
+            if background:
+                data = await anyio.to_thread.run_sync(
+                    lambda: sync_jobs.submit(active_engine, background=True, executor=sync_executor, **options)
                 )
-            inflight_syncs.pop(sync_key, None)
-
+                return JSONResponse(data, headers={"Cache-Control": "no-store"})
+            tid, created = await anyio.to_thread.run_sync(lambda: sync_jobs.reserve(active_engine, **options))
+            snapshot = await anyio.to_thread.run_sync(lambda: sync_jobs.query(active_engine, task_id=tid))
+            if not created:
+                snapshot.update(reused=True, already_running=snapshot["task"]["status"] == "running",
+                                stage=snapshot["task"]["stage"],
+                                message="已找到同一同步任务，请在通知中心查看进度和结果。")
+                return JSONResponse(snapshot)
+        except Exception as exc:
+            return _err(exc, action="sync")
+        # The blocking API retains its SSE stream and final response for older Studio clients.
+        info = snapshot["task"]
         task = task_tracker.start_task(
-            "sync",
-            scope_title,
-            steps=[("scan", "扫描文件变动"), ("sync", "解析与向量化入库")],
-            task_id=req_tid,
-            meta={"kb": kb, "project": norm_project},
+            "sync", info["title"], steps=[("scan", "扫描文件变动"), ("sync", "解析与向量化入库")],
+            task_id=tid, meta=info["meta"],
         )
-        tid = task.task_id
-        inflight_syncs[sync_key] = tid
+        all_libraries = info["meta"]["kb"] == "all"
+        callbacks = {
+            "theory": _make_sync_cb(task.task_id, 2, 50 if all_libraries else 100),
+            "primary": _make_sync_cb(task.task_id, 50 if all_libraries else 2, 100),
+        }
         task_settled = False
 
-        def _do_sync() -> dict[str, Any]:
-            if kb in ("all", "primary"):
-                active_engine.reload_config_if_changed()
-                active_engine.config.resolve_primary_projects()
-            res: dict[str, Any] = {}
-            if kb == "all":
-                cb_t = _make_sync_cb(tid, 2.0, 50.0, step_id="sync")
-                cb_p = _make_sync_cb(tid, 50.0, 100.0, step_id="sync")
-                res["theory"] = active_engine.sync_theory(
-                    force_reindex=force, event_cb=cb_t
-                ).to_dict()
-                res["primary"] = active_engine.sync_primary(
-                    project=project, force_reindex=force, event_cb=cb_p
-                ).to_dict()
-            elif kb == "theory":
-                res["theory"] = active_engine.sync_theory(
-                    force_reindex=force,
-                    event_cb=_make_sync_cb(tid, 2.0, 100.0, step_id="sync"),
-                ).to_dict()
-            else:
-                res["primary"] = active_engine.sync_primary(
-                    project=project,
-                    force_reindex=force,
-                    event_cb=_make_sync_cb(tid, 2.0, 100.0, step_id="sync"),
-                ).to_dict()
-            return res
+        def _do_sync():
+            sync_jobs.execute(active_engine, tid, lambda library, evt: callbacks[library](evt))
+            data = sync_jobs.query(active_engine, task_id=tid)
+            if data["task"]["status"] == "error":
+                raise InputProblem(data["task"]["error"])
+            return data["report"]
 
         try:
             report = await anyio.to_thread.run_sync(_do_sync)
@@ -3155,7 +3172,7 @@ def create_app(
             issues = [entry for rep in report.values() for entry in sync_issues(rep)]
             failures = sum(1 for item in issues if item["kind"] == "errors")
             feedback = _finish(
-                tid, issues=issues,
+                task.task_id, issues=issues,
                 notice=(f"同步未完成，{failures} 份失败" if failures else "同步后有资料需要检查")
                 + f"。新增 {added} 份、更新 {updated} 份、清理 {deleted} 份{bib}"
                 + (f"，{len(issues) - failures} 条提醒" if len(issues) > failures else ""),
@@ -3166,14 +3183,26 @@ def create_app(
             task_settled = True
             return JSONResponse({"ok": True, "task_id": tid, "report": report, "feedback": feedback})
         except Exception as exc:
-            task_tracker.fail_task(tid, explain(exc, "sync"))
+            task_tracker.fail_task(task.task_id, explain(exc, "sync"))
             task_settled = True
             return _err(exc, 400, action="sync")
         finally:
-            if inflight_syncs.get(sync_key) == tid:
-                inflight_syncs.pop(sync_key, None)
             if not task_settled:
-                task_tracker.fail_task(tid, "任务已取消或异常中断")
+                task_tracker.fail_task(task.task_id, "任务已取消或异常中断")
+
+    async def api_sync_jobs(request: Request) -> JSONResponse:
+        args = request.query_params
+        try:
+            if "task_id" in args or "request_id" in args:
+                payload = await anyio.to_thread.run_sync(lambda: sync_jobs.query(
+                    active_engine, task_id=args.get("task_id"), request_id=args.get("request_id")))
+            else:
+                payload = {"ok": True, "tasks": await anyio.to_thread.run_sync(sync_jobs.recent, active_engine)}
+            return JSONResponse(payload, headers={"Cache-Control":"no-store"})
+        except InputProblem as exc:
+            return _err(exc, 404)
+        except Exception as exc:
+            return _err(exc, action="sync")
 
     async def api_sync_progress(request: Request) -> JSONResponse:
         return JSONResponse(task_tracker.legacy_sync_progress())
@@ -5311,6 +5340,7 @@ def create_app(
         Route("/api/tasks", api_tasks_list, methods=["GET"]),
         Route("/api/tasks/stream", api_tasks_stream, methods=["GET"]),
         Route("/api/sync", api_sync, methods=["POST"]),
+        Route("/api/sync/jobs", api_sync_jobs, methods=["GET"]),
         Route("/api/sync/progress", api_sync_progress, methods=["GET"]),
         Route("/api/search", api_search, methods=["POST"]),
         Route("/api/settings/reranker", api_settings_reranker_put, methods=["PUT"]),
@@ -5365,7 +5395,10 @@ def create_app(
                                          percent=100*done/total if total else None, indeterminate=not total)
             try:
                 active_engine.reload_config_if_changed()
-                name = await anyio.to_thread.run_sync(backup.automatic, active_engine.config, progress)
+                def guarded_backup():
+                    with sync_jobs.transfer_guard(active_engine):
+                        return backup.automatic(active_engine.config, progress)
+                name = await anyio.to_thread.run_sync(guarded_backup)
                 task_tracker.finish_task(tid, summary="定期备份已校验", detail=name)
             except Exception:
                 task_tracker.fail_task(tid, "定期备份未完成，请检查磁盘和资料目录。将在一小时后重试。")
@@ -5384,6 +5417,7 @@ def create_app(
                 finally:
                     stop.set()
         finally:
+            await anyio.to_thread.run_sync(lambda: sync_executor.shutdown(wait=True))
             await transcriptions.close()
             await evaluations.close()
             await privacy.close()

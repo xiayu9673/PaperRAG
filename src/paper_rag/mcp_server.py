@@ -1486,45 +1486,40 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         kb: Literal["all", "theory", "primary"] = "all",
         project: str | None = None,
         force_reindex: bool = False,
+        background: bool = False,
+        request_id: str | None = None,
+        retry_task_id: str | None = None,
     ) -> str:
-        """增量扫描磁盘目录并同步更新本地知识库索引（绝不修改原文件）。"""
+        """同步本机索引，保留原件。长任务建议 background=true，另传唯一 request_id（4–64 位英文、数字、横线或下划线）。
+        立即返回 task_id，使用 kb_status(task_id=...) 续查。未收到回复时先按 request_id 查询，
+        不要换编号重复提交。失败或中断后仅传 retry_task_id、background 和新的 request_id。
+        默认等待完成，保留旧版分库报告。强制重建会重新计算索引，普通更新无需开启。
+        """
+        from paper_rag import sync_jobs
         try:
-            engine = get_engine()
-            if kb in {"all", "primary"}:
-                engine.reload_config_if_changed()
-                engine.config.resolve_primary_projects()
-            resolved_project = project
-            if kb in {"all", "primary"} and project is not None:
-                engine.reload_config_if_changed()
-                all_projects = engine.config.resolve_primary_projects()
-                clean_proj = normalize_nfc(validate_project_name(project))
-                matched = next(
-                    (k for k in all_projects if normalize_nfc(k) == clean_proj),
-                    None,
-                )
-                if not clean_proj or matched is None:
-                    return _json_error(
-                        f"未找到一手资料项目 {project!r}，已取消同步以避免部分同步。"
-                        "请先查看项目列表再选择。"
-                    )
-                resolved_project = matched
-
-            results: dict = {}
-            if kb in {"all", "theory"}:
-                results["theory"] = engine.sync_theory(force_reindex=force_reindex).to_dict()
-            if kb in {"all", "primary"}:
-                results["primary"] = engine.sync_primary(
-                    project=resolved_project, force_reindex=force_reindex
-                ).to_dict()
-            return json.dumps(results, ensure_ascii=False, indent=2)
+            data = sync_jobs.submit(
+                get_engine(), kb=kb, project=project, force_reindex=force_reindex,
+                background=background, request_id=request_id, retry_task_id=retry_task_id, source="mcp",
+            )
+            return json.dumps(data, ensure_ascii=False, indent=2)
         except Exception as exc:
             return _json_error(explain(exc, "sync"))
 
     @mcp.tool(annotations=read_only)
-    def kb_status() -> str:
-        """查看双库整体运行状态：文档/切片统计、向量模型内存状态、缺口数与清洗扩展状态。"""
+    def kb_status(task_id: str | None = None, request_id: str | None = None) -> str:
+        """查看本机版本、双库状态及最近同步。传 task_id 或 request_id 中的一项查看进度、失败项及结果。
+        task.meta.searchable_count 为本次已可检索的资料数，remaining_count 未知时为 null。
+        重试任务仅统计本次处理范围。未传编号时返回运行中任务和最近五项记录。
+        连接超时不等于同步失败。stage=interrupted 表示执行进程已中断，retryable 表示可重试。
+        """
+        from paper_rag import sync_jobs
         try:
-            return json.dumps(get_engine().status(), ensure_ascii=False, indent=2)
+            engine = get_engine()
+            if task_id is not None or request_id is not None:
+                data = sync_jobs.query(engine, task_id=task_id, request_id=request_id)
+            else:
+                data = dict(engine.status(), version=__version__, sync_tasks=sync_jobs.recent(engine, limit=5))
+            return json.dumps(data, ensure_ascii=False, indent=2)
         except Exception as exc:
             return _json_error(explain(exc, "file"))
 

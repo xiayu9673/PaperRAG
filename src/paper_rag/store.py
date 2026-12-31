@@ -362,6 +362,25 @@ class KnowledgeBaseStore:
 
     def _migrate_schema(self) -> None:
         """Apply idempotent forward schema migrations for existing SQLite databases."""
+        # Keep the portable document format intact. This local cache records
+        # which settings actually produced a document, even across a crash.
+        self._conn.execute("""
+            CREATE TABLE IF NOT EXISTS document_index_settings (
+                doc_id INTEGER PRIMARY KEY REFERENCES documents(doc_id) ON DELETE CASCADE,
+                file_hash TEXT NOT NULL, signature TEXT NOT NULL
+            )
+        """)
+        # A legacy writer can replace the same bytes with different chunks.
+        # Invalidate even if the timestamp is unchanged. Page supplements and
+        # metadata edits do not rewrite indexed_at or file_hash.
+        self._conn.execute("""
+            CREATE TRIGGER IF NOT EXISTS invalidate_index_settings
+            AFTER UPDATE OF indexed_at,file_hash ON documents
+            BEGIN
+                INSERT OR REPLACE INTO document_index_settings(doc_id,file_hash,signature)
+                    VALUES(NEW.doc_id,NEW.file_hash,'');
+            END
+        """)
         if self.kb_type == "theory":
             # Disposable extraction cache. Backups only need the PDF and the
             # existing Studio annotations; an older archive can rebuild this.
@@ -618,17 +637,34 @@ class KnowledgeBaseStore:
             ).fetchone()
             return bool(dim > 0 and row and row[0] > 0 and row[0] == row[1] == row[2] == row[3])
 
-    def get_indexed_documents(self, project: str | None = None) -> dict[str, dict[str, Any]]:
+    def get_indexed_documents(
+        self, project: str | None = None, *, with_settings: bool = False,
+    ) -> dict[str, dict[str, Any]]:
         """Return mapping source_path -> document record dict."""
+        sql = "SELECT d.* FROM documents d"
+        if with_settings:
+            # NULL denotes a legacy or restored record. An empty signature
+            # means an observed rewrite whose settings are no longer trusted.
+            sql = """SELECT d.*,
+                        CASE WHEN s.file_hash<>d.file_hash THEN '' ELSE s.signature END AS index_signature
+                     FROM documents d LEFT JOIN document_index_settings s USING(doc_id)"""
+        params = ()
+        if project is not None:
+            sql += " WHERE d.project = ?"
+            params = (normalize_nfc(project),)
         with self._lock:
-            if project is not None:
-                rows = self._conn.execute(
-                    "SELECT * FROM documents WHERE project = ?",
-                    (normalize_nfc(project),),
-                ).fetchall()
-            else:
-                rows = self._conn.execute("SELECT * FROM documents").fetchall()
+            rows = self._conn.execute(sql, params).fetchall()
             return {str(r["source_path"]): dict(r) for r in rows}
+
+    def observe_legacy_settings(self, rows):
+        """Remember the first observed settings without certifying an old build."""
+        with self._lock, self._write_tx():
+            self._conn.executemany(
+                """INSERT OR IGNORE INTO document_index_settings(doc_id,file_hash,signature)
+                   SELECT doc_id,file_hash,'legacy:' || ? FROM documents
+                   WHERE doc_id=? AND file_hash=? AND indexed_at=?""",
+                rows,
+            )
 
     def update_document_mtime(self, source_path: str, file_mtime: float, stamp: str) -> bool:
         """Lightweight update of stored `file_mtime` when content hash is unchanged."""
@@ -849,6 +885,7 @@ class KnowledgeBaseStore:
         chunks: list[TextChunk],
         embeddings: np.ndarray,
         page_guard=None,
+        index_signature: str = "",
     ) -> int:
         """Atomically replace a document's metadata, chunks, FTS index, and vectors."""
         if len(chunks) != int(embeddings.shape[0]):
@@ -970,6 +1007,11 @@ class KnowledgeBaseStore:
 
                 if relative_path.lower().endswith(".pdf"):
                     cur.execute("UPDATE documents SET native_layout=1 WHERE doc_id=?", (doc_id,))
+                if index_signature:
+                    cur.execute(
+                        "INSERT OR REPLACE INTO document_index_settings(doc_id,file_hash,signature) VALUES (?,?,?)",
+                        (doc_id, file_hash, index_signature),
+                    )
                 self._conn.commit()
                 self._local_epoch += 1
                 self._cache = None
