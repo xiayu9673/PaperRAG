@@ -17,13 +17,13 @@ from zipfile import BadZipFile
 from docx.text.paragraph import Paragraph
 
 from paper_rag import page_ocr, parsers
-from paper_rag.evidence_resolver import canonical, relative
+from paper_rag.evidence_resolver import canonical, relative, structured_as_document, structured_body
 from paper_rag.evidence_store import check, fingerprint, string
 from paper_rag.feedback import InputProblem
 from paper_rag.indexer import _strip_ocr_header, compute_file_sha256
 from paper_rag.office_input import read_word
 from paper_rag.pdf_worker import pdf_session
-from paper_rag.research.catalog import CHANGED, PENDING, UNINDEXED
+from paper_rag.research.catalog import CHANGED, PENDING, UNINDEXED, allows_speaker
 from paper_rag.research.reading import pin, size
 from paper_rag.review_text import mark_times, parse_turns, seconds, time_label
 from paper_rag.store import normalize_nfc
@@ -304,12 +304,15 @@ def _read(cat, info, speaker, lower, upper, gaps, saved):
         # priority, never a reason to substitute the original transcript.
         return _turns(cat, path, info, speaker, lower, upper)
     check(compute_file_sha256(path) == info["source_version"], CHANGED)
-    if (info["source_tier"] in ("cleaned_transcript", "raw_transcript")
-            or speaker or lower is not None or upper is not None):
-        check(cat.project and info["source_tier"] in ("cleaned_transcript", "raw_transcript", "unclassified")
-              and path.suffix.lower() != ".pdf" and not rel.lower().endswith((*_SCAN, ".snapshot.md")),
-              "缺少发言人或时码。")
+    filtered = bool(speaker) or lower is not None or upper is not None
+    if cat.is_transcript(info, include_unclassified=filtered):
         return _turns(cat, path, info, speaker, lower, upper)
+    check(not filtered, "缺少发言人或时码。")
+    if structured_as_document(cat.kb, rel, cat.ann(rel).get("material_kind")):
+        return [
+            _Body(unit["text"], "turn", [], meta=dict(location=unit["location"], segment_id=unit["segment_id"]))
+            for unit in structured_body(path)
+        ], ()
     ext = path.suffix.lower()
     if ext == ".pdf":
         return _pdf(cat, path, info, gaps, saved), ()
@@ -476,8 +479,14 @@ def search(
     scope.ensure()
     names = _names(cat, edition, topic, sub_kb, doc_filter)
     scans, versions, saved, groups = set(), [], {}, set()
-    files = unknown = 0
+    files = unknown = excluded_by_type = 0
+    by_turn = bool(speaker) or lower is not None or upper is not None
     for rel in names:
+        # An intentionally excluded written source is not a failed read. In
+        # contrast, keep reporting missing speaker/time data in actual turns.
+        if by_turn and not allows_speaker(rel, cat.ann(rel).get("material_kind")):
+            excluded_by_type += 1
+            continue
         gaps = []
         try:
             info = cat.inspect(rel, edition)
@@ -497,7 +506,8 @@ def search(
         scans.add(rel)
         missing = len(unresolved)
         unknown += missing
-        versions.append((rel, info["revision"], cat.layout(info), info["source_tier"], original, gaps, missing))
+        versions.append((rel, info["revision"], cat.layout(info), info["source_tier"],
+                         cat.ann(rel).get("material_kind") or "", original, gaps, missing))
         output.missing += len(gaps)
         for number in gaps:
             output.append("missing_pages", dict(relative_path=rel, page=number))
@@ -520,10 +530,11 @@ def search(
     signature = fingerprint([
         scope.binding, scope.library_id, scope.project, scope.epoch, scope.space, cat.kb, query,
         edition, topic, sub_kb, doc_filter, speaker, lower, upper, normalized, versions, saved,
-        output.total, output.position,
+        output.total, output.position, excluded_by_type,
     ])
     return output.page(
         cursor, max_bytes, signature, mode="literal", kb=cat.kb, project=scope.project, normalized=normalized,
         files=files, sources=len(groups), scanned=len(scans), unknown_segments=unknown,
+        **({"excluded_by_type": excluded_by_type} if excluded_by_type else {}),
         partial=bool(output.unread or output.missing or unknown),
     )

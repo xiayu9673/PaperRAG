@@ -14,7 +14,7 @@ from paper_rag.store import RequestKeys
 from paper_rag.evidence_store import check, fingerprint
 from paper_rag.feedback import InputProblem, explain
 from paper_rag.pdf_worker import pdf_task
-from paper_rag.research.catalog import CHANGED, MISSING
+from paper_rag.research.catalog import CHANGED, MISSING, allows_speaker
 from paper_rag.research import delivery
 from paper_rag.research.snippets import excerpt, keep_pdf_context
 from paper_rag.review_rules import effective_terms
@@ -343,6 +343,9 @@ def search(
             if speaker:
                 # Author metadata and a second person's adjacent statement
                 # must not turn into evidence for the requested speaker.
+                if not allows_speaker(h.relative_path, cat.ann(h.relative_path).get("material_kind")):
+                    skipped["speaker_not_confirmed"] += 1
+                    continue
                 active = False
                 utterance = []
                 for line in h.content.splitlines():
@@ -839,16 +842,23 @@ _INVALID_CURSOR = "阅读范围或版本已变化。请核对检索位置，从�
 _BUDGET_ERROR = "本次预算不足，请提高 max_bytes 或减少 ranges 中的区间数。"
 
 
-def _fit_part(row, offset, available):
+def _body_chars(part):
+    return len(part.get("text", "")) + sum(len(t) for _, t in part.get("segments", ()))
+
+
+def _fit_part(row, offset, available, max_chars=None):
     """Split text on Python character boundaries, accounting for JSON escaping."""
     if "segments" in row:
         from .watermark_view import fit_segments
 
-        return fit_segments(row, offset, available, size)
+        return fit_segments(row, offset, available, size, max_chars)
     key = "text" if "text" in row else "verified_quote"
     text = row[key]
     check(offset == 0 or 0 < offset < len(text), _INVALID_CURSOR)
-    if offset == 0 and size(row) <= available:
+    end = len(text)
+    if key == "text" and max_chars is not None:
+        end = min(end, offset + max_chars)
+    if offset == 0 and end == len(text) and size(row) <= available:
         return row, 0
     if not text:
         return None, 0
@@ -857,7 +867,7 @@ def _fit_part(row, offset, available):
         # A fragment is not a separately verified quotation.
         del piece[key]
         key = "verified_quote_part"
-    left, right = offset, min(len(text), offset + available)
+    left, right = offset, min(end, offset + available)
     while left < right:
         mid = (left + right + 1) // 2
         piece.update({key: text[offset:mid]}, continues=mid < len(text))
@@ -875,7 +885,7 @@ def _cursor(signature, index, char):
     return f"{fingerprint([signature, index, char])[:24]}:{index}:{char}"
 
 
-def _read_page(cat, info, *, layout, cursor, max_bytes, params, range_index=None):
+def _read_page(cat, info, *, layout, cursor, max_bytes, params, range_index=None, max_chars=None):
     current = cat.layout(info)
     check(layout is None or layout == current, "切片位置已变化，请重新检索并携带新的 layout。")
     rows, next_start, gaps = _read_rows(cat, info, **params)
@@ -913,19 +923,46 @@ def _read_page(cat, info, *, layout, cursor, max_bytes, params, range_index=None
         if "limit" in params:
             actual = sum(("text" in row or "segments" in row) and row.get("layer") != "page_ocr" for row in rows)
             header["missing"] += max(0, params["limit"] - actual)
+    single_page = (range_index is None and params.get("page_start") is not None
+                   and params.get("page_start") == params.get("page_end")
+                   and info["relative_path"].lower().endswith(".pdf"))
+    # A complete page needs neither a continuation cursor nor a truncation reason.
+    # Check its actual envelope before reserving space for either.
+    if single_page:
+        whole = []
+        count = 0
+        for pos in range(start, len(rows)):
+            row = rows[pos]
+            offset = char if pos == start else 0
+            if offset or "segments" in row:
+                row, tail = _fit_part(row, offset, max_bytes)
+                if row is None or tail:
+                    break
+            count += _body_chars(row)
+            if count > max_bytes or (max_chars is not None and count > max_chars):
+                break
+            whole.append(row)
+        else:
+            complete = dict(header, delivered_chars=count, remaining=0,
+                            status="missing" if header["missing"] else "complete")
+            if size(dict(complete, parts=whole)) <= max_bytes:
+                return complete, whole
     # Leave space for the cursor, status, counts and parts envelope.
     left = max_bytes - size(header) - 136
     parts = []
+    delivered = 0
     index = start
     while index < len(rows):
         row = rows[index]
         if range_index is not None:
             row = dict(row, **source, range_index=range_index)
-        piece, tail = _fit_part(row, char, left - 1)
+        room = None if max_chars is None else max_chars - delivered
+        piece, tail = _fit_part(row, char, left - 1, room)
         if piece is None:
             check(parts, _BUDGET_ERROR)
             break
         parts.append(piece)
+        delivered += _body_chars(piece)
         left -= size(piece) + 1
         char = tail
         if char:
@@ -933,15 +970,16 @@ def _read_page(cat, info, *, layout, cursor, max_bytes, params, range_index=None
         index += 1
     if index < len(rows):
         header["next_cursor"] = _cursor(signature, index, char)
-    header["delivered_chars"] = sum(
-        len(x.get("text", "")) + sum(len(t) for _, t in x.get("segments", ())) for x in parts
-    )
+        if single_page:
+            header["truncated_by"] = "max_chars" if delivered == max_chars else "max_bytes"
+    header["delivered_chars"] = delivered
     header["remaining"] = len(rows) - index
     header["status"] = "partial" if header["remaining"] else "missing" if header["missing"] else "complete"
     return header, parts
 
 
-def read(cat, info, *, layout=None, cursor=None, max_bytes=BUDGET, table_request=None, **params):
+def read(cat, info, *, layout=None, cursor=None, max_bytes=BUDGET, max_chars=None,
+         reserve_receipt=True, table_request=None, **params):
     check(type(max_bytes) is int and 1024 <= max_bytes <= 60000, "返回上限应在 1024 至 60000 字节之间。")
     if not params.get("fold_watermarks"):
         params.pop("fold_watermarks", None)
@@ -949,10 +987,15 @@ def read(cat, info, *, layout=None, cursor=None, max_bytes=BUDGET, table_request
         check(not params.get("fold_watermarks"), "查表保留原始位置，请关闭折叠水印。")
         from paper_rag.table_review import read_cells
         return read_cells(cat, info, layout, cursor, max_bytes - _RECEIPT_BYTES, table_request, params)
+    # Budget changes are independent of the locator. Only a Studio bridge can
+    # append a delivery_id, so a direct page can use the entire response.
+    available = max_bytes - (_RECEIPT_BYTES if reserve_receipt else 0)
     header, parts = _read_page(
-        cat, info, layout=layout, cursor=cursor, max_bytes=max_bytes - _RECEIPT_BYTES, params=params
+        cat, info, layout=layout, cursor=cursor, max_bytes=available, params=params, max_chars=max_chars
     )
-    return dict(header, parts=parts)
+    result = dict(header, parts=parts)
+    check(size(result) <= available, _BUDGET_ERROR)
+    return result
 
 
 def _read_range(scope, kb, item, index, budget):

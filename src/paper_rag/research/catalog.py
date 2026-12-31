@@ -14,8 +14,10 @@ from paper_rag.evidence_resolver import canonical, relative
 from paper_rag.evidence_store import binding, check, fingerprint, historical_device, matches_space
 from paper_rag.feedback import InputProblem
 from paper_rag.indexer import source_stamp
+from paper_rag.materials import KINDS, supported as supports_transcript
 from paper_rag.platform_utils import check_unlinked
 from paper_rag import recognition_guard
+from paper_rag.review_text import STRUCTURED_TRANSCRIPT_FORMATS
 from paper_rag.store import normalize_nfc
 from paper_rag.studio_db import is_fieldnotes_path, is_policy_path
 
@@ -38,13 +40,20 @@ def material(kb, rel, ann, edition):
         return "theory"
     if is_policy_path(rel) or ann.get("material_kind") == "policy":
         return "policy"
-    if is_fieldnotes_path(rel) or ann.get("material_kind") == "fieldnotes":
+    if is_fieldnotes_path(rel) or ann.get("material_kind") in ("fieldnote", "fieldnotes"):
         return "fieldnotes"
     if edition == "confirmed":
         return "cleaned_transcript"
-    if ann.get("material_kind") == "interview" or Path(rel).suffix.lower() in (".srt", ".vtt", ".json"):
+    if ann.get("material_kind") == "interview" or (
+        not ann.get("material_kind") and Path(rel).suffix.lower() in STRUCTURED_TRANSCRIPT_FORMATS
+    ):
         return "raw_transcript"
     return "unclassified"
+
+
+def allows_speaker(rel, kind):
+    """Keep legacy untyped speaker snippets (including PDFs), never infer a turn in marked prose."""
+    return kind in (None, "", "interview") and not is_policy_path(rel)
 
 
 def _identity(path):
@@ -179,10 +188,13 @@ class Catalog:
                 self.turns = {
                     r["relative_path"]: dict(r)
                     for r in scope.db._conn.execute(
-                        """SELECT relative_path,version,published_id,digest FROM review_documents
-                       WHERE project=? AND active=1""",
+                        """SELECT d.relative_path,d.version,d.published_id,d.digest FROM review_documents d
+                           LEFT JOIN doc_annotations a ON a.kb='primary' AND a.project=d.project
+                               AND a.relative_path=d.relative_path
+                           WHERE d.project=? AND d.active=1 AND coalesce(a.material_kind,'') IN ('','interview')""",
                         (self.project,),
                     )
+                    if not is_policy_path(r["relative_path"])
                 }
 
     def ann(self, rel):
@@ -190,6 +202,26 @@ class Catalog:
         if base not in self.annotations:
             self.annotations[base] = self.s.db.get_annotation(self.kb, base, self.project)
         return self.annotations[base]
+
+    def _review_allowed(self, rel):
+        return allows_speaker(rel, self.ann(rel).get("material_kind"))
+
+    def is_transcript(self, info, *, include_unclassified=False):
+        """Folder priority is independent of the edition and the user's material choice."""
+        rel = info["relative_path"]
+        if not self.project or info["source_tier"] == "policy" or not supports_transcript(rel):
+            return False
+        kind = self.ann(rel).get("material_kind")
+        if kind:
+            check(kind in KINDS or kind == "fieldnotes", CHANGED)
+            return kind == "interview"
+        # Untyped text historically allowed speaker/time checks. Only explicit
+        # interviews, actual review records and structured formats establish the type.
+        return (
+            rel in self.turns
+            or Path(rel).suffix.lower() in STRUCTURED_TRANSCRIPT_FORMATS
+            or (include_unclassified and info["source_tier"] == "unclassified")
+        )
 
     def names(self, topic=None, sub_kb=None, keyword=None):
         rows = self.raw.list_documents(
@@ -312,9 +344,7 @@ class Catalog:
         if key in self.records:
             return self.records[key]
         ann = self.ann(rel)
-        review = self.turns.get(rel)
-        if ann.get("material_kind") not in (None, "", "interview") or is_policy_path(rel):
-            review = None
+        review = self.turns.get(rel) if self._review_allowed(rel) else None
         pub = review and review["published_id"]
         state = "draft" if review else "original"
         if pub:
@@ -403,7 +433,7 @@ class Catalog:
         # A full v1 revision may be replayed only with locally recorded metadata.
         # Do not treat the old device number as an access grant.
         cfg = self.s.engine.config
-        if self.s.project in cfg.mounted_primary_projects:
+        if "primary" not in self.s.roots or self.s.project in cfg.mounted_primary_projects:
             return False
         identities = [_identity(p) for p in (self.s.roots["primary"], cfg.theory_dir,
                                             cfg.index_dir, cfg.studio_db_path)]
@@ -452,7 +482,7 @@ class Catalog:
 
     def status(self, rel):
         ann = self.ann(rel)
-        review = self.turns.get(rel)
+        review = self.turns.get(rel) if self._review_allowed(rel) else None
         row = dict(
             kb=self.kb,
             relative_path=rel,
@@ -497,7 +527,11 @@ class Catalog:
         for (rel, requested), info in self.records.items():
             if only is not None and rel not in only:
                 continue
-            if requested == "auto" and self.project:
+            if self.project and supports_transcript(rel):
+                # A type-only change can switch readers without changing the file or revision.
+                kind = self.s.db.material_kind(self.project, rel)
+                check(kind == (self.ann(rel).get("material_kind") or ""), CHANGED)
+            if requested == "auto" and self.project and self._review_allowed(rel):
                 with self.s.db._lock:
                     current = self.s.core._record(self.project, rel)
                     check(

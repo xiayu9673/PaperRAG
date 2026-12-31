@@ -9,10 +9,11 @@ from paper_rag import scan_pages
 from paper_rag.evidence_store import check, fingerprint, string
 from paper_rag.feedback import InputProblem
 from paper_rag.indexer import compute_file_sha256, source_stamp
+from paper_rag.materials import KINDS
 from paper_rag.parsers import get_pdf_page_count, is_indexable_file, parse_document
 from paper_rag.platform_utils import check_unlinked
 from paper_rag.reading import _page_bodies
-from paper_rag.review_text import mark_times, parse_turns, time_label
+from paper_rag.review_text import STRUCTURED_TRANSCRIPT_FORMATS, TRANSCRIPT_FORMATS, mark_times, parse_turns, time_label
 from paper_rag.studio_db import is_policy_path, normalize_relative_path
 from paper_rag.web_snapshot import read_snapshot
 
@@ -45,6 +46,22 @@ def relative(value):
 
 def canonical(rel):
     return rel.rsplit(".", 2)[0] + ".pdf" if rel.lower().endswith((".ocr.md", ".oxr.md")) else rel
+
+
+def structured_as_document(kb, rel, kind):
+    """An explicit non-interview classification allows body lookup, never review access."""
+    return (
+        kb == "primary" and kind != "interview" and (kind in KINDS or kind == "fieldnotes")
+        and Path(rel).suffix.lower() in STRUCTURED_TRANSCRIPT_FORMATS
+    )
+
+
+def structured_body(path):
+    """Keep the visible utterances and their boundaries, not the enclosing vendor payload."""
+    return [
+        dict(text=turn["original"], location=turn["location"], segment_id=turn["id"])
+        for turn in parse_turns(path)
+    ]
 
 
 def locator(unit, text, start, stop):
@@ -84,6 +101,7 @@ class Source:
         self.url = ""
         other = ""
         ext = path.suffix.lower()
+        self.structured_original = edition == "text" and structured_as_document(kb, rel, kind)
         self.edition = "text"
         if ext == ".pdf":
             self.edition = "pdf"
@@ -102,12 +120,14 @@ class Source:
             other = compute_file_sha256(pdf)
             self.scan = engine.get_store(kb).indexed_source(str(path))
             self._blocks()
+        elif self.structured_original:
+            self.units = structured_body(path)
         elif kb == "primary" and (
             edition in ("confirmed", "original")
-            or (not edition and (kind == "interview" or ext in (".srt", ".vtt", ".json")))
+            or (not edition and (kind == "interview" or ext in STRUCTURED_TRANSCRIPT_FORMATS))
         ):
             check(
-                ext in (".txt", ".md", ".docx", ".srt", ".vtt", ".json")
+                ext in TRANSCRIPT_FORMATS
                 and not is_policy_path(rel)
                 and kind in (None, "", "interview"),
                 CHANGED,

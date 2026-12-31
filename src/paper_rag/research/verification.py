@@ -15,6 +15,7 @@ from paper_rag.feedback import InputProblem
 from paper_rag.reading import _page_bodies
 from paper_rag.recognition_guard import identity
 from paper_rag.research.catalog import CHANGED, LEGACY, MISSING, PENDING, UNINDEXED
+from paper_rag.research.legacy_bibliography import legacy_ris_fields
 from paper_rag.research.reading import page, pin
 from paper_rag.review_core import _render
 
@@ -105,20 +106,18 @@ def draft_snapshot(cat, rel):
 
 
 def _source(cat, resolver, info):
+    from paper_rag.evidence_resolver import structured_as_document
+
     rel = info["relative_path"]
     if info["edition"] == "confirmed":
         src = resolver.read(cat.kb, rel, "confirmed", info["review_version"])
-    elif (
-        cat.project
-        and info["source_tier"] in ("unclassified", "raw_transcript")
-        and (
-            Path(rel).suffix.lower() in (".txt", ".md", ".docx", ".json", ".vtt", ".srt")
-            and not rel.endswith((".snapshot.md", ".ocr.md", ".oxr.md"))
-        )
-    ):
+    elif cat.is_transcript(info, include_unclassified=True):
         src = resolver.read(cat.kb, rel, "original")
+    elif structured_as_document(cat.kb, rel, cat.ann(rel).get("material_kind")):
+        src = resolver.read(cat.kb, rel, "text")
     else:
         src = resolver.read(cat.kb, rel)
+    check((src.ann.get("material_kind") or "") == (cat.ann(rel).get("material_kind") or ""), CHANGED)
     check((src.review_version or src.digest) == info["source_version"], CHANGED)
     return src
 
@@ -370,6 +369,7 @@ def verify(
                 if (
                     include_unpublished_review
                     and item["status"] != "exact_match"
+                    and cat.is_transcript(info)
                     and (
                         (draft_paths is None and rel in cat.turns)
                         or (draft_paths is not None and rel in draft_paths)
@@ -389,10 +389,11 @@ def verify(
                     and cat.kb == "primary"
                     and (
                         info["source_tier"] == "raw_transcript"
-                        or (
-                            src.edition == "original"
-                            and any(u.get("speaker") or "段起" in u["location"] for u in src.units)
-                        )
+                        or src.structured_original
+                        or (src.edition == "original" and (
+                            cat.is_transcript(info)
+                            or any(u.get("speaker") or "段起" in u["location"] for u in src.units)
+                        ))
                     )
                 ):
                     item.update(
@@ -664,51 +665,11 @@ def bibliography(
         try:
             d = cat.resolve(rel)
             ann = cat.ann(rel)
-            # Legacy RIS imports append private notes after 笔记:/备注:. Strip them first.
-            note = re.split(
-                r"(?:^|\s*·\s*|\s+)(?:笔记|备注|note)\s*[:：]",
-                ann.get("note") or "",
-                1,
-                flags=re.I,
-            )[0].strip()
             fields = dict(title=d["title"], author=d["author_or_role"], year=d["year_or_date"])
             provenance = {k: "资料清单" for k, v in fields.items() if v}
-            parts = [p.strip() for p in re.split(r"\s*·\s*", note) if p.strip()]
-            for idx, part in enumerate(parts):
-                m_doi = re.fullmatch(
-                    r"DOI:\s*(10\.\d{4,9}/[-._;()/:A-Za-z0-9]+)", part, re.I
-                )
-                if m_doi:
-                    fields["doi"] = m_doi[1].rstrip(".")
-                    provenance["doi"] = "导入题录"
-                    continue
-                m_issue = re.fullmatch(
-                    r"(?:Vol\.(\d+))?(?:\((\d+)\))?(?::(\d+(?:\s*[-–]\s*\d+)?))?",
-                    part,
-                )
-                if m_issue and any(m_issue.groups()):
-                    for key, val in zip(
-                        ("volume", "issue", "journal_page_range"), m_issue.groups()
-                    ):
-                        if val:
-                            fields[key] = val
-                            provenance[key] = "导入题录"
-                    continue
-                if idx == 0 and "venue" not in fields:
-                    if (
-                        2 <= len(part) <= 100
-                        and not re.search(r"[。！？；?!\n]", part)
-                        and re.fullmatch(
-                            r"[\w\u4e00-\u9fff· &，,（）()《》\-—/.'’：:]+", part
-                        )
-                    ):
-                        # Accompanied by structured RIS parts (e.g. "南京农业大学学报：社会科学版 · Vol.26(3):51-62"): allow colon edition subtitle;
-                        # standalone note without RIS parts: forbid colons/commas to avoid personal notes.
-                        if len(parts) > 1 or (
-                            len(part) <= 48 and "，" not in part and ":" not in part and "：" not in part
-                        ):
-                            fields["venue"] = part
-                            provenance["venue"] = "导入题录候选"
+            for key, value in legacy_ris_fields(ann.get("note")).items():
+                fields[key] = value
+                provenance[key] = "旧题录格式候选"
             if rel.lower().endswith(".pdf") and probe_pdf_pages and d["page_count"]:
                 n = d["page_count"]
                 first = _page_bodies(cat.s.path(cat.kb, rel), 1, 1)[0]
@@ -745,9 +706,10 @@ def bibliography(
         except (InputProblem, OSError, ValueError):
             entries.append(dict(number=len(entries) + 1, status="unavailable"))
     cat.validate()
-    return page(
+    result = page(
         dict(
-            total_count=total, next_offset=offset + len(paths) if offset + len(paths) < total else None
+            total_count=total, next_offset=offset + len(paths) if offset + len(paths) < total else None,
+            delivered_count=len(entries),
         ),
         "entries",
         entries,
@@ -755,3 +717,5 @@ def bibliography(
         cursor,
         [cat.s.binding, offset],
     )
+    result["delivered_count"] = len(result["entries"])
+    return result

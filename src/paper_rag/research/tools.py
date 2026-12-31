@@ -552,7 +552,9 @@ def server(project, dispatch, *, write=False, studio=False):
         max_bytes: int = 8192,
         cursor: str | None = None,
     ) -> str:
-        """按相对位置或主题查不超过50篇文献的结构化题录。印刷页候选不可用作正式引页。"""
+        """按相对位置或主题查不超过50篇文献的结构化题录。不从自由备注猜刊名。
+        旧格式卷期页、DOI 仅供核对，印刷页候选不可用作正式引页。
+        delivered_count 是本次返回篇数。先用原 offset 和 next_cursor 续完本批，再用 next_offset 切换批次。"""
 
     if studio:
 

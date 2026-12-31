@@ -172,17 +172,19 @@ def test_wide_catalog_private_annotations_and_legacy_mode(scoped):
     assert sk["next_cursor"] and sk["sources"] == 30
 
 
-def test_bibliography_diverse_venues_and_single_pages(scoped):
+def test_bibliography_legacy_locators_and_single_pages(scoped):
     s = scoped
+    # The old importer shared its unlabelled publication slot with free-form
+    # notes. Even a familiar journal title has no independent provenance here.
     samples = [
-        ("a.txt", "中南民族大学学报（人文社会科学版） · Vol.38(2):78-83", "中南民族大学学报（人文社会科学版）", "38", "2", "78-83", None),
-        ("b.txt", "农村工作通讯 · (17):3", "农村工作通讯", None, "17", "3", None),
-        ("c.txt", "管理世界 · (5):12-28 · DOI: 10.19744/j.cnki.11-1235/f.2025.001", "管理世界", None, "5", "12-28", "10.19744/j.cnki.11-1235/f.2025.001"),
-        ("d.txt", "Journal of Rural Studies · Vol.88(1):1-12", "Journal of Rural Studies", "88", "1", "1-12", None),
-        ("e.txt", "人文地理", "人文地理", None, None, None, None),
-        ("f.txt", "广东财经大学学报 · DOI: 10.20209/j.gcxb.2026.001", "广东财经大学学报", None, None, None, "10.20209/j.gcxb.2026.001"),
-        ("g.txt", ":3 · DOI: 10.28439/n.cnki.njlbr.2026.001", None, None, None, "3", "10.28439/n.cnki.njlbr.2026.001"),
-        ("h.txt", "纯手写私人备忘：这篇讲了某某村的私密想法。", None, None, None, None, None),
+        ("a.txt", "中南民族大学学报（人文社会科学版） · Vol.38(2):78-83", "38", "2", "78-83", None),
+        ("b.txt", "农村工作通讯 · (17):3", None, "17", "3", None),
+        ("c.txt", "管理世界 · (5):12-28 · DOI: 10.19744/j.cnki.11-1235/f.2025.001", None, "5", "12-28", "10.19744/j.cnki.11-1235/f.2025.001"),
+        ("d.txt", "Journal of Rural Studies · Vol.88(1):1-12", "88", "1", "1-12", None),
+        ("e.txt", "人文地理", None, None, None, None),
+        ("f.txt", "广东财经大学学报 · DOI: 10.20209/j.gcxb.2026.001", None, None, None, "10.20209/j.gcxb.2026.001"),
+        ("g.txt", ":3 · DOI: 10.28439/n.cnki.njlbr.2026.001", None, None, "3", "10.28439/n.cnki.njlbr.2026.001"),
+        ("h.txt", "纯手写私人备忘：这篇讲了某某村的私密想法。", None, None, None, None),
     ]
     for name, note, *_ in samples:
         (s.roots["theory"] / name).write_text("理论研究内容。", encoding="utf8")
@@ -191,9 +193,12 @@ def test_bibliography_diverse_venues_and_single_pages(scoped):
         s.db.upsert_annotation(kb="theory", relative_path=name, author_or_role="作者", year_or_date="2025", note=note)
     call, _ = tools(s)
     entries = {e["relative_path"]: e for e in call("get_bibliography", limit=20)["entries"]}
-    for name, _, venue, vol, iss, pages, doi in samples:
+    for name, note, vol, iss, pages, doi in samples:
         e = entries[name]
-        assert e.get("venue") == venue, (name, e)
+        assert "venue" in e["missing_fields"] and "venue" not in e["provenance"]
+        assert "venue" not in e
+        if not note.startswith(":"):
+            assert note.split(" · ")[0] not in str(e)
         assert e.get("volume") == vol, (name, e)
         assert e.get("issue") == iss, (name, e)
         assert e.get("journal_page_range") == pages, (name, e)

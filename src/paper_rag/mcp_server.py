@@ -16,12 +16,14 @@ from typing import Literal
 
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
+from pydantic import StrictInt
 
 from paper_rag import __version__
 from paper_rag.config import load_config, validate_project_name
 from paper_rag.feedback import InputProblem, explain, OperationProblem
 from paper_rag import scan_pages
 from paper_rag.indexer import DualKnowledgeEngine, gap_destination
+from paper_rag.research.legacy_bibliography import legacy_ris_fields
 from paper_rag.review_core import ReviewCore
 from paper_rag.research.quote_schema import Quotes, QuoteView
 from paper_rag.review_index import ConfirmedOnly, ReviewIndex, passage
@@ -113,13 +115,15 @@ def _citation_lines(items):
 
 
 def _sanitize_venue_note(raw_note: str) -> str:
-    """Strip appended private notes while keeping RIS journal/issue/DOI metadata."""
-    return re.split(
-        r"(?:^|\s*·\s*|\s+)(?:笔记|备注|note)\s*[:：]",
-        raw_note or "",
-        1,
-        flags=re.I,
-    )[0].strip()[:180]
+    """Rebuild the legacy display string exclusively from allowed fields."""
+    fields = legacy_ris_fields(raw_note)
+    loc = f"Vol.{fields['volume']}" if "volume" in fields else ""
+    if "issue" in fields:
+        loc += f"({fields['issue']})"
+    if "journal_page_range" in fields:
+        loc += f":{fields['journal_page_range']}"
+    doi = f"DOI: {fields['doi']}" if "doi" in fields else ""
+    return " · ".join(part for part in (loc, doi) if part)
 
 
 def _format_hits(
@@ -135,6 +139,7 @@ def _format_hits(
     questions=(),
     exact_phrase=None,
     speaker=None,
+    source_tiers=None,
 ) -> str:
     requested = top_k if top_k is not None else len(hits)
     effective = max(1, requested)
@@ -216,6 +221,7 @@ def _format_hits(
         "fieldnotes": "田野笔记",
         "cleaned_transcript": "忠实校对稿",
         "raw_transcript": "原始转录稿",
+        "unclassified": "其他资料",
     }
     # Include separators, labels, citations, and the final guidance in the
     # budget. Never cut a metadata field, code fence or citation in half.
@@ -246,7 +252,7 @@ def _format_hits(
             meta_parts.append(f"项目={h.project}")
             if h.sub_kb:
                 meta_parts.append(f"一手子库={h.sub_kb}")
-            tier = primary_source_tier(h)
+            tier = (source_tiers or {}).get(source_key(h)) or primary_source_tier(h)
             if tier:
                 meta_parts.append(f"证据层级={tier_labels.get(tier, tier)}")
             if h.review_version:
@@ -598,7 +604,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
             exclude_doc_filter: 可选，逗号分隔的排除关键词（如 "分册,草稿"）。
             tag: 可选，按桌面工作台标注的自定义标签筛选。
             clean_status: 可选，按清洗校对状态筛选（raw/needs_review/cleaned/verified）。
-            speaker: 可选，按发言人姓名/标签过滤（匹配片段说话人前缀）。
+            speaker: 可选，按发言人姓名/标签过滤。明确标为书面材料的文件不参与发言人筛选。
             source_tier: 可选，按四层证据性质筛选（policy/fieldnotes/cleaned_transcript/raw_transcript）。
             mode: "hybrid"（默认）、"semantic"、"keyword" 或 "literal"（按单个 query 逐项查全文，须传 project，可选 sub_kb、doc_filter、edition、speaker）。
             exact_phrase: 可选，精确匹配原话片段或特定代号，最多 4096 字。
@@ -686,9 +692,13 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
                     expanded_jobs.append((aq, True))
 
             from paper_rag.ranking import primary_source_tier
+            from paper_rag.evidence_resolver import canonical
+            from paper_rag.research.catalog import allows_speaker, material
             from paper_rag.review_text import _header as _parse_speaker_header
 
             merged: list[SearchHit] = []
+            kinds = {}
+            tiers = {}
             seen_keys: set[tuple[str, str, str, str | int]] = set()
             for q_item, is_alias in expanded_jobs:
                 batch = eng.search_primary(
@@ -706,9 +716,18 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
                     review_index=rindex,
                 )
                 for h in batch:
-                    if source_tier and primary_source_tier(h) != source_tier:
+                    key = h.project, canonical(h.relative_path)
+                    if key not in kinds:
+                        kinds[key] = eng.studio_store.material_kind(*key)
+                    kind = kinds[key]
+                    if kind:
+                        tiers[key] = material("primary", key[1], {"material_kind": kind},
+                                              "confirmed" if h.review_version else "original")
+                    if source_tier and (tiers.get(key) or primary_source_tier(h)) != source_tier:
                         continue
                     if speaker:
+                        if not allows_speaker(key[1], kind):
+                            continue
                         active = False
                         utterance = []
                         for line in h.content.splitlines():
@@ -735,6 +754,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
                 speaker=speaker,
                 kb="primary",
                 edition=edition,
+                source_tiers=tiers,
                 engine=eng,
                 detail=detail,
                 max_chars=safe_budget,
@@ -762,6 +782,16 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
                 raise InputProblem("当前尚无可用的一手资料项目，请先在工作台创建项目。")
         core, rindex = get_review_bundle()
         return Local(Scope(eng, core, rindex, proj), write=not retrieval_only)
+
+    def _local_for_read(kb, project=None):
+        # General theory queries must not select an arbitrary fieldwork project.
+        # Explicitly project-bound batches keep their original scope and cursors.
+        if kb == "theory" and not project:
+            from paper_rag.research.catalog import Scope
+            from paper_rag.research.tools import Local
+
+            return Local(Scope(get_engine(), None, None, "", theory_only=True), write=False)
+        return _project_local(project)
 
     def _read_target(kb, project, relative_path, doc_id, edition, revision, review_version=None):
         """Numeric IDs are local to one index. Never infer a project from a conflicting ID."""
@@ -803,7 +833,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
             raise InputProblem("当前范围没有这份资料。请核对项目并重新检索。")
         project, rel = rec["project"], rec["relative_path"]
         if revision is not None:
-            cat = _project_local(project or None).s.catalog(kb)
+            cat = _local_for_read(kb, project or None).s.catalog(kb)
             cat.resolve(doc_id=doc_id, edition=edition, revision=revision)
         return project, rel, edition
 
@@ -829,7 +859,8 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         if review_version and info.get("review_version") != review_version:
             raise InputProblem("所指定的校对稿版本（review_version）已过期或已撤回，请重新检索。")
         data = reading.read(
-            cat, info, layout=layout, cursor=cursor, max_bytes=max_bytes, **params
+            cat, info, layout=layout, cursor=cursor, max_bytes=max_bytes,
+            reserve_receipt=False, **params
         )
         cat.validate()
         scope.ensure()
@@ -985,7 +1016,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         edition: Literal["auto", "original", "confirmed"] = "auto",
         review_version: str | None = None,
         revision: str | None = None,
-        max_chars: int = 10000,
+        max_chars: StrictInt | None = None,
         layout: str | None = None,
         max_bytes: int | None = None,
         cursor: str | None = None,
@@ -995,7 +1026,11 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
     ) -> str:
         """按顺序、物理页或章节读取。查 PDF 表格带 revision、layout、page_start/page_end（最多八页），
         table_request={"query":"行列词，可留空"}。从 cells 选格后以 {"op":"sum","ids":["首格","次格"]} 复算，另有 difference、change、compare。
-       传 max_bytes 返回 JSON。仅用数字编号时沿用文本输出。
+        单页 PDF 请传相同的 page_start 和 page_end。max_chars 限制本次正文字符数，如 2200。
+        max_bytes 限制整包 JSON 字节（1024 至 60000）。同时传入时先到的限制生效。
+        单页只传 max_chars 时整包最多 60000 字节。均不传沿用 10000 字节。
+        单页若 status 为 partial，查看 truncated_by、delivered_chars 和 next_cursor。
+        多页、章节和批量精读请用 max_bytes。仅用数字编号时沿用文本输出。
         单段携带 revision 和 layout，先传 cursor=next_cursor 续取本页，再按 next_start_chunk 读下一段。
         局部待核见 unresolved_pages。用 table_request={"coverage":true} 单独按游标查阅 unresolved_regions。
         多段只传 kb、project、max_bytes 和 ranges（最多 8 项）。各项含 relative_path、实际 edition、
@@ -1021,6 +1056,8 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
                         page_end=page_end, section_filter=section_filter)
             if fold_watermarks:
                 opts["fold_watermarks"] = True
+            requested_chars = max_chars
+            max_chars = 10000 if max_chars is None else max_chars
             budget = max(2048, min(int(max_chars), 60000)) if max_bytes is None else max_bytes
             if table_request is not None and (ranges is not None or not revision or not layout):
                 return error("请单独查表，携带来源中的 revision 和 layout。")
@@ -1029,7 +1066,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
 
                 if kb == "primary" and not (project or "").strip():
                     raise InputProblem("批量读取一手材料时请指定项目。")
-                local = _project_local(project)
+                local = _local_for_read(kb, project)
                 data = local("read_document_excerpt", dict(
                     kb=kb, project=local.s.project, ranges=ranges, max_bytes=budget,
                     doc_id=doc_id, relative_path=relative_path, edition=edition,
@@ -1040,6 +1077,13 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
             project, expected_path, edition = _read_target(
                 kb, project, relative_path, doc_id, edition, revision, review_version)
             if structured:
+                if (page_start is not None and page_start == page_end and table_request is None
+                        and expected_path.lower().endswith(".pdf") and requested_chars is not None):
+                    if type(requested_chars) is not int or requested_chars < 1:
+                        return error("单页正文上限 max_chars 请填写正整数。")
+                    opts["max_chars"] = requested_chars
+                    if max_bytes is None:
+                        budget = 60000
                 return _read_json(
                     kb, project, expected_path, edition, review_version, revision, layout, cursor,
                     budget, table_request=table_request, **opts,
@@ -1495,7 +1539,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
 
             resolved_proj, resolved_rel, edition = _read_target(
                 kb, project, relative_path, doc_id, edition, revision)
-            loc = _project_local(resolved_proj if kb == "primary" else None)
+            loc = _local_for_read(kb, resolved_proj if kb == "primary" else None)
             data = loc(
                 "get_document_outline",
                 dict(
@@ -1531,7 +1575,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
 
             if kb == "primary" and not (project or "").strip():
                 return _json_error("核验一手资料原话时请传入 project 项目名。")
-            loc = _project_local(project if kb == "primary" else None)
+            loc = _local_for_read(kb, project if kb == "primary" else None)
             data = loc(
                 "verify_quotes",
                 dict(
@@ -1585,11 +1629,12 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         max_bytes: int = 8192,
         cursor: str | None = None,
     ) -> str:
-        """读取理论文献库的结构化题录字段（刊名、卷期、起止页、DOI、印刷页候选与缺失项），不泄露私人备注。"""
+        """按主题或相对路径读取理论题录。不从自由备注猜刊名。旧格式卷期页、DOI 和印刷页仅供核对。
+        delivered_count 是本次返回篇数。先用原 offset 和 next_cursor 续完本批，再用 next_offset 切换批次。"""
         try:
             from paper_rag.research import reading
 
-            loc = _project_local(None)
+            loc = _local_for_read("theory")
             data = loc(
                 "get_bibliography",
                 dict(

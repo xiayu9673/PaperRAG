@@ -23,7 +23,7 @@ def folded_page(native, left, right, spans):
     return dict(segments=segments, notices=list(notices), folded_watermarks=len(spans))
 
 
-def fit_segments(row, offset, available, size):
+def fit_segments(row, offset, available, size, max_chars=None):
     """Cursor positions are page character indices. Only split a contiguous run."""
     runs = row["segments"]
     if not runs:
@@ -45,11 +45,15 @@ def fit_segments(row, offset, available, size):
             pos = offset
         room = remaining - int(bool(piece["segments"]))
         cost = size([pos, text])
-        if cost <= room:
+        if cost <= room and (max_chars is None or len(text) <= max_chars):
             piece["segments"].append([pos, text])
             remaining = room - cost
+            if max_chars is not None:
+                max_chars -= len(text)
             continue
         lo, hi = 0, min(len(text), max(0, room))
+        if max_chars is not None:
+            hi = min(hi, max_chars)
         while lo < hi:
             mid = (lo + hi + 1) // 2
             if size([pos, text[:mid]]) <= room:

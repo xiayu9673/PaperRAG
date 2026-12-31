@@ -1446,6 +1446,15 @@ class StudioStore:
                     ).rowcount
         return removed
 
+    def material_kind(self, project: str, rel: str) -> str:
+        """Look up the explicit choice without loading private notes or summaries."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT material_kind FROM doc_annotations WHERE kb='primary' AND project=? AND relative_path=?",
+                (project, normalize_relative_path(rel)),
+            ).fetchone()
+            return row[0] if row else ""
+
     def _write_kind(self, project: str, rel: str, kind: str) -> None:
         self._conn.execute(
             "INSERT INTO doc_annotations (kb, project, relative_path, material_kind, updated_at) "
