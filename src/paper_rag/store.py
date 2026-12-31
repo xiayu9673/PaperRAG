@@ -41,6 +41,8 @@ jieba.setLogLevel(logging.ERROR)
 logger = logging.getLogger("paper_rag.store")
 
 SCHEMA_VERSION = "1"
+MIN_CANDIDATES = 30
+MAX_COMPLETE_MATCHES = 8
 
 
 class PageRecordChanged(Exception):
@@ -118,8 +120,8 @@ def tokenize_for_fts(text: str) -> str:
     return " ".join(tokens)
 
 
-def build_fts5_query(query: str, max_terms: int = 24) -> str:
-    """Convert raw user query into a syntax-safe FTS5 OR query."""
+def fts_terms(query: str, max_terms: int = 24) -> list[str]:
+    """Return the exact set of whole tokens used for lexical recall, in order."""
     tokens = tokenize_for_fts(query).split()
     deduped: list[str] = []
     seen: set[str] = set()
@@ -129,10 +131,16 @@ def build_fts5_query(query: str, max_terms: int = 24) -> str:
             deduped.append(tok)
         if len(deduped) >= max_terms:
             break
-    if not deduped:
-        return ""
-    escaped = ['"' + t.replace('"', '""') + '"' for t in deduped]
-    return " OR ".join(escaped)
+    return deduped
+
+
+def _quoted_terms(terms: list[str]) -> list[str]:
+    return ['"' + t.replace('"', '""') + '"' for t in terms]
+
+
+def build_fts5_query(query: str, max_terms: int = 24) -> str:
+    """Convert raw user query into a syntax-safe FTS5 OR query."""
+    return " OR ".join(_quoted_terms(fts_terms(query, max_terms)))
 
 
 @dataclass
@@ -1211,6 +1219,22 @@ class KnowledgeBaseStore:
                 f"SELECT 1 FROM documents d WHERE d.chunk_count>0 AND {where} LIMIT 1", params
             ).fetchone() is not None
 
+    def keyword_frequencies(self, terms: list[str]) -> tuple[int, dict[str, int]]:
+        """Read index-wide document frequencies, not counts in a truncated result list."""
+        with self._lock:
+            # The virtual table lives only on this connection. It reads the current
+            # FTS index directly, including changes committed by other processes.
+            self._conn.execute(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS temp.keyword_vocab "
+                "USING fts5vocab(main, chunks_fts, row)"
+            )
+            count = self._conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
+            placeholders = ",".join("?" for _ in terms)
+            rows = self._conn.execute(
+                f"SELECT term, doc FROM temp.keyword_vocab WHERE term IN ({placeholders})", terms
+            )
+            return count, {row[0]: row[1] for row in rows}
+
     def literal_sources(self, phrase, *, project, topic=None, sub_kb=None):
         """Exhaustive project-scoped substring filter, before reading any source files.
 
@@ -1372,7 +1396,7 @@ class KnowledgeBaseStore:
             raise ValueError("mode must be one of 'hybrid', 'semantic', 'keyword'")
 
         top_k = max(1, min(int(top_k), 50))
-        candidate_k = max(top_k * 5, 30)
+        candidate_k = max(top_k * 5, MIN_CANDIDATES)
 
         with self._lock:
             where_sql, where_params = self._build_doc_filter_sql(
@@ -1508,29 +1532,51 @@ class KnowledgeBaseStore:
                                 cid = int(sub_ids[int(idx)])
                                 vector_ranks[cid] = (rank, float(sims[int(idx)]))
 
+            code = _single_identifier(query) if mode != "semantic" and not exact_phrase else None
+
             # 2. Sparse BM25 lexical leg (SQLite FTS5 + jieba)
             if mode in {"hybrid", "keyword"} and query.strip():
-                fts_query = build_fts5_query(query)
+                terms = fts_terms(query)
+                quoted = _quoted_terms(terms)
+                fts_query = " OR ".join(quoted)
                 if fts_query:
                     extra_sql = ""
                     extra_params: list[Any] = []
                     if eligible_ids_json is not None:
                         extra_sql = " AND c.chunk_id IN (SELECT value FROM json_each(?))"
                         extra_params.append(eligible_ids_json)
-                    bm25_rows = self._conn.execute(
-                        f"""
-                        SELECT c.chunk_id, bm25(chunks_fts) AS bm25_score
+                    # Prefer FTS5's sorted cursor when merging large filtered windows.
+                    # A non-None reserve feeds the quantized reranker. Changing
+                    # its input order can change other scores in the same batch.
+                    keyword = mode == "keyword" and reserve is None and not exact_phrase and not code
+                    order = "chunks_fts.rank" if keyword and fusion_tokens is not None else "bm25(chunks_fts)"
+                    lexical_sql = f"""
+                        SELECT c.chunk_id
                         FROM chunks_fts
                         JOIN chunks c ON c.chunk_id = chunks_fts.rowid
                         JOIN documents d ON d.doc_id = c.doc_id
                         WHERE chunks_fts MATCH ? AND {where_sql}{extra_sql}
-                        ORDER BY bm25_score ASC
+                        ORDER BY {order} ASC
                         LIMIT ?
-                        """,
-                        [fts_query, *where_params, *extra_params, candidate_k],
-                    ).fetchall()
-                    for rank, row in enumerate(bm25_rows, start=1):
-                        bm25_ranks[int(row["chunk_id"])] = rank
+                        """
+                    params = [*where_params, *extra_params]
+                    bm25_rows = self._conn.execute(lexical_sql, [fts_query, *params, candidate_k]).fetchall()
+                    # A repeated partial match can fill the entire OR window. Give
+                    # complete matches a bounded path through the identical grant.
+                    # Avoid a second lookup for explicit questions. Natural
+                    # questions often include words that no source will contain.
+                    if (keyword and len(bm25_rows) >= MIN_CANDIDATES and len(terms) > 1
+                            and not query.rstrip().endswith(("?", "？"))):
+                        first = self._conn.execute(
+                            "SELECT tokenized_content FROM chunks_fts WHERE rowid=?", (bm25_rows[0][0],)
+                        ).fetchone()
+                        if first and not set(terms).issubset(first[0].split()):
+                            complete = self._conn.execute(
+                                lexical_sql, [" AND ".join(quoted), *params, MAX_COMPLETE_MATCHES]
+                            ).fetchall()
+                            bm25_rows = complete + bm25_rows
+                    for row in bm25_rows:
+                        bm25_ranks.setdefault(int(row["chunk_id"]), len(bm25_ranks) + 1)
 
             # Exact-phrase / keyword fallback if query has no FTS hit (e.g. punctuation/raw substring)
             if not vector_ranks and not bm25_ranks and (exact_phrase or (mode == "keyword" and query.strip())):
@@ -1584,7 +1630,6 @@ class KnowledgeBaseStore:
                                     break
 
             # 3. Fuse via Reciprocal Rank Fusion (RRF)
-            code = _single_identifier(query) if mode != "semantic" and not exact_phrase else None
             literal = self._identifier_chunks(code, where_sql, where_params) if code else set()
             all_ids = set(vector_ranks) | set(bm25_ranks)
             if literal and literal.isdisjoint(all_ids):

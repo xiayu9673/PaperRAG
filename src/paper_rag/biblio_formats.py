@@ -7,6 +7,7 @@ import io
 import json
 import re
 import unicodedata
+from datetime import datetime
 
 from .feedback import InputProblem
 
@@ -30,6 +31,9 @@ _DASHES = str.maketrans(dict.fromkeys("‐‑‒–—−﹣", "-"))
 _YEAR = r"(?:1[0-9]{3}|2[01][0-9]{2})"
 _PAGE = r"(?:[A-Za-z]{0,6}[0-9]{1,12}[A-Za-z]?|[ivxlcdmIVXLCDM]{1,12})"
 _PAGES = re.compile(rf"{_PAGE}(?:-{_PAGE})?(?:[+,]{_PAGE}(?:-{_PAGE})?)*")
+# Preserve printed cover designations as text. They never supply an
+# inferred numeric endpoint or qualify for batch approval.
+_COVER_PAGES = re.compile(rf"(?:{_PAGE}[-+,])?封(?:二|三|底)")
 _DOI_PREFIX = re.compile(r"^(?:doi\s*:\s*)?(?:(?:https?://)?(?:dx\.)?doi\.org/)?", re.I)
 _DOI = re.compile(r"10\.[0-9]{4,9}/[a-z0-9(][a-z0-9._;()/:+\-]*", re.ASCII | re.I)
 _HAN = re.compile(r"[㐀-鿿\U00020000-\U000323af]+")
@@ -77,6 +81,8 @@ def validate_field(field: str, value: str) -> str:
     elif field == "journal_page_range":
         value = re.sub(r"\s+", "", value).replace("--", "-").replace("~", "-").replace("、", ",")
         value = value.removeprefix("第").removesuffix("页")
+        if _COVER_PAGES.fullmatch(value):
+            return value
         if not _PAGES.fullmatch(value):
             raise InputProblem("请核对刊页，如 15-32、15-32+68 或 S1-S8。", field)
         for span in re.split("[+,]", value):
@@ -143,7 +149,7 @@ def _split_issue(row: dict) -> dict:
     return row
 
 
-def _name(value: str) -> str:
+def _name(value: str, *, structured: bool = False) -> str:
     # A trailing comma is often used to distinguish a corporate author in RIS.
     value = _text(value).rstrip(",，").strip()
     if not value:
@@ -153,12 +159,26 @@ def _name(value: str) -> str:
         len(parts) == 2
         and len(parts[0]) <= 2
         and len(parts[1]) <= 3
+        # Two complete names separated by a comma are indistinguishable
+        # from a compound surname and given name without structural fields.
+        and (structured or min(map(len, parts)) == 1)
         and all(_HAN.fullmatch(p) for p in parts)
     ):
         return "".join(parts)
     if len(parts) == 2 and all(parts):
         return ", ".join(parts)
     return value
+
+
+def _publisher_names(value: str) -> list[str]:
+    # Some journal sites wrap an entire author list in one A1 or in
+    # BibTeX square brackets. Do not reinterpret standard "family, given".
+    pieces = [part.strip() for part in re.split("[,，]", value)]
+    if not all(2 <= len(part) <= 5 and _HAN.fullmatch(part) for part in pieces):
+        raise InputProblem("请核对合并在同一栏中的署名，或从文献管理器重新导出。", "author")
+    if len(pieces) > _MAX_AUTHORS:
+        raise InputProblem(f"每条题录最多 {_MAX_AUTHORS} 位作者，请核对。", "author")
+    return pieces
 
 
 def _ris_record(tags: dict) -> dict:
@@ -172,6 +192,21 @@ def _ris_record(tags: dict) -> dict:
                     return values[0]
         return ""
 
+    authors = tags.get("AU", [])
+    # Only tolerate a nonstandard type label when the record independently
+    # identifies the very same journal. Never infer a field from N1 or UR.
+    if journal := tags.get("_journal"):
+        if (journal in ("附件", "笔记", "备注") or first("JF", "JO") != journal
+                or not first("TI", "T1")):
+            raise InputProblem("RIS 文献类型与刊名不一致，请核对原始书目。")
+        if len(authors) == 1 and re.search("[,，]", authors[0]):
+            authors = _publisher_names(authors[0])
+    year = first("PY", "Y1", "DA")
+    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.][0-9]+)?", year):
+        try:
+            year = str(datetime.fromisoformat(year).year)
+        except ValueError:
+            raise InputProblem("RIS 出版日期无效，请核对。", "year") from None
     start, end = first("SP"), first("EP")
     pages = start
     if end and end != start:
@@ -181,8 +216,8 @@ def _ris_record(tags: dict) -> dict:
     return _split_issue(
         dict(
             title=first("TI", "T1"),
-            author="、".join(map(_name, tags.get("AU", []))),
-            year=_year(first("PY", "Y1", "DA")),
+            author="、".join(map(_name, authors)),
+            year=_year(year),
             venue=first("T2", "JF", "JO", "JA"),
             volume=first("VL"),
             issue=first("IS"),
@@ -224,12 +259,13 @@ def _ris(text: str):
         if key == "TY":
             if tags is not None:
                 raise InputProblem("上一条 RIS 题录缺少 ER 结束标记，请重新导出。")
-            if not re.fullmatch("[A-Za-z][A-Za-z0-9]{1,15}", value) or value.upper() in {
+            journal = re.fullmatch(r"[㐀-鿿]{2,40}", value)
+            if not journal and (not re.fullmatch("[A-Za-z][A-Za-z0-9]{1,15}", value) or value.upper() in {
                 "NOTE",
                 "ATTACHMENT",
-            }:
+            }):
                 raise InputProblem("请使用包含文献类型的 RIS 题录。")
-            tags = {}
+            tags = {"_journal": value} if journal else {}
             key = ""
         elif tags is None:
             raise InputProblem("RIS 每条题录应从 TY 开始，至 ER 结束。")
@@ -276,7 +312,7 @@ def _csl_name(person) -> str:
         return _name(person["literal"])
     family = " ".join(_text(person[k]) for k in ("non-dropping-particle", "family") if k in person)
     given = " ".join(_text(person[k]) for k in ("given", "dropping-particle") if k in person)
-    name = _name(", ".join(filter(None, (family, given))))
+    name = _name(", ".join(filter(None, (family, given))), structured=True)
     suffix = _text(person.get("suffix", ""))
     return f"{name}, {suffix}" if suffix else name
 
@@ -409,6 +445,11 @@ _BIB_SPACE = re.compile(r"(?:\s+|%[^\r\n]*)*")
 _BIB_START = re.compile(r"@([a-zA-Z][-a-zA-Z0-9_]*)\s*([{(])")
 _BIB_KEY = re.compile(r"[^,\s{}()]*\s*,")
 _BIB_ASSIGN = re.compile(r"([a-zA-Z][\w:.-]*)\s*=\s*")
+# A publisher URL in the DOI field is data, never a link to follow.
+# Accept just a singular explicit DOI after the journal language segment.
+_PUBLISHER_DOI = re.compile(
+    r"https?://[a-z0-9.-]+/(?:[a-z0-9_-]+/){0,4}(?:CN|EN)/(10[.][0-9]{4,9}/[-a-z0-9._:;/+]+)(?=\s*[,})])", re.I | re.ASCII
+)
 _BIB_BARE = re.compile(r"[\w:.-]+")
 _BIB_ERROR = "BibTeX 格式不完整，请核对条目、逗号、引号和成对花括号。"
 
@@ -430,6 +471,11 @@ def _untex(value: str) -> str:
 def _bib_authors(value: str) -> str:
     if not value.strip():
         return ""
+    value = value.strip()
+    if value.startswith("[") and value.endswith("]") and (
+        re.search("[,，]", value) or _HAN.fullmatch(value[1:-1].strip())
+    ):
+        return "、".join(_publisher_names(value[1:-1]))
     # "and" within a protected organization name is not an author separator.
     start = depth = 0
     names = []
@@ -483,6 +529,8 @@ def _bib_fields(text, pos, end):
         pos = assign.end()
         if text[pos] in '{"':
             raw, pos = _delimited(text, pos)
+        elif field == "doi" and (link := _PUBLISHER_DOI.match(text, pos)):
+            raw, pos = link[1], link.end()
         elif bare := _BIB_BARE.match(text, pos):
             raw, pos = bare[0], bare.end()
             if field in _BIB_FIELDS and not raw.isdecimal():

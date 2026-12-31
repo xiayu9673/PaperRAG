@@ -94,6 +94,7 @@ def exercise(page, engine, base, requests):
 
     book(NAME)
     loc("#btn-page-ocr").click()
+    loc("#po-all").click()
     page.get_by_label("选择第 2 页", exact=True).check()
     loc("#po-recognize").click()
     expect(loc("#po-text")).to_have_value(SCAN)
@@ -105,10 +106,13 @@ def exercise(page, engine, base, requests):
     loc("#po-text").fill("手改草稿")
     expect(loc("#po-image .sp-mark")).to_have_count(0)
     loc("#po-text").fill(SCAN)
-    loc("#po-save").click()
-    loc("dialog.action-dialog [value=ok]").click()
-    expect(loc("#po-message")).to_contain_text("已补入 1 页")
-    loc("#po-done").click()
+    # This book has only one scan. A successful save closes the panel.
+    with page.expect_response(lambda r: r.url.endswith("/api/file/page-ocr") and
+                              r.request.post_data_json.get("action") == "save") as saved:
+        loc("#po-save").click()
+    result = saved.value.json()
+    assert result["remaining"] == 0 and result["saved"]["2"] == SCAN
+    expect(loc(".page-ocr")).to_have_count(0)
     loc("#btn-scan-proof").click()
     expect(el("text")).to_have_value("Harvest 2025\nOutput (kg)")
     el("text").select_text()

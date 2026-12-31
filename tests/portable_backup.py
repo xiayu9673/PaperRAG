@@ -17,7 +17,7 @@ from paper_rag import backup
 from paper_rag.config import add_mounted_primary_project, load_config
 from paper_rag.review_eval.offline import restore as replay_evaluation
 from paper_rag.web_server import create_app
-from tests import portable_consistency
+from tests import portable_bibliography, portable_consistency
 from tests.test_backup import pick, restore, run
 from tests.test_evidence_workbench import Studio
 from tests.test_rag_pipeline import _write_test_config
@@ -130,7 +130,7 @@ def verify_replacement_before_first_sync(engine):
     print("PASS: before first sync a same-name replacement is isolated and original notes can be restored")
 
 
-def produce(home, outgoing):
+def produce(home, outgoing, *, bibliography=True):
     outgoing.mkdir(parents=True, exist_ok=True)
     config = _write_test_config(home)
     add_mounted_primary_project(config, MOUNT, external(home / "本地挂载"))
@@ -175,19 +175,27 @@ def produce(home, outgoing):
         audio = home / "录音"
         audio.mkdir()
         (audio / "示例.mp3").write_bytes(b"synthetic audio bytes")
+        if bibliography:
+            batches, local = portable_bibliography.seed(engine, client)
         seed_pending_pdf(engine)
-        result = run(client, "create", audio=pick(client, audio))
-        path = Path(result["directory"]) / result["name"]
-        with ZipFile(path) as z:
-            assert z.testzip() is None and not any(n.startswith("external/") for n in z.namelist())
-            assert not any(str(home).encode() in z.read(n) for n in z.namelist())
-            assert not any("仅在独立回放包中".encode() in z.read(n) for n in z.namelist())
-        portable_consistency.check_backup(path)
-        shutil.copyfile(path, outgoing / path.name)
-        light = run(client, "create", light=True)
-        portable_consistency.check_backup(Path(light["directory"]) / light["name"])
-        shutil.copyfile(Path(light["directory"]) / light["name"], outgoing / light["name"])
-    print("PASS: synthetic full backup with relative paths, confirmed edition, recording and page 12")
+        # JSON escapes Windows separators. Also check the portable slash spelling.
+        private = (str(home), home.as_posix(), json.dumps(str(home), ensure_ascii=False)[1:-1], "仅在独立回放包中")
+        for options in ({"audio": pick(client, audio)}, {"light": True}):
+            result = run(client, "create", **options)
+            path = Path(result["directory"]) / result["name"]
+            with ZipFile(path) as z:
+                assert z.testzip() is None and not any(n.startswith("external/") for n in z.namelist())
+                for name in z.namelist():
+                    data = z.read(name)
+                    assert not any(value.encode() in data for value in private), name
+            portable_consistency.check_backup(path)
+            if bibliography:
+                states = portable_bibliography.archive(path, local=local)
+                assert all(portable_bibliography.batch_ids(s) == batches for s in states.values())
+            else:
+                assert result["format"] == "PaperRAG/2"
+            shutil.copyfile(path, outgoing / path.name)
+    print(f"PASS: synthetic {result['format']} full and light backups, confirmed edition, recording and page 12")
 
 
 def consume(home, incoming):
@@ -204,6 +212,11 @@ def consume(home, incoming):
     assert len(formats) == 1
     legacy = formats == {"PaperRAG/1"}
     assert legacy or set(packages) == {False, True}
+    states = None
+    if formats == {"PaperRAG/16"}:
+        assert (incoming / portable_consistency.OUT).is_file()
+        states = portable_bibliography.archive(archive)
+        assert portable_bibliography.archive(packages[True]) == states
     config = _write_test_config(home)
     library = backup.default_folder()
     library.mkdir()
@@ -219,6 +232,8 @@ def consume(home, incoming):
         assert result["switched"] and result["sync"]
     with session(config) as (engine, client):
         cfg = engine.config
+        if states:
+            portable_bibliography.before_sync(engine, client, states, light=False)
         assert (cfg.primary_dir / "Alpha/空目录").is_dir()
         assert cfg.mounted_primary_projects[MOUNT] == original
         assert (cfg.index_dir.parent / "recordings/示例.mp3").read_bytes() == b"synthetic audio bytes"
@@ -241,15 +256,28 @@ def consume(home, incoming):
             identities = verify_records(client, cfg)
             if (incoming / portable_consistency.OUT).exists():
                 portable_consistency.consume(client, cfg, incoming)
+            if states:
+                portable_bibliography.verify(engine, client, states, 2)
+                # Leave the full copy at its first batch while the light copy is tested.
+                portable_bibliography.undo(engine, client, states, 2)
             light = packages[True]
             shutil.copyfile(light, library / light.name)
-            result = restore(client, {"name": light.name}, mounts={MOUNT: pick(client, original)})
+            mounts = {MOUNT: pick(client, original)}
+            if states:
+                full_preview = portable_bibliography.reject_wrong_pdf(
+                    engine, client, states, light.name, mounts, home / "错误原件"
+                )
+            result = restore(client, {"name": light.name}, mounts=mounts)
             assert result["switched"] and result["sync"]
+            if states:
+                portable_bibliography.reject_previous_window(client, cfg, full_preview)
         else:
             run(client, "previous", confirmed=True)
             assert load_config(config) == old
             return
     with session(config) as (engine, client):
+        if states:
+            portable_bibliography.before_sync(engine, client, states, light=True)
         verify_replacement_before_first_sync(engine)
         assert not engine.sync_theory().errors and not engine.sync_primary().errors
         assert verify_records(client, engine.config) == identities
@@ -257,13 +285,24 @@ def consume(home, incoming):
         if (incoming / portable_consistency.OUT).exists():
             portable_consistency.consume(client, engine.config, incoming, mutate=True)
         verify_withdrawals(client, engine.config)
+        if states:
+            portable_bibliography.verify(engine, client, states, 2)
+            portable_bibliography.undo(engine, client, states, 2)
+            light_preview = portable_bibliography.undo(engine, client, states, 1)
         run(client, "previous", confirmed=True)
+        if states:
+            portable_bibliography.reject_previous_window(client, engine.config, light_preview)
         assert load_config(config).index_dir == cfg.index_dir
         assert before == (original / REF).read_bytes()
     with session(config) as (engine, client):
         assert verify_records(client, engine.config) == identities
         if (incoming / portable_consistency.OUT).exists():
             portable_consistency.rollback(client, engine.config)
+        if states:
+            portable_bibliography.verify(engine, client, states, 1)
+            portable_bibliography.undo(engine, client, states, 1)
+            print("PASS: PaperRAG/16 decisions, explicit blanks, handwritten annotations, search, "
+                  "two-batch undo, cache rebuild, local grants and sync job isolation")
     print("PASS: full + lightweight migration, stable IDs, read-only remap and clean rollback")
 
 
@@ -319,15 +358,21 @@ def verify_withdrawals(client, cfg):
     print("PASS: revoke exact page and confirmed edition after migration, reject old preview, preserve sibling")
 
 
+@contextmanager
+def installation():
+    with tempfile.TemporaryDirectory(prefix="pr-") as tmp:
+        home = Path(tmp).resolve()
+        with patch.object(backup, "default_folder", lambda: home / "local"):
+            yield home
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("produce", "consume"))
     parser.add_argument("exchange", type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="pr-") as tmp:
-        home = Path(tmp).resolve()
-        with patch.object(backup, "default_folder", lambda: home / "local"):
-            (produce if args.action == "produce" else consume)(home, args.exchange)
+    with installation() as home:
+        (produce if args.action == "produce" else consume)(home, args.exchange)
 
 
 if __name__ == "__main__":

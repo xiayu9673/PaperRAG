@@ -5,6 +5,7 @@ a published revision and stable segment, never a byte position in the raw file.
 """
 from __future__ import annotations
 
+import math
 import sqlite3
 import threading
 from contextlib import closing
@@ -15,7 +16,10 @@ from paper_rag.indexer import _call_embed_documents, compute_file_sha256, source
 from paper_rag.platform_utils import check_unlinked
 from paper_rag.reading import STALE
 from paper_rag.ranking import prefer_identifier
-from paper_rag.store import reserve_candidates, KnowledgeBaseStore, build_fts5_query, normalize_nfc
+from paper_rag.store import (
+    MIN_CANDIDATES, KnowledgeBaseStore, build_fts5_query, fts_terms,
+    normalize_nfc, reserve_candidates,
+)
 
 
 def passage(seg, original=False):
@@ -33,12 +37,61 @@ def location(seg):
     return f"{seg['location']} · {h:02}:{m:02}:{s:02}"
 
 
-def _merge_candidates(hits, tokens, query, mode, config, top_k, reserve=None):
+def _keyword_order(hits, lexical, tokens, query, stores):
+    """BM25 across raw and published passages without fitting IDF to the best hits."""
+    terms = fts_terms(query)
+    if not terms or len({bool(hits[i].review_version) for i in lexical}) < 2:
+        # Only one contributing FTS index: its native order already uses full statistics.
+        return lexical
+    (nr, raw), (nc, confirmed) = (store.keyword_frequencies(terms) for store in stores)
+    # Positive BM25 IDF. Even very common words can distinguish a full match
+    # from a passage repeating only one of the query terms.
+    weights = {t: math.log((nr + nc + 1) / (raw.get(t, 0) + confirmed.get(t, 0) + 0.5))
+               for t in terms}
+    # Use a fixed-size head from each index for length normalization. Every
+    # search fetches at least 30 per index. Do not scan the corpus for lengths.
+    lengths = [tokens[i].count(" ") + 1 for i in lexical if hits[i].bm25_rank <= MIN_CANDIDATES]
+    mean = sum(lengths) / len(lengths)
+
+    phrase = query.strip().casefold()
+    title_hits = {}
+
+    def score(i):
+        words = tokens[i].split()
+        norm = 1.2 * (0.25 + 0.75 * len(words) / mean)
+        value = 0.0
+        complete = True
+        for word, weight in weights.items():
+            tf = words.count(word)
+            if tf:
+                value += weight * tf / (tf + norm)
+            else:
+                complete = False
+        # Only treat an exact title as passage evidence when the body itself
+        # contains the query. Titles are prepended to *every* chunk in FTS.
+        hit = hits[i]
+        if len(terms) > 1 and phrase in hit.title.casefold() and phrase in hit.content.casefold():
+            key = hit.project, hit.relative_path
+            if key not in title_hits or value > title_hits[key][0]:
+                title_hits[key] = value, i
+        return complete, value
+
+    ranked = sorted(lexical, key=score, reverse=True)
+    if title_hits:
+        # A repeated title should not occupy the whole first page of results.
+        first = {i for _, i in title_hits.values()}
+        ranked.sort(key=lambda i: i not in first)
+    return ranked
+
+
+def _merge_candidates(hits, tokens, query, mode, config, top_k, reserve=None, *, stores=None):
     """Rank candidates in one space. Separate FTS databases have different IDF statistics."""
     dense = sorted((i for i, h in enumerate(hits) if h.vector_score is not None),
                    key=lambda i: -hits[i].vector_score)
     lexical = [i for i, h in enumerate(hits) if h.bm25_rank is not None]
-    if lexical and query.strip() and (fts := build_fts5_query(query)):
+    if lexical and stores and mode == "keyword" and reserve is None:
+        lexical = _keyword_order(hits, lexical, tokens, query, stores)
+    elif lexical and query.strip() and (fts := build_fts5_query(query)):
         with closing(sqlite3.connect(":memory:")) as db:
             db.execute("CREATE VIRTUAL TABLE pool USING fts5(terms, tokenize='unicode61')")
             db.executemany("INSERT INTO pool(rowid,terms) VALUES(?,?)", ((i+1, tokens[i]) for i in lexical))
@@ -250,7 +303,8 @@ class ReviewIndex:
                 # The collector now sees the final segment and publication IDs.
                 return hits + corrected
             return _merge_candidates(hits + corrected, tokens, options["query"], options.get("mode","hybrid"),
-                                     self.engine.config.retrieval, options["top_k"], options.get("reserve"))
+                                     self.engine.config.retrieval, options["top_k"], options.get("reserve"),
+                                     stores=(raw, self.store) if not options.get("exact_phrase") else None)
 
     def focus(self, project, rel, params):
         with self.lock:

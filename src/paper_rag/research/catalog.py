@@ -35,7 +35,7 @@ def legacy_hint(value):
     return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-f]{8,64}", value))
 
 
-def material(kb, rel, ann, edition):
+def material(kb, rel, ann, edition, *, has_review=False):
     if kb == "theory":
         return "theory"
     if is_policy_path(rel) or ann.get("material_kind") == "policy":
@@ -45,10 +45,68 @@ def material(kb, rel, ann, edition):
     if edition == "confirmed":
         return "cleaned_transcript"
     if ann.get("material_kind") == "interview" or (
-        not ann.get("material_kind") and Path(rel).suffix.lower() in STRUCTURED_TRANSCRIPT_FORMATS
+        not ann.get("material_kind") and (has_review or Path(rel).suffix.lower() in STRUCTURED_TRANSCRIPT_FORMATS)
     ):
         return "raw_transcript"
     return "unclassified"
+
+
+def primary_material(studio, project, rel, edition):
+    """Use the catalog's evidence types even when the search has no project catalog."""
+    with studio._lock:
+        kind = studio.material_kind(project, rel)
+        # An active, still untyped interview can predate explicit material
+        # choices. Only check for its existence, never load unpublished turns.
+        reviewed = not kind and edition == "original" and supports_transcript(rel) and studio._conn.execute(
+            "SELECT 1 FROM review_documents WHERE project=? AND relative_path=? AND active=1",
+            (project, rel),
+        ).fetchone() is not None
+    return kind, material("primary", rel, {"material_kind": kind}, edition, has_review=reviewed)
+
+
+def primary_tier_keys(engine, project, tier, edition, index):
+    """Narrow an explicit non-draft evidence filter before top-k and reranking."""
+    from paper_rag.store import RequestKeys
+
+    project = normalize_nfc(project) if project else None
+    # Use the same live publication check as the general mixed-edition search.
+    # Keep the normal review index and its withdrawal checks on every query.
+    confirmed = index.refresh(project) if index is not None and index.core.published_keys() else {}
+    names = set(confirmed)
+    if edition != "confirmed":
+        raw = engine.primary_store
+        with raw._lock:
+            names.update(map(tuple, raw._conn.execute(
+                "SELECT project,relative_path FROM documents WHERE (? IS NULL OR project=?)",
+                (project, project),
+            )))
+    studio = engine.studio_store
+    with studio._lock:
+        reviews = set(map(tuple, studio._conn.execute(
+            "SELECT project,relative_path FROM review_documents WHERE active=1 AND (? IS NULL OR project=?)",
+            (project, project),
+        )))
+        annotations = {
+            (p, rel): dict(material_kind=kind, tags=json.loads(tags))
+            for p, rel, kind, tags in studio._conn.execute(
+                """SELECT project,relative_path,material_kind,tags_json FROM doc_annotations
+                   WHERE kb='primary' AND (material_kind<>'' OR tags_json<>'[]') AND (? IS NULL OR project=?)""",
+                (project, project),
+            )
+        }
+    selected = set()
+    for key in names:
+        p, rel = key
+        base = canonical(rel)
+        ann = annotations.get((p, base))
+        if ann is None and base != rel:
+            ann = annotations.get((p, base[:-4] + ".PDF"))
+        if source_roles.basis(base, ann or {}):
+            continue
+        actual = "confirmed" if key in confirmed else "original"
+        if material("primary", base, ann or {}, actual, has_review=key in reviews) == tier:
+            selected.add(key)
+    return RequestKeys(selected)
 
 
 def allows_speaker(rel, kind):
@@ -440,9 +498,7 @@ class Catalog:
                 row["indexed_at"],
             ]
         )
-        tier = material(self.kb, rel, ann, actual)
-        if review and tier == "unclassified":
-            tier = "raw_transcript"
+        tier = material(self.kb, rel, ann, actual, has_review=bool(review))
         data = dict(
             kb=self.kb,
             relative_path=rel,

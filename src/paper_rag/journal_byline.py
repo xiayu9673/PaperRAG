@@ -66,6 +66,9 @@ def _compact(value: str) -> str:
 def is_placeholder(value: str | None) -> bool:
     """Reject generic form labels and default PDF/word processor metadata."""
     text = unicodedata.normalize("NFKC", str(value or "")[:512]).casefold()
+    # A PostScript spool filename can survive as the title of every scan.
+    if re.fullmatch(r"[a-z0-9_-]{1,80}\.e?ps", text.strip()):
+        return True
     key = re.sub(r"[\W_]+", "", text).strip("0123456789")
     return not key or bool(_TEMPLATE.fullmatch(key))
 
@@ -160,12 +163,21 @@ def _rows(lines: list[Line], height: float) -> list[_Row]:
     for group in groups:
         group.sort(key=lambda l: l.box[0])
         parts = []
-        right = group[0].box[0]
+        previous = None
         for line in group:
-            if line.box[0] - right > 0.39 * line.size:
-                parts.append(" ")
+            if previous:
+                # The native reader trims a trailing ideographic space from
+                # the string but not its box. Recover it between whole names.
+                width = previous.box[2] - previous.box[0]
+                padded = (
+                    re.fullmatch(rf"{_HAN}{{2,4}}", previous.text)
+                    and re.fullmatch(rf"{_HAN}{{2,4}}", line.text)
+                    and width > (len(previous.text) + 0.65) * previous.size
+                )
+                if padded or line.box[0] - previous.box[2] > 0.39 * line.size:
+                    parts.append(" ")
             parts.append(line.text)
-            right = line.box[2]
+            previous = line
         text = _INVISIBLE.sub("", "".join(parts)).strip()
         if text and not re.fullmatch(_MARK, text):
             result.append(_Row(text, max(item.size for item in group), max(map(baseline, group))))
@@ -294,6 +306,10 @@ def _heading(rows, body, hint):
     for j in range(i + 1, min(len(rows), i + 5)):
         prev, row = rows[j - 1], rows[j]
         part = _title_text(row.text)
+        # A long rule may be encoded as a mathematical minus. Restrict
+        # normalization to a new subtitle line, never negative numbers.
+        if row.size > body:
+            part = re.sub(rf"^−+(?={_HAN})", "——", part)
         if row.y - prev.y > 2.25 * max(prev.size, row.size):
             break
         if not part or _NOT_TITLE.match(part) or _CITE.match(part):
@@ -303,7 +319,16 @@ def _heading(rows, body, hint):
             or (abs(row.size - size) < 0.1 * size and _same_size_author(rows, j, title, hint))
         ):
             break
-        if not (
+        # An unmarked subtitle may be set in a smaller display face.
+        # Require a separate signature below and a clear gap to body size.
+        if (0.72 * size <= row.size <= 0.9 * size and row.size >= 1.3 * body
+                and prev.size >= 0.9 * size and len(part) >= 6 and _title_ok(part)
+                and not _AFFILIATION.search(part) and not part.startswith(("—", "–", "-", "−"))
+                and j + 1 < len(rows) and _names(rows[j + 1].text)
+                and rows[j + 1].size < row.size and rows[j + 1].y - row.y <= 4 * row.size):
+            if not title.endswith(("：", "？", "！", "?", "!", "——", "的", "和", "与", "、")):
+                part = "：" + part
+        elif not (
             (abs(row.size - size) < 0.1 * size and prev.size >= 0.9 * size)
             or part.startswith(("——", "—", "–", "--"))
             or (title.endswith(("：", ":")) and row.size > body)
@@ -357,6 +382,8 @@ def _citation(rows, i):
 
 def extract_byline(pages, filename: str, metadata: dict | None, *, imprint=False) -> dict:
     """Return page-backed fields and any disagreeing, independently printed values."""
+    from .journal_issue import separate_side_imprint
+
     result = {"provenance": {}, "conflicts": {}}
     stem = re.sub(r"(?i)\.pdf$", "", re.split(r"[/\\]", filename or "")[-1])
     prefix, _, suffix = stem.rpartition("_")
@@ -370,6 +397,7 @@ def extract_byline(pages, filename: str, metadata: dict | None, *, imprint=False
             continue
         if _parallel_fronts(lines, width, height):
             return result
+        lines, _ = separate_side_imprint(lines, width, height)
         rows = _rows(lines, height)
         if not rows:
             continue

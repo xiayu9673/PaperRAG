@@ -243,13 +243,26 @@ class _ScanRun:
         return hit
 
 
-def _scan_bodies(text, breaks, gaps):
+def _scan_bodies(text, breaks, gaps, parent=None):
     raw = _Body(text, "line", breaks, meta=dict(page_check="识别稿仅作线索，请逐句对照原页。"))
     start = len(text) - len(_strip_ocr_header(text))
+    # A sibling name alone does not prove that a scan covers this edition.
+    # The catalog has checked the live pair and its stored source stamps.
+    # Use only its page count, never extract text from an unrequested PDF.
+    marker_hash = re.search(r"(?m)^> - PaperRAG-PDF-SHA256: ([a-f0-9]{64})\r?$", text[:4096])
+    page_count = parent["page_count"] if parent and marker_hash and marker_hash[1] == parent["file_hash"] else 0
     labels = []
     for marker in _SCAN_HEADING.finditer(text, start):
         if match := parsers._DERIVED_PAGE.fullmatch(marker[0].strip()):
-            labels.append((marker.start(), marker.end(), int(match[3]), int(match[4] or match[3])))
+            first, last = int(match[3]), int(match[4] or match[3])
+            if match[1] and (int(match[1]) < 1 or int(match[2] or match[1]) - int(match[1]) != last - first):
+                page_count = 0
+            if labels and first <= labels[-1][3]:
+                page_count = 0
+            labels.append((marker.start(), marker.end(), first, last))
+        elif marker[0].startswith(("## [原书页码", "## [原文页码", "## [PDF")):
+            # An unpaired print label does not establish a physical page.
+            page_count = 0
     bodies, pages = [], []
     stop = labels[0][0] if labels else len(text)
     prefix = text[start:stop].strip()
@@ -257,9 +270,14 @@ def _scan_bodies(text, breaks, gaps):
         first = bisect_right(breaks, start)
         offsets = [n - start for n in breaks[first - 1:bisect_right(breaks, stop)]]
         bodies.append(_Body(text[start:stop], "line", offsets, first, start, raw.meta))
+    def add_gaps(numbers):
+        # Bound expansion of untrusted Markdown ranges and the two outer gaps.
+        check(len(gaps) + len(numbers) <= 100_000, "请核对识别稿页码范围。")
+        gaps.extend(numbers)
+
     for i, (_, a, first, last) in enumerate(labels):
-        check(0 < first <= last, CHANGED)
-        previous = labels[i - 1][3] if i else first - 1
+        check(0 < first <= last and (not page_count or last <= page_count), CHANGED)
+        previous = labels[i - 1][3] if i else (0 if page_count else first - 1)
         b = labels[i + 1][0] if i + 1 < len(labels) else len(text)
         section = text[a:b].lstrip("\r\n")
         a = b - len(section)
@@ -269,24 +287,23 @@ def _scan_bodies(text, breaks, gaps):
             bodies.append(_ScanRun(raw, pages))
             pages = []
         # A skipped label and an explicit empty page both interrupt coverage.
-        # Bound expansion of untrusted page numbers in a single Markdown line.
-        missing = range(min(previous + 1, first), last + 1 if empty else first)
-        check(len(gaps) + len(missing) <= 100_000, "请核对识别稿页码范围。")
-        gaps.extend(missing)
+        add_gaps(range(min(previous + 1, first), last + 1 if empty else first))
         if not empty:
             pages.append((a, a + len(section.rstrip("\r\n")), first, last))
     if pages:
         bodies.append(_ScanRun(raw, pages))
+    if page_count and labels:
+        add_gaps(range(labels[-1][3] + 1, page_count + 1))
     check(bodies or gaps, "未读到可靠正文。")
     return bodies
 
 
-def _text(path, root, gaps):
+def _text(path, root, gaps, parent=None):
     text, warnings = parsers._read_text_with_fallback(path)
     check(not warnings and text.strip(), "未读到可靠正文。")
     breaks = [0] + [m.end() for m in re.finditer(r"\r\n?|\n", text)]
     if path.name.lower().endswith(_SCAN):
-        return _scan_bodies(text, breaks, gaps)
+        return _scan_bodies(text, breaks, gaps, parent)
     start = 0
     if path.name.lower().endswith(".snapshot.md"):
         read_snapshot(path, root)
@@ -299,7 +316,7 @@ def _text(path, root, gaps):
     return [_Body(text[start:], "line", offsets, first, start)]
 
 
-def _read(cat, info, speaker, lower, upper, gaps, saved):
+def _read(cat, info, speaker, lower, upper, gaps, saved, parent=None):
     rel = info["relative_path"]
     path = cat.s.path(cat.kb, rel)
     if info["edition"] == "confirmed":
@@ -326,7 +343,7 @@ def _read(cat, info, speaker, lower, upper, gaps, saved):
         check(parts, "未提取到正文。")
         return [_joined(parts, "paragraph")], ()
     check(ext in (".txt", ".md", ".markdown"), "缺少可读的正文。")
-    return _text(path, cat.s.roots[cat.kb], gaps), ()
+    return _text(path, cat.s.roots[cat.kb], gaps, parent), ()
 
 
 def _names(cat, edition, topic, sub_kb, doc_filter):
@@ -548,11 +565,15 @@ def search(
         try:
             info = cat.inspect(rel, edition)
             check(edition != "auto" or info["state"] != "stale", CHANGED)
-            bodies, unresolved = _read(cat, info, speaker, lower, upper, gaps, saved)
+            parent = None
+            if canonical(rel) != rel:
+                base = canonical(rel)
+                parent = cat.raw_info(base) or cat.raw_info(base[:-4] + ".PDF")
+            bodies, unresolved = _read(cat, info, speaker, lower, upper, gaps, saved, parent)
             # Only byte-identical originals or validated PDF/recognition pairs
             # share a group. Matching prose does not establish shared origin.
             original = cat.turns[rel]["digest"] if info["edition"] == "confirmed" else info["source_version"]
-            if canonical(rel) != rel and (parent := cat.raw_info(canonical(rel))):
+            if parent:
                 original = parent["file_hash"]
         except (ValueError, OSError, RuntimeError, KeyError, TypeError, IndexError, BadZipFile) as exc:
             reason = str(exc) if str(exc) in (PENDING, UNINDEXED, CHANGED) else "无法读取正文，请核对资料与筛选条件。"

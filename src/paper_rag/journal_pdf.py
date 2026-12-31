@@ -16,7 +16,7 @@ import pymupdf
 from paper_rag.pdf_layout import structure_lines
 from paper_rag.pdf_worker import pdf_task
 
-PARSER_VERSION = 2
+PARSER_VERSION = 3
 
 _DASHES = str.maketrans("‐‑‒–—−﹣", "-------")
 _DOI_HEAD = re.compile(r"(?i)(?:doi(?:编码|号)?[:.=]?|(?:https?://)?(?:dx\.)?doi\.org/)10\.")
@@ -168,7 +168,8 @@ def _page_evidence(pages, count, *, tail_limit=3):
             elif stop not in jump:
                 result["printed_page_candidates"] = [start, end]
                 location = str(stop) if nums[0] == stop else f"{nums[0]}、{stop}"
-                sources["suggested_page_range"] = f"PDF 第{location}页边码，待核"
+                note = "与 PDF 序号相同，刊页待核" if delta == 0 else "待核"
+                sources["suggested_page_range"] = f"PDF 第{location}页边码，{note}"
                 sources["printed_page_candidates"] = sources["suggested_page_range"]
             else:
                 suggestion = ""
@@ -205,14 +206,27 @@ def parse_pages(pages, count, filename, metadata):
     elif candidates:
         conflicts["doi"] = [v for v, _ in candidates[:3]]
     issue = extract_issue(pages, fields.get("doi", ""))
+    key = "journal_page_range"
+    masthead = issue.pop(key, None)
+    issue["provenance"].pop(key, None)
+    alternatives = issue["conflicts"].pop(key, [])
     byline = extract_byline(pages, filename, metadata, imprint=bool(issue.get("issue") or issue.get("venue")))
     for group in (issue, byline):
         provenance.update(group.pop("provenance", {}))
         conflicts.update(group.pop("conflicts", {}))
         fields.update({k: v for k, v in group.items() if v})
-    if fields.get("journal_page_range") and fields.get("suggested_page_range") not in (None, fields["journal_page_range"]):
-        conflicts["journal_page_range"] = [fields.pop("journal_page_range"), fields["suggested_page_range"]]
-        provenance.pop("journal_page_range", None)
+    # A masthead span needs independent folios. A citation may stand alone.
+    # No disagreement among imprints, citations and margins is resolved here.
+    suggested = fields.get("suggested_page_range")
+    spans = [fields.get(key), *conflicts.get(key, []), masthead, *alternatives, suggested]
+    distinct = list(dict.fromkeys(span for span in spans if span))
+    if len(distinct) > 1:
+        conflicts[key] = distinct[:3]
+        fields.pop(key, None)
+        provenance.pop(key, None)
+    elif masthead and masthead == suggested and key not in fields:
+        fields[key] = masthead
+        provenance[key] = "PDF 第1页刊头明示页码与页边码相符"
     return dict(fields=fields, provenance=provenance, conflicts=conflicts)
 
 

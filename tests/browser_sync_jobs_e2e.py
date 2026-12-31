@@ -120,6 +120,36 @@ def exercise_unconfirmed(page, base):
     page.unroute("**/api/sync/jobs*")
     print("PASS: unconfirmed submission survives reload, read-only recovery without a duplicate POST", flush=True)
 
+    # A late task with the same ID can replace the pending card entirely.
+    # The stale submission must not keep the sync button blocked after that.
+    late = {}
+    attempts = []
+    def delayed(route):
+        if "?request_id=" not in route.request.url:
+            return route.fulfill(json={"ok": True, "tasks": [late] if late else []})
+        attempts.append(route.request.url.split("=")[-1])
+        if not late:
+            return route.fulfill(status=404, json={"user_message":"尚未生成清单"})
+        route.fulfill(json={"ok":True, "task":late})
+    page.route("**/api/sync", unconfirmed)
+    page.route("**/api/sync/jobs*", delayed)
+    page.reload(wait_until="domcontentloaded")
+    loc("#btn-sync-all").click()
+    loc("#btn-notifications").click()
+    expect(cards).to_contain_text("未查到原请求", timeout=15000)
+    assert len(attempts) >= 3
+    key = posts[-1]["request_id"]
+    late.update(task_id=key, kind="sync", title="同步双库", status="done", stage_label="同步完成",
+                meta={"kb":"all","source":"studio"})
+    page.evaluate("() => SyncJobs.refresh()")
+    expect(cards).to_contain_text("同步完成")
+    expect(loc("#btn-sync-all")).not_to_have_text("查看双库同步进度")
+    assert page.evaluate("id => !SyncJobs.active('all') && !JSON.stringify(sessionStorage).includes(id)", key)
+    assert len(posts) == 2 and set(attempts) == {key}
+    page.unroute("**/api/sync")
+    page.unroute("**/api/sync/jobs*")
+    print("PASS: late completed receipt clears the pending ID and releases sync", flush=True)
+
     # The server may coalesce a repeated request after the original already finished.
     for status, label in (("done", "同步完成"), ("error", "需处理")):
         task = {

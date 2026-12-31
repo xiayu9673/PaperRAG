@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import biblio_formats as formats
+from . import biblio_formats as formats, sync_locks
 from .feedback import InputProblem
 from .journal_byline import is_placeholder
 
@@ -173,6 +173,28 @@ def _same(k, one, other):
     return _norm(k, one) == _norm(k, other)
 
 
+def _ambiguous_authors(record):
+    # A single "family, given" can look like several Chinese signatures.
+    # Preserve the original spelling but require a human choice of boundaries.
+    return bool(re.search(r"[㐀-鿿]{2,}\s*[,，]\s*[㐀-鿿]{2,}", record.get("author", "")))
+
+
+def _page_warning(row, record):
+    """A matching identifier cannot verify a continuation or a lone first page."""
+    if "封" in record.get("journal_page_range", ""):
+        return "刊页含封面位置。请对照原刊核实后单独选择，不能推算数字末页。"
+    if any(
+        re.search(r"[+,、]", unicodedata.normalize("NFKC", value or ""))
+        for value in (record.get("journal_page_range"), row["current"].get("journal_page_range"),
+                      row.get("suggested_page_range"))
+    ):
+        return "不连续刊页不参与批选。请对照原文核对续页后单独选择。"
+    pages = record.get("journal_page_range")
+    if pages and "-" not in pages and (row.get("pdf_page_count") or 0) > 1:
+        return "书目只给出一个页码，可能只有起页。请对照原文核对末页后单独选择。"
+    return ""
+
+
 def _matches(rows, records):
     """Candidate generation by DOI or whole normalized title. Never match on filename alone."""
     index = defaultdict(list)
@@ -191,6 +213,9 @@ def _matches(rows, records):
             ids.update(index["record", fingerprint])
         for k in ("doi", "title"):
             for item in (row["current"], row["automatic"]):
+                if k == "title" and row.get("filename_title"):
+                    if item is row["automatic"] or k not in row["confirmed"]:
+                        continue
                 if item.get(k):
                     ids.update(index[k, _norm(k, item[k])])
         total_pairs += len(ids)
@@ -238,12 +263,19 @@ def _matches(rows, records):
             else:
                 reason = "仅有部分线索相符，请人工辨认"
             row["status"] = "ambiguous" if reason else "matched"
-            safe = [] if reason else [k for k in rec if k not in conflict and k not in row["confirmed"]]
+            page_warning = _page_warning(row, rec)
+            safe = [] if reason else [
+                k for k in rec if k not in conflict and k not in row["confirmed"]
+                and not (k == "journal_page_range" and page_warning)
+                and not (k == "author" and _ambiguous_authors(rec))
+                and not (k == "title" and row.get("filename_title"))
+            ]
             basis = reason or ("DOI 一致" if "doi" in same else "题名、署名和刊期相符")
             if _key(rec) in previous:
                 basis = "曾采用这条书目 · " + basis
             row["matches"].append(
-                dict(id=n, fields=rec, safe=safe, conflicts=sorted(conflict), reason=basis)
+                dict(id=n, fields=rec, safe=safe, conflicts=sorted(conflict), reason=basis,
+                     page_warning=page_warning, author_ambiguous=_ambiguous_authors(rec))
             )
     return len(records) - len(counts)
 
@@ -291,6 +323,7 @@ def _row(cat, rel):
     automatic = {k: fields.get(k, "") for k in FIELDS}
     selected = state.get("fields", {})
     current = automatic.copy()
+    filename_title = provenance.get("title") == journal_index.FILENAME_TITLE
     overlay(current, provenance, conflicts, selected)
     row = dict(
         relative_path=rel,
@@ -303,6 +336,8 @@ def _row(cat, rel):
         matches=[],
         status="manual",
         suggested_page_range=fields.get("suggested_page_range", ""),
+        pdf_page_count=d["page_count"],
+        filename_title=filename_title,
     )
     token = _key([row, state_text, cat.layout(d)])
     row["_links"] = {v["record"] for v in selected.values() if "record" in v}
@@ -369,6 +404,9 @@ def _selection(row, choices, source, saved):
             record_id = number
             match = next((m for m in row["matches"] if m["id"] == number), None)
             require(match and field in match["fields"], "书目候选已变化，请重新选择。")
+            if mode == "safe" and field == "journal_page_range":
+                warning = _page_warning(row, match["fields"])
+                require(not warning, warning)
             require(mode != "safe" or field in match["safe"], "有冲突或已经确认的字段需要单独核对。")
             value, via = match["fields"][field], source
             # Batch confirmation of equivalent spellings preserves local wording.
@@ -650,6 +688,9 @@ class Bibliographies:
                 if only
                 else preview.rows[path]["current"]
             )
+            if preview.rows[path].get("filename_title") and "title" not in state.get("fields", {}):
+                # A display fallback may contain a private folder convention.
+                fields = {k: v for k, v in fields.items() if k != "title"}
             if fields.get("title") or fields.get("doi"):
                 records.append(fields)
         require(records, "所选文献没有可导出的题名或 DOI，请先核对。")
@@ -668,7 +709,13 @@ class Bibliographies:
         from .research.catalog import theory_catalog
 
         require(body.get("kb") == "theory" and not body.get("project"), "题录核对仅适用于理论文献库。")
-        with self._lock, engine._theory_sync_lock:
+        # The local thread lock alone cannot exclude a detached MCP/CLI
+        # rebuild. A stale title snapshot must not undo a later human choice.
+        writing = action in ("apply", "undo")
+        guard = (sync_locks.mutation_lock(engine.config, "theory", engine._theory_sync_lock)
+                 if writing else engine._theory_sync_lock)
+        with self._lock, guard as owns:
+            require(not writing or owns, sync_locks.MUTATION_BUSY)
             self._previews = {k: v for k, v in self._previews.items() if v.expires > time.monotonic()}
             key = body.get("preview_id")
             require(key is None or isinstance(key, str), "请刷新题录预览。")

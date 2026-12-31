@@ -2097,6 +2097,9 @@ def create_app(
         local = active_engine._primary_sync_lock if kb == "primary" else active_engine._theory_sync_lock
         return sync_locks.mutation_lock(active_engine.config, kb, local)
 
+    def _project_mutation(project):
+        return sync_jobs.project_mutation(active_engine.config, project, active_engine._primary_sync_lock)
+
     def _change_files(kb, operation, body):
         # Resolve sources, companions and destinations only after both locks.
         try:
@@ -2700,7 +2703,7 @@ def create_app(
     def _create_project(raw_name, apply_template):
         try:
             proj = validate_project_name(raw_name)
-            with _mutation_lock("primary") as owns:
+            with _project_mutation(proj) as owns:
                 if not owns:
                     return _err(sync_locks.MUTATION_BUSY, 409)
                 active_engine.reload_config_if_changed()
@@ -2739,7 +2742,7 @@ def create_app(
             return _err(exc, 400, action="mount")
 
         def _do_mount() -> JSONResponse:
-            with _mutation_lock("primary") as owns:
+            with _project_mutation(proj) as owns:
                 if not owns:
                     return _err(sync_locks.MUTATION_BUSY, 409)
                 active_engine.reload_config_if_changed()
@@ -2813,7 +2816,7 @@ def create_app(
             return _err("该项目有录音正在转写或排队。请先到通知中心停止或取消排队，等当前片段返回后再改名。", 409)
 
         def _do_project_rename() -> JSONResponse:
-            with _mutation_lock("primary") as owns:
+            with _project_mutation(old_proj) as owns:
                 if not owns:
                     return _err(sync_locks.MUTATION_BUSY, 409)
                 active_engine.reload_config_if_changed()
@@ -2923,7 +2926,7 @@ def create_app(
             return _err("该项目有录音正在转写或排队。请先到通知中心停止或取消排队，等当前片段返回后再移除。", 409)
 
         def _do_delete() -> JSONResponse:
-            with _mutation_lock("primary") as owns:
+            with _project_mutation(proj) as owns:
                 if not owns:
                     return _err(sync_locks.MUTATION_BUSY, 409)
                 active_engine.reload_config_if_changed()

@@ -127,6 +127,9 @@ def preferred_title(imported, data, title, path):
     return path.name
 
 
+FILENAME_TITLE = "文件名，待核"
+
+
 def enrich(cat, info, ann, fields, provenance, *, probe_pdf_pages):
     """Read-only projection. Do not let an old automatic result outrank a fresh imprint."""
     rel = info["relative_path"]
@@ -139,7 +142,11 @@ def enrich(cat, info, ann, fields, provenance, *, probe_pdf_pages):
         pinned.update(author=ann.get("author_or_role"), year=ann.get("year_or_date"))
     if is_placeholder(fields["title"]) and not fields["title"].isdecimal():
         fields["title"] = preferred_title(None, data, "", Path(rel))
-        provenance["title"] = "文件名，待核"
+        provenance["title"] = FILENAME_TITLE
+    elif not pinned["title"] and fields["title"] in (Path(rel).stem, Path(rel).name):
+        # A scan with no native heading may already have fallen back to its
+        # filename at indexing. A printed title below takes precedence.
+        provenance["title"] = FILENAME_TITLE
     if is_placeholder(fields["author"]) or (not pinned.get("author") and
             not fallback_author(fields["author"], data)):
         fields["author"] = ""

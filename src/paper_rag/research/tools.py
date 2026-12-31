@@ -8,7 +8,7 @@ from typing import Literal
 
 from paper_rag.mcp_registry import KnowledgeServer
 from mcp.types import ToolAnnotations
-from pydantic import StrictBool
+from pydantic import StrictBool, StrictInt
 
 from paper_rag import __version__
 from paper_rag.evidence_resolver import canonical
@@ -491,7 +491,7 @@ def server(project, dispatch, *, write=False, studio=False):
         project: str | None = None,
         edition: Edition = "auto",
         revision: str | None = None,
-        doc_id: int | None = None,
+        doc_id: StrictInt | None = None,
         max_bytes: int = 8192,
         cursor: str | None = None,
     ) -> str:
@@ -505,7 +505,7 @@ def server(project, dispatch, *, write=False, studio=False):
         project: str | None = None,
         edition: Edition = "auto",
         revision: str | None = None,
-        doc_id: int | None = None,
+        doc_id: StrictInt | None = None,
         window: int = 2,
         max_bytes: int = 8192,
         cursor: str | None = None,
@@ -520,7 +520,7 @@ def server(project, dispatch, *, write=False, studio=False):
         project: str | None = None,
         edition: Edition = "auto",
         revision: str | None = None,
-        doc_id: int | None = None,
+        doc_id: StrictInt | None = None,
         start_chunk: int = 0,
         limit: int = 10,
         page_start: int | None = None,

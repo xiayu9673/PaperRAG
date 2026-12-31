@@ -177,12 +177,21 @@ CREATE TABLE IF NOT EXISTS completed(
     job TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
     kb TEXT NOT NULL, file TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY(job,kb,file)
 );
+CREATE TABLE IF NOT EXISTS auto_ocr(
+    job TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    kb TEXT NOT NULL, file TEXT NOT NULL, pdf_digest TEXT NOT NULL, output_digest TEXT NOT NULL,
+    PRIMARY KEY(job,kb,file)
+);
 """
 
 
-@contextmanager
 def _db(engine, *, write=False):
-    folder = sync_locks.directory(engine.config.index_dir, create=write)
+    return _ledger(engine.config.index_dir, write=write)
+
+
+@contextmanager
+def _ledger(index_dir, *, write=False):
+    folder = sync_locks.directory(index_dir, create=write)
     path = check_unlinked(folder / "jobs.sqlite3", folder)
     if not write and not path.is_file():
         yield None
@@ -192,8 +201,8 @@ def _db(engine, *, write=False):
     try:
         if write:
             db.execute("PRAGMA foreign_keys=ON")
-            if not db.execute("PRAGMA user_version").fetchone()[0]:
-                db.executescript("BEGIN IMMEDIATE;" + _SCHEMA + "PRAGMA user_version=1;COMMIT;")
+            if db.execute("PRAGMA user_version").fetchone()[0] < 2:
+                db.executescript("BEGIN IMMEDIATE;" + _SCHEMA + "PRAGMA user_version=2;COMMIT;")
             db.execute("BEGIN IMMEDIATE")
         elif not db.execute("PRAGMA user_version").fetchone()[0]:
             yield None
@@ -209,12 +218,12 @@ def _job_key(tid):
     return "task-" + _key(tid)
 
 
-def _interrupted(engine, row):
+def _interrupted(index_dir, row):
     if row["status"] != "running":
         return False
     if not row["claimed"] and time.time() - row["created"] <= _START_TIMEOUT:
         return False
-    with sync_locks.hold(engine.config.index_dir, _job_key(row["id"]), create=False) as owns:
+    with sync_locks.hold(index_dir, _job_key(row["id"]), create=False) as owns:
         # Missing file or available lock. An occupied lock always wins,
         # including for a queued Studio job that has not started to run.
         return owns is not False
@@ -235,9 +244,9 @@ def _prune(engine, db):
         db.execute("DELETE FROM jobs WHERE id=?", (item["id"],))
 
 
-def _recover(engine, db):
-    for row in db.execute("SELECT * FROM jobs WHERE status='running'").fetchall():
-        if _interrupted(engine, row):
+def _recover(index_dir, db):
+    for row in db.execute("SELECT id,status,claimed,created FROM jobs WHERE status='running'").fetchall():
+        if _interrupted(index_dir, row):
             _finish_error(db, row["id"], _LOST, "interrupted")
 
 
@@ -258,7 +267,7 @@ def _visible(engine, r):
 
 def _view(engine, row, *, detail=False):
     stage, status, error = row["stage"], row["status"], row["error"]
-    if _interrupted(engine, row):
+    if _interrupted(engine.config.index_dir, row):
         # Re-read after observing release: the owner may just have committed success.
         with _db(engine) as db:
             latest = db.execute("SELECT * FROM jobs WHERE id=?", (row["id"],)).fetchone()
@@ -461,7 +470,7 @@ def reserve(
         _check_config(engine)
         _check(binding == _namespace(engine, kb, project) and settings == _settings(engine, kb), _CHANGED)
         with _db(engine, write=True) as db:
-            _recover(engine, db)
+            _recover(idx, db)
             _prune(engine, db)
             if prior_id := existing_request(db):
                 return prior_id, False
@@ -537,6 +546,11 @@ def reserve(
                         """INSERT INTO completed SELECT ?,kb,file,digest FROM completed WHERE job=?""",
                         (tid, retry_task_id),
                     )
+                    db.execute(
+                        """INSERT INTO auto_ocr SELECT ?,kb,file,pdf_digest,output_digest
+                           FROM auto_ocr WHERE job=?""",
+                        (tid, retry_task_id),
+                    )
             if request_id:
                 db.execute("INSERT INTO requests VALUES(?,?,?)", (request_id, tid, spec))
             return tid, not active
@@ -589,11 +603,16 @@ def execute(engine, tid, notify=None, *, leased=False):
                 "UPDATE jobs SET claimed=1,stage='starting',updated=? WHERE id=?", (time.time(), tid)
             )
             done = {"theory": {}, "primary": {}}
+            outputs = {"theory": {}, "primary": {}}
             if row["retry_of"]:
                 for k, file, digest in db.execute(
                     "SELECT kb,file,digest FROM completed WHERE job=?", (tid,)
                 ):
                     done[k][file] = digest
+                for k, file, pdf, side in db.execute(
+                    "SELECT kb,file,pdf_digest,output_digest FROM auto_ocr WHERE job=?", (tid,)
+                ):
+                    outputs[k][file] = pdf, side
         try:
             _verify(engine, row)
             only = json.loads(row["only_files"]) if row["only_files"] else {}
@@ -617,6 +636,17 @@ def execute(engine, tid, notify=None, *, leased=False):
 
                 def progress(evt):
                     nonlocal last, last_stage
+                    if "auto_ocr" in evt:
+                        # Save the two hashes before publishing the file. A process
+                        # can die after the rename but before either index write.
+                        # This receipt must never be throttled or sent to clients.
+                        _verify(engine, row)
+                        with _db(engine, write=True) as db:
+                            db.execute(
+                                "INSERT INTO auto_ocr VALUES(?,?,?,?,?)",
+                                (tid, kb, evt["file"], *evt["auto_ocr"]),
+                            )
+                        return
                     stage = evt.get("substage", "scanning")
                     now = time.monotonic()
                     if stage in ("file_done", "writing_db") or now - last > 0.5:
@@ -664,6 +694,8 @@ def execute(engine, tid, notify=None, *, leased=False):
                     opts["only_files"] = set(only[kb])
                 if done[kb]:
                     opts["completed_files"] = done[kb]
+                if outputs[kb]:
+                    opts["ocr_outputs"] = outputs[kb]
 
                 def under_lock():
                     _verify(engine, row)
@@ -704,6 +736,8 @@ def execute(engine, tid, notify=None, *, leased=False):
             t = time.time()
             with _db(engine, write=True) as db:
                 db.execute("DELETE FROM completed WHERE job=?", (tid,))
+                if not failed:
+                    db.execute("DELETE FROM auto_ocr WHERE job=?", (tid,))
                 db.execute(
                     """UPDATE jobs SET stage='done', status=?,progress=?,updated=?,finished=?,only_files=NULL
                               WHERE id=? AND status='running'""",
@@ -747,7 +781,7 @@ def _launch(engine, tid):
         try:
             with _db(engine, write=True) as db:
                 row = db.execute("SELECT * FROM jobs WHERE id=?", (tid,)).fetchone()
-                if row and (not row["claimed"] or _interrupted(engine, row)):
+                if row and (not row["claimed"] or _interrupted(engine.config.index_dir, row)):
                     _finish_error(db, tid, _LOST, "interrupted")
         except Exception:
             pass  # A later reader still detects process death via the ownership lock.
@@ -800,6 +834,33 @@ def submit(engine, *, background=False, executor=None, **options):
 
 
 @contextmanager
+def project_mutation(config, project, thread_lock=None, *, templates=False):
+    """Keep a queued sync's project binding intact, including its theory phase."""
+    project = normalize_nfc(validate_project_name(project))
+    idx = check_unlinked(config.index_dir)
+    idx.mkdir(parents=True, exist_ok=True)  # A CLI mount can be the first operation.
+    # Hold admission through the edit, in transfer_guard's lock order. Otherwise
+    # reserve() could bind a new job between the check and the directory change.
+    with sync_locks.hold(idx, "admission") as admitted:
+        if not admitted:
+            yield False
+            return
+        with sync_locks.mutation_lock(config, "primary", thread_lock) as owns:
+            changing = not (templates and (config.primary_dir / project).is_dir())
+            if owns and changing and (idx / ".sync" / "jobs.sqlite3").exists():
+                with _ledger(idx, write=True) as db:
+                    # Expire an unclaimed, timed-out request before allowing
+                    # the edit so a late worker cannot claim it mid-rename.
+                    _recover(idx, db)
+                    owns = not db.execute(
+                        """SELECT 1 FROM jobs WHERE status='running' AND kb IN ('all','primary')
+                           AND (project IS NULL OR project=?) LIMIT 1""",
+                        (project,),
+                    ).fetchone()
+            yield owns
+
+
+@contextmanager
 def transfer_guard(engine):
     """Block switch/restore while a detached job owns the old library."""
     from .backup import BUSY
@@ -810,6 +871,6 @@ def transfer_guard(engine):
             _check(stack.enter_context(sync_locks.hold(idx, key)), BUSY)
         if (idx / ".sync" / "jobs.sqlite3").exists():
             with _db(engine, write=True) as db:
-                _recover(engine, db)
+                _recover(idx, db)
                 _check(not db.execute("SELECT 1 FROM jobs WHERE status='running'").fetchone(), BUSY)
         yield

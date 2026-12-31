@@ -16,6 +16,9 @@ def check_review_files(archive: ZipFile, root: str, platform: str) -> None:
     src = Path("src/paper_rag")
     files = {src / (name + ".py") for name in _MODULES}
     files.add(src / "web/sync_jobs.js")
+    files.update(src.glob("journal_*.py"))
+    files.update(src / name for name in ("biblio_formats.py", "bibliography.py",
+                                          "web/bibliography.js", "web/bibliography.css"))
     files.update({src / "page_ocr.py", src / "web/page_ocr.js", src / "web/page_ocr.css"})
     files.update(src.glob("review_*.py"))
     files.update(src / "transcription" / name for name in ("__init__.py", "audio.py", "crosscheck.py", "doubao.py", "filetrans.py", "hunyuan.py", "ledger.py", "qwen.py", "secrets_store.py", "service.py"))

@@ -48,9 +48,9 @@
         <span id="po-total"></span>
         <button id="po-undo" class="btn btn-secondary btn-sm" hidden>恢复待处理</button>
         <button id="po-ignore" class="btn btn-secondary btn-sm" hidden>标记无需识别</button>
-        <button id="po-recognize" class="btn btn-primary btn-sm" hidden>识别所选页</button>
+        <button id="po-recognize" class="btn btn-ghost btn-sm" hidden>仅识别核对</button>
         <button id="po-stop" class="btn btn-secondary btn-sm" hidden>停止后续识别</button>
-        <button id="po-save" class="btn btn-primary btn-sm" hidden>确认入库</button>
+        <button id="po-save" class="btn btn-primary btn-sm" hidden>确认补扫并入库</button>
         <button id="po-done" class="btn btn-secondary btn-sm">关闭</button>
       </footer>`;
     document.body.append(dialog);
@@ -66,15 +66,19 @@
     };
     const normalMessage=()=>info.read_only ? "只读项目仅可预览，原件和标记不会改变。"
       : !info.available ? "本机识别工具暂不可用。仍可查看原页或标记无需识别。"
-      : info.whole ? "已有整本识别稿。请对照本页已有文字，只补充缺失内容。原识别稿保留。"
-      : "只在本机识别所选页面。核对并确认后才加入检索，原 PDF 保持不变。";
+      : !info.pages.some(pending) ? "疑似扫描页已全部核对，原 PDF 保持不变。"
+      : info.whole ? "已有整本识别稿。可取消勾选无需补扫的页，点确认直接补入缺失内容，原识别稿保留。"
+      : "已默认选中待处理页，点「确认补扫并入库」直接本机识别并加入检索（原 PDF 不变）；如需改字可先点「仅识别核对」。";
     function controls(editing=false){
       if (!info || !active) return;
       const chosen=selectedRows(), count=chosen.length;
       const done=chosen.filter(ready).length, left=info.pages.filter(pending).length;
       const candidates=chosen.filter(r=>r.draft==null||r.error);
+      const ocrTargets=info.available ? candidates : [];
+      const actionCount=done+ocrTargets.length;
+      const canSaveAny=left>0 && (info.available || info.pages.some(r=>pending(r)&&ready(r)));
       el("total").textContent=busy==="ocr" ? "正在本机识别…" : busy==="saving" ? "正在保存…"
-        : writable() ? `已选 ${count} 页${done?" · 可入库 "+done+" 页":""}` : "";
+        : writable() ? `已选 ${count} 页${done?" · 待核对 "+done+" 页":""}` : "";
       el("count").textContent=`待处理 ${left} / ${info.pages.length}`;
       el("all").hidden=!writable()||!left;
       el("all").textContent=count===left?"取消全选":"全选待处理";
@@ -83,11 +87,13 @@
       el("undo").hidden=!writable()||!active.ignored||!!busy;
       el("recognize").hidden=!writable()||!info.available||!left||!!busy||(count>0&&!candidates.length);
       el("recognize").disabled=!count;
-      el("recognize").textContent=candidates.some(r=>r.error)?"重试未完成页":"识别所选页";
-      el("recognize").classList.toggle("btn-primary",!done);
-      el("recognize").classList.toggle("btn-secondary",!!done);
-      el("save").hidden=!writable()||!!busy||!done;
-      el("save").textContent=`确认入库 ${done} 页`;
+      el("recognize").textContent=candidates.some(r=>r.error)?"仅重试识别":"仅识别核对";
+      el("save").hidden=!writable()||!!busy||!canSaveAny;
+      el("save").disabled=!actionCount;
+      el("save").textContent=ocrTargets.length
+        ? (ocrTargets.some(r=>r.error)?`重试并入库 ${actionCount} 页`:`确认补扫并入库 ${actionCount} 页`)
+        : actionCount ? `确认入库 ${actionCount} 页`
+        : info.available ? "确认补扫并入库" : "确认入库";
       el("stop").hidden=busy!=="ocr";
       el("stop").disabled=stopping;
       el("stop").textContent=stopping?"正在停止…":"停止后续识别";
@@ -162,7 +168,7 @@
       reviewAdvice(row);
       mapImage(row);
       if(!busy)message(row.error||(row.savedDraft?
-        (row.cloud_draft?"云端 OXR 草稿尚未入库。":"批量识别草稿尚未入库。")+"请对照原页核对后确认。":normalMessage()),!!row.error);
+        (row.cloud_draft?"云端 OXR 草稿尚未入库。":"批量识别草稿尚未入库。")+"可直接点「确认入库」，或修改后再确认。":normalMessage()),!!row.error);
       controls();
     }
     function build(){
@@ -174,10 +180,12 @@
           image(info.pages[Number(entry.target.dataset.index)],false,entry.target);
         }
       },{root:list,rootMargin:"100px"});
+      const hasDrafts=info.pages.some(row=>row.draft!=null&&pending(row));
       info.pages.forEach((row,index)=>{
         row.savedDraft=row.draft;
+        row.userEdited=false;
         row.mappedText=row.text||row.draft||"";
-        if(row.draft && pending(row) && writable())selected.add(row.page);
+        if(pending(row) && writable() && (!hasDrafts || row.draft!=null))selected.add(row.page);
         const item=document.createElement("div");
         item.className="po-row";
         item.innerHTML=`<input type="checkbox" aria-label="选择第 ${row.page} 页">
@@ -208,6 +216,7 @@
       if(!active.text && !busy){
         const hadText=ready(active);
         active.draft=el("text").value;
+        active.userEdited=true;
         reviewAdvice(active);
         if(hadText===ready(active)&&selected.has(active.page))return;
         selected.add(active.page);
@@ -215,9 +224,7 @@
       }
     };
     el("stop").onclick=()=>{stopping=true;controls();};
-    el("recognize").onclick=async()=>{
-      if(busy)return;
-      const targets=selectedRows().filter(r=>r.draft==null||r.error);
+    async function runOcr(targets){
       busy="ocr";stopping=false;controls();
       let n=0;
       for(const row of targets){
@@ -227,37 +234,59 @@
         message(`正在识别第 ${row.page} 页 · ${n+1} / ${targets.length}`);
         try{
           const res=await call({action:"ocr",token:info.token,page:row.page});
-          row.draft=res.text;row.error="";
+          row.draft=res.text;row.error="";row.userEdited=false;
           row.mappedText=row.draft;row.regions=res.regions||[];
         }catch(e){row.error=issueMessage(e);}
         n++;controls();
       }
+      if (stopping) {
+        // The next confirmation is for completed drafts. Unstarted and
+        // failed pages remain available for a separate explicit retry.
+        for (const row of targets) if (!ready(row)) selected.delete(row.page);
+      }
       busy="";
-      const failed=targets.filter(r=>r.error);
+      return {processed:n,stopped:stopping,failed:targets.slice(0,n).filter(r=>r.error)};
+    }
+    el("recognize").onclick=async()=>{
+      if(busy||!info?.available)return;
+      const targets=selectedRows().filter(r=>r.draft==null||r.error);
+      if(!targets.length)return;
+      const {processed,stopped,failed}=await runOcr(targets);
+      if(!dialog.open)return;
       const first=failed[0]||targets.find(ready)||targets[0];
       show(first);
       first.button.scrollIntoView({block:"nearest"});
-      const progress=`已识别 ${targets.filter(ready).length} 页，未开始 ${targets.length-n} 页。${stopping?"已停止后续识别。":""}`;
-      message(progress+(failed.length?`${failed.length} 页未完成。${failed[0].error}`:"请逐页核对后再入库。"),!!failed.length);
+      const progress=`已识别 ${targets.filter(ready).length} 页，未开始 ${targets.length-processed} 页。${stopped?"已停止后续识别，未完成页已取消勾选。":""}`;
+      message(progress+(failed.length?`${failed.length} 页未完成。${failed[0].error}`:"核对后点「确认入库」即可保存。"),!!failed.length);
     };
-    async function commit(action){
+    async function commit(action, opts={}){
       if(busy)return;
       const saving=action==="save",undo=action==="restore";
-      const rows=undo?[active]:selectedRows().filter(r=>!saving||ready(r));
+      const rows=opts.rowsOverride||(undo?[active]:selectedRows().filter(r=>!saving||ready(r)));
+      const failedRows=opts.failedRows||[];
       if(!rows.length)return;
-      if(saving && rows.some(row=>row.draft.length>30000)){
-        message("单页文字超过 3 万字，请检查后再保存。",true);
-        return;
+      if(saving){
+        const oversized=rows.find(row=>row.draft.length>30000);
+        if(oversized){
+          show(oversized);
+          oversized.button.scrollIntoView({block:"nearest"});
+          message("单页文字超过 3 万字，请检查后再保存。",true);
+          return;
+        }
+      }
+      if(action==="ignore"){
+        // Restoring a reminder cannot restore a discarded batch draft or its edits.
+        const discarded=rows.filter(r=>r.savedDraft!=null || r.userEdited || r.draft?.trim());
+        const cloud=discarded.filter(r=>r.savedDraft!=null && r.cloud_draft).length;
+        if(discarded.length && !await confirmAction(
+          "标记无需识别",
+          `所选 ${rows.length} 页中，有 ${discarded.length} 页的草稿或手动修改将被丢弃`+
+          (cloud?`（含 ${cloud} 页云端 OXR 草稿）`:"")+
+          "。恢复待处理只能恢复提醒，无法找回这些内容。",
+          "丢弃并标记"
+        ))return;
       }
       const pages=rows.map(r=>r.page);
-      const title=saving?"确认补扫文字入库":undo?"恢复待处理":"标记无需识别";
-      const scope=pages.length<=12?`第 ${pages.join("、")} 页`:`所选 ${pages.length} 页`;
-      const overlap=saving ? rows.filter(row=>matchingLines(row).length).length : 0;
-      const detail=saving ? (overlap
-        ? `其中 ${overlap} 页有同文行，已保留。请确认已删去同一位置的重复内容。将按编辑框中的文字入库。`
-        : "请核对文字和数字。将按编辑框中的文字入库。")
-        :undo?"重新显示这页的识别提醒。":"将不再提示这些页面。未入库的本次识别文字将丢弃，之后可恢复提醒。";
-      if(!await confirmAction(title,scope+"。"+detail,title))return;
       busy="saving";controls();
       const taskId=genTaskId("page");
       const started=Date.now();
@@ -276,16 +305,27 @@
           texts:saving?Object.fromEntries(rows.map(r=>[r.page,r.draft])):undefined});
         for(const row of rows){
           row.ignored=action==="ignore";row.text=res.saved?.[row.page]||"";
-          row.draft=null;row.savedDraft=null;row.error="";selected.delete(row.page);
+          row.draft=null;row.savedDraft=null;row.userEdited=false;row.error="";selected.delete(row.page);
         }
         changed=true;busy="";
         invalidateFrontendSearchCache();
-        if(dialog.open)show(info.pages.find(pending)||rows[0]);
-        message((saving?`已补入 ${pages.length} 页，可检索。`:undo?"已恢复提醒。":"已标记无需识别。")
-          +(res.remaining?`还有 ${res.remaining} 页待处理。`:"疑似扫描页已全部核对。"));
-        if(!dialog.open){
-          toast("按页补扫已保存。","success");
-          if(!info.pages.some(edited))finish();
+        const summary=failedRows.length
+          ? `已补入 ${pages.length} 页，可检索。另有 ${failedRows.length} 页未完成：${failedRows[0].error}`
+          : (saving?`已补入 ${pages.length} 页，可检索。`:undo?"已恢复提醒。":"已标记无需识别。")
+            +(res.remaining?`还有 ${res.remaining} 页待处理。`:"疑似扫描页已全部核对。");
+        if(dialog.open){
+          if(saving && !res.remaining && !failedRows.length && !info.pages.some(edited)){
+            toast(`已补入 ${pages.length} 页，可检索。`,"success");
+            dialog.onclose=finish;
+            dialog.close();
+            return;
+          }
+          show(failedRows[0]||info.pages.find(pending)||rows[0]);
+          message(summary,!!failedRows.length);
+        }else{
+          message(summary,!!failedRows.length);
+          toast(summary,failedRows.length?"error":"success");
+          if(!info.pages.some(edited) && !failedRows.length)finish();
           else controls();
         }
       }catch(e){
@@ -296,7 +336,33 @@
         unsubscribe();
       }
     }
-    el("save").onclick=()=>commit("save");
+    el("save").onclick=async()=>{
+      if(busy)return;
+      const chosen=selectedRows();
+      if(!chosen.length)return;
+      const targets=info.available?chosen.filter(r=>r.draft==null||r.error):[];
+      let failed=[];
+      if(targets.length){
+        const res=await runOcr(targets);
+        if(!dialog.open)return;
+        failed=res.failed;
+        if(res.stopped){
+          const first=failed[0]||targets.find(ready)||targets[0];
+          show(first);
+          first.button.scrollIntoView({block:"nearest"});
+          message(`已识别 ${targets.filter(ready).length} 页，未开始 ${targets.length-res.processed} 页。已停止后续识别。未完成页已取消勾选，请核对已识别的内容。`,!!failed.length);
+          return;
+        }
+      }
+      const readyRows=selectedRows().filter(ready);
+      if(!readyRows.length){
+        const first=failed[0]||targets[0]||chosen[0];
+        if(first){show(first);first.button.scrollIntoView({block:"nearest"});}
+        message(failed.length?`${failed.length} 页未完成。${failed[0].error}`:"没有可入库的识别文字。请重试或标记无需识别。",true);
+        return;
+      }
+      await commit("save",{rowsOverride:readyRows,failedRows:failed});
+    };
     el("ignore").onclick=()=>commit("ignore");
     el("undo").onclick=()=>commit("restore");
     async function close(){
@@ -306,7 +372,12 @@
           doc=current;launcher=button;
           document.body.append(dialog);
           dialog.showModal();
-          controls();
+          if(busy)controls();
+          else{
+            const last=el("message").textContent, error=el("message").classList.contains("po-error");
+            show(info.pages.find(row=>row.error)||info.pages.find(edited)||active);
+            message(last,error);
+          }
         });
         dialog.onclose=null;
         dialog.close();

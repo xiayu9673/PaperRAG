@@ -1837,3 +1837,422 @@ def test_deduplicated_controls_uncategorized_row_modals_and_llm_price_save(tmp_p
         "committedPriceInput": 1.5,
         "committedPriceModel": "deepseek-reasoner",
     }
+
+
+def test_page_ocr_one_click_confirm_and_edge_cases(tmp_path: Path) -> None:
+    """Page OCR opens with pending pages pre-selected and executes 1-click OCR+save without extra popups."""
+    page_ocr_src = (ROOT_DIR / "src" / "paper_rag" / "web" / "page_ocr.js").read_text(encoding="utf-8")
+    setup_js = """
+    globalThis.window = globalThis;
+    globalThis.esc = (s) => String(s ?? '');
+    globalThis.issueMessage = (e) => String(e?.message || e || 'err');
+    globalThis.requestError = (j) => new Error(j?.error || 'err');
+    globalThis.genTaskId = (p) => p + '-1';
+    globalThis.subscribeTask = () => () => {};
+    globalThis.invalidateFrontendSearchCache = () => {};
+    globalThis.refreshOverview = async () => {};
+    globalThis.state = { drawerDoc: null };
+    globalThis.setInterval = () => 1;
+    globalThis.clearInterval = () => {};
+    globalThis.URL = { createObjectURL: () => 'blob:1', revokeObjectURL: () => {} };
+    globalThis.Image = class { constructor() { this.alt = ''; this.src = ''; } };
+    globalThis.IntersectionObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    };
+    globalThis.fetch = async () => ({ ok: true, blob: async () => ({}) });
+
+    function makeEl(tag, id) {
+      const classes = new Set();
+      const attrs = {};
+      const children = [];
+      const el = {
+        tagName: tag.toUpperCase(),
+        id: id || '',
+        hidden: false,
+        disabled: false,
+        checked: false,
+        readOnly: false,
+        value: '',
+        textContent: '',
+        className: '',
+        open: false,
+        isConnected: true,
+        _children: children,
+        classList: {
+          add: (c) => classes.add(c),
+          remove: (c) => classes.delete(c),
+          toggle: (c, f) => {
+            const on = f === undefined ? !classes.has(c) : !!f;
+            if (on) classes.add(c); else classes.delete(c);
+            return on;
+          },
+          contains: (c) => classes.has(c),
+        },
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        getAttribute: (k) => attrs[k] ?? null,
+        scrollIntoView: () => {},
+        focus: () => {},
+        append: (...nodes) => { children.push(...nodes); },
+        replaceChildren: (...nodes) => { children.length = 0; children.push(...nodes); },
+        remove: () => { el.isConnected = false; },
+        showModal: () => { el.open = true; },
+        close: () => {
+          el.open = false;
+          if (typeof el.onclose === 'function') {
+            const fn = el.onclose;
+            el.onclose = null;
+            fn();
+          }
+        },
+      };
+      return el;
+    }
+
+    const bodyChildren = [];
+    let currentDialog = null;
+    globalThis.document = {
+      documentElement: { dataset: { library: 'lib-1' } },
+      body: {
+        append: (node) => {
+          node.isConnected = true;
+          bodyChildren.push(node);
+          currentDialog = node;
+        },
+      },
+      querySelector: (sel) => (sel === '.page-ocr[open]' && currentDialog?.open ? currentDialog : null),
+      createElement: (tag) => {
+        const node = makeEl(tag);
+        if (tag === 'dialog') {
+          const ids = {};
+          const existingP = makeEl('p');
+          for (const k of [
+            'po-title','po-close','po-message','po-body','po-count','po-all','po-list',
+            'po-page','po-zoom','po-image','po-existing','po-review','po-label','po-text',
+            'po-advice','po-total','po-undo','po-ignore','po-recognize','po-stop','po-save','po-done',
+          ]) {
+            ids['#' + k] = makeEl(k === 'po-text' ? 'textarea' : 'div', k);
+          }
+          ids['#po-existing'].querySelector = (s) => (s === 'p' ? existingP : null);
+          ids['#po-image'].querySelector = () => null;
+          node.querySelector = (s) => ids[s] || null;
+          Object.defineProperty(node, 'innerHTML', { set() {}, get() { return ''; } });
+        } else if (tag === 'div') {
+          const check = makeEl('input');
+          const btn = makeEl('button');
+          const small = makeEl('small');
+          const thumb = makeEl('span');
+          thumb.dataset = { index: '0' };
+          node.querySelector = (s) => {
+            if (s === 'input') return check;
+            if (s === 'button') return btn;
+            if (s === 'small') return small;
+            if (s === '.po-thumb') return thumb;
+            return null;
+          };
+          Object.defineProperty(node, 'innerHTML', {
+            set(html) {
+              const m = String(html).match(/data-index="(\\d+)"/);
+              if (m) thumb.dataset.index = m[1];
+            },
+            get() { return ''; },
+          });
+        }
+        return node;
+      },
+    };
+    globalThis.$ = () => makeEl('div');
+    """ + "\n" + page_ocr_src
+
+    res = _run_js(
+        """
+        const toasts = [];
+        globalThis.toast = (msg, kind) => toasts.push({ msg, kind });
+        let confirmCalls = [];
+        let confirmReturn = true;
+        globalThis.confirmAction = async (title, detail) => {
+          confirmCalls.push({ title, detail });
+          return confirmReturn;
+        };
+
+        const doc = { kb: 'theory', project: '', relative_path: 'mix.pdf', filename: 'mix.pdf', doc_id: 1 };
+        const launcher = { focus() {} };
+
+        // Case 1: Fresh 2-page PDF -> pre-selected -> 1-click #po-save runs OCR + saves + auto-closes with 0 popups
+        let calls = [];
+        globalThis.api = async (_url, opts) => {
+          const body = JSON.parse(opts.body);
+          calls.push(body);
+          if (body.action === 'open') {
+            return {
+              token: 't1', read_only: false, whole: false, total: 4, available: true,
+              pages: [
+                { page: 2, existing: '', prior: '', ignored: false, text: '', draft: null, regions: [] },
+                { page: 3, existing: '', prior: '', ignored: false, text: '', draft: null, regions: [] },
+              ],
+            };
+          }
+          if (body.action === 'ocr') return { text: '第' + body.page + '页正文', regions: [] };
+          if (body.action === 'save') {
+            return { ok: true, remaining: 0, indexed: 2, saved: body.texts };
+          }
+          return { ok: true };
+        };
+
+        await window.PageOCR.open(doc, launcher);
+        const d1 = currentDialog;
+        const c1InitLabel = d1.querySelector('#po-save').textContent;
+        const c1InitDisabled = d1.querySelector('#po-save').disabled;
+        const c1RecogLabel = d1.querySelector('#po-recognize').textContent;
+        await d1.querySelector('#po-save').onclick();
+        const c1Closed = !d1.open;
+        const c1ConfirmCount = confirmCalls.length;
+        const c1Actions = calls.map((c) => c.action);
+        const c1SavedPages = calls.find((c) => c.action === 'save')?.pages;
+        const c1Toast = toasts[toasts.length - 1]?.msg || '';
+
+        // Case 2: Partial OCR failure -> saves succeeded page 2, stays open on failed page 3 with error
+        calls = [];
+        confirmCalls = [];
+        globalThis.api = async (_url, opts) => {
+          const body = JSON.parse(opts.body);
+          calls.push(body);
+          if (body.action === 'open') {
+            return {
+              token: 't2', read_only: false, whole: false, total: 4, available: true,
+              pages: [
+                { page: 2, existing: '', prior: '', ignored: false, text: '', draft: null, regions: [] },
+                { page: 3, existing: '', prior: '', ignored: false, text: '', draft: null, regions: [] },
+              ],
+            };
+          }
+          if (body.action === 'ocr') {
+            if (body.page === 3) throw new Error('没有识别到文字');
+            return { text: '清晰页文字', regions: [] };
+          }
+          if (body.action === 'save') return { ok: true, remaining: 1, indexed: 1, saved: body.texts };
+          return { ok: true };
+        };
+        await window.PageOCR.open(doc, launcher);
+        const d2 = currentDialog;
+        await d2.querySelector('#po-save').onclick();
+        const c2StillOpen = d2.open;
+        const c2SavedPages = calls.find((c) => c.action === 'save')?.pages;
+        const c2Msg = d2.querySelector('#po-message').textContent;
+        const c2ConfirmCount = confirmCalls.length;
+        // 1-click ignore on failed page 3 -> no popup needed (not manually edited)
+        await d2.querySelector('#po-ignore').onclick();
+        const c2IgnoreConfirmCount = confirmCalls.length;
+        const c2AfterIgnoreCount = d2.querySelector('#po-count').textContent;
+        // 1-click restore -> no popup needed
+        await d2.querySelector('#po-undo').onclick();
+        const c2UndoConfirmCount = confirmCalls.length;
+        const c2AfterUndoCount = d2.querySelector('#po-count').textContent;
+        d2.close();
+
+        // Case 3: Batch draft on page 2 + unrecognized page 3 -> pre-selects ONLY draft page 2; 1-click saves without re-OCR
+        calls = [];
+        confirmCalls = [];
+        globalThis.api = async (_url, opts) => {
+          const body = JSON.parse(opts.body);
+          calls.push(body);
+          if (body.action === 'open') {
+            return {
+              token: 't3', read_only: false, whole: false, total: 4, available: true,
+              pages: [
+                { page: 2, existing: '', prior: '', ignored: false, text: '', draft: '草稿文字', regions: [] },
+                { page: 3, existing: '', prior: '', ignored: false, text: '', draft: null, regions: [] },
+              ],
+            };
+          }
+          if (body.action === 'save') return { ok: true, remaining: 1, indexed: 1, saved: body.texts };
+          return { ok: true };
+        };
+        await window.PageOCR.open(doc, launcher);
+        const d3 = currentDialog;
+        const c3InitLabel = d3.querySelector('#po-save').textContent;
+        // Manual edit + ignore triggers guard
+        d3.querySelector('#po-text').value = '手改后的文字';
+        d3.querySelector('#po-text').oninput();
+        confirmReturn = false;
+        await d3.querySelector('#po-ignore').onclick();
+        const c3EditedIgnoreGuarded = confirmCalls.length === 1;
+        // Clicking #po-save saves directly without OCR or popup
+        confirmCalls = [];
+        await d3.querySelector('#po-save').onclick();
+        const c3OcrCalls = calls.filter((c) => c.action === 'ocr').length;
+        const c3SavedPages = calls.find((c) => c.action === 'save')?.pages;
+        const c3SaveConfirmCount = confirmCalls.length;
+        d3.close();
+
+        // Stop must not implicitly reselect the rest when saving the completed draft.
+        calls = [];
+        globalThis.api = async (_url, opts) => {
+          const body = JSON.parse(opts.body);
+          calls.push(body);
+          if (body.action === 'open') return {
+            token: 't4', read_only: false, whole: false, total: 4, available: true,
+            pages: [2,3].map(page=>({page,existing:'',prior:'',ignored:false,text:'',draft:null,regions:[]})),
+          };
+          if (body.action === 'ocr') {
+            currentDialog.querySelector('#po-stop').onclick();
+            return { text: '核对后保留', regions: [] };
+          }
+          if (body.action === 'save') return {ok:true,remaining:1,indexed:1,saved:body.texts};
+          return {ok:true};
+        };
+        await window.PageOCR.open(doc, launcher);
+        const d4=currentDialog;
+        await d4.querySelector('#po-save').onclick();
+        const stoppedLabel=d4.querySelector('#po-save').textContent;
+        const stoppedActions=calls.map(c=>c.action);
+        await d4.querySelector('#po-save').onclick();
+        const afterStop=calls.map(c=>c.action);
+        const stoppedPages=calls.find(c=>c.action==='save')?.pages;
+        d4.close();
+
+        // Unedited, persisted drafts are already valuable. Count affected
+        // pages, not edits, and never send an ignore request on cancellation.
+        calls = [];
+        confirmCalls = [];
+        confirmReturn = false;
+        globalThis.api = async (_url, opts) => {
+          const body = JSON.parse(opts.body);
+          calls.push(body);
+          if (body.action === 'open') return {
+            token: 't5', read_only: false, whole: false, total: 4, available: true,
+            pages: [2,3,4].map(page=>({
+              page, existing:'',prior:'',ignored:false,text:'',regions:[],
+              draft:page===2?'本机草稿':page===3?'远程草稿':null,cloud_draft:page===3,
+            })),
+          };
+          if (body.action === 'ocr') return {text:'仅识别的本机草稿',regions:[]};
+          return {ok:true,remaining:0};
+        };
+        await window.PageOCR.open(doc, launcher);
+        const d5=currentDialog;
+        const checks=d5.querySelector('#po-list')._children.map(el=>el.querySelector('input'));
+        await d5.querySelector('#po-ignore').onclick();
+        const onCancel={
+          actions:calls.map(c=>c.action), selected:checks.map(el=>el.checked),
+          text:d5.querySelector('#po-text').value,
+        };
+        checks[1].checked=false;
+        checks[1].onchange();
+        await d5.querySelector('#po-ignore').onclick();
+        d5.querySelector('#po-all').onclick();
+        // An edit on top of a saved draft must not count as another lost page.
+        d5.querySelector('#po-text').value='人工核改';
+        d5.querySelector('#po-text').oninput();
+        await d5.querySelector('#po-ignore').onclick();
+        await d5.querySelector('#po-recognize').onclick();
+        confirmReturn=true;
+        await d5.querySelector('#po-ignore').onclick();
+        const discardMessages=confirmCalls.map(call=>call.detail);
+        const discarded=calls.filter(c=>c.action==='ignore');
+        d5.close();
+
+        // Park the dialog during a partial save. Returning must show the
+        // failed page and its retry controls instead of the old progress.
+        calls=[];
+        globalThis.api=async (_url,opts)=>{
+          const body=JSON.parse(opts.body);
+          calls.push(body.action);
+          if(body.action==='open') return {
+            token:'t6',read_only:false,whole:false,total:3,available:true,
+            pages:[2,3].map(page=>({page,existing:'',prior:'',ignored:false,text:'',draft:null,regions:[]})),
+          };
+          if(body.action==='ocr'){
+            if(body.page===3) throw new Error('test failure');
+            return {text:'正确页面',regions:[]};
+          }
+          if(body.action==='save'){
+            await currentDialog.querySelector('#po-done').onclick();
+            return {ok:true,remaining:1,saved:body.texts};
+          }
+          return {ok:true};
+        };
+        await window.PageOCR.open(doc,launcher);
+        const d6=currentDialog;
+        await d6.querySelector('#po-save').onclick();
+        const parked=!d6.open;
+        const alert=toasts[toasts.length-1];
+        await window.PageOCR.open(doc,launcher);
+        const afterPark={parked,alert,actions:calls,open:d6.open,
+          message:d6.querySelector('#po-message').textContent,
+          retry:d6.querySelector('#po-save').textContent};
+        d6.close();
+        __out({
+          afterPark, discardMessages, discarded, onCancel,
+          stoppedLabel, stoppedActions, afterStop, stoppedPages,
+          c1InitLabel,
+          c1InitDisabled,
+          c1RecogLabel,
+          c1Closed,
+          c1ConfirmCount,
+          c1Actions,
+          c1SavedPages,
+          c1Toast,
+          c2StillOpen,
+          c2SavedPages,
+          c2Msg,
+          c2ConfirmCount,
+          c2IgnoreConfirmCount,
+          c2AfterIgnoreCount,
+          c2UndoConfirmCount,
+          c2AfterUndoCount,
+          c3InitLabel,
+          c3EditedIgnoreGuarded,
+          c3OcrCalls,
+          c3SavedPages,
+          c3SaveConfirmCount,
+        });
+        """,
+        tmp_path,
+        setup_js=setup_js,
+        preload_app=False,
+    )
+
+    result = res["afterPark"]
+    assert result["parked"] and result["open"] and result["actions"] == ["open", "ocr", "ocr", "save"]
+    assert result["alert"]["kind"] == "error" and "另有 1 页未完成" in result["message"]
+    assert result["message"] == result["alert"]["msg"] and "重试并入库 1 页" in result["retry"]
+
+    assert res["onCancel"] == {"actions": ["open"], "selected": [True, True, False], "text": "本机草稿"}
+    both, local, edited, fresh = res["discardMessages"]
+    assert "所选 2 页中，有 2 页" in both and "1 页云端 OXR 草稿" in both
+    assert "所选 1 页中，有 1 页" in local and "云端" not in local
+    assert "所选 3 页中，有 2 页" in edited
+    assert "所选 3 页中，有 3 页" in fresh and "1 页云端 OXR 草稿" in fresh
+    assert all("无法找回" in text for text in res["discardMessages"])
+    assert res["discarded"] == [
+        {"action": "ignore", "task_id": "page-1", "token": "t5", "pages": [2, 3, 4], "confirmed": True}
+    ]
+    assert res["stoppedLabel"] == "确认入库 1 页"
+    assert res["stoppedActions"] == ["open", "ocr"]
+    assert res["afterStop"] == ["open", "ocr", "save"]
+    assert res["stoppedPages"] == [2]
+    assert res["c1InitLabel"] == "确认补扫并入库 2 页"
+    assert res["c1InitDisabled"] is False
+    assert res["c1RecogLabel"] == "仅识别核对"
+    assert res["c1Closed"] is True
+    assert res["c1ConfirmCount"] == 0
+    assert res["c1Actions"] == ["open", "ocr", "ocr", "save", "close"]
+    assert res["c1SavedPages"] == [2, 3]
+    assert "已补入 2 页" in res["c1Toast"]
+
+    assert res["c2StillOpen"] is True
+    assert res["c2SavedPages"] == [2]
+    assert "已补入 1 页" in res["c2Msg"] and "另有 1 页未完成" in res["c2Msg"]
+    assert res["c2ConfirmCount"] == 0
+    assert res["c2IgnoreConfirmCount"] == 0
+    assert res["c2AfterIgnoreCount"] == "待处理 0 / 2"
+    assert res["c2UndoConfirmCount"] == 0
+    assert res["c2AfterUndoCount"] == "待处理 1 / 2"
+
+    assert res["c3InitLabel"] == "确认入库 1 页"
+    assert res["c3EditedIgnoreGuarded"] is True
+    assert res["c3OcrCalls"] == 0
+    assert res["c3SavedPages"] == [2]
+    assert res["c3SaveConfirmCount"] == 0

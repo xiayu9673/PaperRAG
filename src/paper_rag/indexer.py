@@ -309,7 +309,7 @@ def _stop_check(cancelled):
 class _SyncPlan:
     """One locked scan. A task receipt alone is never proof of a usable index."""
 
-    def __init__(self, engine, report, force, only_files, completed_files, event_cb):
+    def __init__(self, engine, report, force, only_files, completed_files, event_cb, ocr_outputs=None):
         self.engine = engine
         self.report = report
         self.event_cb = event_cb
@@ -318,6 +318,7 @@ class _SyncPlan:
         self.allow_reset = force and only_files is None
         self.pending = None if only_files is None else {normalize_nfc(f) for f in only_files}
         self.completed = completed_files or {}
+        self.ocr_outputs = dict(ocr_outputs or {})
         self.signatures = {pdf: engine.sync_index_signature(report.kb, pdf=pdf) for pdf in (False, True)}
 
     def select(self, name):
@@ -336,7 +337,42 @@ class _SyncPlan:
             raise InputProblem("同步期间索引设置已变化，请重新同步。")
         return self.signatures[pdf]
 
-    def reusable(self, prev, path, name, file_hash, old_pages, broken):
+    def record_ocr(self, name, pdf_hash, staged):
+        # The sibling is generated after the scan. Bind it to this PDF before
+        # the atomic rename, using the exact bytes on disk (including CRLF).
+        pair = pdf_hash, recognition_guard.digest(staged)
+        self.ocr_outputs[name] = pair
+        if self.event_cb is not None:
+            self.event_cb({"stage": "sync", "substage": "local_ocr", "file": name, "auto_ocr": pair})
+
+    def check_ocr(self, name, path, file_hash):
+        """Only the original job's own output may accompany a PDF-only retry."""
+        if name not in self.ocr_outputs:
+            return None
+        pdf_hash, side_hash = self.ocr_outputs[name]
+        side = path.with_suffix(".ocr.md")
+        version = recognition_guard.version(side) if file_hash == pdf_hash else None
+        if not version or version[1] != side_hash or not recognition_guard.matches(side, path):
+            raise InputProblem("原 PDF 或自动识别稿已变化或移走。请核对文件后重新同步。")
+        return side
+
+    def has_derived(self, path, root, project):
+        if path.suffix.lower() != ".pdf":
+            return False
+        store = self.engine.get_store(self.report.kb)
+        rel = find_valid_derived_text(path, root, store, project)
+        if not rel:
+            return False
+        if self.pending is None:
+            return True
+        # On a partial retry a newly appeared sidecar is outside our worklist.
+        # Its presence on disk alone must not suppress the scan warning.
+        side = root / rel
+        indexed = store.indexed_source(str(side.resolve()))
+        return bool(indexed and indexed["chunk_count"] and indexed["project"] == project
+                    and indexed["file_hash"] == compute_file_sha256(side))
+
+    def reusable(self, prev, path, name, file_hash, old_pages, broken, existing):
         if (prev["file_hash"] != file_hash or not prev.get("native_layout", 1)
                 or prev["doc_id"] in broken or needs_derived_page_index(path, prev)):
             return False
@@ -348,6 +384,13 @@ class _SyncPlan:
             # metadata updates. Only a finished file can be skipped on retry.
             if self.completed.get(name) != file_hash or signed != signature:
                 return False
+            if name in self.ocr_outputs:
+                side = existing.get(str(path.with_suffix(".ocr.md").resolve()))
+                if (not side or side["project"] != prev["project"]
+                        or side["file_hash"] != self.ocr_outputs[name][1] or not side["chunk_count"]
+                        or side["doc_id"] in broken or side["index_signature"] != self.signatures[False]):
+                    return False
+                self.report.note_searchable(name, path)
             # A late dimension mismatch must never erase already resumed rows.
             self.allow_reset = False
             return True
@@ -1212,6 +1255,8 @@ class DualKnowledgeEngine:
     def _maybe_auto_local_ocr(
         self,
         *,
+        plan: _SyncPlan,
+        file_hash: str,
         file_path: Path,
         root_dir: Path,
         read_only: bool,
@@ -1225,6 +1270,8 @@ class DualKnowledgeEngine:
         event_cb: Callable[[dict[str, Any]], None] | None,
     ) -> tuple[Path | None, list[str]]:
         """Auto-run local offline OCR for short pure-scanned PDFs in writable dirs; fallback on low quality."""
+        if display_name in plan.ocr_outputs:
+            return plan.check_ocr(display_name, file_path, file_hash), warnings
         cfg = self.config.parsing
         if (
             read_only or page_reviewed
@@ -1265,6 +1312,7 @@ class DualKnowledgeEngine:
         def validate_auto(staged, pages):
             if out_path.exists() or count_effective_ocr_chars(staged) < max(1, pages) * cfg.auto_local_ocr_min_chars_per_page:
                 raise ValueError("自动识别内容不足或已有识别稿。")
+            plan.record_ocr(display_name, file_hash, staged)
 
         def _on_auto_ocr(evt: dict[str, Any]) -> None:
             if event_cb is None:
@@ -1302,8 +1350,12 @@ class DualKnowledgeEngine:
             from paper_rag.scan_proof import store_ocr
             store_ocr(self.studio_store, "primary" if source_project else "theory", source_project,
                       normalize_nfc(file_path.relative_to(root_dir).as_posix()), res, epoch)
-            return res.output_md, warnings
+            return plan.check_ocr(display_name, file_path, file_hash), warnings
         except Exception:
+            if display_name in plan.ocr_outputs:
+                # Once output has been staged, a publication or bookkeeping
+                # failure must leave this PDF eligible for recovery.
+                raise
             updated = list(warnings)
             updated.append("自动本地 OCR 识别失败，建议改用云端 OXR 深度解析。")
             return None, updated
@@ -1329,6 +1381,7 @@ class DualKnowledgeEngine:
         ocr_pair: tuple[Path, Path] | None = None,
         only_files: set[str] | None = None,
         completed_files: dict[str, str] | None = None,
+        ocr_outputs: dict[str, tuple[str, str]] | None = None,
     ) -> SyncReport:
         """Sync theory sources. Targeted retries take the relative names in report.errors."""
         if ocr_pair is not None and force_reindex:
@@ -1347,6 +1400,7 @@ class DualKnowledgeEngine:
                     ocr_pair=ocr_pair,
                     only_files=only_files,
                     completed_files=completed_files,
+                    ocr_outputs=ocr_outputs,
                 )
         finally:
             self._theory_sync_lock.release()
@@ -1411,12 +1465,13 @@ class DualKnowledgeEngine:
         ocr_pair: tuple[Path, Path] | None = None,
         only_files: set[str] | None = None,
         completed_files: dict[str, str] | None = None,
+        ocr_outputs: dict[str, tuple[str, str]] | None = None,
     ) -> SyncReport:
         self.reload_config_if_changed()
         self.config.ensure_directories()
         report = SyncReport(kb="theory")
 
-        plan = _SyncPlan(self, report, force_reindex, only_files, completed_files, event_cb)
+        plan = _SyncPlan(self, report, force_reindex, only_files, completed_files, event_cb, ocr_outputs)
         if only_files is not None and not only_files:
             plan.scanned(0)
             return report
@@ -1454,7 +1509,8 @@ class DualKnowledgeEngine:
             try:
                 file_hash = compute_file_sha256(file_path)
                 file_stat = file_path.stat()
-            except OSError as exc:
+                plan.check_ocr(rel_path, file_path, file_hash)
+            except (OSError, InputProblem) as exc:
                 report.errors.append({"file": rel_path, "error": explain(exc, "index")})
                 continue
 
@@ -1470,7 +1526,7 @@ class DualKnowledgeEngine:
                 and prev["topic"] == topic
                 and prev["relative_path"] == rel_path
                 and (file_path.suffix.lower() == ".pdf" or not imported_title or prev["title"] == imported_title)
-                and plan.reusable(prev, file_path, rel_path, file_hash, old_pages, broken)
+                and plan.reusable(prev, file_path, rel_path, file_hash, old_pages, broken, existing)
             ):
                 if prev.get("source_stamp") != source_stamp(file_stat):
                     self.theory_store.update_document_mtime(source_str, file_stat.st_mtime, source_stamp(file_stat))
@@ -1580,6 +1636,7 @@ class DualKnowledgeEngine:
 
                 _unchanged(file_path, file_stat, file_hash)
                 derived_ocr_md, warnings = self._maybe_auto_local_ocr(
+                    plan=plan, file_hash=file_hash,
                     page_reviewed=reviewed or bool(prev and not prev.get("native_layout", 1)
                                                    and prev["file_hash"] == file_hash),
                     file_path=file_path,
@@ -1626,11 +1683,11 @@ class DualKnowledgeEngine:
                 if batch_meta is not None:
                     report.batched_files.append(batch_meta)
 
-                if derived_ocr_md is not None and derived_ocr_md.is_file():
+                if derived_ocr_md is not None:
                     d_source = str(derived_ocr_md.resolve())
                     seen_sources.add(d_source)
                     d_rel = normalize_nfc(derived_ocr_md.relative_to(self.config.theory_dir).as_posix())
-                    d_hash = compute_file_sha256(derived_ocr_md)
+                    d_hash = plan.ocr_outputs[rel_path][1]
                     d_stat = derived_ocr_md.stat()
                     (
                         d_title, d_author, d_pages, d_warn, d_chunks, d_emb, _, _,
@@ -1685,12 +1742,7 @@ class DualKnowledgeEngine:
                     if eff_warnings:
                         report.warnings.append({"file": rel_path, "warnings": eff_warnings})
                 elif upsert_kwargs["warnings"]:
-                    has_derived = (
-                        file_path.suffix.lower() == ".pdf"
-                        and find_valid_derived_text(
-                            file_path, self.config.theory_dir, self.theory_store, ""
-                        ) is not None
-                    )
+                    has_derived = plan.has_derived(file_path, self.config.theory_dir, "")
                     eff_warnings, _ = filter_scanned_warnings(upsert_kwargs["warnings"], has_derived)
                     if eff_warnings:
                         report.warnings.append({"file": rel_path, "warnings": eff_warnings})
@@ -1760,6 +1812,7 @@ class DualKnowledgeEngine:
         ocr_pair: tuple[Path, Path] | None = None,
         only_files: set[str] | None = None,
         completed_files: dict[str, str] | None = None,
+        ocr_outputs: dict[str, tuple[str, str]] | None = None,
     ) -> SyncReport:
         """Incrementally sync project-scoped primary source folders into `primary.db` (serialized).
 
@@ -1787,6 +1840,7 @@ class DualKnowledgeEngine:
                     ocr_pair=ocr_pair,
                     only_files=only_files,
                     completed_files=completed_files,
+                    ocr_outputs=ocr_outputs,
                 )
         finally:
             self._primary_sync_lock.release()
@@ -1801,11 +1855,12 @@ class DualKnowledgeEngine:
         ocr_pair: tuple[Path, Path] | None = None,
         only_files: set[str] | None = None,
         completed_files: dict[str, str] | None = None,
+        ocr_outputs: dict[str, tuple[str, str]] | None = None,
     ) -> SyncReport:
         self.reload_config_if_changed()
         self.config.ensure_directories()
         report = SyncReport(kb="primary", project=project)
-        plan = _SyncPlan(self, report, force_reindex, only_files, completed_files, event_cb)
+        plan = _SyncPlan(self, report, force_reindex, only_files, completed_files, event_cb, ocr_outputs)
         if only_files is not None and not only_files:
             plan.scanned(0)
             return report
@@ -1889,7 +1944,8 @@ class DualKnowledgeEngine:
                 try:
                     file_hash = compute_file_sha256(file_path)
                     file_stat = file_path.stat()
-                except OSError as exc:
+                    plan.check_ocr(display_name, file_path, file_hash)
+                except (OSError, InputProblem) as exc:
                     report.errors.append({"file": display_name, "error": explain(exc, "index")})
                     continue
 
@@ -1905,7 +1961,7 @@ class DualKnowledgeEngine:
                     and prev.get("sub_kb", "") == sub_kb
                     and prev["relative_path"] == rel_path
                     and (not imported_title or prev["title"] == imported_title)
-                    and plan.reusable(prev, file_path, display_name, file_hash, old_pages, broken)
+                    and plan.reusable(prev, file_path, display_name, file_hash, old_pages, broken, existing)
                 ):
                     if prev.get("source_stamp") != source_stamp(file_stat):
                         self.primary_store.update_document_mtime(source_str, file_stat.st_mtime, source_stamp(file_stat))
@@ -2022,6 +2078,7 @@ class DualKnowledgeEngine:
 
                 _unchanged(file_path, file_stat, file_hash)
                 derived_ocr_md, warnings = self._maybe_auto_local_ocr(
+                    plan=plan, file_hash=file_hash,
                     page_reviewed=reviewed or bool(prev and not prev.get("native_layout", 1)
                                                    and prev["file_hash"] == file_hash),
                     file_path=file_path,
@@ -2061,12 +2118,12 @@ class DualKnowledgeEngine:
                 if batch_meta is not None:
                     report.batched_files.append(batch_meta)
 
-                if derived_ocr_md is not None and derived_ocr_md.is_file():
+                if derived_ocr_md is not None:
                     d_source = str(derived_ocr_md.resolve())
                     seen_sources.add(d_source)
                     d_rel = normalize_nfc(derived_ocr_md.relative_to(item_proj_dir).as_posix())
                     d_display = f"{proj_name}/{d_rel}"
-                    d_hash = compute_file_sha256(derived_ocr_md)
+                    d_hash = plan.ocr_outputs[display_name][1]
                     d_stat = derived_ocr_md.stat()
                     (
                         d_title, d_author, d_pages, d_warn, d_chunks, d_emb, _, _,
@@ -2121,12 +2178,7 @@ class DualKnowledgeEngine:
                     if eff_warnings:
                         report.warnings.append({"file": display_name, "warnings": eff_warnings})
                 elif upsert_kwargs["warnings"]:
-                    has_derived = (
-                        file_path.suffix.lower() == ".pdf"
-                        and find_valid_derived_text(
-                            file_path, item_proj_dir, self.primary_store, proj_name
-                        ) is not None
-                    )
+                    has_derived = plan.has_derived(file_path, item_proj_dir, proj_name)
                     eff_warnings, _ = filter_scanned_warnings(upsert_kwargs["warnings"], has_derived)
                     if eff_warnings:
                         report.warnings.append({"file": display_name, "warnings": eff_warnings})

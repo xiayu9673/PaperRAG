@@ -142,7 +142,10 @@ window.SyncJobs = (() => {
           else jobs.delete(id);
         }
         for (const [id, meta] of pending) {
-          if (!meta.notFound) lookups.push(lookup(id));
+          // A slow inventory can finish after the short 404 retry window.
+          // Confirm the receipt via its alias, even if its task is already
+          // terminal and the notification no longer offers a query button.
+          if (!meta.notFound || listed.has(id)) lookups.push(lookup(id));
         }
         await Promise.all(lookups);
       } catch (err) { connectionError(err); }

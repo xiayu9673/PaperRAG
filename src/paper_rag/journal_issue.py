@@ -77,6 +77,11 @@ _EN = re.compile(
     rf"(?:vol\.?([0-9]{{1,3}}),?)?no\.?([0-9]{{1,2}})(?:,?({_YEAR}))?", re.I
 )
 _NUMERIC = re.compile(rf"({_YEAR})(?:[.·/]([0-9]{{1,2}})|\(([0-9]{{1,2}})\))")
+_BILINGUAL = re.compile(
+    rf"(.{{2,26}}?),?({_YEAR}),vol\.?([0-9]{{1,3}}),?no\.?([0-9]{{1,2}})"
+    r"(?:,([1-9][0-9]{0,4})[-\uf02d]([1-9][0-9]{0,4}))?", re.I,
+)
+_CITATION_LEAD = re.compile(r"^(?:见|详见|参见|另见|来源|引用|参考)|刊于|载于|发表于|摘自|转自|选自|刊登在")
 _DASHES = str.maketrans(dict.fromkeys("‐‑‒–—−⁃﹣", "-"))
 
 
@@ -141,6 +146,56 @@ def _side_titles(lines, width):
             prev = line
 
 
+def separate_side_imprint(lines, width, height):
+    """Separate a small stack of issue labels alongside an oversized article heading.
+
+    A broken character map can affect just the numerals. Isolate the stack
+    by geometry even then, without attempting to guess the unreadable values.
+    """
+    front = [l for l in lines if l.horizontal and l.size > 0 and l.box[1] < 0.26 * height]
+    for left in (False, True):
+        edge = [l for l in front if (l.box[2] <= 0.32 * width if left else l.box[0] >= 0.68 * width)]
+        edge.sort(key=lambda l: l.box[1])
+        for i, top in enumerate(edge[:24]):
+            name = _compact(top.text)
+            if not (_TITLE.fullmatch(name) or _SERIAL.fullmatch(name)):
+                continue
+            stack = edge[i:i + 4]
+            if len(stack) < 3:
+                break
+            values = [_compact(l.text) for l in stack]
+            if re.fullmatch(r"第.{1,3}卷", values[2]):
+                stack, values = stack[:3], values[:3]
+            # In a damaged font the digit slots can be punctuation, but a
+            # Han phrase or another byline must never disappear with the stack.
+            if not (re.fullmatch(r"第[^㐀-鿿]{1,3}卷", values[-1])
+                    and re.fullmatch(r"[^㐀-鿿]{4}[·./][^㐀-鿿]{1,2}", values[1])
+                    and (len(stack) == 3 or re.fullmatch(r"[^㐀-鿿]{1,16}", values[2]))):
+                continue
+            if not all(
+                0.75 * top.size <= b.size <= 1.3 * top.size
+                and abs(b.box[0] - top.box[0]) <= 2.5 * top.size
+                and 0.6 * top.size <= b.box[1] - a.box[1] <= 2.2 * top.size
+                for a, b in zip(stack, stack[1:])
+            ):
+                continue
+            xmin, xmax = min(l.box[0] for l in stack), max(l.box[2] for l in stack)
+            if not any(
+                l.size >= 1.6 * top.size and l.box[3] > top.box[1] and l.box[1] < stack[-1].box[3]
+                and (l.box[0] >= xmax if left else l.box[2] <= xmin)
+                and len(re.findall(r"[㐀-鿿]", l.text)) >= 3
+                for l in front
+            ):
+                continue
+            fields = {"venue": _venue(name)}
+            if match := _NUMERIC.fullmatch(values[1]):
+                fields.update(_numbers(year=match[1], issue=match[2] or match[3]))
+            if match := _CN.fullmatch(values[-1]):
+                fields.update(_numbers(**match.groupdict()))
+            return [l for l in lines if l not in stack], fields
+    return lines, {}
+
+
 def _imprint(text: str) -> tuple[dict[str, str], bool]:
     """Return only masthead-shaped fragments. Decimal forms need context."""
     if len(text) > 58:
@@ -158,6 +213,8 @@ def _imprint(text: str) -> tuple[dict[str, str], bool]:
     if "venue" in fields:
         fields["venue"] = _venue(fields["venue"])
         text = text.strip(",|")
+        if text.startswith("·") and _NUMERIC.fullmatch(text[1:]):
+            text = text[1:]
     if match := _TOTAL.search(text):
         fields.update(_numbers(total_issue=match[1]))
         text = (text[:match.start()] + text[match.end():]).strip(",|")
@@ -196,6 +253,10 @@ def extract_issue(
             continue
         page = f"PDF 第{number}页"
         bands = defaultdict(list)
+        if number <= 2 and not in_references:
+            lines, imprint = separate_side_imprint(lines, width, height)
+            for key, value in imprint.items():
+                record(key, value, page + "侧栏刊头", 4)
         for name in _side_titles(lines, width):
             record("venue", name, page + "侧栏", 4)
         trusted_bands = set()
@@ -254,6 +315,17 @@ def extract_issue(
             # A collection can print a serial number without a year. Do not
             # infer its year from the PDF creation date or a reference.
             for part in parts:
+                if number == 1 and label == "页眉" and not in_references:
+                    match = _BILINGUAL.fullmatch(part)
+                    if (match and not _CITATION_LEAD.search(match[1])
+                            and (_TITLE.fullmatch(match[1]) or _SERIAL.fullmatch(match[1]))):
+                        name, year, volume, issue, start, end = match.groups()
+                        fields = _numbers(year=year, volume=volume, issue=issue)
+                        if len(fields) == 3:
+                            fields["venue"] = _venue(name)
+                            if start and 0 <= int(end) - int(start) < 500:
+                                fields["journal_page_range"] = f"{start}-{end}"
+                            band.append((fields, False))
                 serial = re.fullmatch(r"(.{4,12})第([1-9][0-9]{0,3})期", part)
                 if serial and _SERIAL.fullmatch(serial[1]):
                     band.append((dict(venue=serial[1], issue=serial[2]), False))

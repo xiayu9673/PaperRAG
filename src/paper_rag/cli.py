@@ -13,6 +13,7 @@ from paper_rag.config import add_mounted_primary_project, load_config, validate_
 from paper_rag.feedback import InputProblem, explain
 from paper_rag.indexer import DualKnowledgeEngine
 from paper_rag.platform_utils import ensure_utf8_console
+from paper_rag.sync_locks import MUTATION_BUSY
 
 
 def _load_cli_config(config_arg: str | None):
@@ -123,9 +124,8 @@ def _cmd_status(args: argparse.Namespace) -> int:
 
 def _cmd_mount_primary(args: argparse.Namespace) -> int:
     cfg = _load_cli_config(args.config)
-    from paper_rag.sync_locks import MUTATION_BUSY, mutation_lock
 
-    with mutation_lock(cfg, "primary") as owns:
+    with sync_jobs.project_mutation(cfg, args.project_name) as owns:
         if not owns:
             raise InputProblem(MUTATION_BUSY)
         target = add_mounted_primary_project(
@@ -153,8 +153,11 @@ def _cmd_seed_templates(args: argparse.Namespace) -> int:
     cfg = _load_cli_config(args.config)
     engine = DualKnowledgeEngine(cfg)
     try:
-        t_created = engine.seed_theory_templates()
-        p_created = engine.seed_primary_project_templates(clean_project)
+        with sync_jobs.project_mutation(cfg, clean_project, templates=True) as owns:
+            if not owns:
+                raise InputProblem(MUTATION_BUSY)
+            t_created = engine.seed_theory_templates()
+            p_created = engine.seed_primary_project_templates(clean_project)
         print(
             json.dumps(
                 {

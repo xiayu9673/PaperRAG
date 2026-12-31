@@ -3588,28 +3588,7 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
 
     // Chunks Pane
     const chunkPane = $("drawer-tab-chunks");
-    if (!doc.chunks.length) {
-      chunkPane.innerHTML = `
-        <div class="empty-state">
-          <p>该文档尚未入库或未提取到文本切片。</p>
-          <button class="btn btn-primary btn-sm" id="btn-drawer-sync-now">立即同步并查看切片</button>
-        </div>
-      `;
-      $("btn-drawer-sync-now")?.addEventListener("click", async (e) => {
-        const btn = e.currentTarget;
-        if (!btn || btn.disabled) return;
-        try {
-          const result = await runSync(kb, project, { triggerBtn: btn });
-          if (result?.unconfirmed || result?.already_running) return showNotificationCenter(true);
-          if (result?.task && result.task.status !== "done") return;
-          if (state.drawerDoc === doc && state.drawerActiveTab === "chunks") {
-            await openDocDrawer(kb, project, rel_path, "chunks");
-          }
-        } catch (err) {
-          toast(issueMessage(err), "error");
-        }
-      });
-    } else {
+    function renderChunks(doc) {
       const limitBanner =
         doc.chunk_count > doc.chunks.length
           ? `<div class="readonly-banner">当前展示前 ${doc.chunks.length} 条 / 共 ${doc.chunk_count} 个检索切片。</div>`
@@ -3629,6 +3608,58 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
         `
           )
           .join("");
+    }
+    if (doc.chunks.length) {
+      renderChunks(doc);
+    } else {
+      chunkPane.innerHTML = `
+        <div class="empty-state">
+          <p>该文档尚未入库或未提取到文本切片。</p>
+          <button class="btn btn-primary btn-sm" id="btn-drawer-sync-now">立即同步并查看切片</button>
+        </div>
+      `;
+      $("btn-drawer-sync-now")?.addEventListener("click", async (e) => {
+        const btn = e.currentTarget;
+        if (!btn || btn.disabled) return;
+        const current = () => reqSeq === state.drawerReqSeq && state.drawerDoc === doc &&
+          state.drawerActiveTab === "chunks";
+        try {
+          const result = await runSync(kb, project, { triggerBtn: btn });
+          if (!current() || !result) return;
+          if (result.unconfirmed || result.already_running) return showNotificationCenter(true);
+          if (result.task && result.task.status !== "done") return;
+          const projectChanged = () => kb === "primary" && expectedProject && projectRef(project) !== expectedProject;
+          if (projectChanged()) throw new StudioProblem("资料项目已变化，请刷新后重新打开。");
+          // The inspector stays editable during sync. Reopening it would clear
+          // unsaved annotations or race an automatic reading-note save.
+          const editing = save?.disabled || state.readingNoteDirty || state.readingNoteSavingDoc === doc ||
+            $("ann-year").value !== (ann.year_or_date || "") ||
+            $("ann-author").value !== (ann.author_or_role || "") ||
+            $("ann-tags").value !== (ann.tags || []).join(", ") ||
+            $("ann-note").value !== (ann.note || "") ||
+            (!$("ann-clean-status").disabled && $("ann-clean-status").value !== (ann.clean_status || "raw"));
+          if (!editing) return await openDocDrawer(kb, project, rel_path, "chunks");
+          btn.disabled = true;
+          const fresh = await api(`/api/file/preview?${qs}`);
+          if (!current()) return;
+          if (projectChanged() || fresh.kb !== kb || fresh.relative_path !== doc.relative_path ||
+              (kb === "primary" && (fresh.project !== project || fresh.project_ref !== doc.project_ref)) ||
+              (doc.pdf_revision && fresh.pdf_revision !== doc.pdf_revision)) {
+            throw new StudioProblem("资料已变化，请先保留修改，再核对原件。");
+          }
+          if (fresh.chunks.length) {
+            doc.chunks = fresh.chunks;
+            doc.chunk_count = fresh.chunk_count;
+            doc.chunks_source_rel_path = fresh.chunks_source_rel_path;
+            $("drawer-chunk-count").textContent = String(doc.chunk_count || doc.chunks.length);
+            renderChunks(doc);
+          }
+        } catch (err) {
+          if (current()) toast(issueMessage(err), "error");
+        } finally {
+          if (btn.isConnected) btn.disabled = false;
+        }
+      });
     }
 
     const effectiveTab =
@@ -7656,6 +7687,7 @@ async function runSync(kb = "all", project = null, { triggerBtn = null, retryTas
       "success"
     );
     await refreshAfterChange();
+    return resp;
   } catch (err) {
     if (!getTaskById(taskId)) toast(issueMessage(err), "error");
   } finally {

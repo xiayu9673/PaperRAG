@@ -23,10 +23,15 @@
   const keys = object => Object.keys(object);
   const edited = row => keys(row.choices).length > 0;
   const conflict = (row, key) => row.conflicts?.[key]?.length || chosen(row)?.conflicts.includes(key);
+  const pageWarning = row => chosen(row)?.page_warning ||
+    ([row.current.journal_page_range, row.suggested_page_range, chosen(row)?.fields.journal_page_range]
+      .some(pages => /[+,、]/.test((pages || "").normalize("NFKC")))
+      ? "不连续刊页不参与批选。请核对续页后单独选择。" : "");
   function safeFields(row) {
     const match = chosen(row);
     if (row.status !== "matched" || row.matches.length !== 1 || !match) return [];
     return match.safe.filter(key => Object.hasOwn(labels, key) && match.fields[key] &&
+      !(key === "journal_page_range" && pageWarning(row)) &&
       !row.choices[key] && !row.confirmed[key] && !conflict(row,key));
   }
 
@@ -72,8 +77,13 @@
       <strong>${label}</strong>
       <div>${esc(current || (saved ? "已留空" : "—"))}${hint(source)}${conflictText}
         ${saved ? hint("恢复自动后为 " + (row.automatic[key] || "空")) : ""}
-        ${pages ? hint("按原页推算 " + pages) : ""}</div>
-      <div>${esc(external || "—")}${external && !conflict(row,key) ?
+        ${key === "author" && match?.author_ambiguous
+          ? '<small class="bib-warn">请核对署名人数。多位作者可手动用顿号分隔。</small>' : ""}
+        ${pages ? hint("按原页推算 " + pages) : ""}
+        ${key === "journal_page_range" && pageWarning(row)
+          ? `<small class="bib-warn">${esc(pageWarning(row))}</small>` : ""}</div>
+      <div>${esc(external || "—")}${external && !conflict(row,key) &&
+        !(key === "journal_page_range" && pageWarning(row)) && !(key === "author" && match?.author_ambiguous) ?
         hint(!current ? "可补缺" : external === current ? "与当前一致" : "") : ""}</div>
       <div><select aria-label="${label}的核对决定">${options.map(mode =>
         `<option value="${mode}" ${entry?.mode === mode ? "selected" : ""}>${modes[mode] || "不更改"}</option>`).join("")}</select>
@@ -273,7 +283,7 @@
       list();
       detail();
       message(notice || (source.filename ?
-        "勾选文献后可批选值相同或待补的字段。冲突、多条候选和已有决定需逐项核对。" :
+        "勾选文献后可批选值相同或待补的字段。冲突、待核署名或刊页、多条候选和已有决定需逐项核对。" :
         "只在本机核对已同步的 PDF。确认后更新题录，保留原件与手写备注。"));
     }
 
@@ -492,7 +502,7 @@
       }
       list();
       detail();
-      message(`已勾选 ${total} 个字段，尚未写入。冲突、多条候选和已有决定均跳过。`);
+      message(`已勾选 ${total} 个字段，尚未写入。冲突、待核署名或刊页、多条候选和已有决定均跳过。`);
     };
     el("undo").onclick = undo;
     el("preview").onclick = review;

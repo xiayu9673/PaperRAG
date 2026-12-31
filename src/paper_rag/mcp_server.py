@@ -737,8 +737,6 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
                 return "单次批量检索最多支持 6 种问法。"
             eng = get_engine()
             rindex = get_review_bundle()[1] if edition in {"auto", "confirmed"} else None
-            if edition == "confirmed":
-                rindex = ConfirmedOnly(rindex)
             fetch_k = min(50, safe_top_k * 3) if (group_by_source or speaker or source_tier or len(q_list) > 1) else safe_top_k
 
             # Optional alias expansion from confirmed non-speaker glossary when project is specified
@@ -763,9 +761,8 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
                 for aq in alias_qs[:8]:
                     expanded_jobs.append((aq, True))
 
-            from paper_rag.ranking import primary_source_tier
             from paper_rag.evidence_resolver import canonical
-            from paper_rag.research.catalog import allows_speaker, material
+            from paper_rag.research.catalog import allows_speaker, primary_material, primary_tier_keys
             from paper_rag.review_text import _header as _parse_speaker_header
 
             draft_scope = source_roles.mode(exclude_drafts, source_tier)
@@ -775,6 +772,14 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
             tiers = {}
             seen_keys: set[tuple[str, str, str, str | int]] = set()
             with _primary_batch(eng, q_list, mode, rerank):
+                scope = {}
+                # The engine already applies working_draft before scoring.
+                if source_tier and source_tier != "working_draft":
+                    scope["source_keys"] = primary_tier_keys(eng, project, source_tier, edition, rindex)
+                    if not scope["source_keys"]:
+                        expanded_jobs = []
+                if edition == "confirmed":
+                    rindex = ConfirmedOnly(rindex)
                 for q_item, is_alias in expanded_jobs:
                     batch = eng.search_primary(
                         query=q_item,
@@ -789,20 +794,20 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
                         exact_phrase=exact_phrase,
                         rerank=False if is_alias else rerank,
                         review_index=rindex, draft_scope=draft_scope, timing_out=stats,
+                        **scope,
                     )
                     for h in batch:
                         key = h.project, canonical(h.relative_path)
                         if key not in kinds:
-                            kinds[key] = eng.studio_store.material_kind(*key)
+                            kinds[key], tiers[key] = primary_material(
+                                eng.studio_store, *key, "confirmed" if h.review_version else "original"
+                            )
                         kind = kinds[key]
                         if h.draft_basis:
                             tiers[key] = "working_draft"
                             if speaker or is_alias:
                                 continue
-                        elif kind:
-                            tiers[key] = material("primary", key[1], {"material_kind": kind},
-                                                  "confirmed" if h.review_version else "original")
-                        if source_tier and (tiers.get(key) or primary_source_tier(h)) != source_tier:
+                        if source_tier and tiers[key] != source_tier:
                             continue
                         if speaker:
                             if not allows_speaker(key[1], kind):
@@ -959,7 +964,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
     def get_chunk_context(
         kb: Literal["theory", "primary"],
         chunk_index: int,
-        doc_id: int | None = None,
+        doc_id: StrictInt | None = None,
         project: str | None = None,
         relative_path: str | None = None,
         window: int = 2,
@@ -1080,7 +1085,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
     @mcp.tool(annotations=read_only)
     def read_document_excerpt(
         kb: Literal["theory", "primary"],
-        doc_id: int | None = None,
+        doc_id: StrictInt | None = None,
         project: str | None = None,
         relative_path: str | None = None,
         start_chunk: int = 0,
@@ -1586,7 +1591,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         relative_path: str | None = None,
         project: str | None = None,
         edition: Literal["auto", "original", "confirmed"] = "auto",
-        doc_id: int | None = None,
+        doc_id: StrictInt | None = None,
         revision: str | None = None,
         max_bytes: int = 8192,
         cursor: str | None = None,
