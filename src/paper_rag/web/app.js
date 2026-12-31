@@ -7226,17 +7226,20 @@ function openMoveFileModal(kb, project, rel_path, onMoved=null) {
       const moveForm=root.querySelector("#modal-move-form");
       let ticket=null;
       if(typeable && moveForm.elements?.material_kind){
+        const folder=moveForm.elements.target_sub_kb;
+        folder.onchange=()=>{folder.dataset.chosen=folder.value;};
         moveForm.elements.material_kind.onchange=()=>{
           const kind=moveForm.elements.material_kind.value;
+          const status=moveForm.querySelector("[data-recognition]");
+          if(status)status.textContent=kind?"已手动选择「"+materialLabels[kind]+"」":"";
           const paths=(projObj.sub_kbs||[]).map(s=>s.sub_kb);
-          const selected=kind==="interview" && policyFolder(current) ? recommendedFolder(kind,paths):current;
-          moveForm.elements.target_sub_kb.innerHTML=filingOptions(kind,paths,selected);
+          folder.innerHTML=filingOptions(kind,paths,folder.dataset.chosen ?? current);
         };
         const detect=moveForm.querySelector("[data-reclassify]");
         if(detect)detect.onclick=async()=>{
           const submit=moveForm.querySelector("[type=submit]");
           const status=moveForm.querySelector("[data-recognition]");
-          const type=moveForm.elements.material_kind,folder=moveForm.elements.target_sub_kb;
+          const type=moveForm.elements.material_kind;
           detect.disabled=submit.disabled=type.disabled=folder.disabled=true;
           status.textContent="正在本机识别…";
           try{
@@ -7249,7 +7252,7 @@ function openMoveFileModal(kb, project, rel_path, onMoved=null) {
             const paths=(projObj.sub_kbs||[]).map(s=>s.sub_kb);
             type.value=row.kind==="unknown"?"":row.kind;
             type.required=true;
-            folder.innerHTML=filingOptions(type.value,paths,type.value?recommendedFolder(type.value,paths):current);
+            folder.innerHTML=filingOptions(type.value,paths,folder.dataset.chosen ?? (type.value?null:current));
             status.textContent=(type.value?"建议选用"+materialLabels[type.value]+"。":"需要你判断。")+row.reasons.join("，");
           }catch(err){status.textContent=issueMessage(err);}
           finally{detect.disabled=submit.disabled=type.disabled=folder.disabled=false;}
@@ -7498,8 +7501,8 @@ async function runSync(kb = "all", project = null, { triggerBtn = null } = {}) {
   }
 }
 
-const materialLabels={interview:"访谈转录",fieldnote:"田野笔记",minutes:"会议纪要",report:"工作总结",policy:"政策文件",other:"其他材料"};
-const materialFolders={interview:"01_访谈转录",fieldnote:"02_田野笔记",minutes:"会议纪要",report:"工作总结",policy:"03_政策与档案"};
+const materialLabels={interview:"访谈转录",fieldnote:"田野笔记",minutes:"会议纪要",report:"报告与总结",policy:"政策文件",other:"其他材料"};
+const materialFolders={interview:"01_访谈转录",fieldnote:"02_田野笔记",minutes:"会议纪要",report:"报告与总结",policy:"03_政策与档案"};
 function isTextMaterial(name){
   return /\.(?:txt|md|markdown|docx|srt|vtt|json)$/i.test(name) && !/\.(?:ocr|oxr|snapshot)\.md$/i.test(name);
 }
@@ -7517,7 +7520,8 @@ function recommendedFolder(kind, paths){
 }
 function filingOptions(kind, paths, chosen){
   const preferred=recommendedFolder(kind,paths);
-  const options=[...new Set(["",preferred,...paths])];
+  if(chosen==null || (kind==="interview" && policyFolder(chosen)))chosen=preferred;
+  const options=[...new Set(["",preferred,...paths,chosen])];
   return options.filter(p=>kind!=="interview" || !policyFolder(p)).map(p=>{
     const label=p?formatSubKbName(p)+(paths.includes(p)?"":"（新建）"):"未归类资料";
     return `<option value="${esc(p)}" ${p===chosen?"selected":""}>${esc(label)}</option>`;
@@ -7532,7 +7536,8 @@ function openMaterialImport(destination, initialFiles=null) {
   if(!current() || current().read_only)return toast("请先选择可写的一手资料项目。","error");
   const originalRef = current().project_ref;
   const paths=(current().sub_kbs||[]).map(s=>s.sub_kb).filter(Boolean);
-  const fixed=sub_kb==="__root__"?"":sub_kb;
+  // Empty means all project files. The explicit root is itself a filing choice.
+  const fixed=sub_kb==="__root__"?"":sub_kb || null;
   openModal("识别与确认归类 · "+formatProjectName(project),`
     <form class="modal-form rv-form material-import" id="material-import">
       ${initialFiles?"":'<label>选择一份或多份材料<input type="file" multiple id="review-upload" accept=".docx,.txt,.md,.markdown,.srt,.vtt,.json"></label>'}
@@ -7552,8 +7557,11 @@ function openMaterialImport(destination, initialFiles=null) {
       for(const row of box.querySelectorAll("[data-material-row]")){
         const skip=!row.querySelector("[data-keep]").checked;
         const kind=row.querySelector("[data-material-kind]"), folder=row.querySelector("[data-material-folder]");
-        const label=row.querySelector("[data-manual-choice]");
-        label.textContent=kind.value && kind.value!==results[Number(row.dataset.materialRow)].kind?"已手动选择"+materialLabels[kind.value]:"";
+        const info=results[Number(row.dataset.materialRow)];
+        const manual=kind.value && kind.value!==info.kind;
+        const label=row.querySelector(".material-recommendation");
+        label.textContent=kind.value ? (manual?"已手动选择":"建议类型")+"「"+materialLabels[kind.value]+"」" : "类型待判断";
+        row.querySelector("[data-material-reason]").hidden=!!manual;
         if(!skip){count++;if(!kind.value)pending++;}
         kind.disabled=folder.disabled=skip;
         row.querySelector("[data-policy-note]").hidden=skip || !policyFolder(folder.value);
@@ -7585,17 +7593,14 @@ function openMaterialImport(destination, initialFiles=null) {
         results=response.items;
         box.innerHTML=results.map((r,i)=>{
           const kind=r.kind==="unknown"?"":r.kind;
-          const suggested=recommendedFolder(kind,paths);
-          const chosen=fixed && !(kind==="interview" && policyFolder(fixed)) ? fixed : suggested;
           return `<article data-material-row="${i}">
             <label class="inline-check"><input type="checkbox" data-keep checked>
               <strong>${esc(texts[i].name)}</strong></label>
-            <div class="material-recommendation">${kind?"推荐归入"+esc(formatSubKbName(suggested)):"类型待判断"}${kind && fixed && chosen!==suggested?" · 已保留你选择的导入位置":""}</div>
-            <small>${esc(r.reasons.join("，"))}</small>
-            <small data-manual-choice></small>
+            <div class="material-recommendation"></div>
+            <small data-material-reason>${esc(r.reasons.join("，"))}</small>
             <div class="rv-pair">
               <label>材料类型<select data-material-kind>${materialOptions(kind)}</select></label>
-              <label>归入子库<select data-material-folder ${i===0?'id="review-upload-folder"':""}>${filingOptions(kind,paths,chosen)}</select></label>
+              <label>归入子库<select data-material-folder ${i===0?'id="review-upload-folder"':""}>${filingOptions(kind,paths,fixed)}</select></label>
             </div>
             <small data-policy-note hidden>归入「政策与档案」后会被视为已核验的参考资料，请确认已有依据。</small>
           </article>`;
@@ -7612,9 +7617,10 @@ function openMaterialImport(destination, initialFiles=null) {
       }
     }
     box.onchange=e=>{
+      if(e.target.hasAttribute("data-material-folder"))e.target.dataset.chosen=e.target.value;
       if(e.target.hasAttribute("data-material-kind")){
         const kind=e.target.value, folder=e.target.closest("article").querySelector("[data-material-folder]");
-        folder.innerHTML=filingOptions(kind,paths,recommendedFolder(kind,paths));
+        folder.innerHTML=filingOptions(kind,paths,folder.dataset.chosen ?? fixed);
       }
       update();
     };
@@ -7664,7 +7670,7 @@ async function uploadFiles(fileList, destination=null) {
     if (kb === "primary" && ref) fd.append("project_ref", ref);
     const folder = sub_kb === "__root__" ? "" : (sub_kb || "");
     if (!destination && kb==="primary" && docFiles.some(f=>isTextMaterial(f.name))) {
-      openMaterialImport({kb,project,sub_kb:folder,autoSync},allFiles);
+      openMaterialImport({kb,project,sub_kb,autoSync},allFiles);
       return;
     }
     if(destination?.decisions){

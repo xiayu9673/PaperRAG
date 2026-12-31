@@ -446,6 +446,20 @@ def exercise_archive(page, engine, base, requests):
     expect(loc('#review-files [data-file="01_访谈转录/新访谈.txt"]')).to_have_attribute("aria-pressed","true")
     expect(loc('#review-files [data-file*="村务观察"]')).to_have_count(0)
     assert (root/"02_田野笔记/村务观察.md").read_bytes()==note["buffer"]
+    loc('#primary-tree [data-sub="02_田野笔记"]').click()
+    loc("#file-upload-input").set_input_files(dict(name="示例村案例分析报告.md", mimeType="text/markdown",
+        buffer="治理如何转型？\n现状：修路。\n做法：集资。\n现状：路灯老旧。\n建议：维护。".encode()))
+    expect(loc("[data-material-kind]")).to_have_value("report")
+    expect(loc("[data-material-folder]")).to_have_value("02_田野笔记")
+    loc("[data-material-kind]").select_option("other")
+    expect(loc(".material-recommendation")).to_have_text("已手动选择「其他材料」")
+    expect(loc("[data-material-reason]")).to_be_hidden()
+    expect(loc("[data-material-folder]")).to_have_value("02_田野笔记")
+    loc("[data-material-folder]").select_option("")
+    loc("[data-material-kind]").select_option("fieldnote")
+    expect(loc("[data-material-folder]")).to_have_value("")
+    page.keyboard.press("Escape")
+    assert not (root/"02_田野笔记/示例村案例分析报告.md").exists()
     loc('#primary-tree [data-sub=""]').click()
     loc("#file-upload-input").set_input_files(dict(name="对话.txt",mimeType="text/plain",
         buffer="说话人 1 00:00:01\n是哪天？\n说话人 2 00:00:06\n嗯，我记得是昨天。".encode()))

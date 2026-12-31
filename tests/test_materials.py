@@ -201,3 +201,61 @@ def test_same_scope_no_change_sync_keeps_latest_and_preserves_failures(library):
         task = tracker.start_task("sync", "同步", steps=[])
         tracker.finish_task(task.task_id, meta_update={"no_changes":True})
     assert [r["title"] for r in tracker.snapshot()["recent"]] == ["同步", "变更", "失败"]
+
+
+@pytest.mark.parametrize("filename,body,expected", [
+    ("分析材料.txt", "这里发生了什么？\n现状：道路修好。\n做法：集资。\n现状：设备老化。\n建议：更新设施。", "unknown"),
+    ("说明.md", "沿革：谁来？\n模式：怎么引导？\n沿革：何时？\n模式：结果。", "unknown"),
+    ("提纲.txt", "问：\n答：", "unknown"),
+    ("调研表.txt", "规划：介绍区域资源。\n问：谁负责？\n答：我。\n规划：介绍区域需求。\n实务：选题方案。", "unknown"),
+    ("发言.txt", "问：\n今天下雨吗？\n答：\n下了。", "interview"),
+    ("行程.txt", "集合 00:01:00 出发\n参观 00:10:00 展厅", "unknown"),
+    ("简表.md", "甲方：上游\n乙方：下游\n甲方：是吗？\n乙方：待核", "unknown"),
+    ("访谈提纲.txt", "问：去哪儿？\n答：待填。", "unknown"),
+    ("问题集.txt", "问1：何时？\n问2：何地？\n问3：何人？", "unknown"),
+    ("村庄材料.txt", "项目简况\n问：哪一年？\n答：去年。\n" + "这里是调查员撰写的说明。\n"*15, "unknown"),
+    ("案例.docx", "示例村案例分析报告\n引言\n问：修路吗？\n答：是。\n结论与建议", "report"),
+    ("县域调研报告（修订版）.md", "摘要\n调查方法和材料\n问：什么？\n答：很好。\n结语", "report"),
+    ("走访田野笔记.md", "到村后记录了以下问答。\n问：何时？\n答：昨天。\n随后沿河考察。", "fieldnote"),
+    ("联席会议纪要.txt", "主持人：张某\n发言人：刘某\n主持人：王某\n发言人：李某", "minutes"),
+    ("附件.md", "# 田野笔记\n" + "村口观察记录。\n"*10 + "问：何时？\n答：上午。", "fieldnote"),
+    ("资料.txt", "小张：现在呢？\n小李：嗯，现在可以。\n小张：怎么做？", "interview"),
+    ("访谈转录.md", "王师傅：去过。\n小李：然后呢？\n王师傅：回家了。", "interview"),
+    ("材料.txt", "说话人1：你好。\n说话人2：欢迎。\n说话人1：谢谢。", "interview"),
+    ("转写.txt", "问：提到工作报告了吗？\n答：是。", "interview"),
+    ("调研报告.docx", TEXT, "unknown"),
+])
+def test_written_material_and_dialogue_boundaries(filename, body, expected):
+    info = classify(body, filename)
+    assert info["kind"] == expected, info
+    assert info["reasons"]
+    if expected == "unknown":
+        assert "发言标记交替" not in str(info)
+
+
+def test_report_docx_with_colon_headings_and_real_transcript_import(library):
+    client, engine, root = library
+    word = Document()
+    for line in ("治理如何转型？", "现状：青桥老化", "做法：先协商", "现状：改造中", "建议：公开账目"):
+        word.add_paragraph(line)
+    stream = io.BytesIO()
+    word.save(stream)
+    name = "示例村案例分析报告（个人精校版）.docx"
+    files = [("files", (name, stream.getvalue())), ("files", ("记录.txt", TEXT.encode()))]
+    rows = client.post(PREVIEW, data=dict(project="Alpha"), files=files).json()["items"]
+    assert [item["kind"] for item in rows] == ["report", "interview"]
+    assert "文件名" in str(rows[0]["reasons"])
+    assert "青桥" not in str(rows) and "示例村" not in str(rows)
+    assert not list(root.iterdir())
+    decisions = [dict(ticket=row["ticket"], kind=row["kind"], sub_kb=folder)
+                 for row, folder in zip(rows, ["02_田野笔记", "01_访谈转录"])]
+    response = client.post(UPLOAD, files=files, data=dict(kb="primary", project="Alpha",
+        classifications=json.dumps(decisions), confirmed="true", auto_sync="true"))
+    assert response.is_success, response.text
+    assert response.json()["interviews"] == ["01_访谈转录/记录.txt"]
+    path = "02_田野笔记/" + name
+    assert (root/path).read_bytes() == stream.getvalue()
+    assert engine.studio_store.get_annotation("primary", path, "Alpha")["material_kind"] == "report"
+    review = client.post("/api/review/list", json=dict(project="Alpha")).json()
+    assert [r["rel_path"] for r in review["files"]] == ["01_访谈转录/记录.txt"]
+    assert engine.search_primary("青桥", project="Alpha", mode="keyword", rerank=False)
