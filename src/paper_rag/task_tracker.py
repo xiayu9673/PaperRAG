@@ -103,8 +103,9 @@ class TaskTracker:
         self._lock = threading.RLock()
         self._active: dict[str, TrackedTask] = {}
         self._recent: deque[dict[str, Any]] = deque(maxlen=max(1, int(max_recent)))
-        self._subscribers: set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = set()
+        self._subscribers: set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[None]]] = set()
         self._last_notify_mono: float = 0.0
+        self._snapshot_order = 0
 
     def _refresh_timing(self, task: TrackedTask) -> None:
         now_m = time.monotonic()
@@ -372,7 +373,11 @@ class TaskTracker:
             for t in self._active.values():
                 self._refresh_timing(t)
                 active_list.append(t.to_dict())
+            # The local HTTP endpoint and SSE share this ordering, including
+            # across service restarts on the same boot. Microseconds fit JS integers.
+            self._snapshot_order = max(self._snapshot_order + 1, time.monotonic_ns() // 1000)
             return {
+                "snapshot_order": self._snapshot_order,
                 "active": active_list,
                 "recent": [copy.deepcopy(r) for r in self._recent],
                 "server_time": _utc_now_iso(),
@@ -417,18 +422,12 @@ class TaskTracker:
             subs = list(self._subscribers)
         if not subs:
             return
-        snap = self.snapshot()
         for loop, q in subs:
-            def _push(queue: asyncio.Queue[dict[str, Any]] = q, payload: dict[str, Any] = snap) -> None:
-                if queue.full():
-                    try:
-                        queue.get_nowait()
-                    except asyncio.QueueEmpty:
-                        pass
-                try:
-                    queue.put_nowait(payload)
-                except asyncio.QueueFull:
-                    pass
+            # Notify, don't enqueue state. Different workers can schedule
+            # callbacks out of order. Read current state when the client drains it.
+            def _push(queue: asyncio.Queue[None] = q) -> None:
+                if not queue.full():
+                    queue.put_nowait(None)
 
             try:
                 if not loop.is_closed():
@@ -439,7 +438,7 @@ class TaskTracker:
     async def subscribe(self) -> AsyncIterator[dict[str, Any] | None]:
         """Yield state snapshots whenever tasks update, or `None` on 15s keepalive."""
         loop = asyncio.get_running_loop()
-        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=1)
+        q: asyncio.Queue[None] = asyncio.Queue(maxsize=1)
         entry = (loop, q)
         with self._lock:
             self._subscribers.add(entry)
@@ -447,8 +446,8 @@ class TaskTracker:
             yield self.snapshot()
             while True:
                 try:
-                    item = await asyncio.wait_for(q.get(), timeout=15.0)
-                    yield item
+                    await asyncio.wait_for(q.get(), timeout=15.0)
+                    yield self.snapshot()
                 except asyncio.TimeoutError:
                     yield None
         finally:

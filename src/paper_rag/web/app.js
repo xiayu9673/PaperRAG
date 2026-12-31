@@ -142,6 +142,7 @@ const state = {
     reviewJobs: new Map(),
     finished: new Set(),
     receivedSnapshot: false,
+    snapshotOrder: -1,
     dismissed: new Set(),
     listeners: new Map(),
     clientUploads: new Map(),
@@ -809,6 +810,12 @@ function renderTaskDock() {
 
 function applyTaskSnapshot(snap) {
   if (!snap || typeof snap !== "object") return;
+  // A delayed /api/tasks response can arrive after a completion event.
+  // Reject it before updating messages, retry actions or progress listeners.
+  if (Number.isSafeInteger(snap.snapshot_order)) {
+    if (snap.snapshot_order <= state.tasks.snapshotOrder) return;
+    state.tasks.snapshotOrder = snap.snapshot_order;
+  }
   state.offlineDismissed = false;
   $("offline-notice")?.classList.add("hidden");
   const active = Array.isArray(snap.active) ? snap.active : [];
