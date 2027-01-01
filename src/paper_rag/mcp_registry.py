@@ -1,11 +1,19 @@
 """Check the actual tool contract before SDK coercion or access to any library."""
 
+import os
 from difflib import get_close_matches
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 _WRITES = frozenset({"save_research_entry", "sync_knowledge_base", "add_kb_gap", "update_kb_gap"})
+
+
+BRIEF_GUIDE = """
+可选 detail="brief"。按本页 documents[ref] 查稿本与出处。排序结果 segments 为 [片段内字符起点,原文]，分段勿拼接。focus_first 先给命中句，按偏移核序。quote_excerpt 须读完引语。repeats 为连续相同句的 [起点,单句长度,总次数]。
+kind=related 为同源命中，check 为待核线索，均不增加独立佐证。not_visible 标记本页未逐字出现的问法编号，whole_outside 标记整问前列未选来源数。
+pending_checks 或 continues 提醒续页。review_chunks 是尚未交付的同稿限定线索，留意反例与改口。用原参数和 next_cursor 续取。节选可用 get_chunk_context 传原库、项目、relative_path、edition、revision、layout 和 chunk_index 核对。
+逐字结果 text_in_context 表示命中文字已在 context 内，用 start/end 减 context_start 定位。偏移从零起，终点不含。\n"""
 
 
 def recovery(message):
@@ -55,6 +63,14 @@ def problem(message):
 
 
 class KnowledgeServer(MCPServer):
+    def tool(self, *args, **kwargs):
+        # The SDK otherwise mirrors a string return in structuredContent.result.
+        # Advertise the correct schema at registration; never strip fields from
+        # an already negotiated response or touch other kinds of MCP servers.
+        if os.environ.get("PAPER_RAG_MCP_TEXT_ONLY") == "1":
+            kwargs.setdefault("structured_output", False)
+        return super().tool(*args, **kwargs)
+
     async def call_tool(self, name, arguments, context=None):
         # Default SDK models discard extra fields. Dropping a misspelled
         # project, speaker or edition can turn a narrow query into a wide one.

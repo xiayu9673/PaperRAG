@@ -29,6 +29,18 @@ def exercise(page, engine, base, requests):
     details = loc("#mcp-check-details")
     expect(loc('[data-settings-pane="mcp"] > details summary')).to_have_text(["用自然语言接入", "手动复制配置"])
     expect(loc("#mcp-include-paths")).to_be_enabled()
+    note = loc("#mcp-brief-note")
+    expect(note).to_be_visible()
+    expect(note).to_contain_text('detail="brief"')
+    expect(note).to_contain_text("引用前展开核对原句与出处")
+    # The optional reading example must not change the copied connection instructions.
+    assert 'detail="brief"' not in loc("#mcp-prompt").input_value()
+    original_size = page.viewport_size
+    page.set_viewport_size({"width": 408, "height": 800})
+    note.scroll_into_view_if_needed()
+    assert note.evaluate("n => n.scrollWidth <= n.clientWidth+1 && n.scrollHeight <= n.clientHeight+1")
+    if original_size:
+        page.set_viewport_size(original_size)
     loc("#mcp-include-paths").check()
     prompt = loc("#mcp-prompt").input_value()
     assert "PAPER_RAG_CONFIG" in prompt

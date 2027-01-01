@@ -108,7 +108,10 @@ def exercise(page, engine, base, requests):
         assert len(calls) == 2
         loc("#review-send").click()
         loc("#btn-notifications").click()
-        expect(card).to_contain_text("已完成")
+        # During retry both "本批已完成" and the previous failure's
+        # "已完成的批次保留" can appear before the last provider call.
+        done = loc("#notification-center .review-job.done .task-card-title")
+        expect(done).to_contain_text("已完成")
         assert len(calls) == 2 + after["requests"]
         assert calls.count(calls[0]) == 1 and calls[2][1] + calls[3][1] == calls[1][1]
         assert not requests and sample.read_bytes() == text.encode()

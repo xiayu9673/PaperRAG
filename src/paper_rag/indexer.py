@@ -2691,11 +2691,16 @@ class DualKnowledgeEngine:
         project: str,
         indexed_by_source: dict[str, dict[str, Any]],
         annotations: dict[tuple[str, str], dict[str, Any]],
+        scoped_health: bool = False,
     ) -> tuple[list[dict[str, Any]], int]:
         records: list[dict[str, Any]] = []
         seen_sources: set[str] = set()
         pending: set[str] = set()
-        broken = self.get_store(kb).incomplete_documents() if indexed_by_source else frozenset()
+        broken = (
+            self.get_store(kb).incomplete_documents(project=project if scoped_health else None)
+            if indexed_by_source
+            else frozenset()
+        )
         norm_annotations = _normalize_annotations_map(annotations)
         norm_project = normalize_nfc(project)
 
@@ -2863,10 +2868,18 @@ class DualKnowledgeEngine:
                 item["sync_status"] = "pending_modified"
         return records, len(pending)
 
-    def get_studio_overview(self, *, include_ocr=False) -> dict[str, Any]:
-        """Return full live dual-KB hierarchy, sub-KB coverage, gaps, and sync health."""
+    def get_studio_overview(self, *, include_ocr=False, project=None) -> dict[str, Any]:
+        """Return live hierarchy, optionally limited to one project and the theory library."""
         self.reload_config_if_changed()
-        self.config.ensure_directories()
+        if project is None:
+            self.config.ensure_directories()
+        else:
+            wanted = normalize_nfc(project.strip())
+            project = next(
+                (key for key in self.config.resolve_primary_projects() if normalize_nfc(key) == wanted), None
+            )
+            if not project:
+                raise InputProblem("未找到指定的一手资料项目，请先核对 project。")
 
         # --- 1. Theory KB ---
         t_indexed = self.theory_store.get_indexed_documents()
@@ -2940,7 +2953,11 @@ class DualKnowledgeEngine:
             # Keep Studio and the theory library usable; never silently choose a winner.
             projects_map = {}
             conflict = str(exc)
-        p_all_gaps = self.studio_store.list_gaps(kb="primary")
+        if project is not None:
+            if project not in projects_map:
+                raise InputProblem("指定项目已变化，请先核对项目名称。")
+            projects_map = {project: projects_map[project]}
+        p_all_gaps = self.studio_store.list_gaps(kb="primary", project=project)
         primary_projects: list[dict[str, Any]] = []
         total_p_files = 0
         total_p_pending = 0
@@ -2956,6 +2973,7 @@ class DualKnowledgeEngine:
                 project=proj_name,
                 indexed_by_source=p_indexed,
                 annotations=p_anns,
+                scoped_health=project is not None,
             )
             total_p_files += len(p_files)
             total_p_pending += p_pending

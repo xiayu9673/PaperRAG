@@ -24,7 +24,7 @@ from paper_rag import __version__
 from paper_rag.config import load_config, validate_project_name
 from paper_rag.feedback import InputProblem, explain, OperationProblem
 from paper_rag import scan_pages, source_roles
-from paper_rag.mcp_registry import KnowledgeServer, problem
+from paper_rag.mcp_registry import BRIEF_GUIDE, KnowledgeServer, problem
 from paper_rag.indexer import DualKnowledgeEngine, gap_destination
 from paper_rag.research.legacy_bibliography import legacy_ris_fields
 from paper_rag.review_core import ReviewCore
@@ -494,11 +494,15 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
             return remote(project, studio_port, readonly)
         return create(project, readonly=readonly)
     retrieval_only = os.environ.get("PAPER_RAG_MCP_READ_ONLY") == "1"
-    instructions = SERVER_INSTRUCTIONS + (
-        "本连接只读。需要写入时请在工作台操作。"
-        if retrieval_only else
-        "写入需核对本次客户端实际开放的工具和授权。可用 save_research_entry 提交候选，交由研究者确认。"
-        "可用 add_kb_gap、update_kb_gap 管理待补清单。"
+    instructions = (
+        SERVER_INSTRUCTIONS
+        + BRIEF_GUIDE
+        + (
+            "本连接只读。需要写入时请在工作台操作。"
+            if retrieval_only
+            else "写入需核对本次客户端实际开放的工具和授权。可用 save_research_entry 提交候选，交由研究者确认。"
+            "可用 add_kb_gap、update_kb_gap 管理待补清单。"
+        )
     )
     mcp = KnowledgeServer(
         name="paper-rag",
@@ -528,6 +532,29 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         except Exception as exc:
             return _json_error(explain(exc, "search"))
 
+    def _brief_result(kb, *, project=None, max_bytes=None, **options):
+        """Use the same version-checked scopes and extractive renderer as the project client."""
+        from paper_rag.research import reading
+
+        try:
+            if kb == "primary" and (not project or not project.strip()):
+                raise InputProblem("请明确指定一手资料项目 project，再读取精简结果。")
+            local = _local_for_read(kb, project)
+            options.update(
+                detail="brief",
+                general_brief=True,
+                max_bytes=reading.BUDGET if max_bytes is None else max_bytes,
+            )
+            if kb == "primary":
+                questions = [q for q in [options["query"], *(options.get("queries") or [])] if q]
+                with _primary_batch(local.s.engine, questions, options["mode"], options["rerank"]):
+                    data = local("search_primary", dict(project=local.s.project, **options))
+            else:
+                data = local("search_theory", options)
+            return reading.pack(data)
+        except Exception as exc:
+            return _json_error(explain(exc, "search"))
+
     @mcp.tool(annotations=read_only)
     def search_theory(
         query: str = "",
@@ -541,7 +568,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         exact_phrase: str | None = None,
         rerank: bool | None = None,
         group_by_source: bool = False,
-        detail: Literal["auto", "compact", "full"] = "auto",
+        detail: Literal["auto", "compact", "full", "brief"] = "auto",
         max_chars: int = 10000,
         normalized: bool = False,
         cursor: str | None = None,
@@ -564,11 +591,11 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
             exact_phrase: 可选，要求片段包含指定短语（不区分大小写，最多 4096 字）。
             rerank: 可选，是否启用本地 Cross-Encoder 重排精排（默认 None 跟随 config.toml 全局开关，传 True/False 可单次覆盖）。
             group_by_source: 可选，为 True 时按独立文献去重展示，防止同篇刷屏。
-            detail: "auto" 默认按剩余预算补齐片段，按来源分组时另列同文件的其他命中。"compact" 保留原精简输出，"full" 返回完整片段与绝对路径。
+            detail: "auto" 默认按预算补齐，按来源分组时另列同文件命中。"compact" 保留原精简输出，"full" 返回完整片段与绝对路径。"brief" 按页共享出处，排序结果保留原句、限定与更正线索。
             max_chars: 排序检索的返回字符预算（默认 10000，范围 1500..60000）。
             normalized: 仅 literal 可选，忽略大小写、空白并规范常用标点，仍返回原文位置。
-            cursor: 仅 literal，保留原参数传 next_cursor 续取。partial 为真时仍有范围未查全。
-            max_bytes: 仅 literal，按字节分页（默认 8192，范围 1024..60000），不按 top_k 截断或合并同源结果。
+            cursor: literal 或 brief 保留原参数传 next_cursor 续取。partial 为真仍有未查范围。
+            max_bytes: literal 或 brief 按字节分页（默认 8192，范围 1024..60000）。literal 不按 top_k 截断。
             literal_view: 仅 literal，默认 positions。sources 每个命中文件给一处原句与 occurrences。position_count 为全部位置数，files 为文件数，sources 为同源组数。不能用代表句概括全文。
             literal_source: 按篇展开时保留原问题和筛选，去掉 cursor，改用 positions 并传该篇返回的 literal_source。
             expand_missing_pages: 仅 literal，先返回命中。缺页总数超过 3 时，missing_pages 按文件列出 missing_page_count 和前 3 个页码 sample_pages。设为 true 从头逐页列出。缺页不能判定为无命中。
@@ -586,6 +613,24 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
             return _json_error("literal_view、literal_source 只适用于 mode='literal'。")
         if expand_missing_pages is not False:
             return _json_error("expand_missing_pages 只适用于 mode='literal'。")
+        if detail == "brief" and not normalized:
+            return _brief_result(
+                "theory",
+                query=query,
+                queries=queries,
+                topic=topic,
+                top_k=top_k,
+                doc_filter=doc_filter,
+                exclude_doc_filter=exclude_doc_filter,
+                tag=tag,
+                mode=mode,
+                exact_phrase=exact_phrase,
+                rerank=rerank,
+                group_by_source=group_by_source,
+                cursor=cursor,
+                max_chars=max_chars,
+                max_bytes=max_bytes,
+            )
         if normalized or cursor is not None or max_bytes is not None:
             return _json_error("normalized、cursor 和 max_bytes 只适用于 mode='literal'。")
         try:
@@ -646,14 +691,17 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         tag: str | None = None,
         clean_status: Literal["raw", "needs_review", "cleaned", "verified"] | None = None,
         speaker: str | None = None,
-        source_tier: Literal["policy", "fieldnotes", "cleaned_transcript", "raw_transcript", "unclassified", "working_draft"] | None = None,
+        source_tier: Literal[
+            "policy", "fieldnotes", "cleaned_transcript", "raw_transcript", "unclassified", "working_draft"
+        ]
+        | None = None,
         mode: Literal["hybrid", "semantic", "keyword", "literal"] = "hybrid",
         exact_phrase: str | None = None,
         rerank: bool | None = None,
         edition: Literal["auto", "original", "confirmed"] = "auto",
         use_glossary_aliases: bool = False,
         group_by_source: bool = False,
-        detail: Literal["auto", "compact", "full"] = "auto",
+        detail: Literal["auto", "compact", "full", "brief"] = "auto",
         max_chars: int = 10000,
         normalized: bool = False,
         cursor: str | None = None,
@@ -670,7 +718,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
 
         Args:
             query: 检索关键词、事件、受访者编号（如 "A-03"）或经验主题，最多 4096 字。
-            project: 强烈推荐传入论文项目分区名（先调用 list_primary_projects 查看），防止多篇论文串库。
+            project: brief 必填。推荐传入论文项目分区名（先调用 list_primary_projects 查看），防止多篇论文串库。
             queries: 可选，最多 6 种问法批量检索（适合多角度与反例交叉检索）。
             sub_kb: 可选，限定一手子库（如 "01_访谈转录"、"03_政策与档案"、"04_反例与冲突材料"、"05_阶段学术成果"）。
             top_k: 合并和分组后的交付上限，1 至 50，默认 6。实际交付和预算省略数见首行。
@@ -688,11 +736,11 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
             edition: 读取版本："auto"（默认，优先人工确认且未过期的忠实校对稿，其余自动回退原稿）、"confirmed"（仅有效的忠实校对稿，没有可用确认稿时返回空）或 "original"（强制仅检索原始资料）。
             use_glossary_aliases: 可选，对未清洗原稿启用已确认专名词表别名召回。
             group_by_source: 可选，为 True 时按独立资料去重展示，防止同份访谈刷屏。
-            detail: "auto" 默认按剩余预算补齐片段，按来源分组时另列同文件的其他命中。"compact" 保留原精简输出，"full" 返回完整片段与绝对路径。
+            detail: "auto" 默认按预算补齐，按来源分组时另列同文件命中。"compact" 保留原精简输出，"full" 返回完整片段与绝对路径。"brief" 按页共享出处，排序结果保留原句、限定与更正线索。
             max_chars: 排序检索的返回字符预算（默认 10000，范围 1500..60000）。
             normalized: 仅 literal 可选，忽略大小写、空白并规范常用标点，仍返回原文位置。
-            cursor: 仅 literal，保留原参数传 next_cursor 续取。partial 为真时仍有范围未查全。
-            max_bytes: 仅 literal，按字节分页（默认 8192，范围 1024..60000），不按 top_k 截断或合并同源结果。
+            cursor: literal 或 brief 保留原参数传 next_cursor 续取。partial 为真仍有未查范围。
+            max_bytes: literal 或 brief 按字节分页（默认 8192，范围 1024..60000）。literal 不按 top_k 截断。
             literal_view: 仅 literal，默认 positions。sources 每个命中文件给一处原句与 occurrences。position_count 为全部位置数，files 为文件数，sources 为同源组数。不能用代表句概括全文。
             literal_source: 按篇展开时保留原问题和筛选，去掉 cursor，改用 positions 并传该篇返回的 literal_source。
             expand_missing_pages: 仅 literal，先返回命中。缺页总数超过 3 时，missing_pages 按文件列出 missing_page_count 和前 3 个页码 sample_pages。设为 true 从头逐页列出。缺页不能判定为无命中。
@@ -704,6 +752,34 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
             return _json_error("literal_view、literal_source 只适用于 mode='literal'。")
         if mode != "literal" and expand_missing_pages is not False:
             return _json_error("expand_missing_pages 只适用于 mode='literal'。")
+        if detail == "brief" and mode != "literal":
+            if normalized or start_time is not None or end_time is not None:
+                return _json_error("normalized 和发言起止时间只适用于 mode='literal'。")
+            return _brief_result(
+                "primary",
+                project=project,
+                query=query,
+                queries=queries,
+                sub_kb=sub_kb,
+                top_k=top_k,
+                doc_filter=doc_filter,
+                exclude_doc_filter=exclude_doc_filter,
+                tag=tag,
+                mode=mode,
+                exact_phrase=exact_phrase,
+                rerank=rerank,
+                group_by_source=group_by_source,
+                edition=edition,
+                speaker=speaker,
+                source_tier=source_tier,
+                clean_status=clean_status,
+                exclude_drafts=exclude_drafts,
+                use_glossary_aliases=use_glossary_aliases,
+                cross_interview=cross_interview,
+                cursor=cursor,
+                max_chars=max_chars,
+                max_bytes=max_bytes,
+            )
         if cross_interview:
             from paper_rag.research import reading
             if not (project or "").strip() or mode == "literal":
@@ -1457,20 +1533,73 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
             return _json_error(explain(exc, "file"))
 
     @mcp.tool(annotations=read_only)
-    def list_kb_overview(project: str | None = None) -> str:
-        """查看双库及所有子知识库的覆盖度全景（可传 project 仅聚焦单个一手项目防止超长）。"""
+    def list_kb_overview(
+        project: str | None = None,
+        detail: Literal["auto", "brief", "folders", "files", "issues"] = "auto",
+        kb: Literal["theory", "primary"] | None = None,
+        topic: str | None = None,
+        sub_kb: str | None = None,
+        max_bytes: int = 8192,
+        cursor: str | None = None,
+    ) -> str:
+        """双库全景。auto 保留原格式，传 project 只扫描该项目与理论库。
+        brief 先看来源类型、可搜和待核数量。folders/files/issues 按 kb 展开子库、文件或异常。
+        理论库用 topic，一手明细须指定 project，可用 sub_kb。明细按 max_bytes 传 cursor=next_cursor 续页。
+        文件和同源组不等同于访谈人数或独立佐证。概览只看索引状态，不代替逐字查全和原页核验。"""
         try:
-            data = get_engine().get_studio_overview()
+            if detail == "auto":
+                if any(x is not None for x in (kb, topic, sub_kb, cursor)) or max_bytes != 8192:
+                    raise InputProblem(
+                        "请用 detail=brief 查看限定范围的概览，或用 folders、files、issues 展开。"
+                    )
+                return json.dumps(
+                    get_engine().get_studio_overview(project=project), ensure_ascii=False, indent=2
+                )
+            from paper_rag.research import overview, reading
+            from paper_rag.research.catalog import theory_catalog
+
+            kb = overview.validate(detail, kb, topic, sub_kb, max_bytes, cursor)
+            if project is not None and not project.strip():
+                raise InputProblem("请明确指定一手资料项目 project。")
+            if kb == "primary" and not project and (detail != "brief" or sub_kb is not None):
+                raise InputProblem("展开一手资料明细请明确指定项目 project。")
+            eng = get_engine()
             if project:
-                norm_p = normalize_nfc(project.strip())
-                projs = data.get("primary", {}).get("projects", [])
-                filtered = [p for p in projs if normalize_nfc(p.get("project", "")) == norm_p]
-                data["primary"] = {**data.get("primary", {}), "projects": filtered, "project_count": len(filtered),
-                                   "file_count": sum(p["file_count"] for p in filtered),
-                                   "pending_sync_count": sum(p["pending_sync_count"] for p in filtered)}
-                data["summary"]["primary_file_count"] = data["primary"]["file_count"]
-                data["summary"]["working_draft_count"] = sum(p["working_draft_count"] for p in filtered)
-            return json.dumps(data, ensure_ascii=False, indent=2)
+                local = _project_local(project)
+                return reading.pack(
+                    local(
+                        "list_kb_overview",
+                        dict(
+                            project=local.s.project,
+                            detail=detail,
+                            kb=kb,
+                            topic=topic,
+                            sub_kb=sub_kb,
+                            max_bytes=max_bytes,
+                            cursor=cursor,
+                        ),
+                    )
+                )
+
+            def catalogs():
+                if kb != "primary":
+                    yield theory_catalog(eng)
+                if kb != "theory":
+                    for name in eng.config.resolve_primary_projects():
+                        yield _project_local(name).s.catalog("primary")
+
+            return reading.pack(
+                overview.overview(
+                    catalogs(),
+                    project=None,
+                    detail=detail,
+                    kb=kb,
+                    topic=topic,
+                    sub_kb=sub_kb,
+                    max_bytes=max_bytes,
+                    cursor=cursor,
+                )
+            )
         except Exception as exc:
             return _json_error(explain(exc, "file"))
 

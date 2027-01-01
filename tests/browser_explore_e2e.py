@@ -180,10 +180,18 @@ def exercise(page, engine, base, requests):
     tab("diagram")
     expect(loc(".qd-node")).to_have_count(3)
     shot("flow")
-    # The graph is redrawn when its detail arrives. Send Enter to the live
-    # edge in one locator action instead of leaving a gap after focus.
+    # Changing the window previously detached the selected relationship
+    # between focus and Enter. Check both directions without refocusing it.
     expect(loc(".qd-reading")).to_contain_text("由干部代送")
-    loc('.qd-figure [data-edge="1"]').press("Enter")
+    svg = loc(".qd-figure svg")
+    edge = loc('.qd-figure [data-edge="1"]')
+    expect(svg).to_have_attribute("width", "780")
+    edge.focus()
+    for width, drawing in ((850, "340"), (1280, "780")):
+        page.set_viewport_size({"width": width, "height": 820})
+        expect(svg).to_have_attribute("width", drawing)
+        expect(edge).to_be_focused()
+    page.keyboard.press("Enter")
     expect(loc(".qd-reading")).to_contain_text("请了一天假")
     text = download("download-map")
     assert "办事成本转移" in text and "请了一天假" not in text

@@ -639,6 +639,10 @@ class Notebook:
         rows = result.get("hits", result.get("parts", result.get("cells", [])))
         if not rows:
             return
+        if result.get("detail") == "brief" and result.get("documents") and "hits" in result:
+            from .brief import unpack_hits
+
+            rows = list(unpack_hits(result))
         src = result.get("source", {})
         locs = []
         for source in rows:
@@ -654,6 +658,10 @@ class Notebook:
                 page=source.get("page_start"),
             )
             if "segments" in source:
+                if result.get("detail") == "brief":
+                    origin.update(
+                        {k: source[k] for k in ("location", "segment_id", "page_end") if k in source}
+                    )
                 locs.extend(dict(origin, offset=pos, length=len(text)) for pos, text in source["segments"])
             else:
                 if source.get("layer") == "page_ocr":

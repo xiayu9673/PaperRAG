@@ -50,14 +50,17 @@ def excerpt(text: str, cap: int, questions, exact_phrase=None, *, focus=None):
 
 
 _PAGE_SPAN = re.compile(r"\bp\.\s*\d+\s*[-–—]\s*\d+", re.I)
+_TABLE_NUMBER = r"表\s*[零〇一二三四五六七八九十百\d]"
+TABLE_CAPTION = re.compile(r"(?:^|[\s（(【；;。])(?:附|续)?" + _TABLE_NUMBER, re.M)
+_TABLE_REFERENCE = re.compile(_TABLE_NUMBER)
 _TABLE_SIGNAL = re.compile(
-    r"续表|表\s*[零〇一二三四五六七八九十百\d]|单位\s*[：:]|表注|口径|合计|小计|脚注|"
+    r"续表|单位\s*[：:]|表注|口径|合计|小计|脚注|"
     r"附注|(?:^|\n)\s*(?:注\s*\d*[：:]|[※①-⑳])|\b(?:table|total|units?|footnote)\b",
     re.I,
 )
 
 
-def keep_pdf_context(path: str, location: str, text: str) -> bool:
+def keep_pdf_context(path: str, location: str, text: str, *, caption_only=False) -> bool:
     """Only expand already selected, authorized text. Never infer table cells.
 
     Page-spanning fragments may start or end midway through a continuation
@@ -66,7 +69,10 @@ def keep_pdf_context(path: str, location: str, text: str) -> bool:
     """
     if not path.lower().endswith((".pdf", ".ocr.md", ".oxr.md")):
         return False
-    if _PAGE_SPAN.search(location or "") or _TABLE_SIGNAL.search(text):
+    # Old adaptive excerpts also expand an inline table reference. In the
+    # brief view, words such as “代表四分之一” are not a caption.
+    table = TABLE_CAPTION if caption_only else _TABLE_REFERENCE
+    if _PAGE_SPAN.search(location or "") or table.search(text) or _TABLE_SIGNAL.search(text):
         return True
     if text.count("\n") >= 2:
         numeric = 0

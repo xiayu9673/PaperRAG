@@ -241,12 +241,24 @@ def search(
     cursor=None,
     cross_interview=False,
     exclude_drafts=None,
+    general_brief=False,
+    max_chars=None,
 ):
     questions = list(dict.fromkeys(x.strip() for x in [query, *(queries or [])] if x and x.strip()))
     check(
         1 <= len(questions) <= 6 and all(len(q) <= 4096 for q in questions),
         "请提供一至六种问法，每种最多 4096 字。",
     )
+    brief_view = detail == "brief"
+    if brief_view:
+        from . import brief
+
+        check(type(max_bytes) is int and 1024 <= max_bytes <= 60000, "max_bytes 请填写 1024 至 60000。")
+        check(
+            max_chars is None or type(max_chars) is int and 1500 <= max_chars <= 60000,
+            "max_chars 请填写 1500 至 60000。",
+        )
+        cat.s.ensure()
     if cross_interview:
         from . import interviews
         check(cat.project and cat.kb == "primary", "跨访谈分查需要指定一手资料项目。")
@@ -256,7 +268,7 @@ def search(
     requested_top_k, top_k = top_k, max(1, top_k)
     check(mode in ("keyword", "semantic", "hybrid"), "请核对检索方式。")
     check(
-        detail in ("auto", "compact", "full") and edition in ("auto", "confirmed", "original"),
+        detail in ("auto", "compact", "full", "brief") and edition in ("auto", "confirmed", "original"),
         "请核对版本或输出方式。",
     )
     excluded = [p.strip().casefold() for p in re.split("[,，]", exclude_doc_filter or "") if p.strip()]
@@ -299,6 +311,11 @@ def search(
         exact_phrase=exact_phrase,
         rerank=rerank,
     )
+    if brief_view and general_brief and not cross_interview:
+        # Preserve the general connection's candidate budget and concatenated
+        # question order. Project tools interleave their question lists.
+        widen = group_by_source or len(questions) > 1 or (cat.project and (speaker or source_tier))
+        opts["top_k"] = min(50, top_k * ((3 if cat.project else 2) if widen else 1))
     if cat.project:
         find = cat.s.engine.search_primary
         opts.update(
@@ -337,6 +354,7 @@ def search(
                     if term["canonical"] and term["canonical"] in question:
                         aliases[qi, question.replace(term["canonical"], term["alias"])].add(key)
     hits, failures, per_query = {}, [], []
+    raw_hits = {}
     complete = {}
     adaptive = detail == "auto" and not speaker
     originals = {}
@@ -371,7 +389,11 @@ def search(
                 and (h.review_version or "") == d["review_version"],
                 CHANGED,
             )
-            if h.section in ("批注", "笔记") or "[批注 " in h.content:
+            if (
+                h.section in ("批注", "笔记")
+                or "[批注 " in h.content
+                or (brief_view and not delivery.safe_to_expand(h))
+            ):
                 skipped["private_note"] += 1
                 continue
             if speaker:
@@ -393,15 +415,26 @@ def search(
                     continue
             # Distinct queries can reach different slices of one long
             # confirmed turn. Keep its identity but not just the first slice.
-            position = h.chunk_index if adaptive and group_by_source else h.segment_id or h.chunk_index
+            if brief_view and speaker:
+                allowed_spans = brief.utterances(h.content, speaker)
+                if not allowed_spans or (
+                    exact_phrase and not any(exact_phrase in t for _, t in allowed_spans)
+                ):
+                    skipped["speaker_not_confirmed"] += 1
+                    continue
+            position = (
+                h.chunk_index if brief_view or adaptive and group_by_source else h.segment_id or h.chunk_index
+            )
             uid = (h.relative_path, d["revision"], position)
             if uid not in hits:
-                if adaptive:
+                if adaptive or brief_view:
                     delivery.check_position(cat,d,h)
+                if brief_view:
+                    raw_hits[uid] = h
                 text = "\n".join(utterance) if speaker else h.content
                 if cross_interview:
                     interview_text[uid] = text
-                cap = 1600 if detail == "full" else 380
+                cap = len(text) if brief_view else 1600 if detail == "full" else 380
                 if adaptive and len(text) > cap and len(text) <= 60000 and delivery.safe_to_expand(h):
                     originals[uid] = text
                 # A later question can hit a different sentence in the same
@@ -438,7 +471,8 @@ def search(
             original_ranking = list(dict.fromkeys(ranked))
         per_query.append(ranked)
 
-    ranked = list(dict.fromkeys(k for group in zip_longest(*per_query) for k in group if k is not None))
+    order = per_query if brief_view and general_brief and not cross_interview else zip_longest(*per_query)
+    ranked = list(dict.fromkeys(k for group in order for k in group if k is not None))
     interview_fields = {}
     if cross_interview:
         ranked = interviews.arrange(
@@ -449,13 +483,21 @@ def search(
             notice="not_visible 为本页未逐字出现的问法编号。whole_outside 为整问前列未入选来源数，可按整问补查。请核实发言人、改口与转述。",
         )
     pick, seen = [], set()
+    selected_keys = []
+    seen_turns = set()
     selected_text = {}
     for uid in ranked:
         key = canonical(uid[0])
+        if brief_view and not group_by_source and raw_hits[uid].segment_id:
+            turn = (uid[0], raw_hits[uid].segment_id)
+            if turn in seen_turns:
+                continue
+            seen_turns.add(turn)
         if not group_by_source or key not in seen:
             if uid in complete and len(pick) < top_k:
                 selected_text[len(pick)] = complete[uid]
             pick.append(hits[uid])
+            selected_keys.append(uid)
         seen.add(key)
     chosen = pick[:top_k]
     authors = {canonical(d["relative_path"]) for d in chosen if d.get("source_tier") == "working_draft"}
@@ -486,36 +528,123 @@ def search(
         # Pin the complete ordered pool too. A stale cursor must not silently
         # pick up another version or different filtered same-document hits.
         salt.append([detail, mode, exact_phrase, group_by_source, ranked])
-    result = page(
-        dict(
-            project=cat.project,
-            **interview_fields,
-            **(dict(excluded_drafts=len(excluded_drafts),
-                    draft_notice=source_roles.NOTICE if not speaker else "作者旧稿不作为发言人原话。")
-               if excluded_drafts else {}),
-            query_count=len(questions),
-            requested_top_k=requested_top_k,
-            effective_top_k=top_k,
-            selected_count=len(chosen),
-            candidates=len(hits),
-            sources=len({canonical(x["relative_path"]) for x in chosen}),
-            **(dict(working_draft_sources=len(authors),
-                    non_draft_sources=len({canonical(x["relative_path"]) for x in chosen} - authors))
-               if authors else {}),
-            skipped=dict(skipped),
-            failed=failures,
-            partial=bool(failures or skipped),
-            next_action=(
-                "候选不代表全文总数或独立证据数。节选用 get_chunk_context 传 kb、relative_path、edition、revision、layout 和 chunk_index 续读。"
-                if chosen else "本次筛选范围内没有可交付的命中。请检查稿本和索引状态，或放宽筛选后重查。"
-            ),
+    payload = dict(
+        project=cat.project,
+        **interview_fields,
+        **(
+            dict(
+                excluded_drafts=len(excluded_drafts),
+                draft_notice=source_roles.NOTICE if not speaker else "作者旧稿不作为发言人原话。",
+            )
+            if excluded_drafts
+            else {}
         ),
+        query_count=len(questions),
+        requested_top_k=requested_top_k,
+        effective_top_k=top_k,
+        selected_count=len(chosen),
+        candidates=len(hits),
+        sources=len({canonical(x["relative_path"]) for x in chosen}),
+        **(
+            dict(
+                working_draft_sources=len(authors),
+                non_draft_sources=len({canonical(x["relative_path"]) for x in chosen} - authors),
+            )
+            if authors
+            else {}
+        ),
+        skipped=dict(skipped),
+        failed=failures,
+        partial=bool(failures or skipped),
+        next_action=(
+            "候选不代表全文总数或独立证据数。节选用 get_chunk_context 传 kb、relative_path、edition、revision、layout 和 chunk_index 续读。"
+            if chosen
+            else "本次筛选范围内没有可交付的命中。请检查稿本和索引状态，或放宽筛选后重查。"
+        ),
+    )
+    if brief_view:
+        scope = cat.s
+        salt.extend(
+            [
+                scope.library_id,
+                scope.project,
+                scope.space,
+                scope.epoch,
+                cat.kb,
+                detail,
+                mode,
+                exact_phrase,
+                group_by_source,
+                ranked,
+                edition,
+                topic,
+                sub_kb,
+                doc_filter,
+                exclude_doc_filter,
+                tag,
+                clean_status,
+                rerank,
+                speaker,
+                use_glossary_aliases,
+                cross_interview,
+                general_brief,
+            ]
+        )
+        if cross_interview:
+            # The shared MCP instructions explain these counters. Repeating
+            # the prose on every page can displace an entire short answer.
+            del payload["interview"]["notice"]
+        for empty in ("skipped", "failed"):
+            if not payload[empty]:
+                del payload[empty]
+        if chosen:
+            del payload["next_action"]
+        else:
+            payload["empty_reason"] = "no_match"
+            if failures or skipped.get("unavailable") or skipped.get("private_note"):
+                payload["empty_reason"] = "not_fully_read"
+                payload["next_action"] = (
+                    "当前范围有资料或问法未能核对。请检查授权、同步和稿本状态，不能据此认定没有依据。"
+                )
+            elif not valid and (excluded_drafts or skipped.get("excluded")):
+                payload.update(
+                    empty_reason="filtered",
+                    next_action="所选范围的资料已被筛选条件排除。请核对检索用途和排除条件。",
+                )
+            elif not valid and not skipped:
+                hint = (
+                    empty_primary_hint(scope.engine, cat.project, sub_kb, doc_filter)
+                    if cat.project
+                    else empty_theory_hint(scope.engine, topic, doc_filter)
+                )
+                payload.update(hint)
+        payload.update(kb=cat.kb)
+        terms = [*questions, *([exact_phrase.strip()] if exact_phrase else [])]
+        chosen_keys = selected_keys[:top_k]
+        docs, entries = brief.Ranked(cat, terms, speaker, raw_hits, hits, valid).build(
+            chosen_keys, ranked, group_by_source
+        )
+        return brief.ranked_page(
+            payload,
+            docs,
+            entries,
+            salt=salt,
+            questions=questions,
+            receipt=receipt,
+            max_bytes=max_bytes,
+            max_chars=max_chars,
+            cursor=cursor,
+            exact_phrase=exact_phrase,
+        )
+    result = page(
+        payload,
         "hits",
         chosen,
         max_bytes,
         cursor,
         salt,
-        extended=extended, receipt=receipt,
+        extended=extended,
+        receipt=receipt,
     )
     if adaptive:
         delivery.augment(result, (hits[k] for k in ranked), originals, max_bytes,

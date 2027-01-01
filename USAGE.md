@@ -441,6 +441,44 @@ SRT、VTT 和转写 JSON 即使改为非访谈类型，逐字核查仍只读取�
 
 **想找回答、限定或反例。** 工作台、快捷检索和助手的相关性检索遇到排在开头、只重复所问内容的空白提纲时，尝试把同一库、同一项目中与问题相关的后续片段前移一条。只检查前五条候选，保留原始分数。没有答案时仍可能排出提纲。研究提纲本身时可以在问题里明确说明，或指定文件、使用精确短语或逐字查找。在配置文件的 `[retrieval]` 下设 `prefer_evidence = false` 可关闭此项。
 
+<a name="brief-v29"></a>
+
+#### v2.9 开发预览 · 用更少的上下文查证据
+
+结果很长时，可以在已连接的智能助手中这样说。
+
+> 这次用 `detail="brief"` 查看项目概览，查找恢复夜航的依据、反例和例外。还有下一页就接着看，区分计划与实际通航。引用前回到同一稿本核对原句、说话人和出处。
+
+这是单次选择。通用 MCP 与授权的单项目连接共用同一套格式，无需新增工具、扩大权限或重建索引。使用工作台授权连接时，两端都要支持新版格式。若助手仍只看到旧参数，请先刷新连接或新开会话。沿用已有用法时，排序检索的 `auto`、`compact`、`full` 和原概览入口不变。少量短材料不一定更省。
+
+**先看范围。** 下面是传给 `list_kb_overview` 的参数示例。示例项目为虚构名称。
+
+```json
+{"project":"示例项目","detail":"brief","kb":"primary","sub_kb":"沿岸访谈"}
+```
+
+- `files` 统计文件，`sources` 将同一路径的 PDF 和配套识别稿合并计数。`by_type` 区分来源性质。`searchable_sources` 看索引是否可用，`default_searchable` 扣除默认排除的作者稿。以上都不能用来推算受访人数或独立佐证数。
+- `pending_sync`、`open_gaps` 和 `issues` 分开统计待同步、待补缺口及异常。有待审建议、未核旁注、回听事项或待查扫描页时也列出数量。它们可能涉及同一份资料，不能直接相加。
+- 将 `detail` 改为 `folders`、`files` 或 `issues` 查看下级目录、文件或待处理明细。`direct_only` 只统计直接放在当前层的资料。理论库用 `kb="theory"` 和 `topic`。通用连接查一手子库或明细时必须明确项目，未选项目的紧凑总览只给合计。没有找到目录时先核对提示，不会自动切到另一个库读取正文。
+
+**按问题查资料。** 以下参数传给 `search_primary`。理论库用 `search_theory`，去掉 `project`。
+
+```json
+{"project":"示例项目","query":"夜航恢复","queries":["撤回许可","仅限工作日"],"detail":"brief","group_by_source":true,"max_bytes":8192}
+```
+
+1. **找出处。** `hits` 每条的 `ref` 对应本页 `documents` 中的一份稿本。`ref` 换页即可能重用。保存出处要带上实际资料库、项目、相对路径、稿本与版本。`source_tier` 表示来源性质，作者稿仅供对照。命中不等于事实成立或原话已核。
+2. **分清证据。** 排序结果里的 `segments` 是若干组「片段内起点、原文」。位置从零开始，按 Unicode 字符计算。`repeats` 记录连续相同背景句的起点、单句长度及总次数，含首次。`focus_first` 表示先交付命中句，其他部分随后续读。不能把分开的文字拼成引语。`quote_excerpt` 或 `continues` 表示仍需核对上下文。
+3. **看反例。** `kind="related"` 是同源其他命中，`kind="check"` 是同稿待核线索，均不另算独立依据。`questions` 是召回该片段的问法序号，`not_visible` 指本页未逐字呈现的问法编号。跨访谈分查时看 `interview`，其中 `whole_outside` 是整问前列但未入选的来源数。
+4. **看遗漏。** `selected_count` 是入选主项数，`delivered_count` 只计本页首次开始交付的主项，`omitted_count` 是尚未开始的主项数。即使为零，也可能还有片段、未读完的引语或更正。`pending_checks` 是尚未读完的核对线索数，空间允许时 `pending_chunks` 提示接下来同一来源的部分位置。`review_chunks` 是可按片段号补读的同稿限定线索。补充检查只看部分同稿文字，长文会标 `unchecked_chunks`。指定发言人时只给符合筛选的发言，不自动带出相邻他人的原话。没有提示也不能推断不存在反例。
+5. **回到原文。** 按 `ref` 取出 `relative_path`、`edition`、`revision`、`layout`，连同本条 `chunk_index`、`kb` 和一手资料的 `project` 调用 `get_chunk_context`。人工核实页码 `verified_pages` 只适用于列出的原句区间。看到 `split_page_checks` 时，先在完整原文中核实范围。引语仍使用 `verify_quotes` 核验，`original_only` 不得写成确认稿的 `exact_match`。
+
+**逐字查找。** 同样可在 `mode="literal"` 下选择 `detail="brief"`，保留[按篇与逐项展开](#literal-sources-v29)。`position_count` 是范围内已找到的全部位置数。逐项时 `total` 数位置，按篇时数文件，`delivered_count` 都只数本页实际返回的条目。`text_in_context=true` 表示命中文字已在 `context` 内，按 `start` 和 `end` 分别减去 `context_start` 取原文，终点不含。跨页识别稿以实际返回的页码和原文为准。位置不能当作片段编号。缺页按 `expand_missing_pages=true` 从头展开。
+
+**读完与查全分开看。** 有 `next_cursor` 就沿用原请求，将其填入 `cursor`。`partial=true` 表明存在未查范围、过滤或未能完成的步骤，需要核对原因。翻到最后一页也不能消除漏页。紧凑模式的 `max_bytes` 默认 8,192，范围 1,024 至 60,000，计算的是工具正文的 UTF-8 字节。通用排序检索还受 `max_chars` 约束。预算不足以同时保留原句和出处时，请增加预算。授权、稿本或索引位置发生变化时，先在原范围重新检索。
+
+**可选的连接设置。** 默认保留文本及兼容用的 `structuredContent.result`。已确认客户端只读取文本时，可在该连接的 MCP 服务环境里设置 `PAPER_RAG_MCP_TEXT_ONLY=1`，重启该连接后只返回一份文本。依赖结构化返回的程序请保持默认。移除变量并重新连接即可恢复。传输字节、助手实际读取的文字和计费用量是三种不同的指标。
+
 <a name="literal-pages-v28"></a>
 
 **v2.8 开发预览 · 缺页汇总与展开。** `search_theory` 和 `search_primary` 的 `mode="literal"` 先交付正文命中，再交付未读文件、缺页等覆盖信息。全次查找至多缺 3 页时，`missing_pages` 沿用每页一条的 `relative_path` 和 `page`。超过 3 页时，按文件列出相对路径、该文件的缺页总数和最前 3 个缺页页码。顶层 `missing_page_count` 始终是本次范围的缺页总数。缺页指相应页面未取得可查文字，不能据此判断纸质原件缺页。

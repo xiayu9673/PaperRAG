@@ -427,15 +427,57 @@ def _names(cat, edition, topic, sub_kb, doc_filter):
     return sorted(names)
 
 
+_DOCUMENT_FIELDS = frozenset(
+    {
+        "relative_path",
+        "revision",
+        "layout",
+        "edition",
+        "source_group",
+        "source_tier",
+        "draft_basis",
+        "source_notice",
+        "state",
+        "review_version",
+    }
+)
+
+
+def _compact_hit(row):
+    # A multi-page OCR match can skip page markers. Only omit repeated text
+    # when the exact match can be recovered from the raw, delivered context.
+    fields = {k: v for k, v in row.items() if k not in _DOCUMENT_FIELDS and k != "kb"}
+    if "title" in fields and not fields.get("title_truncated"):
+        name = row["relative_path"].rsplit("/", 1)[-1].rsplit(".", 1)[0]
+        if not fields["title"] or fields["title"] == name:
+            del fields["title"]
+    text = row.get("text", "")
+    start = row["start"] - row["context_start"]
+    if (
+        len(text) > 48
+        and not row.get("truncated")
+        and row["end"] - row["start"] == len(text)
+        and start >= 0
+        and row["context"][start : start + len(text)] == text
+    ):
+        del fields["text"]
+        fields["text_in_context"] = True
+    return fields
+
+
 class _Window:
     """Keep only the rows that could be delivered in this request."""
-    def __init__(self, skip, budget):
+
+    def __init__(self, skip, budget, *, brief=False):
+        self.brief = brief
         self.skip, self.left = skip, budget
         self.count, self.rows = 0, []
 
     def append(self, key, row):
         if self.count >= self.skip and self.left > 0:
-            cost = size(row) + 1
+            # Only charge the minimum row cost during the scan. Shared
+            # metadata is charged precisely once at the page boundary.
+            cost = size(_compact_hit(row) if self.brief else row) + 1
             self.rows.append((key, row, cost))
             self.left -= cost
         self.count += 1
@@ -453,13 +495,16 @@ class _Window:
 
 class _Results:
     """Scan once per request. Keep diagnostics separate so they never displace hits."""
-    def __init__(self, cursor, budget):
+
+    def __init__(self, cursor, budget, *, brief=False, receipt=False):
+        self.receipt = receipt
+        self.brief = brief
         position, self.diagnostics_only = 0, False
         if cursor is not None:
             match = isinstance(cursor, str) and re.fullmatch(r"[a-f0-9]{24}:(d?)(\d{1,15})", cursor)
             check(match, _CURSOR)
             self.diagnostics_only, position = bool(match[1]), int(match[2])
-        self.hits = _Window(0, 0) if self.diagnostics_only else _Window(position, budget)
+        self.hits = _Window(0, 0) if self.diagnostics_only else _Window(position, budget, brief=brief)
         self.diagnostics = _Window(position if self.diagnostics_only else 0, budget)
         self.unread = self.missing = 0
         self.summaries = []
@@ -544,13 +589,42 @@ class _Results:
                     missing_page_count=self.missing, hits=[], unread=[], missing_pages=[],
                     unknown_ranges=[], next_cursor=None)
         overview = data.get("literal_view") == "sources"
-        if overview:
+        if self.brief:
+            data.update(detail="brief", documents={}, literal_view="sources" if overview else "positions")
+            if not data.get("normalized"):
+                data.pop("normalized", None)
+        if overview or self.brief:
             data.update(position_count=self.positions, delivered_count=self.hits.count)
-        left = budget - size(data) - 110  # cursor and optional delivery_id
+        documents = {}
+        reserve = 64
+        cursor_room = 46
+        if self.brief:
+            # Empty diagnostic collections carry no information beyond their
+            # explicit counters. Keep the keys whenever outstanding gaps exist.
+            for count, name in [
+                (self.unread, "unread"),
+                (self.missing, "missing_pages"),
+                (data["unknown_segments"], "unknown_ranges"),
+            ]:
+                if not count:
+                    del data[name]
+            reserve = 51 if self.receipt else 0
+            cursor_room = 40 if sum(w.count - w.skip for w in windows) > 1 else 0
+        left = budget - size(data) - reserve - cursor_room
         delivered = 0
         for window in windows:
             position = window.skip
             for key, row, cost in window.rows:
+                doc = None
+                if self.brief and key == "hits":
+                    rel = row["relative_path"]
+                    ref = documents.get(rel)
+                    if ref is None:
+                        ref = f"d{len(documents) + 1}"
+                        doc = {k: v for k, v in row.items() if k in _DOCUMENT_FIELDS}
+                        left -= size({ref: doc}) - 2 + int(bool(documents))
+                    row = dict(ref=ref, **_compact_hit(row))
+                    cost = size(row) + 1
                 if cost > left and not delivered and key == "hits":
                     # Prefer a complete sentence over optional summaries.
                     if overview:
@@ -569,11 +643,19 @@ class _Results:
                         cost = size(row) + 1
                         # The pre-existing positions contract also allows
                         # a bare match when even the excerpt flag cannot fit.
-                        if not overview and cost > left:
+                        if self.brief:
+                            # A clipped context is not an entire delivered
+                            # sentence, even if every position has been counted.
+                            row["excerpt"] = True
+                            cost = size(row) + 1
+                        elif not overview and cost > left:
                             row.pop("excerpt", None)
                             cost = size(row) + 1
                 if cost > left:
                     break
+                if doc is not None:
+                    data["documents"][ref] = doc
+                    documents[rel] = ref
                 data[key].append(row)
                 left -= cost
                 delivered += 1
@@ -582,9 +664,9 @@ class _Results:
                 check(delivered, _BUDGET)
                 data["next_cursor"] = token(window, position)
                 break
-        if overview:
+        if overview or self.brief:
             data["delivered_count"] = len(data["hits"])
-        check(size(data) <= budget - 64, _BUDGET)
+        check(size(data) <= budget - reserve, _BUDGET)
         return data
 
 
@@ -599,7 +681,10 @@ def _clock(value):
 def options(args, *, default_grouping):
     """Drop only defaults belonging to ranked modes. Never widen a filtered request."""
     params = args.copy()
-    if params.get("detail") == "auto":
+    if params.get("detail") == "brief":
+        params.pop("detail")
+        params["brief"] = True
+    elif params.get("detail") == "auto":
         params.pop("detail")
     ranked = {
         "queries": None, "top_k": 6, "exact_phrase": None, "exclude_doc_filter": None,
@@ -615,9 +700,25 @@ def options(args, *, default_grouping):
 
 
 def search(
-    cat, query, *, edition="auto", sub_kb=None, topic=None, doc_filter=None, speaker=None,
-    start_time=None, end_time=None, normalized=False, cursor=None, max_bytes=8192, exclude_drafts=None,
-    expand_missing_pages=False, literal_view="positions", literal_source=None,
+    cat,
+    query,
+    *,
+    edition="auto",
+    sub_kb=None,
+    topic=None,
+    doc_filter=None,
+    speaker=None,
+    start_time=None,
+    end_time=None,
+    normalized=False,
+    cursor=None,
+    max_bytes=8192,
+    exclude_drafts=None,
+    expand_missing_pages=False,
+    literal_view="positions",
+    literal_source=None,
+    brief=False,
+    receipt=False,
 ):
     """Find every occurrence, including overlaps. Time filters apply to utterance starts."""
     string(query, 4096, required=True)
@@ -640,7 +741,7 @@ def search(
                                              or edition == "confirmed"), "请核对资料库与筛选条件。")
     needle = _fold(query)[0] if normalized else query
     check(needle, "请输入有效的检索文字。")
-    output = _Results(cursor, max_bytes)
+    output = _Results(cursor, max_bytes, brief=brief, receipt=receipt)
     scope = cat.s
     scope.ensure()
     names = _names(cat, edition, topic, sub_kb, doc_filter)
@@ -721,6 +822,15 @@ def search(
             ))
         group = fingerprint([scope.library_id, cat.kb, cat.project, original])[:24]
         source = dict(pin(info), layout=cat.layout(info), source_group=group)
+        if brief:
+            source["source_tier"] = info["source_tier"]
+            # A delivered confirmed edition is already known to be ready.
+            # For a deliberately requested original, keep any indication
+            # that a separate confirmation exists or needs attention.
+            if info["state"] != "original" and info["edition"] != "confirmed":
+                source["state"] = info["state"]
+            if info.get("review_version"):
+                source["review_version"] = info["review_version"]
         if info.get("draft_basis"):
             source.update(source_tier="working_draft",draft_basis=info["draft_basis"],source_notice=info["source_notice"])
         view = None
@@ -758,12 +868,37 @@ def search(
             hints.update(empty_reason="filtered", next_action="请核对稿本、旧稿和发言范围。")
         hints.setdefault("empty_reason", "no_match")
     scope.ensure()
-    signature = fingerprint([
-        scope.binding, scope.library_id, scope.project, scope.epoch, scope.space, cat.kb, query,
-        edition, topic, sub_kb, doc_filter, speaker, lower, upper, normalized, versions, saved,
-        output.hits.count, output.diagnostics.count, expand_missing_pages, excluded_by_type, exclude, excluded_drafts,
-        literal_view, literal_source, output.positions,
-    ])
+    signature = fingerprint(
+        [
+            scope.binding,
+            scope.library_id,
+            scope.project,
+            scope.epoch,
+            scope.space,
+            cat.kb,
+            query,
+            edition,
+            topic,
+            sub_kb,
+            doc_filter,
+            speaker,
+            lower,
+            upper,
+            normalized,
+            versions,
+            saved,
+            output.hits.count,
+            output.diagnostics.count,
+            expand_missing_pages,
+            excluded_by_type,
+            exclude,
+            excluded_drafts,
+            literal_view,
+            literal_source,
+            output.positions,
+            *(["brief"] if brief else []),
+        ]
+    )
     return output.page(
         cursor, max_bytes, signature, mode="literal", kb=cat.kb, project=scope.project, normalized=normalized,
         files=files, sources=len(groups), scanned=len(scans), unknown_segments=unknown,

@@ -240,11 +240,28 @@
         main.scrollTop=0;
         const graph=main.querySelector(".qd-figure"),below=main.querySelector(".qd-detail");
         let focus=Math.min(env.mapSelection||0,r.edges.length-1),node=null;
+        function drawGraph(resize=false){
+          // A width change only replaces the SVG. Keep the detail controls
+          // and return keyboard focus to the same relationship or node.
+          const active=resize&&graph.contains(document.activeElement)?document.activeElement:null;
+          graph.innerHTML=figure(r,meta,focus,graph.clientWidth<510);
+          graph.querySelectorAll("[data-edge],[data-node]").forEach(el=>{
+            el.onclick=()=>{
+              if(el.hasAttribute("data-edge")){focus=Number(el.dataset.edge);node=null;}
+              else node=el.dataset.node===node?null:el.dataset.node;
+              draw(true);
+            };
+            el.onkeydown=e=>{if(["Enter"," "].includes(e.key)){e.preventDefault();el.onclick();}};
+            if(active && ["data-edge","data-node"].some(k=>active.hasAttribute(k)&&active.getAttribute(k)===el.getAttribute(k))){
+              el.focus({preventScroll:true});
+            }
+          });
+        }
         function draw(scroll=false){
           const filtered=r.edges.map((e,i)=>({e,i})).filter(({e})=>!node||[e.left,e.right].includes(node));
           if(!filtered.some(x=>x.i===focus))focus=filtered[0].i;
           env.mapSelection=focus;
-          graph.innerHTML=figure(r,meta,focus,graph.clientWidth<510);
+          drawGraph();
           below.innerHTML=`<div class="qa-row">
             ${node?btn("reset","全部关系"):""}
             <select class="qa-search" aria-label="选择关系" name="edge">${filtered.map(({e,i})=>option(String(i),label(r,e,meta),String(focus))).join("")}</select></div>
@@ -260,21 +277,13 @@
             const [kind,id]=k.split(":");env.go(kind,id);
           }));
           linkClicks(detail,env);
-          graph.querySelectorAll("[data-edge],[data-node]").forEach(el=>{
-            el.onclick=()=>{
-              if(el.hasAttribute("data-edge")){focus=Number(el.dataset.edge);node=null;}
-              else node=el.dataset.node===node?null:el.dataset.node;
-              draw(true);
-            };
-            el.onkeydown=e=>{if(["Enter"," "].includes(e.key)){e.preventDefault();el.onclick();}};
-          });
           if(scroll){ctrl(below,"edge").focus({preventScroll:true});below.scrollIntoView({block:"nearest"});}
         }
         draw();
         const observer=new ResizeObserver(()=>{
           if(!alive()){observer.disconnect();return;}
           const compact=graph.clientWidth<510;
-          if((Number(graph.querySelector("svg")?.getAttribute("width"))===340)!==compact)draw();
+          if((Number(graph.querySelector("svg")?.getAttribute("width"))===340)!==compact)drawGraph(true);
         });
         observer.observe(graph);signal.addEventListener("abort",()=>observer.disconnect(),{once:true});
         action(main,"edit-map",()=>editor(env,meta,r));

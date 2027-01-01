@@ -584,27 +584,40 @@ class KnowledgeBaseStore:
         if (title, author) != (doc["title"], doc["author"]):
             db.execute("UPDATE documents SET title=?,author=? WHERE doc_id=?", (title, author, doc_id))
 
-    def incomplete_documents(self) -> frozenset[int]:
-        """Check all rows once per DB generation, never once per query or document."""
+    def incomplete_documents(self, *, project=None, folder="") -> frozenset[int]:
+        """Scope before reading any chunks. Only cache the whole-index check."""
         with self._lock:
             key = (self._conn.total_changes, self._current_data_version())
-            if self._health_key != key:
-                dim = int(self.get_meta("embedding_dim") or 0)
-                rows = self._conn.execute(
-                    """SELECT d.doc_id FROM documents d
-                       LEFT JOIN chunks c ON c.doc_id=d.doc_id
-                       LEFT JOIN chunks_fts f ON f.rowid=c.chunk_id
-                       GROUP BY d.doc_id
-                       HAVING count(c.chunk_id) <> d.chunk_count
-                          OR count(f.rowid) <> d.chunk_count
-                          OR (d.chunk_count > 0 AND
-                              (min(c.chunk_index) <> 0 OR max(c.chunk_index) <> d.chunk_count-1
-                               OR min(length(c.embedding)) <> ? OR max(length(c.embedding)) <> ?
-                               OR ? <= 0))""", (4*dim, 4*dim, dim)
-                )
-                self._incomplete = frozenset(r[0] for r in rows)
+            if project is None and self._health_key == key:
+                return self._incomplete
+            dim = int(self.get_meta("embedding_dim") or 0)
+            where = ""
+            args = []
+            if project is not None:
+                where = "WHERE d.project=?"
+                args.append(project)
+                if folder:
+                    where += " AND substr(d.relative_path,1,length(?)+1)=?||'/'"
+                    args.extend((folder, folder))
+            rows = self._conn.execute(
+                f"""SELECT d.doc_id FROM documents d
+                   LEFT JOIN chunks c ON c.doc_id=d.doc_id
+                   LEFT JOIN chunks_fts f ON f.rowid=c.chunk_id
+                   {where}
+                   GROUP BY d.doc_id
+                   HAVING count(c.chunk_id) <> d.chunk_count
+                      OR count(f.rowid) <> d.chunk_count
+                      OR (d.chunk_count > 0 AND
+                          (min(c.chunk_index) <> 0 OR max(c.chunk_index) <> d.chunk_count-1
+                           OR min(length(c.embedding)) <> ? OR max(length(c.embedding)) <> ?
+                           OR ? <= 0))""",
+                (*args, 4 * dim, 4 * dim, dim),
+            )
+            result = frozenset(r[0] for r in rows)
+            if project is None:
+                self._incomplete = result
                 self._health_key = key
-            return self._incomplete
+            return result
 
     def previous_pdf_vectors(self, previous, digest, model):
         """Reuse only identical input to the same embedder, within one legacy PDF."""

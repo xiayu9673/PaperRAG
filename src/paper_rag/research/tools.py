@@ -6,7 +6,7 @@ import functools
 import threading
 from typing import Literal
 
-from paper_rag.mcp_registry import KnowledgeServer, problem
+from paper_rag.mcp_registry import BRIEF_GUIDE, KnowledgeServer, problem
 from mcp.types import ToolAnnotations
 from pydantic import StrictBool, StrictInt
 
@@ -93,6 +93,18 @@ class Local:
         s = self.s
         if name == "list_primary_projects":
             return {"projects": [s.project], "project_count": 1}
+        if name == "list_kb_overview":
+            if args.get("detail", "auto") != "auto":
+                from . import overview
+
+                selected = overview.validate(**args)
+                catalogs = (s.catalog(k) for k in ("theory", "primary") if not selected or k == selected)
+                return overview.overview(catalogs, project=s.project, **args)
+            check(
+                not any(args.get(k) is not None for k in ("kb", "topic", "sub_kb", "cursor"))
+                and args.get("max_bytes", 8192) == 8192,
+                "请指定 detail=brief 或按目录、文件或异常展开。",
+            )
         if name in ("kb_status", "list_kb_overview"):
             data = {"project": s.project}
             for kb in ("primary", "theory"):
@@ -275,7 +287,9 @@ class Local:
 
                 args.pop("mode")
                 check(not args.pop("cross_interview", False), "逐字检索不拆问，请关闭跨访谈分查。")
-                return literal.search(cat, **literal.options(args, default_grouping=True))
+                return literal.search(
+                    cat, receipt=self.records_delivery, **literal.options(args, default_grouping=True)
+                )
             check(args.pop("literal_view", "positions") == "positions" and args.pop("literal_source", None) is None,
                   "literal_view、literal_source 只适用于 mode='literal'。")
             check(args.pop("expand_missing_pages", False) is False,
@@ -314,7 +328,9 @@ class Local:
 def server(project, dispatch, *, write=False, studio=False):
     if isinstance(dispatch, Local):
         write = write and dispatch.write
-    mcp = KnowledgeServer(name="paper-rag", version=__version__, log_level="ERROR", instructions=INSTRUCTIONS)
+    mcp = KnowledgeServer(
+        name="paper-rag", version=__version__, log_level="ERROR", instructions=INSTRUCTIONS + BRIEF_GUIDE
+    )
 
     def register(fn):
         @functools.wraps(fn)
@@ -342,6 +358,13 @@ def server(project, dispatch, *, write=False, studio=False):
                         args.pop("literal_view")
                     if args.get("literal_source") is None:
                         args.pop("literal_source")
+                if fn.__name__ == "list_kb_overview" and args.get("detail") == "auto":
+                    check(
+                        all(args[k] is None for k in ("kb", "topic", "sub_kb", "cursor"))
+                        and args["max_bytes"] == 8192,
+                        "请用 detail=brief 查看限定范围的概览，或用 folders、files、issues 展开。",
+                    )
+                    args = {"project": args["project"]}
                 if fn.__name__ == "search_primary" and args.get("exclude_drafts") is None:
                     args.pop("exclude_drafts", None)
                 data = dispatch(fn.__name__, args)
@@ -382,8 +405,18 @@ def server(project, dispatch, *, write=False, studio=False):
         """仅返回已选项目。"""
 
     @register
-    def list_kb_overview(project: str | None = None) -> str:
-        """仅汇总授权项目及理论库。"""
+    def list_kb_overview(
+        project: str | None = None,
+        detail: Literal["auto", "brief", "folders", "files", "issues"] = "auto",
+        kb: KB | None = None,
+        topic: str | None = None,
+        sub_kb: str | None = None,
+        max_bytes: int = 8192,
+        cursor: str | None = None,
+    ) -> str:
+        """仅限已授权项目及理论库。auto 沿用文件与来源数。brief 显示可搜范围、类型及待处理数。
+        用 folders、files、issues 指定 kb 展开目录、文件或异常。理论库用 topic，一手库用 sub_kb。
+        明细用 cursor=next_cursor 续页。来源数不能代表独立佐证数。"""
 
     @register
     def list_kb_gaps(
@@ -438,7 +471,7 @@ def server(project, dispatch, *, write=False, studio=False):
         rerank: bool | None = None,
         use_glossary_aliases: bool = False,
         group_by_source: bool = True,
-        detail: Literal["auto", "compact", "full"] = "auto",
+        detail: Literal["auto", "compact", "full", "brief"] = "auto",
         max_bytes: int = 8192,
         cursor: str | None = None,
         normalized: bool = False,
@@ -451,23 +484,23 @@ def server(project, dispatch, *, write=False, studio=False):
         literal_source: str | None = None,
     ) -> str:
         """最多六种问法，优先确认稿。cross_interview=True 跨访谈分查并按来源分组。可用 queries 指定各方分问，省略时尝试拆分整问。
-        interview.queries 按顺序列出实际问法，not_visible 只标记本页未逐字出现的编号。whole_outside 是整问前列未入选的来源数。
-       可按发言人前缀、子库或资料类型筛选，排除文件用逗号分隔。
-        source_tier 可选 policy/fieldnotes/cleaned_transcript/raw_transcript/unclassified/working_draft。
-        排序检索默认排除作者旧稿及按名称识别的疑似稿件。exclude_drafts=false 一并查，working_draft 仅查旧稿。
-        literal 默认查全，exclude_drafts=true 才排除。旧稿中的转述请另核原始资料。
-        detail="auto" 在预算内补全已选片段。按来源分组时，additional_hits 是同一稿本的其他命中，
-        继承主项的来源版本与 layout，使用自身 chunk_index 续读，不另算来源。compact 保留短节选。
-        排序检索合并和分组后取 top_k 条（1 至 50）。selected_count 为入选数，delivered_count 为本页条数，
-        omitted_count 为待取条数，传 cursor=next_cursor 续取。文件数不代表独立证据数。
-        节选的 omitted_before/after 是前后省略字数。visible_questions 和 omitted_questions 标注已见和未见的逐字问法编号。
-        mode="literal" 逐项查找单个 query 的全部出现位置，可选 sub_kb、doc_filter、edition、speaker，
-        按发言段起点筛选 [start_time,end_time)，格式 HH:MM:SS。normalized 可忽略大小写、空白并规范常用标点。
-        不按 top_k 截断或合并同源结果。保留原参数传 cursor=next_cursor，partial 为真时仍有范围未查全。
-        literal_view 默认 positions。sources 先按文件给一处原句与 occurrences。position_count、files、sources 分别为位置数、文件数、同源组数。
-        按篇展开请沿用原查询及筛选，删去 cursor，改用 positions 并传该篇的 literal_source。不能用代表句概括全文。
-        literal 先返回命中。缺页总数超过 3 时，missing_pages 按文件列出 missing_page_count 和前 3 个页码 sample_pages。
-        设 expand_missing_pages=true 从头逐页列出。缺页不能判定为无命中。"""
+         interview.queries 按顺序列出实际问法，not_visible 只标记本页未逐字出现的编号。whole_outside 是整问前列未入选的来源数。
+        可按发言人前缀、子库或资料类型筛选，排除文件用逗号分隔。
+         source_tier 可选 policy/fieldnotes/cleaned_transcript/raw_transcript/unclassified/working_draft。
+         排序检索默认排除作者旧稿及按名称识别的疑似稿件。exclude_drafts=false 一并查，working_draft 仅查旧稿。
+         literal 默认查全，exclude_drafts=true 才排除。旧稿中的转述请另核原始资料。
+         detail="brief" 按页共享出处并保留原文位置。detail="auto" 在预算内补全已选片段。按来源分组时，additional_hits 是同一稿本的其他命中，
+         继承主项的来源版本与 layout，使用自身 chunk_index 续读，不另算来源。compact 保留短节选。
+         排序检索合并和分组后取 top_k 条（1 至 50）。selected_count 为入选数，delivered_count 为本页条数，
+         omitted_count 为待取条数，传 cursor=next_cursor 续取。文件数不代表独立证据数。
+         brief 的 delivered_count 只计本页新出现的主项，留意续页。其余节选的 omitted_before/after 是前后省略字数。visible_questions 和 omitted_questions 标注已见和未见的逐字问法编号。
+         mode="literal" 逐项查找单个 query 的全部出现位置，可选 sub_kb、doc_filter、edition、speaker，
+         按发言段起点筛选 [start_time,end_time)，格式 HH:MM:SS。normalized 可忽略大小写、空白并规范常用标点。
+         不按 top_k 截断或合并同源结果。保留原参数传 cursor=next_cursor，partial 为真时仍有范围未查全。
+         literal_view 默认 positions。sources 先按文件给一处原句与 occurrences。position_count、files、sources 分别为位置数、文件数、同源组数。
+         按篇展开请沿用原查询及筛选，删去 cursor，改用 positions 并传该篇的 literal_source。不能用代表句概括全文。
+         literal 先返回命中。缺页总数超过 3 时，missing_pages 按文件列出 missing_page_count 和前 3 个页码 sample_pages。
+         设 expand_missing_pages=true 从头逐页列出。缺页不能判定为无命中。"""
 
     @register
     def search_theory(
@@ -482,7 +515,7 @@ def server(project, dispatch, *, write=False, studio=False):
         tag: str | None = None,
         rerank: bool | None = None,
         group_by_source: bool = True,
-        detail: Literal["auto", "compact", "full"] = "auto",
+        detail: Literal["auto", "compact", "full", "brief"] = "auto",
         max_bytes: int = 8192,
         cursor: str | None = None,
         normalized: bool = False,
@@ -491,11 +524,11 @@ def server(project, dispatch, *, write=False, studio=False):
         literal_source: str | None = None,
     ) -> str:
         """检索理论与相反观点。命中条目可用 relative_path、edition、revision 展开。
-        detail="auto" 在预算内补全已选片段。按来源分组时，additional_hits 是同一稿本的其他命中，
+        detail="brief" 按页共享出处并保留原文位置。detail="auto" 在预算内补全已选片段。按来源分组时，additional_hits 是同一稿本的其他命中，
         继承主项的来源版本与 layout，使用自身 chunk_index 续读，不另算来源。compact 保留短节选。
         排序检索合并和分组后取 top_k 条（1 至 50）。selected_count 为入选数，delivered_count 为本页条数，
         omitted_count 为待取条数，传 cursor=next_cursor 续取。文件数不代表独立证据数。
-        节选的 omitted_before/after 是前后省略字数。visible_questions 和 omitted_questions 标注已见和未见的逐字问法编号。
+        brief 的 delivered_count 只计本页新出现的主项，留意续页。其余节选的 omitted_before/after 是前后省略字数。visible_questions 和 omitted_questions 标注已见和未见的逐字问法编号。
         mode="literal" 逐项查找单个 query 的全部位置，可选 topic、doc_filter。
         normalized 可忽略大小写、空白并规范常用标点。不按 top_k 截断或合并同源结果。
         保留原参数传 cursor=next_cursor，partial 为真时仍有范围未查全，识别稿请核对影印页。
@@ -741,6 +774,16 @@ def remote(project, port, readonly):
                     # into a library-wide search or return positions as files.
                     check(response.headers.get("X-PaperRAG-Literal") == "sources-v1",
                           "当前工作台不支持按篇速览或展开。请更新工作台后重试，或改用逐项查找。")
+                if (
+                    tool in ("search_primary", "search_theory", "list_kb_overview")
+                    and args.get("detail") in ("brief", "folders", "files", "issues")
+                    and result.get("ok") is not False
+                    and result.get("authorized") is not False
+                ):
+                    check(
+                        result.get("detail") == args["detail"],
+                        "当前工作台未提供所选紧凑视图。请更新工作台并重新连接，原筛选没有放宽。",
+                    )
                 if tool == "verify_quotes" and args.get("kb", "primary") == "primary" and any(
                     "evidence_status" not in row for row in result.get("results", ())
                 ):

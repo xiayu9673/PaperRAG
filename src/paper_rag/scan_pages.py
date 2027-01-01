@@ -111,7 +111,7 @@ def _source(engine, kb, project, rel, doc_id, chunk):
     return pdf, hashlib.sha256(raw.encode()).hexdigest()
 
 
-def _read(db, scope, revision, text):
+def _read(db, scope, revision, text, *, positions=False):
     with db._lock:
         rows = db._conn.execute(
             f"SELECT * FROM scan_citations WHERE {PASSAGE} AND revision=? ORDER BY start",
@@ -121,12 +121,20 @@ def _read(db, scope, revision, text):
     for row in rows:
         page, printed = row["page"], row["printed"]
         label = (f"原书第 {printed} 页 · " if printed else "") + f"PDF 第 {page} 页 · 人工已核实"
-        result.append(dict(quote=text[row["start"]:row["stop"]], page=page, printed=printed,
-                           label=label, token=row["token"]))
+        result.append(
+            dict(
+                quote=text[row["start"] : row["stop"]],
+                page=page,
+                printed=printed,
+                label=label,
+                token=row["token"],
+                **({"start": row["start"], "end": row["stop"]} if positions else {}),
+            )
+        )
     return result
 
 
-def verified(engine, kb, project, rel, doc_id, chunk):
+def verified(engine, kb, project, rel, doc_id, chunk, *, positions=False):
     """Only attach labels to their checked words, never to an entire spanning chunk."""
     if not rel.lower().endswith((".ocr.md", ".oxr.md")):
         return []
@@ -139,7 +147,7 @@ def verified(engine, kb, project, rel, doc_id, chunk):
         _, version = _source(engine, *scope[:3], doc_id, chunk)
     except (ValueError, OSError):
         return []
-    return _read(db, scope, version, chunk["content"])
+    return _read(db, scope, version, chunk["content"], positions=positions)
 
 
 def hit_citations(engine, hit):
