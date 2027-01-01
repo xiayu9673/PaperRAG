@@ -21,6 +21,47 @@ STALE = "清洗记录已更新或项目已移除。请刷新执行记录，已�
 BILLING = "上一次请求可能已经计费。请先向服务商核对是否已受理，再决定是否重发这一批。"
 
 
+_SPLIT_FINGERPRINT = re.compile(r"review2:([0-9a-f]{64}):[0-9a-f]{64}")
+
+
+def plan_at(content, project, root):
+    """Persistent selector, never an authorization. Do not serialize a local path."""
+    address = hashlib.sha256((project + "\0" + str(root) + "\0" + content).encode()).hexdigest()
+    return f"review2:{content}:{address}"
+
+
+def archive_stamp(stamp, project, roots):
+    """Only a task still bound to its actual source project can travel."""
+    parsed = _SPLIT_FINGERPRINT.fullmatch(stamp) if isinstance(stamp, str) else None
+    if parsed and project in roots and stamp == plan_at(parsed.group(1), project, roots[project]):
+        return "transfer2:" + parsed.group(1)
+    return stamp
+
+
+def on_verified_restore(db, cfg):
+    """Bind split fingerprints to a restored tree, after original files have been checked.
+
+    Legacy opaque fingerprints cannot be decomposed. Keep those verbatim, so
+    an unverified legacy retry stays blocked. The worker, ticket, session,
+    authority and user choices are never recreated by restoring a checkpoint.
+    """
+    jobs = db.execute(
+        "SELECT id,project,fingerprint FROM review_jobs WHERE fingerprint LIKE 'transfer2:%'"
+    ).fetchall()
+    if not jobs:
+        return
+    projects = cfg.resolve_primary_projects()
+    for job_id, project, stamp in jobs:
+        parsed = re.fullmatch(r"transfer2:([0-9a-f]{64})", stamp)
+        if not parsed or project not in projects:
+            continue
+        content = parsed.group(1)
+        db.execute(
+            "UPDATE review_jobs SET fingerprint=? WHERE id=? AND project=? AND fingerprint=?",
+            (plan_at(content, project, projects[project]), job_id, project, stamp),
+        )
+
+
 def _key(worker):
     return "review-" + hashlib.sha256(worker.encode()).hexdigest()[:32]
 

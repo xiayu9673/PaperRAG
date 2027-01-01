@@ -1,20 +1,18 @@
 # 个人rag知识库 · PaperRAG
 
-**[v2.9.0 测试分支 · 开发中](./docs/CHANGELOG_2027-01-01_v2.9.0.md)**　仅供本机开发与回归，尚未发布。[阶段学术成果与核引](./USAGE.md#outputs-v29) · [访谈分批与接续](./USAGE.md#batch-v29) · [集中核对与裁决](./USAGE.md#decisions-v29) · [按来源速览](./USAGE.md#literal-sources-v29) · [MCP 紧凑检索](./USAGE.md#brief-v29) · [跨文献筛读与核引](./USAGE.md#comparison-v29) · [录音转写](./USAGE.md#录音转写) · [连续写作与内存](./USAGE.md#residency-v29) · [核对助手连接](./USAGE.md#connection-v29) · [开发计划](./docs/ROADMAP.md#v29)
+**[下载 v2.9.0](https://github.com/xiayu9673/PaperRAG/releases/tag/v2.9.0)** · [安装与升级](./安装与体验指南.md) · [使用指南](./USAGE.md) · [Chrome / Edge 采集](./browser_extension/README.md) · [本版更新记录](./docs/CHANGELOG_2027-01-02_v2.9.0.md) · [开发计划](./docs/ROADMAP.md#v29)
 
-新项目可单独存放自己的写作成果。核引时区分“文稿里有这句话”和“已核到原始出处”。访谈清洗按正文、附带资料和回复空间分批，重试前可核对未完成的范围。清洗后可集中预览整稿格式、逐处核对词表和比较冲突写法。没有依据的事实提醒可留待查备注。助手逐字查找可先看每篇命中次数和代表句，再展开所有位置。相关性排序遇到仅复述问题的空白提纲，会优先展示同一范围内有关的依据或反例。千问 4 ASR 可按录音场景分片转写，发送前可关闭上一片文字。
+把论文、访谈、田野笔记和网页资料放在自己的电脑上管理。理论文献可跨课题复用，一手资料按项目隔离。可以在工作台核对来源，也可以让助手在授权范围内查阅资料、比较证据和协作写作。
 
-[批量转写和清洗](./USAGE.md#parallel-v29)分别可选逐份处理或同时处理最多 2、3 份。查资料时，后台会放慢新请求。连续写作时可延长本机模型的保留时间，内存紧张时可能提前释放。升级后可用助手的连接回执核对新旧会话，工具数量相同也可能缺少新参数。
+**v2.9.0 新功能**
 
-**[v2.8.0 测试分支 · RC1](./docs/CHANGELOG_2026-12-31_v2.8.0.md#rc1)**　候选版用于本机验收，尚未发布。下方下载链接仍对应正式版 v2.7.0。
+- [清洗与转写](./USAGE.md#parallel-v29)可同时处理多份文件，按各批回执接续。清洗建议支持[分级核对与冲突裁决](./USAGE.md#decisions-v29)。确认稿可检索，原始转录和录音保留供回查。
+- [阶段学术成果](./USAGE.md#outputs-v29)可单独保存论文和报告。核引能区分“作者稿里有这句话”和“原始证据已核实”。[逐字查找](./USAGE.md#literal-sources-v29)可先看各篇命中次数，再按篇展开。
+- [跨文献筛读](./USAGE.md#comparison-v29)支持批量查原刊摘要和目录、按章精读。助手可选择[紧凑检索](./USAGE.md#brief-v29)，保留出处和续读入口。
+- [题录核对](./USAGE.md#zotero-review-v28)支持中文期刊、Zotero 导出书目、批量补缺、撤销与导出。同步和断连时可[找回原任务](./USAGE.md#sync-jobs-v28)。
+- [连续写作与内存](./USAGE.md#residency-v29)可按需预热或释放本机模型。升级后可[核对助手连接](./USAGE.md#connection-v29)，识别旧会话和缺失的参数。
 
-**[v2.7.0 正式版](./docs/CHANGELOG_2026-12-30_v2.7.0.md) · 研究证据、论文协作与 PDF 核查**
-
-> 从检索到 Word 定稿，可以把论点和反例关联到段落与脚注，按原页核对引文和表格。换助手时可按需交接已确认的判断。升级前请备份，退出旧版工作台和助手连接。升级后运行增量同步并重新加载 MCP。
-
-把论文、访谈稿、田野笔记和网页资料放在自己的电脑上管理。理论文献可以跨课题复用，一手资料按项目整理。检索命中后可以查看原文，遇到扫描版地方志，还能对照影印页核实引文。
-
-**[下载 v2.7.0](https://github.com/xiayu9673/PaperRAG/releases/tag/v2.7.0)** · [安装与升级](./安装与体验指南.md) · [使用指南](./USAGE.md) · [Chrome / Edge 采集](./browser_extension/README.md) · [本版更新记录](./docs/CHANGELOG_2026-12-30_v2.7.0.md) · [最新开发计划](https://github.com/xiayu9673/PaperRAG/blob/main/docs/ROADMAP.md)
+> 从 v2.7.0 可直接升级，本次已包含 v2.8.0 候选版的改动。请先等在途任务结束并备份，再合并安装。升级后运行增量同步，重新加载浏览器采集插件并核对 MCP 连接。
 
 [论文研究与协作](./USAGE.md#research-v27)包括[Word 原生脚注、尾注与多处证据关联](./USAGE.md#paper-word-v27)、[按次分享学术取舍](./USAGE.md#decision-handoff-v27)、[换助手接续论文与核稿失效保护](./USAGE.md#handoff-v27)、[按原文查全部位置](./USAGE.md#literal-v27)、[同文件多处命中与长文本续读](./USAGE.md#adaptive-v27)、[多栏阅读、跨页标题与复杂表格回查](./USAGE.md#layout-v27)、[跨访谈分查、局部漏表提示与同文核引](./USAGE.md#multi-evidence-v27)、混合 PDF 补扫同文行核对、[原图双向定位与跨页引文](./USAGE.md#scan-proof-v27)、大项目重复检索提速、跨重启版本核对、多段精读、Word 书目复核、[改稿论点与证据边界检查](./USAGE.md#revision-v27)、[长稿跨段核对](./USAGE.md#argument-v27)，以及[历史底稿导入、摘录复用与多出处脚注回查](./USAGE.md#research-links)。
 
@@ -87,8 +85,8 @@
 
 | 系统 | 首次安装推荐 Full | 已有模型推荐 Lite | 解压后打开 |
 | --- | --- | --- | --- |
-| macOS | [下载 Full](https://github.com/xiayu9673/PaperRAG/releases/download/v2.7.0/PaperRAG_v2.7.0_macOS_Full.zip) | [下载 Lite](https://github.com/xiayu9673/PaperRAG/releases/download/v2.7.0/PaperRAG_v2.7.0_macOS_Lite.zip) | `双击安装.command` |
-| Windows 10 / 11 | [下载 Full](https://github.com/xiayu9673/PaperRAG/releases/download/v2.7.0/PaperRAG_v2.7.0_Windows_Full.zip) | [下载 Lite](https://github.com/xiayu9673/PaperRAG/releases/download/v2.7.0/PaperRAG_v2.7.0_Windows_Lite.zip) | `双击安装_Windows.bat` |
+| macOS | [下载 Full](https://github.com/xiayu9673/PaperRAG/releases/download/v2.9.0/PaperRAG_v2.9.0_macOS_Full.zip) | [下载 Lite](https://github.com/xiayu9673/PaperRAG/releases/download/v2.9.0/PaperRAG_v2.9.0_macOS_Lite.zip) | `双击安装.command` |
+| Windows 10 / 11 | [下载 Full](https://github.com/xiayu9673/PaperRAG/releases/download/v2.9.0/PaperRAG_v2.9.0_Windows_Full.zip) | [下载 Lite](https://github.com/xiayu9673/PaperRAG/releases/download/v2.9.0/PaperRAG_v2.9.0_Windows_Lite.zip) | `双击安装_Windows.bat` |
 
 两个版本功能相同。Full 内置约 1.1 GB 的本地检索模型，Lite 复用已有模型，缺少时会下载。两者首次安装都可能需要联网准备运行环境。模型准备完成后，资料管理、检索和本地文字识别可以离线使用。
 
@@ -96,15 +94,15 @@
 
 ## 其他常用功能
 
-下一轮改动的[助手精读与核验说明](USAGE.md#mcp-reading-v28)涵盖中文 PDF 单页精读、题录备注保护和一手材料类型。理论库同步还会[增量核对中文期刊题录](USAGE.md#journal-v28)，按字段提供出处并区分首发日期、正式刊年和印刷页候选。下载页仍对应 v2.7.0。
+[助手精读与核验说明](USAGE.md#mcp-reading-v28)涵盖中文 PDF 单页精读、题录备注保护和一手材料类型。理论库同步还会[增量核对中文期刊题录](USAGE.md#journal-v28)，按字段提供出处并区分首发日期、正式刊年和印刷页候选。
 
-**v2.8 开发预览**　逐字查找时先返回命中，缺少可查文字的页面较多时[按文件汇总并支持逐页展开](USAGE.md#literal-pages-v28)。核稿时[区分短概念、专名和有待核实的原话](USAGE.md#quote-priority-v28)。助手提示找不到服务，可到「扩展与设置 → MCP 接入 → 连接诊断」[检查本机服务并核对助手接入](USAGE.md#mcp-check-v28)。
+**缺页和引语核对**　逐字查找时先返回命中，缺少可查文字的页面较多时[按文件汇总并支持逐页展开](USAGE.md#literal-pages-v28)。核稿时[区分短概念、专名和有待核实的原话](USAGE.md#quote-priority-v28)。助手提示找不到服务，可到「扩展与设置 → MCP 接入 → 连接诊断」[检查本机服务并核对助手接入](USAGE.md#mcp-check-v28)。
 
-**v2.8 开发预览**　工作台、通用 MCP 和命令行可以[查回同一项同步](USAGE.md#sync-jobs-v28)。助手等候超时，先看通知中心或按编号续查。中断后可重试未完成项，避免重复计算。当前公开的 v2.7.0 安装包尚不包含此功能。
+**同步任务**　工作台、通用 MCP 和命令行可以[查回同一项同步](USAGE.md#sync-jobs-v28)。助手等候超时，先看通知中心或按编号续查。中断后可重试未完成项，避免重复计算。
 
-在 v2.8 开发预览的[一手资料检索](USAGE.md#primary-search-v28)中，可把自己的论文旧稿与访谈、档案分开检索。助手按资料编号读取时会核对原件和确认稿是否指向同一份资料。多个请求同时到达同一个 MCP 服务时，共用本机模型，保留原有精排范围。
+在[一手资料检索](USAGE.md#primary-search-v28)中，可把自己的论文旧稿与访谈、档案分开检索。助手按资料编号读取时会核对原件和确认稿是否指向同一份资料。多个请求同时到达同一个 MCP 服务时，共用本机模型，保留原有精排范围。
 
-**v2.8 候选版**　[对照 Zotero 书目](USAGE.md#zotero-review-v28)时可逐字段核准、批量补缺、整批撤销，或将已核字段导出为 RIS、CSL-JSON、BibTeX 和 CSV。不连续刊页和封面页码需单独核对。在本机处理导出的书目文件，不修改 Zotero 或原件。
+**题录修正**　[对照 Zotero 书目](USAGE.md#zotero-review-v28)时可逐字段核准、批量补缺、整批撤销，或将已核字段导出为 RIS、CSL-JSON、BibTeX 和 CSV。不连续刊页和封面页码需单独核对。在本机处理导出的书目文件，不修改 Zotero 或原件。
 
 用[关键词检索](USAGE.md#keyword-v28)同时查访谈原件和确认稿时，多词命中的段落更容易排在前面。混合图文 PDF 可在[按页补扫](USAGE.md#混合图文-pdf-按页补扫)中勾选后直接识别入库，表格和引文可先核对再保存。
 

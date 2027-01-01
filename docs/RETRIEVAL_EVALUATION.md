@@ -62,7 +62,7 @@ python -m scripts.retrieval_report "$DATA" --labels v211 current focus --names "
 
 ### v2.9 长文与连续写作对照
 
-[第六阶段结果](CHANGELOG_2027-01-01_v2.9.0.md#acceptance-v29-6)和[采用门槛](ROADMAP.md#retrieval-acceptance-v28)分开记录。现有默认策略不变。下列试验使用临时合成库，从仓库根目录运行。有模型的试验需要本机已有的默认 Qwen3 和 BGE 缓存。
+[第六阶段结果](CHANGELOG_2027-01-02_v2.9.0.md#acceptance-v29-6)和[采用门槛](ROADMAP.md#retrieval-acceptance-v28)分开记录。现有默认策略不变。下列试验使用临时合成库，从仓库根目录运行。有模型的试验需要本机已有的默认 Qwen3 和 BGE 缓存。
 
 | 命令 | 实际比较的内容 |
 |---|---|

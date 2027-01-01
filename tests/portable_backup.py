@@ -17,7 +17,7 @@ from paper_rag import backup
 from paper_rag.config import add_mounted_primary_project, load_config
 from paper_rag.review_eval.offline import restore as replay_evaluation
 from paper_rag.web_server import create_app
-from tests import portable_bibliography, portable_consistency
+from tests import portable_bibliography, portable_consistency, portable_review
 from tests.test_backup import pick, restore, run
 from tests.test_evidence_workbench import Studio
 from tests.test_rag_pipeline import _write_test_config
@@ -140,6 +140,8 @@ def produce(home, outgoing, *, bibliography=True):
         folder = cfg.primary_dir / "Alpha"
         folder.mkdir()
         (folder / "空目录").mkdir()
+        if bibliography:
+            portable_review.material(cfg)
         sibling = cfg.primary_dir / "Beta"
         sibling.mkdir()
         (sibling / "甲.txt").write_bytes("说话人 2 00:09:40\n乙村记录仅供乙项目。".encode())
@@ -176,10 +178,13 @@ def produce(home, outgoing, *, bibliography=True):
         audio.mkdir()
         (audio / "示例.mp3").write_bytes(b"synthetic audio bytes")
         if bibliography:
+            code = portable_review.seed(client)
             batches, local = portable_bibliography.seed(engine, client)
         seed_pending_pdf(engine)
         # JSON escapes Windows separators. Also check the portable slash spelling.
         private = (str(home), home.as_posix(), json.dumps(str(home), ensure_ascii=False)[1:-1], "仅在独立回放包中")
+        if bibliography:
+            private += (code, portable_review.SESSION)
         for options in ({"audio": pick(client, audio)}, {"light": True}):
             result = run(client, "create", **options)
             path = Path(result["directory"]) / result["name"]
@@ -234,6 +239,7 @@ def consume(home, incoming):
         cfg = engine.config
         if states:
             portable_bibliography.before_sync(engine, client, states, light=False)
+            portable_review.check(client)
         assert (cfg.primary_dir / "Alpha/空目录").is_dir()
         assert cfg.mounted_primary_projects[MOUNT] == original
         assert (cfg.index_dir.parent / "recordings/示例.mp3").read_bytes() == b"synthetic audio bytes"
@@ -278,6 +284,7 @@ def consume(home, incoming):
     with session(config) as (engine, client):
         if states:
             portable_bibliography.before_sync(engine, client, states, light=True)
+            portable_review.check(client)
         verify_replacement_before_first_sync(engine)
         assert not engine.sync_theory().errors and not engine.sync_primary().errors
         assert verify_records(client, engine.config) == identities

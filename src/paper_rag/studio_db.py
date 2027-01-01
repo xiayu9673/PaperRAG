@@ -1611,6 +1611,10 @@ class StudioStore:
                 document["path"] = relocate(document["path"])
             if job.get("current_path"):
                 job["current_path"] = relocate(job["current_path"])
+            if job.get("active_paths"):
+                job["active_paths"] = [relocate(path) for path in job["active_paths"]]
+            if job.get("failed_paths"):
+                job["failed_paths"] = {relocate(path): state for path, state in job["failed_paths"].items()}
             for item in job.get("candidates", []):
                 for ref in item.get("refs", []):
                     ref["path"] = relocate(ref["path"])

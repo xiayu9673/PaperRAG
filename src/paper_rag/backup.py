@@ -346,7 +346,7 @@ def _ocr_receipts(db, kb, hashes, manual, included):
     return receipts
 
 
-def _records(db, table, allowed, files, mounts, counts, detached, fmt):
+def _records(db, table, allowed, files, mounts, counts, detached, fmt, project_roots):
     fields = "rowid,*" if table == "chunks_fts" else "*"
     for row in db.execute(f"SELECT {fields} FROM {table}"):
         record = dict(row)
@@ -360,6 +360,9 @@ def _records(db, table, allowed, files, mounts, counts, detached, fmt):
                 record["relative_path"] = detached[key]
         if table == "review_trash":
             record["payload"] = _review_payload(record["payload"])
+        if table == "review_jobs":
+            from paper_rag.review_runtime import archive_stamp
+            record["fingerprint"] = archive_stamp(record["fingerprint"], record["project"], project_roots)
         if table == "documents":
             proj, rel = record["project"], _safe(record["relative_path"])
             if proj in mounts:
@@ -420,7 +423,7 @@ def _mounted_evidence(cfg, db, mounts):
 
 
 def create(cfg, directory, progress, *, light=False, include=(), audio=None, auto=False):
-    cfg.resolve_primary_projects()
+    project_roots = cfg.resolve_primary_projects()
     dest = folder(cfg, directory)
     _check(isinstance(include, (list, tuple)) and set(include) <= cfg.mounted_primary_projects.keys()
            and not (light and (include or audio)), "请重新核对备份范围。")
@@ -538,7 +541,8 @@ def create(cfg, directory, progress, *, light=False, include=(), audio=None, aut
                     for table in tables:
                         if table == "chunks_fts":
                             allowed = {r[0] for r in db.execute("SELECT chunk_id,doc_id FROM chunks") if r[1] in allowed}
-                        put(z, f"records/{key}/{table}", _records(db, table, allowed, files, mounts, counts, detached, fmt))
+                        put(z, f"records/{key}/{table}", _records(
+                            db, table, allowed, files, mounts, counts, detached, fmt, project_roots))
                 _mounted_evidence(cfg, stores["studio"], mounts)
                 for name in include:
                     mounts[name] = {}
@@ -811,6 +815,9 @@ def populate(path, digest, engine, progress, *, rehearsal=False):
                     _import_table(z, f"records/{key}/{table}", table, db, engine.config, m, skip, rehearsal)
                     if table in evidence_store.TABLES + qualitative.TABLES + research_ledger.TABLES + paper_links.TABLES or table in ("review_documents", "doc_annotations", "gap_items", "scan_citations", "scan_evidence"):
                         _check(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == m["counts"][table])
+                    if table == "review_jobs" and not rehearsal:
+                        from paper_rag.review_runtime import on_verified_restore
+                        on_verified_restore(db, engine.config)
                     if table == "meta":
                         _check(store.get_meta("kb_type") == key)
                         model = store.get_meta("embedding_model")

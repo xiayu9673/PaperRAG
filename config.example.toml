@@ -45,6 +45,11 @@ model_name = "BAAI/bge-reranker-v2-m3-int8"
 candidate_multiplier = 3
 idle_unload_seconds = 900
 
+[performance]
+# 沿用原向量与精排时长。工作台「检索精排 → 连续写作与内存」可另选 5、15、30、60 分钟。
+# 可选 configured、economy、balanced、writing30、writing60。内存紧张时可能提前释放。
+residency = "configured"
+
 [parsing]
 # PDF 页数达到阈值时分批解析，同一文档合并检索，保留原件。
 long_pdf_threshold_pages = 50
@@ -62,7 +67,7 @@ batch_pages = 20
 timeout_seconds = 180
 
 [llm]
-# 单篇和批量摘要、缺口诊断共用本节。密钥默认留空，不影响本地检索。
+# 单篇和批量摘要、缺口诊断和外部 API 清洗共用本节。密钥默认留空，不影响本地检索。
 # 支持 deepseek、openai_compatible、gemini、anthropic。建议在工作台切换以同步填写地址与模型。
 # Gemini 使用 https://generativelanguage.googleapis.com/v1beta
 # Anthropic 使用 https://api.anthropic.com/v1

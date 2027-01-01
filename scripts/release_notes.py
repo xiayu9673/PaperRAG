@@ -48,9 +48,9 @@ def render(root: Path, tag: str, repository: str) -> str:
 | macOS | [下载]({downloads}_macOS_Full.zip) | [下载]({downloads}_macOS_Lite.zip) | `双击安装.command` |
 | Windows 10 / 11 | [下载]({downloads}_Windows_Full.zip) | [下载]({downloads}_Windows_Lite.zip) | `双击安装_Windows.bat` |
 
-升级前请备份，保留原目录中的 `config.toml` 和 `knowledge_base`。升级后重新加载采集插件。Windows 原生窗口不可用时可用 `-CompatBrowser` 启动浏览器兼容模式。
+升级前请备份，保留原目录中的 `config.toml` 和 `knowledge_base`。升级后运行增量同步，重新加载采集插件，并在工作台核对 MCP 连接。Windows 原生窗口不可用时可用 `-CompatBrowser` 启动浏览器兼容模式。
 
-本地检索和离线 OCR 在本机处理。云端 OXR 上传整份 PDF，AI 摘要发送题录和正文节选，缺口诊断按所选范围发送资料。外发前请核对授权和费用。
+本地检索和离线 OCR 在本机处理。整本云端 OXR 会上传 PDF，按页云端补扫只上传所选页的图像。云端转写会发送录音，外部清洗会发送获准的访谈文字。AI 摘要发送题录和正文节选，缺口诊断按所选范围发送资料。外发前请核对授权和费用。
 """
 
 

@@ -591,8 +591,8 @@ class ReviewJobs:
         return _digest([project, str(root), stat.st_dev, stat.st_ino, getattr(stat, "st_birthtime_ns", 0),
                         self.store.project_epoch(project), str(self.engine.config.index_dir)])
 
-    def _plan(self, project, body, *, prior_paths=None, continuing=None):
-        old, expected = None, ""
+    def _plan(self, project, body, *, prior_paths=None, continuing=None, continuing_stamp=""):
+        old, expected = None, continuing_stamp
         retry_id = body.get("retry_id")
         if retry_id is not None:
             if not isinstance(retry_id, str) or not retry_id:
@@ -725,7 +725,12 @@ class ReviewJobs:
             ranges = packing.manifest(batches) if planner else []
             if planner:
                 signature.extend([ranges, list(clocks.values()), _digest(review_web.DISCOVER) if discover else ""])
-            return _digest(signature), ranges
+            if previous and re.fullmatch(r"[0-9a-f]{64}", expected):
+                return _digest(signature), ranges
+            # Only a verified restore can change the saved directory. Task
+            # startup still matches the full plan and checks the live binding.
+            content = _digest([project, *signature[2:]])
+            return review_runtime.plan_at(content, project, root), ranges
 
         stamp, ranges = plan_id()
         states = parallel.resume(previous, batches) if workers > 1 else []
@@ -734,7 +739,7 @@ class ReviewJobs:
             if (expected != stamp or old["total"] != len(batches)
                     or type(completed) is not int or not 0 <= completed <= len(batches)
                     or (planner and old.get("batch_ranges") != ranges)):
-                raise InputProblem(f"文稿、词条或接收方已变化，无法直接续跑。原计划已完成 {completed} 批，"
+                raise InputProblem(f"文稿、词条、接收方或保存位置与原任务不一致，无法直接续跑。原计划已完成 {completed} 批，"
                                    f"剩余 {old['total']-completed} 批。请在执行记录核对范围，未重发。")
             if old.get("split_pending") and planner:
                 # Only after proving the whole old plan: keep every finished
@@ -1124,7 +1129,7 @@ class ReviewJobs:
         job, stamp = self._completed(project, request["web_for"])
         indices, queries = review_web.select(job, request["items"])
         plan = self._plan(project, {**job, "public_queries": []}, prior_paths=job.get("initial_paths"),
-                          continuing=job)
+                          continuing=job, continuing_stamp=stamp)
         if plan.fingerprint != stamp:
             raise InputProblem("访谈或词表已变化。请重新核对原稿，未执行搜索。")
         plan.previous = job
