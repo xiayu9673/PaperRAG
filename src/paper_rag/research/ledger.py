@@ -636,6 +636,30 @@ class Notebook:
 
     def delivered(self, name, result):
         # Store coordinates only. Never persist connection secrets or prompt text.
+        if name == "get_bibliography" and result.get("view") == "abstracts":
+            locations = []
+            for entry in result["entries"]:
+                for group in ("abstracts", "keywords"):
+                    for part in entry.get(group, ()):
+                        if part.get("origin") != "publication":
+                            continue
+                        sel = part["selection"]
+                        locations.append(
+                            dict(
+                                **{
+                                    k: entry[k]
+                                    for k in ("kb", "relative_path", "edition", "revision", "layout")
+                                },
+                                page=part["page"],
+                                offset=sel["start"],
+                                length=sel["stop"] - sel["start"],
+                                layer="native",
+                            )
+                        )
+            if not locations:
+                return
+            data = dict(tool=name, locations=locations)
+            return self._write("delivery", data, "r" + fingerprint(data), "system")["id"]
         rows = result.get("hits", result.get("parts", result.get("cells", [])))
         if not rows:
             return
@@ -646,6 +670,10 @@ class Notebook:
         src = result.get("source", {})
         locs = []
         for source in rows:
+            if result.get("section_ranges") and "range_index" in source:
+                header = result["ranges"][source["range_index"]]
+                if "source" in header:
+                    source = {**header["source"], **source, "section_index": header["section_index"]}
             if not (source.get("text") or source.get("segments")) or source.get("unavailable"):
                 continue
             origin = dict(
@@ -657,6 +685,8 @@ class Notebook:
                 chunk=source.get("chunk_index"),
                 page=source.get("page_start"),
             )
+            if "section_index" in source:
+                origin["section_index"] = source["section_index"]
             if "segments" in source:
                 if result.get("detail") == "brief":
                     origin.update(
@@ -664,6 +694,8 @@ class Notebook:
                     )
                 locs.extend(dict(origin, offset=pos, length=len(text)) for pos, text in source["segments"])
             else:
+                if "source_block" in source:
+                    origin.update(source_block=source["source_block"], location=source["location"])
                 if source.get("layer") == "page_ocr":
                     origin["layer"] = "page_ocr"
                 locs.append(dict(origin, offset=source.get("page_offset", 0) + source.get("offset", 0),

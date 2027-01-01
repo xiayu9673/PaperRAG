@@ -260,8 +260,10 @@ def verify(
     include_unpublished_review=False,
     max_bytes=8192,
     cursor=None,
+    include_context=False,
     draft_paths=None,
 ):
+    check(type(include_context) is bool, "请用 true 或 false 选择是否返回引语语境。")
     check(isinstance(quotes, list) and 1 <= len(quotes) <= 50, "请每批提供 1 至 50 条引文。")
     if include_unpublished_review:
         check(cat.project, "仅一手资料项目支持未发布草稿预核。")
@@ -420,6 +422,10 @@ def verify(
                              if lead.get("source_tier") != "working_draft"]
                     if leads:
                         item["candidates"] = leads
+                if include_context:
+                    from .quote_context import attach
+
+                    attach(src, q, item, cat.layout(info), max_bytes)
         except (InputProblem, OSError, KeyError, IndexError, ValueError) as exc:
             if isinstance(exc, InputProblem) and str(exc) in (PENDING, UNINDEXED):
                 rows.append(dict(number=num, status="pending_index", verified=False, note=str(exc)))
@@ -446,12 +452,13 @@ def verify(
             verified=sum(x["verified"] for x in rows),
             text_matches=sum(x["text_match"] for x in rows),
             scope="仅核查文字和出处，语境与论证须另审。",
+            **({"include_context": True} if include_context else {}),
         ),
         "results",
         rows,
         max_bytes,
         cursor,
-        [cat.s.binding, quotes],
+        [cat.s.binding, quotes, *([cat.s.epoch, cat.s.space, "context"] if include_context else [])],
     )
 
 
@@ -688,6 +695,58 @@ def lookup_unregistered_quote(
     )
 
 
+def _bibliography_entry(cat, rel, probe_pdf_pages, *, compare=False):
+    d = cat.resolve(rel)
+    ann = cat.ann(rel)
+    fields = dict(title=d["title"], author=d["author_or_role"], year=d["year_or_date"])
+    provenance = {k: "资料清单" for k, v in fields.items() if v}
+    for key, value in legacy_ris_fields(ann.get("note")).items():
+        fields[key] = value
+        provenance[key] = "旧题录格式候选"
+    conflicts = {}
+    if rel.lower().endswith(".pdf") and d["page_count"]:
+        conflicts = journal_index.enrich(cat, d, ann, fields, provenance, probe_pdf_pages=probe_pdf_pages)
+    from paper_rag.bibliography import decisions, overlay
+
+    confirmed = decisions(cat.s.db.bibliography_state(rel), d["source_version"])
+    alternatives = {}
+    if compare and confirmed:
+        from paper_rag.bibliography import _same
+
+        native = journal_index.cached(cat.raw, d["doc_id"], d["source_version"], rel)
+        if native:
+            for field, decision in confirmed.items():
+                values = [native["fields"].get(field), *native["conflicts"].get(field, ())]
+                different = [v for v in values if v and not _same(field, v, decision["value"])]
+                if different:
+                    alternatives[field] = dict(
+                        values=different, source=native["provenance"].get(field, "PDF 版面候选")
+                    )
+    overlay(fields, provenance, conflicts, confirmed)
+    return dict(
+        **pin(d),
+        **({"print_alternatives": alternatives} if alternatives else {}),
+        **fields,
+        pdf_page_count=d["page_count"] or None,
+        provenance=provenance,
+        **({"confirmed_fields": sorted(confirmed)} if confirmed else {}),
+        **({"conflicts": conflicts} if conflicts else {}),
+        missing_fields=[
+            k
+            for k in (
+                "author",
+                "year",
+                "venue",
+                "volume",
+                "issue",
+                "journal_page_range",
+                "doi",
+            )
+            if not fields.get(k)
+        ],
+    )
+
+
 def bibliography(
     cat,
     relative_paths=None,
@@ -697,7 +756,30 @@ def bibliography(
     cursor=None,
     offset=0,
     limit=50,
+    include_abstracts=False,
+    include_ai_summary=False,
+    receipt=False,
 ):
+    check(
+        type(include_abstracts) is bool and type(include_ai_summary) is bool,
+        "请用 true 或 false 选择需要的摘要。",
+    )
+    if include_abstracts or include_ai_summary:
+        from .abstracts import overview
+
+        return overview(
+            cat,
+            relative_paths,
+            topic,
+            probe_pdf_pages,
+            offset,
+            limit,
+            max_bytes,
+            cursor,
+            include_abstracts,
+            include_ai_summary,
+            receipt,
+        )
     paths = list(
         dict.fromkeys(relative_paths if relative_paths is not None else cat.names(topic=topic))
     )
@@ -707,44 +789,7 @@ def bibliography(
     entries = []
     for rel in paths:
         try:
-            d = cat.resolve(rel)
-            ann = cat.ann(rel)
-            fields = dict(title=d["title"], author=d["author_or_role"], year=d["year_or_date"])
-            provenance = {k: "资料清单" for k, v in fields.items() if v}
-            for key, value in legacy_ris_fields(ann.get("note")).items():
-                fields[key] = value
-                provenance[key] = "旧题录格式候选"
-            conflicts = {}
-            if rel.lower().endswith(".pdf") and d["page_count"]:
-                conflicts = journal_index.enrich(
-                    cat, d, ann, fields, provenance, probe_pdf_pages=probe_pdf_pages
-                )
-            from paper_rag.bibliography import decisions, overlay
-            confirmed = decisions(cat.s.db.bibliography_state(rel), d["source_version"])
-            overlay(fields, provenance, conflicts, confirmed)
-            entries.append(
-                dict(
-                    **pin(d),
-                    **fields,
-                    pdf_page_count=d["page_count"] or None,
-                    provenance=provenance,
-                    **({"confirmed_fields": sorted(confirmed)} if confirmed else {}),
-                    **({"conflicts": conflicts} if conflicts else {}),
-                    missing_fields=[
-                        k
-                        for k in (
-                            "author",
-                            "year",
-                            "venue",
-                            "volume",
-                            "issue",
-                            "journal_page_range",
-                            "doi",
-                        )
-                        if not fields.get(k)
-                    ],
-                )
-            )
+            entries.append(_bibliography_entry(cat, rel, probe_pdf_pages))
         except (InputProblem, OSError, ValueError, RuntimeError, IndexError, OverflowError):
             entries.append(dict(number=len(entries) + 1, status="unavailable"))
     cat.validate()

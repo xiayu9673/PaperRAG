@@ -196,12 +196,33 @@ def separate_side_imprint(lines, width, height):
     return lines, {}
 
 
+_DIGITS = "零一二三四五六七八九"
+_HAN_YEAR = re.compile(r"([二一][〇○零一二三四五六七八九]{3})(?=年)")
+_ORDINAL = re.compile(r"(?<=第)([一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])(?=[卷期])")
+
+
+def _header_numerals(text):
+    """Convert only unambiguous, explicitly labelled year/volume/issue numbers."""
+
+    def ordinal(match):
+        chars = match[1]
+        if "十" not in chars:
+            return str(_DIGITS.index(chars))
+        a, b = chars.split("十")
+        return str(10 * (_DIGITS.index(a) if a else 1) + (_DIGITS.index(b) if b else 0))
+
+    def year(match):
+        return "".join(str(_DIGITS.index(c)) if c in _DIGITS else "0" for c in match[1])
+
+    return _ORDINAL.sub(ordinal, _HAN_YEAR.sub(year, text))
+
+
 def _imprint(text: str) -> tuple[dict[str, str], bool]:
     """Return only masthead-shaped fragments. Decimal forms need context."""
     if len(text) > 58:
         return {}, False
     fields = {}
-    text = text.strip(",|")
+    text = _header_numerals(text.strip(",|"))
     # The book-title brackets can frame a masthead, or a reference. A
     # bracketed name must be accompanied by issue evidence in the margin.
     if match := re.match(r"《([㐀-鿿]{2,16}(?:\([㐀-鿿]{2,10}版\))?)》(?:\([双半季月年旬周]+刊\))?", text):
@@ -212,7 +233,7 @@ def _imprint(text: str) -> tuple[dict[str, str], bool]:
         text = text[match.end():]
     if "venue" in fields:
         fields["venue"] = _venue(fields["venue"])
-        text = text.strip(",|")
+        text = _header_numerals(text.strip(",|"))
         if text.startswith("·") and _NUMERIC.fullmatch(text[1:]):
             text = text[1:]
     if match := _TOTAL.search(text):
@@ -232,6 +253,87 @@ def _imprint(text: str) -> tuple[dict[str, str], bool]:
     return fields, False
 
 
+_FRONT = re.compile(r"^(?:[\[【（(]?(?:内容)?(?:摘要|提要|关键词|关键字)|Abstract\b|Key[\s-]*words?\b)", re.I)
+_COVER = re.compile(
+    r"(?:期刊)?网络首发(?:稿|日期|论文|版本|时间|声明|[:：]|$)|中国知网|录用定稿|网络出版平台|首发出版声明"
+)
+_BROKEN = re.compile(r"(?:总(?:第)?\d{0,5}|第\d{0,3}|\d{4}年(?:第?\d{1,3}卷)?第?\d{0,2})$")
+_JOIN = re.compile(
+    r"(?:第?[零〇一二三四五六七八九十]{1,3}[期卷]|第?\d{0,5}[期卷]?|\d{0,4}年|第|总第?|\d{1,3}卷第\d{0,2}期?)[)]?$"
+)
+
+
+def first_article_page(pages):
+    """Advance over explicit cover sheets only. A blank scan is not a cover."""
+    covers = 0
+    for n, lines, *_ in pages[:3]:
+        if n != covers + 1:
+            break
+        rows = [_compact(l.text) for l in lines if l.horizontal]
+        if any(_FRONT.match(t) for t in rows):
+            return n
+        if (
+            not any(_COVER.search(t) for t in rows[:60])
+            or any(_REFS.match(t) for t in rows)
+            or any(len(t) > 80 and "。" in t for t in rows)
+        ):
+            break
+        covers += 1
+    return 1
+
+
+def _stacked_headers(lines, height):
+    """Reconstruct short vertical stacks before treating the last part as a separate issue."""
+    replacements = {}
+    rows = list(_rows(lines))
+    for i, row in enumerate(rows):
+        for first in row:
+            text = _compact(first.text)
+            top = first.box[1] / height
+            if (
+                0.135 < top < 0.88
+                or id(first) in replacements
+                or not _BROKEN.search(text)
+                or len(text) > 36
+                or _ENTRY_NUMBER.search(text)
+                or _REFERENCE_ROW.search(text)
+            ):
+                continue
+            prior = first
+            fragments = []
+            for following in rows[i + 1 : i + 5]:
+                matches = []
+                for nxt in following:
+                    em = max(nxt.size, prior.size, 1)
+                    band = nxt.box[1] / height
+                    if (
+                        id(nxt) in replacements
+                        or abs(nxt.box[0] - prior.box[0]) > 2.5 * em
+                        or not _same_column(prior, nxt)
+                        or nxt.box[1] - prior.box[3] > 1.8 * em
+                        or (top <= 0.135 and band > 0.135)
+                        or (top >= 0.88 and band < 0.88)
+                    ):
+                        continue
+                    matches.append(nxt)
+                if len(matches) != 1:
+                    break
+                nxt = matches[0]
+                next_text = _compact(nxt.text)
+                if not next_text or not _JOIN.fullmatch(next_text):
+                    break
+                text += next_text
+                fragments.append(nxt)
+                prior = nxt
+                fields, _ = _imprint(text)
+                if fields and ("issue" in fields or "total_issue" in fields or "volume" in fields):
+                    replacements[id(first)] = text
+                    for used in fragments:
+                        replacements[id(used)] = ""
+                    break
+    return replacements
+
+
 def extract_issue(
     pages: list[tuple[int, list[Line], float, float]], doi: str = ""
 ) -> dict:
@@ -245,6 +347,7 @@ def extract_issue(
         if value:
             votes[key][value, source] = max(priority, votes[key].get((value, source), 0))
 
+    opening = first_article_page(pages)
     in_references = False
     margins = []
     repeats = Counter()
@@ -253,17 +356,21 @@ def extract_issue(
             continue
         page = f"PDF 第{number}页"
         bands = defaultdict(list)
-        if number <= 2 and not in_references:
+        if number <= max(2, opening) and not in_references:
             lines, imprint = separate_side_imprint(lines, width, height)
             for key, value in imprint.items():
                 record(key, value, page + "侧栏刊头", 4)
         for name in _side_titles(lines, width):
             record("venue", name, page + "侧栏", 4)
+        stacked = _stacked_headers(lines, height)
         trusted_bands = set()
         citation_parts = []
         prior_label = None
         for row in _rows(lines):
-            parts = [_compact(line.text) for line in row]
+            row = [line for line in row if stacked.get(id(line)) != ""]
+            if not row:
+                continue
+            parts = [stacked.get(id(line), _compact(line.text)) for line in row]
             text = "".join(parts)
             if _REFS.match(text) or any(_REFS.match(part) for part in parts):
                 in_references = True
@@ -272,7 +379,7 @@ def extract_issue(
             if typed and _ENTRY_NUMBER.match(text):
                 in_references = True
             entry = typed or _ENTRY_NUMBER.search(text)
-            if number <= 2 and not in_references:
+            if number <= max(2, opening) and not in_references:
                 text = _metadata_row(row, parts)
                 citation_parts.append(text)
                 if entry:
@@ -304,6 +411,8 @@ def extract_issue(
                         continue
                     key = "received_date" if kind in ("收稿", "来稿") else "online_date"
                     record(key, value.isoformat(), page + kind, 3)
+            if number < opening:
+                continue
             top = row[0].box[1] / height
             if 0.135 < top < 0.88:
                 continue
@@ -315,7 +424,7 @@ def extract_issue(
             # A collection can print a serial number without a year. Do not
             # infer its year from the PDF creation date or a reference.
             for part in parts:
-                if number == 1 and label == "页眉" and not in_references:
+                if number == opening and label == "页眉" and not in_references:
                     match = _BILINGUAL.fullmatch(part)
                     if (match and not _CITATION_LEAD.search(match[1])
                             and (_TITLE.fullmatch(match[1]) or _SERIAL.fullmatch(match[1]))):

@@ -17,6 +17,7 @@ from paper_rag.feedback import InputProblem
 from paper_rag.indexer import gap_destination
 from paper_rag.research import reading
 from paper_rag.research.catalog import DENIED, Scope
+from paper_rag.research.comparison_schema import OutlineDocuments, ReadingRanges
 from paper_rag.research.quote_schema import Quotes, QuoteView
 
 KB = Literal["theory", "primary"]
@@ -101,7 +102,7 @@ class Local:
                 catalogs = (s.catalog(k) for k in ("theory", "primary") if not selected or k == selected)
                 return overview.overview(catalogs, project=s.project, **args)
             check(
-                not any(args.get(k) is not None for k in ("kb", "topic", "sub_kb", "cursor"))
+                not any(args.get(k) is not None for k in ("kb", "topic", "sub_kb", "cursor", "relative_path"))
                 and args.get("max_bytes", 8192) == 8192,
                 "请指定 detail=brief 或按目录、文件或异常展开。",
             )
@@ -166,7 +167,7 @@ class Local:
         if name == "get_research_brief":
             book, books = _local_notebook(s, args.get("notebook_id"))
             avail = [dict(id=b["id"], title=b["title"]) for b in books]
-            if args.get("view")=="detail":
+            if args.get("view") in ("detail", "reading"):
                 check(book is not None and args.get("notebook_id")==book.book,
                       "请带上简报里的 notebook_id 读取同一研究本。")
             else:
@@ -276,7 +277,7 @@ class Local:
         if name == "get_bibliography":
             from paper_rag.research.verification import bibliography
 
-            return bibliography(s.catalog("theory"), **args)
+            return bibliography(s.catalog("theory"), receipt=self.records_delivery, **args)
         if name.startswith("list_"):
             cat = s.catalog("primary" if name == "list_primary_sources" else "theory")
             return reading.sources(cat, **args)
@@ -299,6 +300,12 @@ class Local:
             return reading.search(cat, receipt=self.records_delivery, **args)
         if name in ("get_document_outline", "get_chunk_context", "read_document_excerpt"):
             kb = args.pop("kb")
+            if name == "get_document_outline":
+                documents = args.pop("documents", None)
+                if documents is not None:
+                    from .comparison import outlines
+
+                    return outlines(s, kb, documents, **args)
             if args.get("table_request") is not None:
                 check(args.get("ranges") is None and args.get("revision") and args.get("layout"),
                       "请单独查表，携带来源中的 revision 和 layout。")
@@ -351,6 +358,14 @@ def server(project, dispatch, *, write=False, studio=False):
                                                  "write" if write else "read"))
                 # Do not send a new default-only argument to a running
                 # older Studio bridge. Never drop an explicit detail request.
+                if fn.__name__ == "verify_quotes" and args.get("include_context") is False:
+                    args.pop("include_context")
+                if fn.__name__ == "get_document_outline" and args.get("documents") is None:
+                    args.pop("documents")
+                if fn.__name__ == "get_bibliography":
+                    for option in ("include_abstracts", "include_ai_summary"):
+                        if args.get(option) is False:
+                            args.pop(option)
                 if fn.__name__ in ("search_primary", "search_theory"):
                     if args.get("expand_missing_pages") is False:
                         args.pop("expand_missing_pages")
@@ -358,9 +373,11 @@ def server(project, dispatch, *, write=False, studio=False):
                         args.pop("literal_view")
                     if args.get("literal_source") is None:
                         args.pop("literal_source")
+                if fn.__name__ == "list_kb_overview" and args.get("relative_path") is None:
+                    args.pop("relative_path")
                 if fn.__name__ == "list_kb_overview" and args.get("detail") == "auto":
                     check(
-                        all(args[k] is None for k in ("kb", "topic", "sub_kb", "cursor"))
+                        all(args.get(k) is None for k in ("kb", "topic", "sub_kb", "cursor", "relative_path"))
                         and args["max_bytes"] == 8192,
                         "请用 detail=brief 查看限定范围的概览，或用 folders、files、issues 展开。",
                     )
@@ -407,16 +424,18 @@ def server(project, dispatch, *, write=False, studio=False):
     @register
     def list_kb_overview(
         project: str | None = None,
-        detail: Literal["auto", "brief", "folders", "files", "issues"] = "auto",
+        detail: Literal["auto", "brief", "folders", "files", "issues", "sources"] = "auto",
         kb: KB | None = None,
         topic: str | None = None,
         sub_kb: str | None = None,
         max_bytes: int = 8192,
         cursor: str | None = None,
+        relative_path: str | None = None,
     ) -> str:
         """仅限已授权项目及理论库。auto 沿用文件与来源数。brief 显示可搜范围、类型及待处理数。
         用 folders、files、issues 指定 kb 展开目录、文件或异常。理论库用 topic，一手库用 sub_kb。
-        明细用 cursor=next_cursor 续页。来源数不能代表独立佐证数。"""
+        明细用 cursor=next_cursor 续页。来源数不能代表独立佐证数。
+        sources 按来源分组。指定 relative_path 可核对原件、配套识别稿及各自缺页，missing_ranges 的 member 为从 0 起的成员编号。"""
 
     @register
     def list_kb_gaps(
@@ -547,8 +566,11 @@ def server(project, dispatch, *, write=False, studio=False):
         doc_id: StrictInt | None = None,
         max_bytes: int = 8192,
         cursor: str | None = None,
+        documents: OutlineDocuments | None = None,
     ) -> str:
-        """按页序列出连续章节和阅读位置。PDF 优先书签，layout 是推测标题，按完整标题传 section_filter 精读。重名时按页查。"""
+        """按页序列出连续章节和阅读位置。PDF 优先书签，layout 是推测标题，按完整标题传 section_filter 精读。重名时按页查。
+        批量查目录仅传 kb、project、max_bytes、documents（最多 8 个相对路径或带 relative_path 的对象）。
+        每篇按 index 对应输入，保留返回的 document，续读只传未完项并附各自 cursor。同名章节带 section_index 精读。"""
 
     @register
     def get_chunk_context(
@@ -582,7 +604,7 @@ def server(project, dispatch, *, write=False, studio=False):
         max_bytes: int = 8192,
         cursor: str | None = None,
         layout: str | None = None,
-        ranges: list[dict] | None = None,
+        ranges: ReadingRanges | None = None,
         table_request: dict | None = None,
         fold_watermarks: bool = False,
     ) -> str:
@@ -593,7 +615,8 @@ def server(project, dispatch, *, write=False, studio=False):
         多段只传 kb、project、max_bytes 和 ranges（最多 8 项）。各项含 relative_path、实际 edition、
         revision、layout 及 chunk_index/window、start_chunk/limit 或 PDF 的 page_start/page_end。
         按 range_index 取 parts。missing 为未能交付数，remaining 为待续读数。
-        只重传未完成项，把每项 next_cursor 填入该项 cursor。
+        可改用每项的 section_filter 指定完整章名，同名时加目录的 section_index，start_chunk 按章内起算。章节出处见对应 ranges 项的 source。
+        只重传未完成项，把每项 next_cursor 填入该项 cursor。章内读完此批再去掉 cursor，按 next_start_chunk 续读。
         PDF 按页或章节精读可选 fold_watermarks=true，多段按页时填入各项。折叠页以 segments 代替 text，
         每项为 [原页字符起点,连续原文]。保留使用声明，不能跨段拼引。续读沿用相同模式，核引可关闭折叠重读原页。"""
 
@@ -606,11 +629,14 @@ def server(project, dispatch, *, write=False, studio=False):
         include_unpublished_review: bool = False,
         max_bytes: int = 8192,
         cursor: str | None = None,
+        include_context: StrictBool = False,
     ) -> str:
         """每批最多50条。示例 quotes=[{"quote":"会上没有通过。","relative_path":"访谈甲.txt","speaker_hint":"说话人 2"}]。
         建议保留 edition、revision，可附 segment_id、page、proof。字符串只找候选。
         多处同文时返回 choices，核对上下文后保留原 revision 并把所选整项作为 selection 重验。
-        缺来源只找候选。草稿、歧义、其他来源、近似、失效均不通过。text_match 表示文字命中。作者成果即使 exact_match 也只供对照，verified=false。结果不能证明语境和论证。"""
+        缺来源只找候选。草稿、歧义、其他来源、近似、失效均不通过。text_match 表示文字命中。作者成果即使 exact_match 也只供对照，verified=false。结果不能证明语境和论证。
+        可用 include_context=true 查看同版原句附近文字、位置和可用时码。跨段或跨人线索分开列出，不能拼成原话。
+        context_omitted 表示语境未装下，可提高 max_bytes 单独复核。context 不改变核验结论。"""
 
     @register
     def get_project_glossary(
@@ -631,24 +657,32 @@ def server(project, dispatch, *, write=False, studio=False):
         limit: int = 50,
         max_bytes: int = 8192,
         cursor: str | None = None,
+        include_abstracts: StrictBool = False,
+        include_ai_summary: StrictBool = False,
     ) -> str:
         """按相对位置或主题查不超过50篇文献的结构化题录。不从自由备注猜刊名。
         有缓存直接读取，缺缓存可用 probe_pdf_pages=true 临时查原页。按 provenance 和 conflicts 核对。
         online_date 和 received_date 不代表正式刊年。suggested_page_range 为印刷页候选，+ 表示续页，
         不可用作正式引页。journal_page_range 和旧格式 DOI 也须核对来源。
-        delivered_count 是本次返回篇数。先用原 offset 和 next_cursor 续完本批，再用 next_offset 切换批次。"""
+        delivered_count 是本次返回篇数。先用原 offset 和 next_cursor 续完本批，再用 next_offset 切换批次。
+        include_abstracts=true 每批最多 8 篇，查原刊前 6 个文件页。abstracts、keywords 按来源和选区返回。
+        只有 origin=publication 可回到原刊核对，核引可用 text、page 和 selection。书目卡、识别文字和 AI 内容不能当原刊摘要。
+        研究者选用并传 include_ai_summary=true 才附已有 AI 摘要，不调用模型。沿用参数先读完 next_cursor 再换 next_offset。"""
 
     if studio:
 
         @register
         def get_research_brief(
-            include_rejected: bool = False, cursor: str | None = None, max_bytes: int = 8192,
-            view: Literal["entries", "evidence", "detail"] = "entries",
+            include_rejected: bool = False,
+            cursor: str | None = None,
+            max_bytes: int = 8192,
+            view: Literal["entries", "evidence", "detail", "reading"] = "entries",
             entry_id: str | None = None,
         ) -> str:
             """接续研究本。区分已采用、待核对和已退回。detail_required 表示未列全，用 view=detail 和 entry_id 逐页读完整条目。
             不带 entry_id 可查研究本信息。按 next_cursor 续读。view=evidence 只返回另行获准的项目摘录或出处。
-            shared_decision 是作者另选的取舍和改判条件。被退回的说明仍属历史项。获准查稿时 citation_map 提示可回查位置。"""
+            shared_decision 是作者另选的取舍和改判条件。被退回的说明仍属历史项。获准查稿时 citation_map 提示可回查位置。
+            view=reading 按授权查阅读位置，entry_id 可填 delivery_id，省略时查最近一次。通用连接需带 notebook_id。只列坐标，不能证明已核实。"""
 
         @register
         def audit_manuscript_citations(
@@ -683,11 +717,12 @@ def server(project, dispatch, *, write=False, studio=False):
             include_rejected: bool = False,
             cursor: str | None = None,
             max_bytes: int = 8192,
-            view: Literal["entries", "evidence", "detail"] = "entries",
+            view: Literal["entries", "evidence", "detail", "reading"] = "entries",
             entry_id: str | None = None,
         ) -> str:
             """接续项目研究本。detail_required 表示未列全，携带 notebook_id、view=detail 和 entry_id 读完整条目。
-            不带 entry_id 可查研究本信息。按 next_cursor 续读。view=evidence 分页查摘录、问题与用途，不能代替人工核实。"""
+            不带 entry_id 可查研究本信息。按 next_cursor 续读。view=evidence 分页查摘录、问题与用途，不能代替人工核实。
+            view=reading 按授权查阅读位置，entry_id 可填 delivery_id，省略时查最近一次。通用连接需带 notebook_id。只列坐标，不能证明已核实。"""
 
         @register
         def audit_manuscript_citations(
@@ -776,13 +811,37 @@ def remote(project, port, readonly):
                           "当前工作台不支持按篇速览或展开。请更新工作台后重试，或改用逐项查找。")
                 if (
                     tool in ("search_primary", "search_theory", "list_kb_overview")
-                    and args.get("detail") in ("brief", "folders", "files", "issues")
+                    and args.get("detail") in ("brief", "folders", "files", "issues", "sources")
                     and result.get("ok") is not False
                     and result.get("authorized") is not False
                 ):
                     check(
                         result.get("detail") == args["detail"],
                         "当前工作台未提供所选紧凑视图。请更新工作台并重新连接，原筛选没有放宽。",
+                    )
+                if result.get("ok") is not False and result.get("authorized") is not False:
+                    if tool == "get_research_brief" and args.get("view") == "reading":
+                        check(result.get("view") == "reading", "当前工作台不支持阅读回执交接，请先更新。")
+                    if tool == "verify_quotes" and args.get("include_context"):
+                        check(result.get("include_context") is True, "请更新工作台以查看引语语境。")
+                    if tool == "get_document_outline" and args.get("documents") is not None:
+                        check("documents" in result, "当前工作台不支持批量目录。请更新工作台或逐篇查询。")
+                    if tool == "read_document_excerpt" and any(
+                        isinstance(x, dict) and "section_filter" in x for x in args.get("ranges") or []
+                    ):
+                        check(
+                            result.get("section_ranges"),
+                            "当前工作台不支持批量按章读取。请更新工作台或逐篇精读。",
+                        )
+                if (
+                    tool == "get_bibliography"
+                    and (args.get("include_abstracts") or args.get("include_ai_summary"))
+                    and result.get("ok") is not False
+                    and result.get("authorized") is not False
+                ):
+                    check(
+                        result.get("view") == "abstracts",
+                        "当前工作台不支持摘要速览。请更新工作台或改查题录。",
                     )
                 if tool == "verify_quotes" and args.get("kb", "primary") == "primary" and any(
                     "evidence_status" not in row for row in result.get("results", ())

@@ -35,8 +35,51 @@ def is_article(result):
                                            "online_date", "received_date"}))
 
 
+def _v3_unchanged(store, doc_id, old):
+    """Reuse only v3 records outside v4's cover, date and broken-imprint cases.
+
+    This is a preflight on the existing first-page index. No raw content is
+    copied into the bibliography. Missing or ambiguous evidence is re-probed.
+    """
+    import re
+
+    fields = old["fields"]
+    if old["conflicts"] or fields.keys() & {"online_date", "received_date"}:
+        return False
+    if any("第2页" in v or "第3页" in v for v in old["provenance"].values() if isinstance(v, str)):
+        # Later folios alone are normal. A non-first-page heading deserves a fresh check.
+        if any(
+            "第1页" not in old["provenance"].get(k, "第1页")
+            for k in ("title", "author", "doi", "year", "issue")
+        ):
+            return False
+    if fields and not {"year", "issue", "venue"} <= fields.keys():
+        return False
+    with store._lock:
+        first = store._conn.execute(
+            """SELECT content FROM chunks WHERE doc_id=? AND page_start BETWEEN 1 AND 3
+               AND coalesce(section,'') NOT IN ('按页补扫','笔记','批注')
+               ORDER BY chunk_index LIMIT 25""",
+            (doc_id,),
+        ).fetchall()
+    if not first:
+        return False
+    label = journal_pdf.compact("".join(r[0] for r in first))
+    if re.search("网络首发|首发声明|中国知网|录用定稿|网络出版平台|总第?[0-9]{1,5}期", label):
+        return False
+    if not fields and re.search(r"摘要|提要|期刊|第?\d+卷|第?\d+期|(?i:doi)", label):
+        return False
+    return True
+
+
 def cached(store, doc_id, digest, rel):
-    return store.journal_metadata(doc_id, digest, rel, journal_pdf.PARSER_VERSION)
+    version = journal_pdf.PARSER_VERSION
+    current = store.journal_metadata(doc_id, digest, rel, version)
+    if current is None and version == 4:
+        old = store.journal_metadata(doc_id, digest, rel, 3)
+        if old is not None and _v3_unchanged(store, doc_id, old):
+            return old
+    return current
 
 
 def probe(path, digest):

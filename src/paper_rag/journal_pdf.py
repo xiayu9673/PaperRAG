@@ -14,9 +14,10 @@ from pathlib import Path
 import pymupdf
 
 from paper_rag.pdf_layout import structure_lines
+from paper_rag.journal_issue import first_article_page
 from paper_rag.pdf_worker import pdf_task
 
-PARSER_VERSION = 3
+PARSER_VERSION = 4
 
 _DASHES = str.maketrans("‐‑‒–—−﹣", "-------")
 _DOI_HEAD = re.compile(r"(?i)(?:doi(?:编码|号)?[:.=]?|(?:https?://)?(?:dx\.)?doi\.org/)10\.")
@@ -35,7 +36,7 @@ def compact(text):
 
 def _runs(lines):
     """Reassemble short glyph runs split by the PDF producer, not adjacent columns."""
-    prev = None
+    first = prev = None
     buf = []
     for line in lines:
         if not line.horizontal:
@@ -55,12 +56,13 @@ def _runs(lines):
 
 def _doi_candidates(pages):
     candidates = {}
-    for number, lines, width, height in pages[:2]:
+    opening = first_article_page(pages)
+    for number, lines, width, height in pages[: max(2, opening)]:
         runs = list(_runs(lines))
         for i, (line, text) in enumerate(runs):
             if _REFERENCE.match(text):
-                break
-            if number != 1 and line.box[1] > height * .22:
+                return list(candidates.values())
+            if number not in (1, opening) and line.box[1] > height * 0.22:
                 continue
             if not _DOI_HEAD.search(text) and not text.lower().startswith(("doi", "https://doi.org/")):
                 continue
@@ -110,24 +112,25 @@ def _folio_numbers(lines, width, height):
 
 
 def _page_evidence(pages, count, *, tail_limit=3):
+    opening = first_article_page(pages)
     labels = {}
     offsets = defaultdict(list)
     refs = {}
     imprint_range = None
     jump = {}
     for number, lines, width, height in pages:
-        labels[number] = _folio_numbers(lines, width, height)
+        labels[number] = _folio_numbers(lines, width, height) if number >= opening else set()
         for value in labels[number]:
             offsets[value - number].append(number)
         body = "".join(compact(line.text) for line in lines if line.horizontal)
-        if number <= 2:
+        if number <= max(2, opening):
             for i, line in enumerate(lines):
                 text = compact(line.text)
                 if _REFERENCE.match(text):
                     break
                 # A stand-alone range printed in the first footer can be
                 # corroborated by independently numbered subsequent pages.
-                if number == 1 and line.box[1] >= .85 * height:
+                if number == opening and line.box[1] >= 0.85 * height:
                     footer = re.fullmatch(r"([1-9]\d{0,4})-([1-9]\d{0,4})页", text)
                     if footer:
                         imprint_range = list(map(int, footer.groups()))
@@ -157,10 +160,10 @@ def _page_evidence(pages, count, *, tail_limit=3):
     result, sources = {}, {}
     if spans and (len(spans) == 1 or spans[0][0] > spans[1][0]):
         _, delta, nums = spans[0]
-        start = 1 + delta
+        start = opening + delta
         stop = nums[-1]
         end = stop + delta
-        if start > 0 and (1 in nums or (2 in nums and 3 in nums and not labels[1])):
+        if start > 0 and (opening in nums or (opening == 1 and 2 in nums and 3 in nums and not labels[1])):
             suggestion = str(start) if start == end else f"{start}-{end}"
             if stop in jump and jump[stop] in labels.get(stop+1, ()) and jump[stop] > end + 1:
                 suggestion += f"+{jump[stop]}"
@@ -178,7 +181,7 @@ def _page_evidence(pages, count, *, tail_limit=3):
     if (not refs and imprint_range and count > 1
             and result.get("printed_page_candidates") == imprint_range):
         result["journal_page_range"] = f"{imprint_range[0]}-{imprint_range[1]}"
-        sources["journal_page_range"] = "PDF 第1页明示页码与后页边码相符"
+        sources["journal_page_range"] = f"PDF 第{opening}页明示页码与后页边码相符"
     if len(refs) == 1:
         start, end = next(iter(refs))
         if 0 < start <= end and end - start < 500:
@@ -226,7 +229,7 @@ def parse_pages(pages, count, filename, metadata):
         provenance.pop(key, None)
     elif masthead and masthead == suggested and key not in fields:
         fields[key] = masthead
-        provenance[key] = "PDF 第1页刊头明示页码与页边码相符"
+        provenance[key] = f"PDF 第{first_article_page(pages)}页刊头明示页码与页边码相符"
     return dict(fields=fields, provenance=provenance, conflicts=conflicts)
 
 

@@ -16,10 +16,10 @@ from paper_rag.studio_db import WITHDRAWN_EDIT
 from . import reading
 from .catalog import CHANGED, PENDING, UNINDEXED, material
 
-DETAILS = ("brief", "folders", "files", "issues")
+DETAILS = ("brief", "folders", "files", "issues", "sources")
 
 
-def validate(detail, kb=None, topic=None, sub_kb=None, max_bytes=8192, cursor=None):
+def validate(detail, kb=None, topic=None, sub_kb=None, max_bytes=8192, cursor=None, relative_path=None):
     check(detail in DETAILS and kb in (None, "primary", "theory"), "请核对概览方式和资料库。")
     check(type(max_bytes) is int and 1024 <= max_bytes <= 60000, "max_bytes 应在 1024 至 60000 字节之间。")
     check(not (topic is not None and sub_kb is not None), "请一次只选择一个资料库和目录。")
@@ -32,6 +32,11 @@ def validate(detail, kb=None, topic=None, sub_kb=None, max_bytes=8192, cursor=No
         check(kb, "展开明细请指定 kb 为 theory 或 primary。")
     else:
         check(cursor is None, "概览没有下一页。请在原来的明细视图中使用游标。")
+    if relative_path is not None:
+        check(detail == "sources", "按文件核对来源组请用 detail=sources。")
+        relative(relative_path)
+        folder = topic or sub_kb
+        check(not folder or relative_path.startswith(folder + "/"), "该篇不在所选目录，未展开其他范围。")
     return kb
 
 
@@ -305,6 +310,22 @@ def _scope(cat, folder, detail):
             path = prefix + sub
             total = sum(n for p, n in gaps.items() if p == path or p.startswith(path + "/"))
             items.append(dict(folder=path, **_count(buckets[sub], total)))
+    elif detail == "sources":
+        for base, group in sorted(groups.items()):
+            items.append(
+                dict(
+                    relative_path=next(
+                        (r["relative_path"] for r in group if not r.get("derived")), group[0]["relative_path"]
+                    ),
+                    files=len(group),
+                    searchable=any(r["searchable"] for r in group),
+                    has_original=any(
+                        not r.get("derived") and "missing_file" not in r.get("issues", ()) for r in group
+                    ),
+                    recognition_files=sum(bool(r.get("derived")) for r in group),
+                    issues=sorted({i for row in group for i in row.get("issues", ())}),
+                )
+            )
     elif detail in ("files", "issues"):
         items = [r for r in files if detail == "files" or r.get("issues")]
     return (
@@ -336,15 +357,30 @@ def _merge(summaries):
     return dict(result, by_type=dict(groups), issues=dict(issues))
 
 
-def overview(catalogs, *, project, detail, kb=None, topic=None, sub_kb=None, max_bytes=8192, cursor=None):
-    kb = validate(detail, kb, topic, sub_kb, max_bytes, cursor)
+def overview(
+    catalogs,
+    *,
+    project,
+    detail,
+    kb=None,
+    topic=None,
+    sub_kb=None,
+    max_bytes=8192,
+    cursor=None,
+    relative_path=None,
+):
+    kb = validate(detail, kb, topic, sub_kb, max_bytes, cursor, relative_path)
     folder = topic or sub_kb or ""
     data = dict(detail=detail, project=project or "", partial=False)
     if folder:
         data["folder"] = folder
+    if detail == "sources":
+        data.update(interview_count=None, participant_count=None)
     summaries = defaultdict(list)
     for cat in catalogs:
         check(not kb or cat.kb == kb, "请核对所选库。")
+        if detail == "sources" and relative_path is not None:
+            return source_details(cat, relative_path, folder, max_bytes, cursor)
         info, items, proof = _scope(cat, folder, detail)
         summaries[cat.kb].append(info)
         if (
@@ -375,3 +411,123 @@ def overview(catalogs, *, project, detail, kb=None, topic=None, sub_kb=None, max
         data.update(project_count=0, primary=_count([], 0))
     check(reading.size(data) <= max_bytes, "概览超过 max_bytes，请指定 kb、项目或子库后再查。")
     return data
+
+
+def _ranges(pages):
+    """Do not expand gaps from a single source into hundreds of repeated file paths."""
+    result = []
+    for n in sorted(set(pages)):
+        if result and result[-1][1] + 1 == n:
+            result[-1][1] = n
+        else:
+            result.append([n, n])
+    return result
+
+
+def source_details(cat, rel, folder, budget, cursor):
+    """Read only the named file and its local recognition siblings.
+
+    Index availability, missing text and the original's independent
+    identity are different properties. A filename alone does not prove a pair.
+    """
+    from . import literal
+
+    scope = cat.s
+    scope.ensure()
+    root = scope.roots[cat.kb]
+    selected = check_unlinked(root / rel, root)
+    base = canonical(rel)
+    check(selected.is_file() and parsers.is_indexable_file(selected), "未找到这个来源。请重新查看来源清单。")
+    names = {rel}
+    if base.lower().endswith(".pdf"):
+        stem = base[:-4]
+        for file in selected.parent.iterdir():
+            if file.is_symlink() or not file.is_file():
+                continue
+            name = normalize_nfc(file.relative_to(root).as_posix())
+            if (
+                name.startswith(stem + ".")
+                and name[len(stem) :].lower() in (".pdf", ".ocr.md", ".oxr.md")
+                and (not folder or name.startswith(folder + "/"))
+            ):
+                names.add(name)
+    seen = []
+    saved = {}
+    gaps = []
+    incomplete = False
+    for path in sorted(names, key=lambda n: (n != rel, n)):
+        try:
+            info = cat.inspect(path)
+            entry = dict(
+                **reading.pin(info),
+                layout=cat.layout(info),
+                role="recognition" if path != canonical(path) else "original",
+                state=info["state"],
+                indexed=bool(info["chunk_count"]),
+                source_tier="working_draft" if info.get("draft_basis") else info["source_tier"],
+            )
+            absent = []
+            if path.lower().endswith((".pdf", ".ocr.md", ".oxr.md")):
+                parent = None
+                if entry["role"] == "recognition":
+                    parent = cat.raw_info(base) or cat.raw_info(base[:-4] + ".PDF")
+                    entry["paired"] = bool(parent)
+                if path.lower().endswith(".pdf"):
+                    stored = scope.db.page_ocr_record(cat.kb, cat.project, path)
+                    saved[path] = fingerprint(stored)
+                    state = page_ocr.record(stored, info["source_version"])
+                    ignored = state.get("ignored", ())
+                    if ignored:
+                        entry["marked_no_ocr"] = len(ignored)
+                overlay = saved.get(path)
+                key = fingerprint(
+                    [
+                        "group",
+                        scope.binding,
+                        scope.epoch,
+                        scope.space,
+                        scope.library_id,
+                        cat.kb,
+                        cat.project,
+                        entry,
+                        overlay,
+                        parent["file_hash"] if parent else None,
+                    ]
+                )
+                literal._read(cat, info, None, None, None, absent, saved, parent, key)
+                if overlay is not None:
+                    check(saved[path] == overlay, CHANGED)
+                entry["missing_page_count"] = len(set(absent))
+                entry["pages"] = info["page_count"] or None
+                if entry["role"] == "recognition" and not parent:
+                    entry["coverage"] = "unpaired"
+                    incomplete = True
+                gaps.extend(dict(member=len(seen), page_start=a, page_end=b) for a, b in _ranges(absent))
+            if not entry["indexed"] or info["state"] == "stale" or absent:
+                incomplete = True
+        except (OSError, InputProblem, RuntimeError, ValueError):
+            incomplete = True
+            entry = dict(relative_path=path, status="unavailable", indexed=False)
+        seen.append(entry)
+    cat.validate()
+    scope.ensure()
+    for path, digest in saved.items():
+        check(fingerprint(scope.db.page_ocr_record(cat.kb, cat.project, path)) == digest, CHANGED)
+    payload = dict(
+        detail="sources",
+        kb=cat.kb,
+        project=scope.project,
+        folder=folder,
+        members=seen,
+        partial=incomplete,
+        interview_count=None,
+        participant_count=None,
+    )
+    return reading.page(
+        payload,
+        "missing_ranges",
+        gaps,
+        budget,
+        cursor,
+        [scope.binding, scope.library_id, scope.epoch, scope.space, rel, saved],
+    )

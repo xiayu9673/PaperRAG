@@ -33,6 +33,8 @@ def exercise(page, engine, base, requests):
     expect(note).to_be_visible()
     expect(note).to_contain_text('detail="brief"')
     expect(note).to_contain_text("引用前展开核对原句与出处")
+    expect(note).to_contain_text("题录和原刊摘要")
+    expect(note).to_contain_text("已有 AI 摘要可另选")
     # The optional reading example must not change the copied connection instructions.
     assert 'detail="brief"' not in loc("#mcp-prompt").input_value()
     original_size = page.viewport_size

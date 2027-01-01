@@ -6606,7 +6606,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
           <button type="button" id="btn-copy-mcp-prompt" class="btn btn-primary">复制接入指令</button>
         </div>
         <p class="settings-note" id="mcp-path-note">如果助手找不到软件，可勾选「附上本机路径」后重新复制。路径可能含本机用户名。</p>
-        <p class="settings-note" id="mcp-brief-note">资料较多时，可对已接入的助手说“这次用 <code>detail="brief"</code> 查找，留意限定、更正和反例，引用前展开核对原句与出处”。无需扩大权限。</p>
+        <p class="settings-note" id="mcp-brief-note">接入后可以说“请先看题录和原刊摘要，再按章比较，保留限定和反例，引用前展开核对原句与出处”。已有 AI 摘要可另选。检索结果较长时可用 <code>detail="brief"</code>，无需扩大权限。</p>
       </details>
       <details class="settings-card">
         <summary class="settings-card-title">手动复制配置</summary>

@@ -696,7 +696,7 @@ def bookmarks(path):
         return [(level, title[:160], pg) for level, title, pg in doc.get_toc() if 0 < pg <= len(doc)]
 
 
-def outline(cat, info, max_bytes=BUDGET, cursor=None):
+def _outline_data(cat, info):
     sections = []
     previous = ""
     cfg = (
@@ -764,17 +764,12 @@ def outline(cat, info, max_bytes=BUDGET, cursor=None):
         sections.extend(supplements)
         sections.sort(key=lambda x: x["page_start"])
         order = "书签按物理页划分。精读可直接传 page_start 和 page_end，start_chunk 从此范围内第 0 页起算。"
-    return page(
-        dict(
-            document=dict(info, layout=cat.layout(info)),
-            estimated_chars=estimate,
-            order=order,
-        ),
-        "sections",
-        sections,
-        max_bytes,
-        cursor,
-    )
+    return dict(document=dict(info, layout=cat.layout(info)), estimated_chars=estimate, order=order), sections
+
+
+def outline(cat, info, max_bytes=BUDGET, cursor=None):
+    header, sections = _outline_data(cat, info)
+    return page(header, "sections", sections, max_bytes, cursor)
 
 
 def _detected(cat, info):
@@ -909,6 +904,7 @@ def _read_rows(
     page_start=None,
     page_end=None,
     section_filter=None,
+    section_index=None,
     chunk_index=None,
     window=2,
     fold_watermarks=False,
@@ -926,9 +922,11 @@ def _read_rows(
         check(chunk_index < info["chunk_count"], "焦点超出范围，请重新检索片段位置。")
         focus = (chunk_index - window, chunk_index + window)
         limit = window * 2 + 1
-    if info["relative_path"].lower().endswith(".pdf") and (
-        page_start is not None or page_end is not None
-    ):
+    if section_index is not None:
+        from .comparison import section_rows
+
+        rows = section_rows(cat, info, section_filter, section_index, start_chunk, limit, fold_watermarks)
+    elif info["relative_path"].lower().endswith(".pdf") and (page_start is not None or page_end is not None):
         check(not section_filter, "按物理页精读时请去掉章节筛选。")
         rows = _physical_pages(cat, info, page_start, page_end, start_chunk, limit,
                                fold_watermarks=fold_watermarks)
@@ -975,6 +973,8 @@ def _read_rows(
             offset=0, text=ch["content"], continues=False,
             focus=focus is not None and ch["chunk_index"] == chunk_index,
         )
+        if "source_block" in ch:
+            part.update(origin="paragraph", source_block=ch["source_block"])
         if "page_offset" in ch:
             part.update(page_offset=ch["page_offset"], origin="layout")
             if ch["supplement_not_included"]:
@@ -1093,7 +1093,11 @@ def _read_page(cat, info, *, layout, cursor, max_bytes, params, range_index=None
             header["order"] = "保留版本与折叠选项。先续 next_cursor，再读 next_start_chunk。"
     else:
         header["range_index"] = range_index
-        if "limit" in params:
+        if "section_index" in params:
+            # New chapter batches own one version pin per range. Repeating
+            # it for every short heading can crowd out all first-page prose.
+            header.update(source=source, section_index=params["section_index"], next_start_chunk=next_start)
+        elif "limit" in params:
             actual = sum(("text" in row or "segments" in row) and row.get("layer") != "page_ocr" for row in rows)
             header["missing"] += max(0, params["limit"] - actual)
     single_page = (range_index is None and params.get("page_start") is not None
@@ -1128,7 +1132,11 @@ def _read_page(cat, info, *, layout, cursor, max_bytes, params, range_index=None
     while index < len(rows):
         row = rows[index]
         if range_index is not None:
-            row = dict(row, **source, range_index=range_index)
+            if "section_index" in params:
+                row = {k: v for k, v in row.items() if v is not None and k != "focus"}
+                row["range_index"] = range_index
+            else:
+                row = dict(row, **source, range_index=range_index)
         room = None if max_chars is None else max_chars - delivered
         piece, tail = _fit_part(row, char, left - 1, room)
         if piece is None:
@@ -1154,6 +1162,7 @@ def _read_page(cat, info, *, layout, cursor, max_bytes, params, range_index=None
 def read(cat, info, *, layout=None, cursor=None, max_bytes=BUDGET, max_chars=None,
          reserve_receipt=True, table_request=None, **params):
     check(type(max_bytes) is int and 1024 <= max_bytes <= 60000, "返回上限应在 1024 至 60000 字节之间。")
+    check("section_index" not in params, "请在 ranges 内用 section_index 读取选中的章节。")
     if not params.get("fold_watermarks"):
         params.pop("fold_watermarks", None)
     if table_request is not None:
@@ -1182,7 +1191,21 @@ def _read_range(scope, kb, item, index, budget):
     check(isinstance(rel, str) and 0 < len(rel) <= 1000 and edition in ("original", "confirmed")
           and isinstance(revision, str) and revision and isinstance(layout, str) and layout,
           "请从命中或目录提供 relative_path、实际 edition、revision 和 layout。")
-    if "chunk_index" in args:
+    chapter = "section_filter" in args
+    if chapter:
+        check(
+            args.keys() <= {"section_filter", "section_index", "start_chunk", "limit", "fold_watermarks"}
+            and isinstance(args["section_filter"], str)
+            and 0 < len(args["section_filter"].strip()) <= 1000
+            and (
+                "section_index" not in args
+                or type(args["section_index"]) is int
+                and args["section_index"] >= 0
+            )
+            and type(args.get("fold_watermarks", False)) is bool,
+            "请只提供章节名、可选的 section_index 和章内阅读位置。",
+        )
+    elif "chunk_index" in args:
         check(args["chunk_index"] is not None and args.keys() <= {"chunk_index", "window"},
               "焦点范围请只提供 chunk_index 和 window。")
     elif "page_start" in args:
@@ -1197,8 +1220,15 @@ def _read_range(scope, kb, item, index, budget):
               "请提供 start_chunk 和 limit、PDF 起止页，或 chunk_index 和 window。")
     cat = scope.catalog(kb)
     info = cat.resolve(rel, edition=edition, revision=revision)
+    if chapter:
+        from .comparison import resolve_section
+
+        check(cat.layout(info) == layout, "索引位置已变化，请重新查目录和 layout。")
+        args["section_index"] = resolve_section(cat, info, args["section_filter"], args.get("section_index"))
     header, parts = _read_page(cat, info, layout=layout, cursor=cursor,
                                max_bytes=budget, params=args, range_index=index)
+    if chapter and header["next_start_chunk"] is not None and not header["next_cursor"]:
+        header["status"] = "partial"
     return cat, header, parts
 
 
@@ -1209,10 +1239,16 @@ def read_ranges(scope, kb, ranges, max_bytes=BUDGET, **single):
     defaults = {"edition": "auto", "start_chunk": 0, "limit": 10, "fold_watermarks": False}
     check(all(value == defaults.get(key) for key, value in single.items()),
           "多段读取请将来源、位置和续读参数分别填入 ranges 各项。")
+    scope.ensure()
     data = dict(
         project=scope.project, kb=kb, ranges=[], parts=[], partial=False,
         order="按 range_index 对应输入。只重传未完成的区间，保留各自参数，将 next_cursor 填入该项 cursor。",
     )
+    if any(isinstance(r, dict) and "section_filter" in r for r in ranges):
+        data["section_ranges"] = True
+        data["order"] = (
+            "按 range_index 取原文，章节出处见对应 ranges 项的 source。仅重传未完项，先续 next_cursor，再去掉 cursor，用 next_start_chunk 作为章内 start_chunk。"
+        )
     left = max_bytes - size(data) - _RECEIPT_BYTES
     check(left >= 180 * len(ranges), _BUDGET_ERROR)
     pages = []
@@ -1241,4 +1277,5 @@ def read_ranges(scope, kb, ranges, max_bytes=BUDGET, **single):
         data["parts"].extend(parts)
         data["partial"] |= header["status"] != "complete"
     check(size(data) <= max_bytes - _RECEIPT_BYTES, _BUDGET_ERROR)
+    scope.ensure()
     return data

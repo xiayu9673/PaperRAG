@@ -363,7 +363,7 @@
 3. 勾选文献，点「批选一致项和缺项」。已有决定、冲突项和有歧义的作者署名请单独核对。即使 DOI 一致，不连续刊页（如 12–16、29）、含封面位置的刊页（如 134–封三）和多页 PDF 只给一个起页的情况也需单独选择。请核对转页标记、续页和末页，保留分段和封面字样。可确认当前值、采用书目、手动填写、确认留空或恢复自动值。
 4. 点「预览更改」，核对文献、字段、旧值和新值。点「确认写入」后，批准的字段才用于工作台、检索及助手题录。未保存的预选不会进入导出或 MCP。若原件、匹配范围或题录发生变化，请刷新预览。关闭时可取消，预览会在 30 分钟后过期。
 5. 改错一项可重新填写，或选「恢复自动」撤去该项决定。要回退整批，在覆盖该批全部文献的范围中点「撤销上一批」。如文件被移走或替换，先找回同一版本并同步。确认值与原件版本绑定，不会因重建向量而丢失，改题名会同步更新关键词。
-6. 「导出所选」提供 RIS、CSL-JSON、BibTeX 和 CSV。八个字段为题名、作者、年份、刊名、卷、期、刊页和 DOI。默认导出已保存值，包含尚未逐项核准的候选。勾选「仅导出已核字段」可排除这些候选。题名与 DOI 都没有有效值的记录会跳过。导出文件不含原文、路径、标注或确认历史。此功能不能替代 Zotero 全库备份，复杂 BibTeX 宏、作者结构或文献类型可能无法无损转换。
+6. 「导出所选」提供 RIS、CSL-JSON、BibTeX 和 CSV。八个字段为题名、作者、年份、刊名、卷、期、刊页和 DOI。默认导出已保存值，包含尚未逐项核准的候选。勾选「仅导出已核字段」可排除这些候选。题名与 DOI 都没有有效值的记录会跳过。导出文件不含原文、路径、标注或确认历史。此功能不能替代 Zotero 全库备份，复杂 BibTeX 宏、作者结构或文献类型可能无法无损转换。缺刊名和卷期的记录，在 Zotero 中可能按不同格式归为预印本、文档或期刊文章，请另核文献类型。
 
 扫描件只显示「文件名，待核」时，这个名称不会自动用于书目匹配或题名导出。先对照原刊填写题名或 DOI，再重新选择书目。遇到整批同步正在更新题录，请等同步完成，重新预览后再写入或撤销。
 
@@ -478,6 +478,51 @@ SRT、VTT 和转写 JSON 即使改为非访谈类型，逐字核查仍只读取�
 **读完与查全分开看。** 有 `next_cursor` 就沿用原请求，将其填入 `cursor`。`partial=true` 表明存在未查范围、过滤或未能完成的步骤，需要核对原因。翻到最后一页也不能消除漏页。紧凑模式的 `max_bytes` 默认 8,192，范围 1,024 至 60,000，计算的是工具正文的 UTF-8 字节。通用排序检索还受 `max_chars` 约束。预算不足以同时保留原句和出处时，请增加预算。授权、稿本或索引位置发生变化时，先在原范围重新检索。
 
 **可选的连接设置。** 默认保留文本及兼容用的 `structuredContent.result`。已确认客户端只读取文本时，可在该连接的 MCP 服务环境里设置 `PAPER_RAG_MCP_TEXT_ONLY=1`，重启该连接后只返回一份文本。依赖结构化返回的程序请保持默认。移除变量并重新连接即可恢复。传输字节、助手实际读取的文字和计费用量是三种不同的指标。
+
+<a name="comparison-v29"></a>
+
+#### v2.9 开发预览 · 跨文献筛读、比较与核引
+
+在已连接的助手里，可以直接这样交代任务。
+
+> 请在理论库的“治理比较”子库里筛读论文。先看原刊摘要和关键词，标出只有书目或识别稿的材料。选几篇分别看目录和研究结论，比较样本边界、例外及反证。回到原页核实准备引用的句子，列出还没核实的部分。这次不用 AI 摘要。
+
+沿用原 MCP 连接和工具权限。以下参数供需要查看调用细节的研究者和助手使用。示例文件名为虚构名称，版本和版面标识要原样沿用工具返回值。
+
+**1. 先看摘要。** 调用 `get_bibliography`。按专题用 `topic`，指定文件用 `relative_paths`，选择其一。默认仍只取题录。
+
+```json
+{"topic":"治理比较","include_abstracts":true,"max_bytes":8192}
+```
+
+- 速览一次处理至多八篇。`entries` 中的 `number` 对应原顺序。保留原请求，先把 `next_cursor` 填入 `cursor` 续读本批未完部分，读完后去掉 `cursor`，按 `next_offset` 取下一批。预算很小时题录字段和正文会分次出现。`status="partial"` 仍需续读，`needs_budget` 可提高 `max_bytes` 单篇重试，`unavailable` 请检查对应的文件、版本和同步状态。
+- `abstracts` 和 `keywords` 分段返回。`origin="publication"` 表示来自 PDF 原生文字，并带文件页 `page` 和页内原文选区 `selection`。开头最多核对六个文件页，`checked_pages` 表示首尾页。`not_found_in_scope` 表示所查范围没有找到可靠摘要，不能据此断定整篇都没有。边界不清、译文不完整和多篇冲突分别看 `uncertain_boundary`、`partial_boundary`、`conflict`。跨页需保留分段与页码，不能把多段拼成一条直接引语。
+- `bibliography` 表示已入库的 RIS 或采集摘要卡。`recognition` 表示识别文字，需要对照原图，只有页码区间时保留区间。`ai` 只在研究者另选 `include_ai_summary=true` 时附上本机已有摘要，不生成新摘要。三者都不能冒充原刊原话。工作台里尚未保存的 Zotero 预览、阅读笔记和自由备注不能作为摘要来源。题录核对仍只保存和导出八个书目字段。
+- `confirmed_fields` 是已确认字段，`provenance` 说明来源，`conflicts` 列出待核冲突。原刊候选与确认值不一致时可看 `print_alternatives`。网络首发、收稿日期与正式刊年分别记录，`total_issue` 是总期，`issue` 是当期，`suggested_page_range` 只供核查。用户确认留空的值仍留空。
+
+**2. 一起看目录。** 调用 `get_document_outline`。每批一至八篇，同一资料库。一手库请明确项目。可以把路径改成带 `relative_path`、`edition`、`revision`、`layout` 的对象，核对所选稿本。
+
+```json
+{"kb":"theory","documents":["治理比较/甲.pdf","治理比较/乙.docx"]}
+```
+
+返回的 `documents` 按 `index` 对应请求，每篇含 `document` 和 `sections`。保留 `document` 中的版本信息。只将没有读完的文献连同各自的 `cursor` 再交给目录工具。`no_headings` 表示没有可用标题，改按页或片段读。`duplicate` 提示同名，章节序号 `section_index` 从 0 起。同名书签从同一物理页开始时，需要查看原页，不能凭书签区分页内边界。
+
+**3. 按章比较。** 把各篇 `document` 中的来源信息和所选章节交给 `read_document_excerpt`。仍支持原有物理页、焦点片段与连续片段，同批可以混用不同定位方式，每一项只选一种。
+
+```json
+{"kb":"theory","ranges":[
+  {"relative_path":"治理比较/甲.pdf","edition":"original","revision":"甲的完整版本","layout":"甲的版面标识","section_filter":"比较与限制","section_index":2},
+  {"relative_path":"治理比较/乙.docx","edition":"original","revision":"乙的完整版本","layout":"乙的版面标识","section_filter":"研究发现"}
+]}
+```
+
+- 用 `range_index` 对应输入，读取 `parts`，按章读取的共同出处在 `ranges` 对应项的 `source`。各章有各自的返回预算。先取 `next_cursor`，再去掉该项的 `cursor`，按 `next_start_chunk` 继续本章。只重传未完成项，已读篇目不用重复发送。书签按物理页划分，版面推测标题可能不全。Word 和 Markdown 按原段落定位。文件、稿本或位置改变后重新查看目录。
+- 用 `list_kb_overview(detail="sources", kb="theory")` 先看来源组，再带同一组的 `relative_path` 查成员。原件及其识别稿分别给出可检索状态、缺页数与 `missing_ranges`。`member` 对应从 0 起的成员编号。某一份识别稿能读到一页，不表示原件文字层也完整。不能用文件或来源组数量推算访谈场次和人数。
+
+**4. 回查原句与接续。** 将原刊片段的 `text` 作为 `quote`，连同 `relative_path`、`edition`、`revision`、`layout`、`page` 和 `selection` 传给 `verify_quotes`。可加 `include_context=true` 返回相邻原文和实际稿本，访谈有段起时码时一并列出。近似、同文多处、跨页、跨段和跨人线索仍需分别核对。`context_omitted` 表示语境超出预算。查无可靠位置时请补页码或发言段，不能据此补写原话。`original_only` 只说明原始转录同文，作者稿即使 `exact_match` 也要看 `verified` 与 `evidence_status`。
+
+工作台授权写入的研究连接可把实际交付位置记入研究本。`get_research_brief` 选择 `view="reading"`，将 `delivery_id` 作为 `entry_id` 查看一张回执，省略时看最近一张。通用连接请带 `notebook_id`。换助手后先重新授权，只有获准查看原句时才显示文件名。`needs_recheck` 表示需重新核对原稿。交付不等于分析或采纳。反例可用 `save_research_entry` 的 `counter` 附上已核引依据，待核事项用 `checkpoint`，关联阅读记录填 `data.deliveries`。研究者保留最终决定权。
 
 <a name="literal-pages-v28"></a>
 

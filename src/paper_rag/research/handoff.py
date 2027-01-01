@@ -152,11 +152,99 @@ def _summary(row, room):
     return small
 
 
+def _reading(book, access, uid, cursor, budget):
+    """A single delivery, not a claim that the previous reader understood every page."""
+    import json
+    from .ledger import _identifier
+    from paper_rag.feedback import InputProblem
+
+    check(access in ("quotes", "sources"), "本次未授权交接出处。请由研究者在工作台选择可分享的范围。")
+    check(type(budget) is int and 1024 <= budget <= 60000, "请将 max_bytes 设在 1024 至 60000 字节之间。")
+    if uid is not None:
+        _identifier(uid)
+    with book.store._lock:
+        book.validate()
+        version = book._read_version()
+        receipt = book.db.execute(
+            "SELECT id,payload FROM research_entries WHERE space_id=? AND book=? AND kind='delivery' "
+            "AND actor='system' AND (? IS NULL OR id=?) ORDER BY rowid DESC LIMIT 1",
+            (book.sid, book.book, uid, uid),
+        ).fetchone()
+    check(receipt, "这个研究本里没有相应的阅读回执，请核对 delivery_id。")
+    payload = json.loads(receipt[1])
+    allowed = (
+        "kb",
+        "relative_path",
+        "edition",
+        "revision",
+        "layout",
+        "section_index",
+        "source_block",
+        "offset",
+        "length",
+        "page",
+        "page_start",
+        "page_end",
+        "segment_id",
+        "chunk",
+        "unit",
+        "start",
+        "end",
+        "layer",
+    )
+    scope = book.scope
+    catalogs = {}
+    rows = []
+    for location in payload["locations"]:
+        row = {k: location[k] for k in allowed if location.get(k) is not None}
+        kb = row.get("kb")
+        check(kb in ("primary", "theory"), "回执不完整，请重新检索出处。")
+        if kb not in catalogs:
+            catalogs[kb] = scope.catalog(kb)
+        cat = catalogs[kb]
+        row["needs_recheck"] = True
+        if row.get("revision") and row.get("layout") and row.get("relative_path"):
+            try:
+                info = cat.resolve(row["relative_path"], edition=row["edition"], revision=row["revision"])
+            except (KeyError, InputProblem, OSError, ValueError, RuntimeError):
+                pass
+            else:
+                row["needs_recheck"] = bool(
+                    cat.layout(info) != row["layout"] or info["state"] == "stale" or info.get("draft_basis")
+                )
+                row["source_tier"] = "working_draft" if info.get("draft_basis") else info["source_tier"]
+                if info["edition"] == "original" and info["state"] == "ready":
+                    row["confirmed_available"] = True
+                    row["needs_recheck"] = True
+        if access != "quotes":
+            row.pop("relative_path", None)
+        rows.append(row)
+    for cat in catalogs.values():
+        cat.validate()
+    book._finish_read(version)
+    return reading.page(
+        dict(
+            view="reading",
+            delivery_id=receipt[0],
+            notebook_id=book.book,
+            evidence_access=access,
+            note="仅列实际交付过的位置。核引前须重新查阅，不能据此认定已分析或已确认。",
+        ),
+        "locations",
+        rows,
+        budget,
+        cursor,
+        [scope.binding, scope.epoch, scope.space, book.sid, book.book, access, receipt[0]],
+    )
+
+
 def present(book, args, access, *, write, context):
     view = args.get("view", "entries")
     uid = args.get("entry_id")
     budget = args.get("max_bytes", 8192)
     cursor = args.get("cursor")
+    if view == "reading":
+        return _reading(book, access, uid, cursor, budget)
     check(
         view in ("entries", "detail") and (uid is None or view == "detail"),
         '请用 view="detail" 读取指定条目。',

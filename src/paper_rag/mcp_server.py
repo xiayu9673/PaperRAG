@@ -28,6 +28,7 @@ from paper_rag.mcp_registry import BRIEF_GUIDE, KnowledgeServer, problem
 from paper_rag.indexer import DualKnowledgeEngine, gap_destination
 from paper_rag.research.legacy_bibliography import legacy_ris_fields
 from paper_rag.review_core import ReviewCore
+from paper_rag.research.comparison_schema import OutlineDocuments, ReadingRanges
 from paper_rag.research.quote_schema import Quotes, QuoteView
 from paper_rag.review_index import ConfirmedOnly, ReviewIndex, passage
 from paper_rag.store import SearchHit, normalize_nfc
@@ -1190,7 +1191,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         layout: str | None = None,
         max_bytes: int | None = None,
         cursor: str | None = None,
-        ranges: list[dict] | None = None,
+        ranges: ReadingRanges | None = None,
         table_request: dict | None = None,
         fold_watermarks: bool = False,
     ) -> str:
@@ -1206,7 +1207,8 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         多段只传 kb、project、max_bytes 和 ranges（最多 8 项）。各项含 relative_path、实际 edition、
         revision、layout 及 chunk_index/window、start_chunk/limit 或 PDF 的 page_start/page_end。
         按 range_index 取 parts。missing 为未能交付数，remaining 为待续读数。
-        只重传未完成项，把每项 next_cursor 填入该项 cursor。
+        可改用每项的 section_filter 指定完整章名，同名时加目录的 section_index，start_chunk 按章内起算。章节出处见对应 ranges 项的 source。
+        只重传未完成项，把每项 next_cursor 填入该项 cursor。章内读完此批再去掉 cursor，按 next_start_chunk 续读。
         PDF 按页或章节精读可选 fold_watermarks=true，多段按页时填入各项。折叠页以 segments 代替 text，
         每项为 [原页字符起点,连续原文]。保留使用声明，不能跨段拼引。续读沿用相同模式，核引可关闭折叠重读原页。"""
         structured = fold_watermarks or relative_path or any(x is not None for x in (
@@ -1535,20 +1537,25 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
     @mcp.tool(annotations=read_only)
     def list_kb_overview(
         project: str | None = None,
-        detail: Literal["auto", "brief", "folders", "files", "issues"] = "auto",
+        detail: Literal["auto", "brief", "folders", "files", "issues", "sources"] = "auto",
         kb: Literal["theory", "primary"] | None = None,
         topic: str | None = None,
         sub_kb: str | None = None,
         max_bytes: int = 8192,
         cursor: str | None = None,
+        relative_path: str | None = None,
     ) -> str:
         """双库全景。auto 保留原格式，传 project 只扫描该项目与理论库。
         brief 先看来源类型、可搜和待核数量。folders/files/issues 按 kb 展开子库、文件或异常。
         理论库用 topic，一手明细须指定 project，可用 sub_kb。明细按 max_bytes 传 cursor=next_cursor 续页。
-        文件和同源组不等同于访谈人数或独立佐证。概览只看索引状态，不代替逐字查全和原页核验。"""
+        文件和同源组不等同于访谈人数或独立佐证。概览只看索引状态，不代替逐字查全和原页核验。
+        sources 按来源分组。指定 relative_path 可核对原件、配套识别稿及各自缺页，missing_ranges 的 member 为从 0 起的成员编号。"""
         try:
             if detail == "auto":
-                if any(x is not None for x in (kb, topic, sub_kb, cursor)) or max_bytes != 8192:
+                if (
+                    any(x is not None for x in (kb, topic, sub_kb, cursor, relative_path))
+                    or max_bytes != 8192
+                ):
                     raise InputProblem(
                         "请用 detail=brief 查看限定范围的概览，或用 folders、files、issues 展开。"
                     )
@@ -1558,7 +1565,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
             from paper_rag.research import overview, reading
             from paper_rag.research.catalog import theory_catalog
 
-            kb = overview.validate(detail, kb, topic, sub_kb, max_bytes, cursor)
+            kb = overview.validate(detail, kb, topic, sub_kb, max_bytes, cursor, relative_path)
             if project is not None and not project.strip():
                 raise InputProblem("请明确指定一手资料项目 project。")
             if kb == "primary" and not project and (detail != "brief" or sub_kb is not None):
@@ -1577,6 +1584,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
                             sub_kb=sub_kb,
                             max_bytes=max_bytes,
                             cursor=cursor,
+                            relative_path=relative_path,
                         ),
                     )
                 )
@@ -1598,6 +1606,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
                     sub_kb=sub_kb,
                     max_bytes=max_bytes,
                     cursor=cursor,
+                    relative_path=relative_path,
                 )
             )
         except Exception as exc:
@@ -1745,11 +1754,34 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         revision: str | None = None,
         max_bytes: int = 8192,
         cursor: str | None = None,
+        documents: OutlineDocuments | None = None,
     ) -> str:
-        """获取文献或一手资料的结构化目录（书签/章节、页码范围、估计字数与版本状态），避免盲翻长文。"""
+        """获取文献或一手资料的结构化目录（书签/章节、页码范围、估计字数与版本状态），避免盲翻长文。
+        批量查目录仅传 kb、project、max_bytes、documents（最多 8 个相对路径或带 relative_path 的对象）。
+        每篇按 index 对应输入，保留返回的 document，续读只传未完项并附各自 cursor。同名章节带 section_index 精读。"""
         try:
             from paper_rag.research import reading
 
+            if documents is not None:
+                if kb == "primary" and not (project or "").strip():
+                    raise InputProblem("批量查看一手资料目录请指定项目。")
+                local = _local_for_read(kb, project)
+                return reading.pack(
+                    local(
+                        "get_document_outline",
+                        dict(
+                            kb=kb,
+                            project=local.s.project,
+                            documents=documents,
+                            max_bytes=max_bytes,
+                            relative_path=relative_path,
+                            edition=edition,
+                            doc_id=doc_id,
+                            revision=revision,
+                            cursor=cursor,
+                        ),
+                    )
+                )
             cat, info = _read_target(kb, project, relative_path, doc_id, edition, revision)
             data = reading.outline(cat, info, max_bytes=max_bytes, cursor=cursor)
             cat.validate()
@@ -1767,11 +1799,14 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         include_unpublished_review: bool = False,
         max_bytes: int = 8192,
         cursor: str | None = None,
+        include_context: StrictBool = False,
     ) -> str:
         """每批最多 50 条逐字核验。传 project 和 quotes=[{"quote":"会上没有通过。","relative_path":"访谈甲.txt","speaker_hint":"说话人 2"}]。
         理论文献传 kb="theory"。字符串只找候选。多处同文时回看语境，保留来源、稿本和 revision，将所选 choices 整项作为 selection 重验。
         发言人错位、近似、草稿和缺失来源均不通过。text_match 表示有同文，核引看 verified 和 evidence_status。
-        作者成果即使 exact_match 也只供对照，verified=false。original_only 须回听。核引不证明事实成立。"""
+        作者成果即使 exact_match 也只供对照，verified=false。original_only 须回听。核引不证明事实成立。
+        可用 include_context=true 查看同版原句附近文字、位置和可用时码。跨段或跨人线索分开列出，不能拼成原话。
+        context_omitted 表示语境未装下，可提高 max_bytes 单独复核。context 不改变核验结论。"""
         try:
             from paper_rag.research import reading
 
@@ -1781,6 +1816,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
             data = loc(
                 "verify_quotes",
                 dict(
+                    include_context=include_context,
                     quotes=quotes,
                     kb=kb,
                     project=loc.s.project if kb == "primary" else None,
@@ -1830,12 +1866,17 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         limit: int = 50,
         max_bytes: int = 8192,
         cursor: str | None = None,
+        include_abstracts: StrictBool = False,
+        include_ai_summary: StrictBool = False,
     ) -> str:
         """按主题或相对路径读取理论题录。期刊 PDF 同步后可查刊名、完整署名、正式年、卷期和 DOI 候选。
         若无缓存，可用 probe_pdf_pages=true 临时读取原页，不写回。看 provenance 与 conflicts 核对来源。
         online_date、received_date 分别为首发和收稿日期。suggested_page_range 为边码推算，+ 表示续页，
         不能当作正式刊页。journal_page_range 也须核对来源。缺失不代表不适用。自由备注不作刊名。
-        delivered_count 是本次返回篇数。先用原 offset 和 next_cursor 续完本批，再用 next_offset 切换批次。"""
+        delivered_count 是本次返回篇数。先用原 offset 和 next_cursor 续完本批，再用 next_offset 切换批次。
+        include_abstracts=true 每批最多 8 篇，查原刊前 6 个文件页。abstracts、keywords 按来源和选区返回。
+        只有 origin=publication 可回到原刊核对，核引可用 text、page 和 selection。书目卡、识别文字和 AI 内容不能当原刊摘要。
+        研究者选用并传 include_ai_summary=true 才附已有 AI 摘要，不调用模型。沿用参数先读完 next_cursor 再换 next_offset。"""
         try:
             from paper_rag.research import reading
 
@@ -1845,6 +1886,8 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
                 dict(
                     relative_paths=relative_paths,
                     topic=topic,
+                    include_abstracts=include_abstracts,
+                    include_ai_summary=include_ai_summary,
                     probe_pdf_pages=probe_pdf_pages,
                     offset=offset,
                     limit=limit,
@@ -1863,11 +1906,12 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         include_rejected: bool = False,
         cursor: str | None = None,
         max_bytes: int = 8192,
-        view: Literal["entries", "evidence", "detail"] = "entries",
+        view: Literal["entries", "evidence", "detail", "reading"] = "entries",
         entry_id: str | None = None,
     ) -> str:
         """读取研究本进度、候选与决定。遇 detail_required 时传 notebook_id、view=detail 和 entry_id 查看完整内容。
-        不带 entry_id 时可读研究本信息。按 next_cursor 续页。view=evidence 分页查看项目摘录及用途。"""
+        不带 entry_id 时可读研究本信息。按 next_cursor 续页。view=evidence 分页查看项目摘录及用途。
+        view=reading 按授权查阅读位置，entry_id 可填 delivery_id，省略时查最近一次。通用连接需带 notebook_id。只列坐标，不能证明已核实。"""
         try:
             from paper_rag.research import reading
 

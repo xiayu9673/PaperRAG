@@ -57,6 +57,8 @@ class ParsedBlock:
     page_label: str = ""
     section_spans: tuple[tuple[int, str], ...] = ()
     starts_section: bool = False
+    # A reading coordinate only. Do not alter existing search chunks or embeddings.
+    heading_level: int | None = None
 
 
 _JUNK_AUTHOR_EXACT = {
@@ -921,16 +923,21 @@ def _parse_docx(path: Path) -> ParsedDocument:
                 continue
             para_idx += 1
             style_name = (item.style.name if item.style else "") or ""
+            heading_level = None
             if "heading" in style_name.lower() or "标题" in style_name:
                 current_section = text[:100]
+                number = re.search(r"[1-9]", style_name)
+                heading_level = int(number[0]) if number else 1
             else:
                 maybe_heading = _detect_heading(text)
                 if maybe_heading and len(text) <= 60:
                     current_section = maybe_heading
+                    heading_level = 1
             blocks.append(
                 ParsedBlock(
                     text=text,
                     section=current_section,
+                    heading_level=heading_level,
                     para_start=para_idx,
                     para_end=para_idx,
                 )
@@ -1139,6 +1146,7 @@ def _parse_text(path: Path) -> ParsedDocument:
                 ParsedBlock(
                     text=line,
                     section=current_section,
+                    heading_level=len(stripped) - len(stripped.lstrip("#")) if heading else None,
                     line_start=idx,
                     line_end=idx,
                 )
