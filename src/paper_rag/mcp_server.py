@@ -1875,6 +1875,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         不能当作正式刊页。journal_page_range 也须核对来源。缺失不代表不适用。自由备注不作刊名。
         delivered_count 是本次返回篇数。先用原 offset 和 next_cursor 续完本批，再用 next_offset 切换批次。
         include_abstracts=true 每批最多 8 篇，查原刊前 6 个文件页。abstracts、keywords 按来源和选区返回。
+        OCR/OXR 识别稿的 offset 按解码后统一为 LF 的文字从零计，line 从一计，请对照原图。
         只有 origin=publication 可回到原刊核对，核引可用 text、page 和 selection。书目卡、识别文字和 AI 内容不能当原刊摘要。
         研究者选用并传 include_ai_summary=true 才附已有 AI 摘要，不调用模型。沿用参数先读完 next_cursor 再换 next_offset。"""
         try:

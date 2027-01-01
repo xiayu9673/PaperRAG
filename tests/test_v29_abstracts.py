@@ -328,12 +328,14 @@ def test_only_actual_printed_spans_in_research_receipt(library):
 
 
 @pytest.mark.parametrize("suffix", ["ocr", "oxr"])
-def test_recognition_only_range_never_creates_printed_selection(tmp_path, suffix):
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"])
+def test_recognition_only_range_never_creates_printed_selection(tmp_path, suffix, ending):
     with _isolated(tmp_path) as e:
         file = e.config.theory_dir / f"识别.{suffix}.md"
         file.write_text(
             "## [原书页码 p.41-43 | PDF p.2-4]\n\n摘要：本文是识别稿。\n关键词：核对\n\n## [原文页码 p.5]\n\n下一页。",
             "utf8",
+            newline=ending,
         )
         assert not e.sync_theory().errors
         rows = collect(_tools(None)["get_bibliography"], relative_paths=[file.name])
@@ -344,6 +346,17 @@ def test_recognition_only_range_never_creates_printed_selection(tmp_path, suffix
         assert "page" not in item and (item["page_start"], item["page_end"]) == (2, 4)
         text = file.read_text("utf8")
         assert text[item["offset"] : item["offset"] + len(item["text"])] == item["text"] and item["line"] == 3
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"])
+def test_recognized_keyword_line_after_universal_newlines(ending):
+    raw = "## [原书页码 p.41-43 | PDF p.2-4]\n\n摘要：本文是识别稿。\n关键词：核对\n一、引言"
+    status, fields = abstracts._recognized(raw.replace("\n", ending))
+    assert status == "ocr_only"
+    (field,) = [item for item in fields if item.kind == "keywords"]
+    word = field.slice(0, len(field.value))
+    assert word["line"] == 4 and raw[word["offset"] : word["offset"] + len(word["text"])] == "核对"
+    assert "selection" not in word and "page" not in word
 
 
 def test_ai_opt_in_and_original_are_distinct_and_resume_key_covers_text_changes(tmp_path):

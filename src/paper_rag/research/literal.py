@@ -10,6 +10,7 @@ from __future__ import annotations
 from paper_rag.resources import foreground
 from paper_rag import source_roles
 
+import hashlib
 import re
 import unicodedata
 from array import array
@@ -301,8 +302,13 @@ def _scan_bodies(text, breaks, gaps, parent=None):
     return bodies
 
 
-def _text(path, root, gaps, parent=None):
-    text, warnings = parsers._read_text_with_fallback(path)
+def _text(path, root, gaps, parent, expected):
+    # Decode the very bytes we verified, even on a temporary same-size swap.
+    # Literal search preserves CRLF in offsets, unlike bibliography excerpts.
+    raw = path.read_bytes()
+    check(hashlib.sha256(raw).hexdigest() == expected, CHANGED)
+    text, warnings = parsers.decode_text_bytes(raw)
+    del raw
     check(not warnings and text.strip(), "未读到可靠正文。")
     breaks = [0] + [m.end() for m in re.finditer(r"\r\n?|\n", text)]
     if path.name.lower().endswith(_SCAN):
@@ -326,15 +332,21 @@ def _extract(cat, info, path, speaker, lower, upper, gaps, saved, parent):
         # priority, never a reason to substitute the original transcript.
         return _turns(cat, path, info, speaker, lower, upper)
     filtered = bool(speaker) or lower is not None or upper is not None
-    if cat.is_transcript(info, include_unclassified=filtered):
+    transcript = cat.is_transcript(info, include_unclassified=filtered)
+    structured = structured_as_document(cat.kb, rel, cat.ann(rel).get("material_kind"))
+    ext = path.suffix.lower()
+    # Text can authenticate its exact in-memory buffer before decoding.
+    # Path-based parsers must also check the source before opening it.
+    if transcript or structured or ext in (".pdf", ".docx"):
+        check(compute_file_sha256(path) == info["source_version"], CHANGED)
+    if transcript:
         return _turns(cat, path, info, speaker, lower, upper)
     check(not filtered, "缺少发言人或时码。")
-    if structured_as_document(cat.kb, rel, cat.ann(rel).get("material_kind")):
+    if structured:
         return [
             _Body(unit["text"], "turn", [], meta=dict(location=unit["location"], segment_id=unit["segment_id"]))
             for unit in structured_body(path)
         ], ()
-    ext = path.suffix.lower()
     if ext == ".pdf":
         return _pdf(cat, path, info, gaps, saved), ()
     if ext == ".docx":
@@ -344,7 +356,7 @@ def _extract(cat, info, path, speaker, lower, upper, gaps, saved, parent):
         check(parts, "未提取到正文。")
         return [_joined(parts, "paragraph")], ()
     check(ext in (".txt", ".md", ".markdown"), "缺少可读的正文。")
-    return _text(path, cat.s.roots[cat.kb], gaps, parent), ()
+    return _text(path, cat.s.roots[cat.kb], gaps, parent, info["source_version"]), ()
 
 
 _SOURCE_CHANGED = "这篇资料的范围、版本或用途已变化。请在原授权范围重新获取篇目。"
@@ -358,9 +370,9 @@ def _read(cat, info, speaker, lower, upper, gaps, saved, parent, key):
     # editions were checked by the review core in inspect and will be
     # checked again by validate before any position can leave this call.
     path = cat.s.path(cat.kb, rel)
-    if info["edition"] != "confirmed":
-        check(compute_file_sha256(path) == info["source_version"], CHANGED)
     memo = cache.parsed.get(key)
+    if memo is not None and info["edition"] != "confirmed":
+        check(compute_file_sha256(path) == info["source_version"], CHANGED)
     if memo is None:
         overlay = saved.get(rel)
         before = path.stat()
@@ -371,6 +383,11 @@ def _read(cat, info, speaker, lower, upper, gaps, saved, parent, key):
         check(saved.get(rel) == overlay and before.st_ino == after.st_ino and before.st_dev == after.st_dev
               and before.st_size == after.st_size and before.st_ctime_ns == after.st_ctime_ns
               and before.st_mtime_ns == after.st_mtime_ns, CHANGED)
+        # st_ctime can be the creation time on Windows. A write may leave
+        # all of the above values unchanged. Verify the live original again
+        # before admitting a new parse or any derived offsets to the cache.
+        if info["edition"] != "confirmed":
+            check(compute_file_sha256(cat.s.path(cat.kb, rel)) == info["source_version"], CHANGED)
         size = parsed_cost(bodies, gaps, unknown)
         # Offset arrays point into this particular parse. They can outlive
         # a parsed entry in their separate memory window; never apply them

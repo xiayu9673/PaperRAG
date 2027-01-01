@@ -316,16 +316,35 @@ def test_compact_edition_preserves_clock_version_and_check_first(scoped):
     assert reading.size(data) <= 1024
 
 
-def test_changed_during_parser_not_held_as_durable_text(scoped, monkeypatch):
+@pytest.mark.parametrize("timing", ["ordinary", "before", "after", "temporary"])
+def test_changed_during_parser_not_held_as_durable_text(scoped, monkeypatch, timing):
     target = _add(scoped, "旧区航线。", "原件.txt", "theory")
     assert not scoped.engine.sync_theory().errors
     original = literal._extract
     before = target.stat()
 
+    if timing != "ordinary":
+        # Windows may report the creation time even after a same-size overwrite.
+        # Exercise the content check on all platforms, independent of timestamp resolution.
+        stat = type(target).stat
+
+        def stable(path, *args, **kwargs):
+            if path == target and kwargs.get("follow_symlinks", True):
+                return before
+            return stat(path, *args, **kwargs)
+
+        monkeypatch.setattr(type(target), "stat", stable)
+
     def parse(*args):
+        previous = original(*args) if timing == "after" else None
         target.write_text("隐私航线。", "utf8")
         os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
-        return original(*args)
+        try:
+            return previous or original(*args)
+        finally:
+            if timing == "temporary":
+                target.write_text("旧区航线。", "utf8")
+                os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
 
     monkeypatch.setattr(literal, "_extract", parse)
     data = _find(scoped, "航线", "theory", literal_view="sources")

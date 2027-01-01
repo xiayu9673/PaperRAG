@@ -279,6 +279,9 @@ def _recognized(text):
     """Page numbers on transcriptions may be ranges. Never create native PDF selectors."""
     from .literal import _SCAN_HEADING
 
+    # Bibliography offsets refer to the decoded, universal-newline text
+    # (as for a Markdown card), never to source bytes or physical PDF glyphs.
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     markers = list(_SCAN_HEADING.finditer(text))
     bodies = []
     offsets = {}

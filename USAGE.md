@@ -497,7 +497,7 @@ SRT、VTT 和转写 JSON 即使改为非访谈类型，逐字核查仍只读取�
 
 - 速览一次处理至多八篇。`entries` 中的 `number` 对应原顺序。保留原请求，先把 `next_cursor` 填入 `cursor` 续读本批未完部分，读完后去掉 `cursor`，按 `next_offset` 取下一批。预算很小时题录字段和正文会分次出现。`status="partial"` 仍需续读，`needs_budget` 可提高 `max_bytes` 单篇重试，`unavailable` 请检查对应的文件、版本和同步状态。
 - `abstracts` 和 `keywords` 分段返回。`origin="publication"` 表示来自 PDF 原生文字，并带文件页 `page` 和页内原文选区 `selection`。开头最多核对六个文件页，`checked_pages` 表示首尾页。`not_found_in_scope` 表示所查范围没有找到可靠摘要，不能据此断定整篇都没有。边界不清、译文不完整和多篇冲突分别看 `uncertain_boundary`、`partial_boundary`、`conflict`。跨页需保留分段与页码，不能把多段拼成一条直接引语。
-- `bibliography` 表示已入库的 RIS 或采集摘要卡。`recognition` 表示识别文字，需要对照原图，只有页码区间时保留区间。`ai` 只在研究者另选 `include_ai_summary=true` 时附上本机已有摘要，不生成新摘要。三者都不能冒充原刊原话。工作台里尚未保存的 Zotero 预览、阅读笔记和自由备注不能作为摘要来源。题录核对仍只保存和导出八个书目字段。
+- `bibliography` 表示已入库的 RIS 或采集摘要卡。`recognition` 表示识别文字，需要对照原图，只有页码区间时保留区间。OCR/OXR 识别稿的摘要和关键词按解码后的文字定位，先把不同系统的换行统一成单个 LF，再从零计算 `offset`，行号 `line` 从 1 开始。逐字检索保留原换行，不直接套用这两种偏移。`ai` 只在研究者另选 `include_ai_summary=true` 时附上本机已有摘要，不生成新摘要。三者都不能冒充原刊原话。工作台里尚未保存的 Zotero 预览、阅读笔记和自由备注不能作为摘要来源。题录核对仍只保存和导出八个书目字段。
 - `confirmed_fields` 是已确认字段，`provenance` 说明来源，`conflicts` 列出待核冲突。原刊候选与确认值不一致时可看 `print_alternatives`。网络首发、收稿日期与正式刊年分别记录，`total_issue` 是总期，`issue` 是当期，`suggested_page_range` 只供核查。用户确认留空的值仍留空。
 
 **首发年和刊年不同时怎么处理。** 在「题录核对」中，刊年、当期和总期与网络首发、收稿日期分行显示，括号内标出能回查的 PDF 文件页。追溯论文何时在网上公开，可看首发日期。引用已编入卷期的版本，核对刊头及期刊给出的推荐引文。不要按日期大小选择年份。
