@@ -47,7 +47,9 @@
   - v2.9 的 `research/literal_cache.py` 在进程内短时保留已解析的文字和位置。`research/literal.py` 每次重查授权、来源、稿本和覆盖，`research/literal_summary.py` 提供[按篇速览](../USAGE.md#literal-sources-v29)。`evidence_order.py` 只对排序检索开头照抄问题的空白片段做有限调整，`retrieval.prefer_evidence` 可关闭。
   - v2.9 开发版的 `source_roles.py` 统一识别作者成果，保留人工改判。核引要同时查看 `research/verification.py` 返回的文字命中和证据状态。研究本复用摘录时也需要复查用途。见[阶段成果与核引](../USAGE.md#outputs-v29)。
   - `sync_jobs.py` 记录任务编号和跨进程回执。助手可通过 `background="auto"` 先拿到任务编号。只读连接只能查询进度。测试 `tests/benchmark_v29_sync.py` 通过临时配置在本机排队超过 182 秒。
-  - v2.8 开发预览的 `mcp_check.py` 共用本机配置生成器，以临时 stdio 连接核对服务和工具。`mcp_registry.py` 从 v2.9 起按当前工具定义检查参数，避免错误拼写丢失项目、子库或稿本限制。见[诊断边界](../USAGE.md#mcp-check-v28)、[缺页汇总](../USAGE.md#literal-pages-v28)和[中文引语筛选](../USAGE.md#quote-priority-v28)。
+  - v2.9 的 [多份文件调度](../USAGE.md#parallel-v29) 由 `resources.py`、`transcription/service.py` 和 `review_parallel.py` 管理。回执按批次记录，不能用已完成数量推断已完成的是前几批。`review_mcp.py` 只有在同一清洗连接明确领取后才支持多位置取稿。
+  - `model_loading.py` 管理本工作台的缓存预热与释放。`[performance].residency` 仅覆盖生效时长，原始空闲配置保留。`long_recall.py` 的理论文献分层召回当前仅作可关闭对照，默认关闭。`connection_report.py` 只比较主动提供的诊断回执，不访问日常助手设置。
+  - `mcp_check.py` 共用本机配置生成器，以临时 stdio 连接核对服务和工具。`mcp_registry.py` 从 v2.9 起按当前工具定义检查参数，避免错误拼写丢失项目、子库或稿本限制。见[诊断边界](../USAGE.md#mcp-check-v28)、[缺页汇总](../USAGE.md#literal-pages-v28)和[中文引语筛选](../USAGE.md#quote-priority-v28)。
   - `mcp_server.py` 和 `research/` 负责主连接的检索、精读、批量核引和研究本。v2.7.0 全库模式提供 20 个工具，只读模式提供 16 个。客户端白名单可能进一步限制可用工具，接入时核对实际发现结果。`edition="auto"` 优先使用已确认且有效的忠实校对稿，缺少有效确认稿时回退原稿。需要原始转录时用 `edition="original"`。只读请求也可能返回原文。
   - `web_server.py` 和 `web/` 提供本地工作台。扩展与设置含浏览器文献采集、AI 模型接口、检索精排和 MCP 接入。2026-12-19 完成检索页单行筛选、卡片单入口「查看原文」、抽屉顶栏 `✦ 生成 AI 摘要` / 同行双栏元数据瘦身、标签栏右侧 `← 返回命中原文`、派生后缀收敛为「识别全文」，以及切换检索库/项目/子库/版本/模式时的自动刷新与 `AbortController` / `searchReqSeq` 防过期覆写。
 - **自动化测试**：`tests/test_rag_pipeline.py`、`tests/test_studio_and_v2.py`、`tests/test_model_cache.py`、`tests/test_p1_*.py`、`tests/test_p2_*.py`、`tests/test_opt_*.py`、`tests/test_audit_repairs.py`、`tests/test_transcript_formats_and_alignment.py`、`tests/test_mcp_confirmed_edition.py`、`tests/test_citation_pages.py`、`tests/test_review_*.py`、`tests/browser_*_e2e.py`、`tests/test_release_copy.py`

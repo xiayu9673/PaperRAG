@@ -374,6 +374,11 @@ def exercise_folder_picker(page, engine, base, requests):
                 expect(form).to_contain_text("批量转写 · 3 份录音（文件夹）")
                 expect(form).to_contain_text("第二天/乙.WAV")
                 expect(form).to_contain_text("跳过 1 份")
+                choices=form.locator("[name=parallelism]")
+                expect(choices).to_have_value("1")
+                expect(choices.locator("option")).to_have_count(2)
+                choices.select_option("2")
+                expect(form).to_contain_text("已发请求可能计费")
                 expect(form).to_contain_text("预估费用")
             assert form.evaluate("""f=>f.scrollWidth<=f.clientWidth+1 &&
                 f.querySelector('[type=submit]').getBoundingClientRect().bottom<=innerHeight"""), width

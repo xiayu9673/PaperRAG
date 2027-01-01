@@ -96,11 +96,28 @@ def prefer_evidence(needle, hits, stats=None):
         if (
             getattr(hit, "identifier_match", False)
             or (hit.kb, hit.project) != scope
-            or getattr(hit, "review_version", "")
-            or getattr(hit, "segment_id", "")
+            or getattr(hit, "review_stale", False)
         ):
             return hits
+        version = getattr(hit, "review_version", "")
+        turn = getattr(hit, "segment_id", "")
+        # Never demote a real utterance. A published answer already selected
+        # by the scoped index may move with its full, unchanged locator.
+        if version or turn:
+            if (
+                not n
+                or not version
+                or not turn
+                or hit.kb != "primary"
+                or not hit.project
+                or not hit.relative_path
+                or hit.section != "忠实校对稿"
+                or any(h.relative_path == hit.relative_path for h in hits[:n])
+            ):
+                return hits
         if _empty_question(hit.content, needle):
+            if version:
+                return hits
             continue
         if not n or getattr(hit, "draft_basis", ""):
             return hits

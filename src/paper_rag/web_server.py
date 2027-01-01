@@ -3564,7 +3564,34 @@ def create_app(
 
         return StreamingResponse(frames(), media_type="application/x-ndjson", headers={"Cache-Control": "no-store"})
 
+    adjusting_models = False
+
+    async def api_settings_performance(request: Request) -> JSONResponse:
+        nonlocal adjusting_models
+        if request.headers.get("x-paperrag-library") != library["id"]:
+            return _err("无法确认当前工作台，请刷新后再操作。", 409)
+        if request.method == "GET":
+            body = {"action": "status"}
+        else:
+            body, err = await _read_json_dict(request)
+            if err is not None:
+                return err
+        if adjusting_models:
+            return _err("本机正在调整检索模型。请等本次操作结束。", 409)
+        adjusting_models = True
+        try:
+            from paper_rag.model_loading import manage
+
+            result = await anyio.to_thread.run_sync(manage, active_engine, body)
+            return JSONResponse(result, headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            return _err(exc, 400, action="save" if body.get("action") == "save" else "search")
+        finally:
+            adjusting_models = False
+
     async def api_settings_reranker_put(request: Request) -> JSONResponse:
+        if adjusting_models:
+            return _err("请等本机模型操作完成再切换精排。", 409)
         body, err = await _read_json_dict(request)
         if err is not None:
             return err
@@ -3601,8 +3628,8 @@ def create_app(
         body, err = await _read_json_dict(request)
         if err is not None:
             return err
-        if set(body) - {"mode", "symptom"}:
-            return _err("只需选择连接权限和遇到的问题。")
+        if set(body) - {"mode", "symptom", "observed"}:
+            return _err("请选择连接权限和遇到的问题，可选附上助手连接回执。")
         if checking_mcp:
             return _err("本机正在检查连接，请等待这次检查结束。", 409)
         checking_mcp = True
@@ -5410,6 +5437,7 @@ def create_app(
         Route("/api/sync/progress", api_sync_progress, methods=["GET"]),
         Route("/api/search", api_search, methods=["POST"]),
         Route("/api/settings/reranker", api_settings_reranker_put, methods=["PUT"]),
+        Route("/api/settings/performance", api_settings_performance, methods=["GET", "POST"]),
         Route("/api/settings/mcp", api_settings_mcp, methods=["GET"]),
         Route("/api/settings/mcp/check", api_settings_mcp_check, methods=["POST"]),
         Route("/api/settings/llm", api_settings_llm_get, methods=["GET"]),

@@ -539,6 +539,11 @@
               <span>保存至</span><b>${esc(formatProjectName(project))} / ${esc(formatSubKbName(b.folder))}</b>
               <span>转写模式</span><b>${esc(engineLabel(b.engine))} · ${esc(modeSummary)}</b>
               <span>本次执行</span><b>${b.runnable_count} 份${b.done_count?` · 已完成 ${b.done_count} 份`:""}${b.skipped_count?` · 跳过 ${b.skipped_count} 份`:""}</b>
+              ${b.runnable_count>1&&!localOnly&&b.can_start?`<span>同时转写</span>
+                <select class="select-sm" name="parallelism" aria-label="同时转写上限">
+                  <option value="1">逐份处理（默认）</option>
+                  <option value="2">最多 2 份</option>${b.runnable_count>=3?'<option value="3">最多 3 份</option>':""}
+                </select>`:""}
               ${b.runnable_count ? `<span>合计范围</span><b>${clock(b.total_duration_ms)} · ${b.total_requests} 次请求</b>
               <span>预估费用</span><b>${b.total_requests ? estimateText(b.estimate) : "无新增转写费用"}</b>` : ""}
             </div>
@@ -547,7 +552,7 @@
             ${b.recovery_count ? `<div class="rv-callout">${b.recovery_count} 份已有成稿，仅在本机核对并同步，不重复发送。</div>` : ""}
             ${b.duplicate_count ? `<div class="rv-callout">其中 ${b.duplicate_count} 份录音在项目内已有转录稿。继续转写将另存新稿不覆盖旧稿，对比后请勿重复计入研究资料。</div>` : ""}
             ${b.will_queue ? `<div class="rv-callout">当前有转写任务正在进行，确认后本批录音将排入通知中心按顺序执行，等待期间可随时取消排队。</div>` : ""}
-            ${b.total_requests ? `<div class="rv-callout">待转写录音将按顺序发送至千问（北京）· ${esc(b.model)}。${contextNotice(b)}${esc(hotwordsDisclosure(b.hotwords))}不发送文件名和无关资料。可随时在通知中心暂停，失败项保留进度。</div>` : ""}
+            ${b.total_requests ? `<div class="rv-callout">待转写录音将发送至千问（北京）· ${esc(b.model)}。${contextNotice(b)}${esc(hotwordsDisclosure(b.hotwords))}不发送文件名和无关资料。每份录音按序处理，繁忙时放慢。可在通知中心暂停，已发请求可能计费。</div>` : ""}
             ${b.needs_key ? `<label>千问 API Key
               <input type="password" name="key" autocomplete="off" spellcheck="false" ${configured?"":"required"}
                 placeholder="${configured?"留空使用后台已配置的密钥":"仅本次批量任务使用，不写入资料库"}" />
@@ -567,7 +572,9 @@
             btn.disabled=find("[data-back]").disabled=true;
             btn.textContent="正在启动批量任务…";
             try{
-              await post("batch-start",{token:b.token,project,key:form.elements.key?.value || "",confirmed:true});
+              const width=Number(form.elements.parallelism?.value||1);
+              await post("batch-start",{token:b.token,project,key:form.elements.key?.value || "",confirmed:true,
+                ...(width>1?{parallelism:width}:{})});
               batchPlan=null;
               if(form.isConnected){closeModal();showNotificationCenter(true);}
               await refreshTasksOnce();

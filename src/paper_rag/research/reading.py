@@ -7,6 +7,7 @@ import re
 from collections import Counter, defaultdict
 from itertools import zip_longest
 
+from paper_rag.resources import foreground
 from paper_rag import scan_pages, source_roles
 from paper_rag.evidence_resolver import canonical, relative
 from paper_rag.platform_utils import check_unlinked
@@ -215,6 +216,7 @@ def sources(
     return result
 
 
+@foreground
 def search(
     cat,
     query="",
@@ -767,6 +769,7 @@ def _outline_data(cat, info):
     return dict(document=dict(info, layout=cat.layout(info)), estimated_chars=estimate, order=order), sections
 
 
+@foreground
 def outline(cat, info, max_bytes=BUDGET, cursor=None):
     header, sections = _outline_data(cat, info)
     return page(header, "sections", sections, max_bytes, cursor)
@@ -1159,8 +1162,19 @@ def _read_page(cat, info, *, layout, cursor, max_bytes, params, range_index=None
     return header, parts
 
 
-def read(cat, info, *, layout=None, cursor=None, max_bytes=BUDGET, max_chars=None,
-         reserve_receipt=True, table_request=None, **params):
+@foreground
+def read(
+    cat,
+    info,
+    *,
+    layout=None,
+    cursor=None,
+    max_bytes=BUDGET,
+    max_chars=None,
+    reserve_receipt=True,
+    table_request=None,
+    **params,
+):
     check(type(max_bytes) is int and 1024 <= max_bytes <= 60000, "返回上限应在 1024 至 60000 字节之间。")
     check("section_index" not in params, "请在 ranges 内用 section_index 读取选中的章节。")
     if not params.get("fold_watermarks"):
@@ -1232,6 +1246,7 @@ def _read_range(scope, kb, item, index, budget):
     return cat, header, parts
 
 
+@foreground
 def read_ranges(scope, kb, ranges, max_bytes=BUDGET, **single):
     """Return independent range cursors. Keep flat source-pinned parts for Studio receipts."""
     check(type(max_bytes) is int and 1024 <= max_bytes <= 60000, "返回上限应在 1024 至 60000 字节之间。")

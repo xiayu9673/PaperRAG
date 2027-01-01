@@ -1726,7 +1726,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         task.meta.searchable_count 为本次已可检索的资料数，remaining_count 未知时为 null。
         重试任务仅统计本次处理范围。未传编号时返回运行中任务和最近五项记录。
         连接超时不等于同步失败。stage=interrupted 表示执行进程已中断，retryable 表示可重试。
-        仅检查助手连接时单独传 connection_only=true，只返回服务范围、版本、权限模式和工具标识，不打开资料库或查询任务。
+        仅检查助手连接时单独传 connection_only=true，只返回服务范围、版本、权限模式、工具标识和本机安装比对码，不打开资料库或查询任务。
         """
         from paper_rag import sync_jobs
         if connection_only:

@@ -122,7 +122,7 @@ def document_progress(plan):
     for number, batch in enumerate(plan.batches):
         row = material[batch.path]
         row["total"] += 1
-        if number < plan.done:
+        if plan.states[number] == "done" if getattr(plan, "states", ()) else number < plan.done:
             row["done"] += 1
     return list(material.values())
 
@@ -133,7 +133,9 @@ def progress_view(job):
     for item in job.get("documents", []):
         if item["done"] == item["total"]:
             state = "done"
-        elif item["path"] != active:
+        elif item["path"] in job.get("failed_paths", {}):
+            state = "check" if job["failed_paths"][item["path"]] == "uncertain" else "error"
+        elif item["path"] != active and item["path"] not in job.get("active_paths", ()):
             state = "partial" if item["done"] else "pending"
         elif job.get("needs_cost_check"):
             state = "check"

@@ -8,7 +8,7 @@ import tempfile
 import threading
 import tomllib
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from paper_rag.feedback import InputProblem
@@ -61,6 +61,16 @@ class PrimaryPriorityConfig:
     raw_transcript_weight: float = 1.00
 
 
+RESIDENCY_SECONDS = {"economy": 300, "balanced": 900, "writing30": 1800, "writing60": 3600}
+
+
+@dataclass(frozen=True)
+class ModelProfile:
+    name: str = "configured"
+    original_embedding: int = 900
+    original_reranker: int = 900
+
+
 @dataclass(frozen=True)
 class RetrievalConfig:
     vector_weight: float = 0.65
@@ -68,6 +78,7 @@ class RetrievalConfig:
     rrf_k: int = 60
     primary_priority: PrimaryPriorityConfig = field(default_factory=PrimaryPriorityConfig)
     prefer_evidence: bool = True
+    long_recall: str = "off"
 
 
 @dataclass(frozen=True)
@@ -139,6 +150,7 @@ class RagConfig:
     parsing: ParsingConfig = field(default_factory=ParsingConfig)
     llm: LlmConfig = field(default_factory=LlmConfig)
     mounted_primary_projects: dict[str, Path] = field(default_factory=dict)
+    model_profile: ModelProfile = field(default_factory=ModelProfile)
 
     @property
     def theory_db_path(self) -> Path:
@@ -287,6 +299,21 @@ def load_config(config_path: str | Path | None = None) -> RagConfig:
         idle_unload_seconds=max(0, int(rr.get("idle_unload_seconds", 900))),
     )
 
+    runtime = raw.get("performance", {})
+    if not isinstance(runtime, dict):
+        runtime = {}
+    profile = runtime.get("residency", "configured")
+    if not isinstance(profile, str) or profile not in RESIDENCY_SECONDS:
+        profile = "configured"
+    original = ModelProfile(profile, embedding_cfg.idle_unload_seconds, reranker_cfg.idle_unload_seconds)
+    if profile != "configured":
+        delay = RESIDENCY_SECONDS[profile]
+        embedding_cfg = replace(embedding_cfg, idle_unload_seconds=delay)
+        reranker_cfg = replace(reranker_cfg, idle_unload_seconds=delay)
+    recall = runtime.get("long_recall", "off")
+    if recall in ("chapters", "windows"):
+        retrieval_cfg = replace(retrieval_cfg, long_recall=recall)
+
     oxr_raw = raw.get("oxr", {})
     oxr_cfg = OxrConfig(
         base_url=str(oxr_raw.get("base_url", "https://free-oxr.somark.cn")).strip()
@@ -348,6 +375,7 @@ def load_config(config_path: str | Path | None = None) -> RagConfig:
         parsing=parsing_cfg,
         llm=llm_cfg,
         mounted_primary_projects=mounted_projects,
+        model_profile=original,
     )
 
 
@@ -659,3 +687,44 @@ def set_llm_config(
         model=clean_model,
         timeout_seconds=clean_timeout,
     )
+
+
+def set_performance(config_path: Path, changes: dict):
+    """Only edit the explicitly requested overrides. Never overwrite a user's two idle timers."""
+    allowed = {"residency": ("configured", *RESIDENCY_SECONDS), "long_recall": ("off", "chapters", "windows")}
+    if (
+        not isinstance(changes, dict)
+        or not changes
+        or not changes.keys() <= allowed.keys()
+        or any(not isinstance(v, str) or v not in allowed[k] for k, v in changes.items())
+    ):
+        raise InputProblem("请选择当前版本支持的模型保留时长或长文查找方式。")
+    with _CONFIG_WRITE_LOCK:
+        original = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
+        text = original
+        expected = tomllib.loads(text)
+        section = expected.setdefault("performance", {})
+        if not isinstance(section, dict):
+            raise InputProblem("性能设置格式异常，原有设置未改动。")
+        section.update(changes)
+        for key, value in changes.items():
+            match = _toml_section_pattern("performance").search(text)
+            if not match:
+                text = text.rstrip("\n") + "\n\n[performance]\n"
+                match = _toml_section_pattern("performance").search(text)
+            start = match.end()
+            boundary = _SECTION_HEADER_RE.search(text, start)
+            end = boundary.start() if boundary else len(text)
+            region = text[start:end]
+            pattern = _toml_key_pattern(key)
+            line = f'{key} = "{value}"'
+            if pattern.search(region):
+                region = pattern.sub(lambda _: line, region, count=1)
+            else:
+                region += ("" if region.endswith("\n") else "\n") + line + "\n"
+            text = text[:start] + region + text[end:]
+        # A section-looking string inside another setting is not a table.
+        if tomllib.loads(text) != expected:
+            raise InputProblem("无法单独保存这项设置，原配置保留。请检查配置文件的性能设置段。")
+        if original != text:
+            _validate_and_write_toml(config_path, text)

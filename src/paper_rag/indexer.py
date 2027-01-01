@@ -49,6 +49,7 @@ from paper_rag.studio_db import (
     StudioStore,
 )
 from paper_rag.sync_locks import writer_lock
+from paper_rag.resources import Activity, foreground
 
 
 @dataclass
@@ -559,6 +560,7 @@ class DualKnowledgeEngine:
         )
         self.studio_store = StudioStore(db_path=config.studio_db_path)
         self.cleaning = CleaningWorkbenchService(self.studio_store)
+        self.activity = Activity(config.index_dir)
         self._vectors = Memo(64)
         self._scores = Memo(2048)
         self.literal_cache = LiteralCache()
@@ -570,6 +572,7 @@ class DualKnowledgeEngine:
         self._auto_ocr_fn: Callable[[list[Path]], list[str]] | None = None
 
     def close(self) -> None:
+        self.activity.close()
         self._vectors.clear()
         self._scores.clear()
         self.literal_cache.clear()
@@ -601,6 +604,7 @@ class DualKnowledgeEngine:
             self.literal_cache.clear()
             self.config.mounted_primary_projects = fresh.mounted_primary_projects
             self.config.embedding = fresh.embedding
+            self.config.model_profile = fresh.model_profile
             self.config.theory_chunking = fresh.theory_chunking
             self.config.primary_chunking = fresh.primary_chunking
             self.config.retrieval = fresh.retrieval
@@ -2436,6 +2440,7 @@ class DualKnowledgeEngine:
         q_vec, _ = self._vectors.get_or_compute(key, embedder, compute, check)
         return q_vec.copy(), (time.perf_counter() - t0) * 1000.0
 
+    @foreground
     def search_theory(
         self,
         query: str,
@@ -2540,6 +2545,7 @@ class DualKnowledgeEngine:
             )
         return out_hits
 
+    @foreground
     def search_primary(
         self,
         query: str,

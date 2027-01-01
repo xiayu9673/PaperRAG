@@ -6368,6 +6368,8 @@ function bindMcpCheck(root, configMode) {
   const panel = root.querySelector("#mcp-check");
   const mode = panel.querySelector("#mcp-check-mode");
   const symptom = panel.querySelector("#mcp-check-symptom");
+  const receipt = panel.querySelector("#mcp-session-report");
+  receipt.addEventListener("input",clear);
   const run = panel.querySelector("#btn-mcp-check");
   const status = panel.querySelector("#mcp-check-status");
   const result = panel.querySelector("#mcp-check-result");
@@ -6385,13 +6387,16 @@ function bindMcpCheck(root, configMode) {
   });
   mode.addEventListener("change", clear);
   symptom.addEventListener("change", clear);
-  panel.addEventListener("toggle", () => { if (!panel.open) clear(); });
+  panel.addEventListener("toggle", () => {
+    if (!panel.open) { receipt.value=""; clear(); }
+  });
 
   run.addEventListener("click", async () => {
     if (run.disabled || !panel.open) return;
     clear();
     const seq = sequence;
     const choice = {mode: mode.value, symptom: symptom.value};
+    if (receipt.value.trim()) choice.observed=receipt.value.trim();
     const current = () => panel.isConnected && panel.open && seq === sequence;
     run.disabled = true;
     status.textContent = "正在本机检查服务和工具列表…";
@@ -6406,8 +6411,15 @@ function bindMcpCheck(root, configMode) {
         throw new Error();
       }
       const count = data.tool_count == null ? "未取得工具列表" : `列出 ${data.tool_count} 个工具`;
+      const check=data.comparison;
       const state = value => value === "pass" ? "通过" : value === "fail" ? "未通过" : "未检查";
       result.innerHTML = `
+        ${check?.source==="provided"?`<div class="settings-card" id="mcp-session-result">
+          <strong>当前会话 · 按提供的回执比对</strong>
+          <p>${esc(check.message)}</p>
+          ${check.version?`<p class="settings-note">${esc(check.version)} · ${esc(({general:"通用",studio:"工作台授权",project:"单项目"})[check.scope]||"范围待核")} · ${esc(({read:"只读",write:"可写",full:"完整"})[check.mode]||"权限待核")} · 服务 ${esc(check.tool_count)} 项 · 会话可见 ${esc(check.visible_count??"待核")}</p>`:""}
+          ${check.missing_fields?.length?`<p>未看到的参数　${esc(check.missing_fields.join("、"))}</p>`:""}
+          <p class="settings-note">${esc(check.notice)}</p></div>`:""}
         <ol class="settings-steps">${data.next_steps.map(step => `<li>${esc(step)}</li>`).join("")}</ol>
         <div class="settings-action-row">
           <button type="button" class="btn btn-sm btn-secondary" id="btn-copy-mcp-check">复制脱敏结果</button>
@@ -6416,6 +6428,7 @@ function bindMcpCheck(root, configMode) {
         <details class="settings-card" id="mcp-check-details">
           <summary class="settings-card-title">逐项结果与复制内容</summary>
           <p class="settings-note">工作台 ${esc(data.version)} · ${esc(count)}，预期 ${esc(data.expected_count)} 个${data.tool_signature ? " · 工具标识 " + esc(data.tool_signature) : ""}</p>
+          ${data.program?`<p class="settings-note">启动方式 · ${data.program==="module"?"本机 Python 模块":data.program==="entrypoint"?"已安装的连接程序":"待核"}　新连接 · ${esc(data.fresh_version||"版本待核")}</p>`:""}
           <ul class="settings-steps">${data.checks.map(item =>
             `<li><strong>${esc(item.label)}（${state(item.state)}）</strong> ${esc(item.detail)}</li>`
           ).join("")}</ul>
@@ -6426,7 +6439,7 @@ function bindMcpCheck(root, configMode) {
         copyPlainText(data.copy_text, "已复制脱敏结果"));
       result.querySelector("#btn-copy-mcp-assistant").addEventListener("click", () =>
         copyPlainText(data.assistant_prompt, "已复制助手核对指令"));
-      status.textContent = data.summary;
+      status.textContent = check?.source==="provided" && data.passed?"本机新连接正常。"+(check.code==="match"?"已比对当前回执。":"请查看下方的会话比对结果。"):data.summary;
       run.textContent = data.passed ? "重新诊断" : "重试诊断";
     } catch (err) {
       if (!current()) return;
@@ -6438,6 +6451,61 @@ function bindMcpCheck(root, configMode) {
     }
   });
   return clear;
+}
+
+function bindModelSettings(root) {
+  const card=root.querySelector("#local-models");
+  const profile=card.querySelector("select");
+  const note=card.querySelector("[role=status]");
+  const details=card.querySelector("[data-current]");
+  const rollback=card.querySelector("[data-reset-recall]");
+  let busy=false, saved="configured";
+  const delay=n=>n===0?"不自动释放":n%60?`${n} 秒`:`${n/60} 分钟`;
+  async function request(action="status",changes) {
+    if (busy || !card.open) return;
+    busy=true;
+    const inputs=card.querySelectorAll("button, select");
+    inputs.forEach(el=>{el.disabled=true;});
+    const toggle=root.querySelector("#settings-reranker-toggle");
+    const owned=!toggle.disabled;
+    if (owned) toggle.disabled=true;
+    note.textContent=({status:"正在查看本机状态…",warm:"正在从本机缓存加载模型…",
+        release:"等待当前计算结束后释放…",save:"正在保存…"})[action];
+    try {
+      const data=await api("/api/settings/performance",action==="status"?{}:{
+        method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action,changes})
+      });
+      if (!card.isConnected) return;
+      saved=profile.value=data.residency;
+      profile.options[0].textContent=`沿用原设置 · ${data.configured.map(delay).join(" / ")}`;
+      const state=(name,m)=>name+" · "+(m.loaded?"已加载":"未加载")+
+        (m.timeout?` · 闲置 ${delay(m.timeout)} 后释放`:" · 不自动释放")+
+        (!m.loaded&&m.last_release==="pressure"?" · 上次因内存紧张提前释放":"");
+      details.textContent=state("向量",data.embedding)+"\n"+
+        (data.reranker_enabled?state("精排",data.reranker):"精排 · 已关闭");
+      rollback.hidden=data.long_recall==="off";
+      root.querySelector("#settings-rerank-mem-label").textContent=data.reranker.loaded?"已加载":"未加载";
+      note.textContent=[data.message,data.memory_pressure?"内存紧张，闲置模型会优先释放。":""].filter(Boolean).join(" ");
+    } catch(err) {
+      profile.value=saved;
+      note.textContent=issueMessage(err);
+    } finally {
+      busy=false;
+      inputs.forEach(el=>{el.disabled=false;});
+      if (owned) toggle.disabled=false;
+    }
+  }
+  card.addEventListener("toggle",()=>{if (card.open) request();});
+  card.addEventListener("change",event=>{
+    if (event.target===profile) request("save",{residency:profile.value});
+  });
+  card.addEventListener("click",event=>{
+    const action=event.target.closest("button");
+    if (!action || action.disabled) return;
+    if (action===rollback) request("save",{long_recall:"off"});
+    else if (action.dataset.modelAction) request(action.dataset.modelAction);
+  });
+  return ()=>request();
 }
 
 async function openSettingsModal(initialTab = "clipper", onClose = null) {
@@ -6650,6 +6718,11 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
             </label>
             <button type="button" class="btn btn-primary" id="btn-mcp-check">运行诊断</button>
           </div>
+          <details id="mcp-compare">
+            <summary>核对助手当前会话（可选）</summary>
+            <p class="settings-note">先运行一次诊断，复制核对指令给助手。仅粘贴返回的连接核对 JSON，再次运行即可。不要粘贴配置、密钥或资料。</p>
+            <label>助手连接回执<textarea id="mcp-session-report" maxlength="4096" rows="3" spellcheck="false" autocomplete="off"></textarea></label>
+          </details>
           <p id="mcp-check-status" class="settings-card-title" role="status"></p>
           <div id="mcp-check-result"></div>
         </details>
@@ -6667,7 +6740,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
           <div>
             <div class="settings-card-title">本地检索精排</div>
             <div id="settings-rerank-status-line" style="font-size:12px;color:var(--ink-secondary);margin-top:3px">
-              当前状态：<strong id="settings-rerank-state-label">${rr.enabled ? "已开启" : "已关闭"}</strong> · 所有接入的 MCP Agent 同步生效
+              当前状态：<strong id="settings-rerank-state-label">${rr.enabled ? "已开启" : "已关闭"}</strong> · 共用此设置的助手下次读取配置时生效
             </div>
           </div>
           <label class="switch" aria-label="开关本地精排 Reranker">
@@ -6676,15 +6749,37 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
           </label>
         </div>
         <div style="font-size:12px;color:var(--ink-muted)">
-          本地模型：<code>${esc(rr.model_name || "未配置")}</code> · 内存状态：<span id="settings-rerank-mem-label">${rr.is_loaded_in_memory ? "已常驻内存（闲置自动卸载）" : "未占用内存（按需加载）"}</span>
+          本地模型：<code>${esc(rr.model_name || "未配置")}</code> · 内存状态：<span id="settings-rerank-mem-label">${rr.is_loaded_in_memory ? "已加载" : "未加载（按需加载）"}</span>
         </div>
       </div>
 
+      <details class="settings-card" id="local-models">
+        <summary class="settings-card-title">连续写作与内存</summary>
+        <label>闲置多久后释放本机模型
+          <select class="select-sm" disabled>
+            <option value="configured">沿用原设置</option>
+            <option value="economy">节省内存 · 5 分钟</option>
+            <option value="balanced">均衡 · 15 分钟</option>
+            <option value="writing30">连续写作 · 30 分钟</option>
+            <option value="writing60">连续写作 · 60 分钟</option>
+          </select>
+        </label>
+        <p class="settings-note">选后自动保存。原设置依次为向量和精排。延长保留时间会占用更多内存，内存紧张时可能提前释放。</p>
+        <p class="settings-tip-item" data-current></p>
+        <div class="settings-action-row">
+          <button type="button" class="btn btn-sm btn-secondary" data-model-action="warm">提前加载</button>
+          <button type="button" class="btn btn-sm btn-secondary" data-model-action="release">释放内存</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-model-action="status">刷新状态</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-reset-recall hidden>关闭长文分层试验</button>
+        </div>
+        <p class="settings-note">提前加载和释放只影响当前工作台，不会下载模型。各助手独立管理自己的内存。</p>
+        <p role="status"></p>
+      </details>
       <div class="settings-card">
         <div class="settings-card-title">开启与关闭的区别</div>
         <div class="settings-tip-item">开启后先显示初筛结果，再逐批核对完整候选片段。证据不足时，内置模型会按问题重点补查，混合检索还会核对低频词。新片段仍用原问题评分，可能稍慢。重复检索可复用近期评分。切换问题会停止后续批次。</div>
         <div class="settings-tips-list">
-          <div class="settings-tip-item"><strong>开启精排（推荐）：</strong>在本机对检索到的段落重新排序，帮助你先看到更相关的内容。会额外占用内存，闲置 ${Math.round((rr.idle_unload_seconds || 600) / 60)} 分钟后自动释放。</div>
+          <div class="settings-tip-item"><strong>开启精排（推荐）：</strong>在本机对检索到的段落重新排序，帮助你先看到更相关的内容。会额外占用内存，可在「连续写作与内存」调整闲置时长。</div>
           <div class="settings-tip-item"><strong>关闭精排：</strong>按所选检索方式直接排列结果，跳过额外排序。结果显示顺序，不显示精排相关度。</div>
         </div>
       </div>
@@ -6970,6 +7065,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
 
       // Tab 3: Reranker toggle
       if (typeof scanCacheSettings === "function") scanCacheSettings(root);
+      const updateModels=bindModelSettings(root);
       const rrToggle = root.querySelector("#settings-reranker-toggle");
       const rrStateLabel = root.querySelector("#settings-rerank-state-label");
       const rrMemLabel = root.querySelector("#settings-rerank-mem-label");
@@ -6985,7 +7081,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
           if (rrStateLabel) rrStateLabel.textContent = enabled ? "已开启" : "已关闭";
           if (rrMemLabel) {
             const loaded = Boolean(resp.reranker?.is_loaded_in_memory);
-            rrMemLabel.textContent = loaded ? "已常驻内存（闲置自动卸载）" : "未占用内存（按需加载）";
+            rrMemLabel.textContent = loaded ? "已加载" : "未加载（按需加载）";
           }
           toast(
             enabled ? "已开启本地精排，使用默认设置的检索会跟随此选项。" : "已关闭本地精排。",
@@ -6997,7 +7093,7 @@ async function openSettingsModal(initialTab = "clipper", onClose = null) {
           e.target.checked = !enabled;
           toast(issueMessage(err), "error");
         } finally {
-          if (rrToggle.isConnected) rrToggle.disabled = false;
+          if (rrToggle.isConnected) { rrToggle.disabled = false; updateModels(); }
         }
       });
     },

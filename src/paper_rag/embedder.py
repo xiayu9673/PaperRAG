@@ -21,6 +21,7 @@ from typing import Any, Callable, Iterable, Protocol
 import numpy as np
 
 from paper_rag.feedback import validate_query
+from paper_rag.resources import IdleModel
 from paper_rag.model_cache import (
     QWEN3_FILES,
     QWEN3_ONNX_REPO,
@@ -248,7 +249,7 @@ class _Qwen3OnnxBackend:
         return out
 
 
-class LocalEmbedder:
+class LocalEmbedder(IdleModel):
     """Offline ONNX embedder optimized for 16GB macOS multi-client MCP usage."""
 
     def __init__(
@@ -286,53 +287,13 @@ class LocalEmbedder:
     def _uses_e5_prefix(self) -> bool:
         return "e5-" in self._model_name.lower() or "/e5" in self._model_name.lower()
 
-    def _schedule_idle_check(self) -> None:
-        if self._model is None or self._idle_unload_seconds <= 0:
-            return
-        if self._timer is not None:
-            # The timer consults _last_used_at and reschedules itself. Avoid
-            # starting a new thread for every eight passages in a large book.
-            return
-        timer = threading.Timer(self._idle_unload_seconds, self._maybe_unload)
-        timer.daemon = True
-        timer.start()
-        self._timer = timer
-
-    def _maybe_unload(self) -> None:
-        with self._lock:
-            if self._model is None or self._idle_unload_seconds <= 0:
-                return
-            elapsed = time.monotonic() - self._last_used_at
-            threshold = max(0.0, self._idle_unload_seconds - 0.05)
-            if elapsed >= threshold:
-                self._model = None
-                self._timer = None
-                gc.collect()
-            else:
-                remaining = max(0.05, self._idle_unload_seconds - elapsed)
-                timer = threading.Timer(remaining, self._maybe_unload)
-                timer.daemon = True
-                timer.start()
-                self._timer = timer
-
-    def update_idle_unload_seconds(self, seconds: int) -> None:
-        """Update idle unload timeout and reschedule/cancel timer safely."""
-        with self._lock:
-            self._idle_unload_seconds = max(0, int(seconds))
-            if self._timer is not None:
-                self._timer.cancel()
-                self._timer = None
-            if self._model is not None and self._idle_unload_seconds > 0:
-                self._schedule_idle_check()
-
     def unload(self) -> None:
         """Manually release the ONNX model from memory."""
         with self._lock:
-            if self._timer is not None:
-                self._timer.cancel()
-                self._timer = None
+            self._cancel_timer()
             if self._model is not None:
                 self._model = None
+                self.release_reason = "manual"
                 gc.collect()
 
     def _ensure_loaded(
@@ -363,6 +324,7 @@ class LocalEmbedder:
                             self._model = TextEmbedding(**kwargs, local_files_only=True)
                         except Exception:
                             self._model = TextEmbedding(**kwargs, local_files_only=False)
+                self.load_count += 1
             model = self._model
             self._last_used_at = time.monotonic()
             self._schedule_idle_check()
@@ -375,6 +337,17 @@ class LocalEmbedder:
         vec = self.embed_query("学术知识库初始化测试 academic knowledge base warmup")
         return int(vec.shape[0])
 
+    def warm_cached(self):
+        """Load a local query model only when cached. No fallback to a downloader."""
+        with self._lock:
+            if not self._is_qwen3():
+                raise FileNotFoundError("未识别本地向量模型缓存。")
+            if self._model is None:
+                self._model = _Qwen3OnnxBackend(self._cache_dir, cached_only=True)
+                self.load_count += 1
+            self._last_used_at = time.monotonic()
+            self._schedule_idle_check()
+
     def cached_code_vectors(self, texts: list[str]) -> np.ndarray:
         """Explicit offline-only use. Never invoke a downloader on cache miss."""
         with self._lock:
@@ -383,6 +356,7 @@ class LocalEmbedder:
             try:
                 if self._model is None:
                     self._model = _Qwen3OnnxBackend(self._cache_dir, cached_only=True)
+                    self.load_count += 1
                 return self.embed_documents(texts)
             except (FileNotFoundError, MemoryError):
                 raise

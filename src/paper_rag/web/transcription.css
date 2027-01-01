@@ -21,6 +21,7 @@ select[data-hy-engine-select] { white-space:nowrap; overflow:hidden; text-overfl
 .asr-summary { display:grid; grid-template-columns:max-content 1fr; gap:6px 16px; align-items:baseline; }
 .asr-summary span { font-size:13px; color:var(--ink-secondary); }
 .asr-summary b { font-weight:500; }
+#recording-form .asr-summary select { width:fit-content; min-width:0; max-width:100%; height:31px; padding-block:2px; }
 .asr-hotwords-box { display:grid; gap:8px; margin-top:6px; }
 .asr-hotwords-bar { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
 .asr-hotwords-list { display:flex; flex-wrap:wrap; gap:6px 12px; max-height:140px; overflow-y:auto; padding:4px 0; }

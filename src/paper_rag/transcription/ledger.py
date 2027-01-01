@@ -1,11 +1,13 @@
 """Project-scoped local transcription cost, usage and duplicate-risk ledger."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
 import secrets
+import threading
 
 from paper_rag.platform_utils import check_unlinked, write_recognition
 from . import qwen
@@ -49,6 +51,18 @@ def load_entries(root: Path) -> list[dict]:
     return []
 
 
+_WRITER = threading.RLock()
+
+
+@contextmanager
+def _serial_entry():
+    # A successful file and a failed sibling may finish on different
+    # threads. Atomic replacement alone does not protect read-modify-write.
+    with _WRITER:
+        yield
+
+
+@_serial_entry()
 def append_entry(
     root: Path,
     *,

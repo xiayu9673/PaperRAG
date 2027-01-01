@@ -9,6 +9,7 @@ import unicodedata
 from collections import Counter
 from pathlib import Path
 
+from paper_rag.resources import foreground
 from paper_rag.evidence_resolver import Resolver, canonical
 from paper_rag.evidence_store import check, fingerprint
 from paper_rag.feedback import InputProblem
@@ -252,6 +253,7 @@ def _match(src, q):
     return dict(status="not_found")
 
 
+@foreground
 def verify(
     cat,
     quotes,

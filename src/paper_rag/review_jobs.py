@@ -18,6 +18,8 @@ import time
 
 from paper_rag import __version__, review_agent, review_packing as packing, review_policy, review_runtime, review_web
 from paper_rag.config import LlmConfig
+from paper_rag import review_parallel as parallel
+from paper_rag.resources import Capacity, requested
 from paper_rag.feedback import InputProblem, explain
 from paper_rag.indexer import compute_file_sha256
 from paper_rag.llm_client import _default_chat_transport, model_endpoint
@@ -73,6 +75,7 @@ def _remaining(job):
 def _public(job):
     private = {"events", "attempts", "public_queries", "results", "candidates", "draft_queries", "verified_indices", "initial_paths", "policy_paths", "worker", "binding"}
     private.update({"batch_ranges", "source_versions", "subdivisions", "batch_clocks", "clock_overrides", "last_incomplete_range"})
+    private.update({"batch_states", "failed_paths"})
     data = {k: v for k, v in job.items() if k not in private}
     if "documents" in job:
         data["documents"] = review_runtime.progress_view(job)
@@ -270,29 +273,58 @@ class Plan:
     clocks: dict = field(default_factory=dict)
     overrides: list = field(default_factory=list)
     unsettled: tuple = ()
+    states: list[str] = field(default_factory=list)
+
+    def pending(self):
+        return [
+            (i, b)
+            for i, b in enumerate(self.batches)
+            if (self.states[i] != "done" if self.states else i >= self.done)
+        ]
 
     def preview(self, ticket):
-        remaining = self.batches[self.done:]
+        pending = self.pending()
+        remaining = [batch for _, batch in pending]
         checks = sum(batch.check for batch in remaining)
         full = [b for b in self.batches if not b.check]
         p = {
-            "project": self.project, "mode": self.options["mode"], "agent": self.options["agent"],
+            "project": self.project,
+            "mode": self.options["mode"],
+            "agent": self.options["agent"],
             "request_id": review_runtime.request_number(ticket),
             "needs_cost_check": bool(self.previous.get("needs_cost_check") or self.unsettled),
             "other_unsettled": len(self.unsettled),
-            "launch": self.options["launch"], "ticket": ticket, "files": len(self.source),
+            "launch": self.options["launch"],
+            "ticket": ticket,
+            "files": len(self.source),
             "chars": sum(len(s["text"]) for b in full for s in b.segments),
-            "batches": len(remaining) - checks, "checks": checks, "done": self.done,
+            "batches": len(remaining) - checks,
+            "checks": checks,
+            "done": self.done,
             "terms": len({_json(t) for b in remaining for t in b.terms}),
             "include_global_terms": self.options.get("include_global_terms", False),
             "include_policy": self.options.get("include_policy", False),
-            "policy_references": [dict(batch=i, **review_policy.public_ref(r))
-                                  for i, b in enumerate(remaining, self.done+1) for r in b.policy],
-            "model": None, "base_url": None, "currency": None, "cost_min": None, "cost_max": None,
-            "requests": None, "choice": self.options.get("choice"),
-            "discover": self.options.get("discover", False), "draft_queries": self.options.get("draft_queries", []),
-            "public_queries": self.options.get("public_queries", [])[len(self.previous.get("results", [])):],
+            "policy_references": [
+                dict(batch=i, **review_policy.public_ref(r))
+                for i, b in ((number + 1, batch) for number, batch in pending)
+                for r in b.policy
+            ],
+            "model": None,
+            "base_url": None,
+            "currency": None,
+            "cost_min": None,
+            "cost_max": None,
+            "requests": None,
+            "choice": self.options.get("choice"),
+            "discover": self.options.get("discover", False),
+            "draft_queries": self.options.get("draft_queries", []),
+            "public_queries": self.options.get("public_queries", [])[len(self.previous.get("results", [])) :],
         }
+        if self.states:
+            p.update(
+                parallelism=self.options["parallelism"],
+                effective_parallelism=1 if self.previous.get("rate_limited") else self.options["parallelism"],
+            )
         version = self.options.get("batch_version", 1)
         if self.done:
             p["remaining_documents"] = [
@@ -379,6 +411,9 @@ class Running:
     lease: ExitStack = field(default_factory=ExitStack)
     monitor: asyncio.Task | None = None
     telemetry: dict = field(default_factory=dict)
+    capacity: Capacity | None = None
+    slots: dict[int, int] = field(default_factory=dict)
+    submissions: set[str] = field(default_factory=set)
 
 
 class ReviewJobs:
@@ -590,6 +625,9 @@ class ReviewJobs:
             model_endpoint(cfg.provider, cfg.base_url, cfg.model)
         options = {"mode": mode, "paths": paths, "include_terms": body.get("include_terms", False),
                    "agent": agent if mode == "agent" else "", "launch": mode == "agent" and body.get("launch", False)}
+        workers = requested(body.get("parallelism", 1), len(paths))
+        if workers > 1:
+            options["parallelism"] = workers
         if type(body.get("include_global_terms", False)) is not bool:
             raise InputProblem("请核对是否允许附上全局词条。")
         if body.get("include_global_terms"):
@@ -690,6 +728,7 @@ class ReviewJobs:
             return _digest(signature), ranges
 
         stamp, ranges = plan_id()
+        states = parallel.resume(previous, batches) if workers > 1 else []
         if old:
             completed = old["done"]
             if (expected != stamp or old["total"] != len(batches)
@@ -700,15 +739,46 @@ class ReviewJobs:
             if old.get("split_pending") and planner:
                 # Only after proving the whole old plan: keep every finished
                 # range and split the failed unit. A fresh ticket is required.
-                planner.subdivide(batches, completed)
-                options["subdivisions"].append(completed)
+                failed = (
+                    [
+                        i
+                        for i, status in enumerate(old["batch_states"])
+                        if status == "incomplete" and packing.can_subdivide(batches[i])
+                    ]
+                    if states
+                    else [completed]
+                )
+                if not failed:
+                    raise InputProblem("未能核对需要拆小的范围，请重新检查。")
+                for number in reversed(failed):
+                    before = len(batches)
+                    planner.subdivide(batches, number)
+                    if states:
+                        states[number : number + 1] = ["pending"] * (len(batches) - before + 1)
+                    options["subdivisions"].append(number)
                 stamp, ranges = plan_id()
         if old and discover and old.get("cleaned") and old.get("public_queries"):
             # Approved searches are a separate grant, never part of the transcript fingerprint.
             options.update(public_queries=old["public_queries"], verified_indices=old["verified_indices"])
-        return Plan(project, options, source, str(root), batches, cfg, price, stamp, old["done"] if old else 0,
-                    old["added"] if old else 0, old or {}, self._binding(project, root), ranges, clocks,
-                    overrides, self._unsettled(project, paths, stamp, retry_id) if cfg else ())
+        return Plan(
+            project,
+            options,
+            source,
+            str(root),
+            batches,
+            cfg,
+            price,
+            stamp,
+            old["done"] if old else 0,
+            old["added"] if old else 0,
+            old or {},
+            self._binding(project, root),
+            ranges,
+            clocks,
+            overrides,
+            self._unsettled(project, paths, stamp, retry_id) if cfg else (),
+            states,
+        )
 
     def _verify(self, run, batch):
         """Check the current source, not just the path saved in the task."""
@@ -774,9 +844,18 @@ class ReviewJobs:
             except (OSError, InputProblem):
                 run.stopping = True
 
-    def _commit(self, run, batch, proposals):
+    def _commit(self, run, batch, proposals, *, number=None):
         discovering = run.job.get("discover")
         updated = dict(run.job, documents=[dict(item) for item in run.job["documents"]])
+        ordinal = updated["done"] if number is None else number
+        if run.plan.states:
+            updated["batch_states"] = list(run.job["batch_states"])
+            if (
+                number is None
+                or run.plan.batches[number] is not batch
+                or updated["batch_states"][number] != "delivered"
+            ):
+                raise InputProblem(review_runtime.STALE)
         if discovering and isinstance(proposals, list):
             # Reuse the strict segment/range checks, then keep search candidates
             # outside the approval queue and out of the transcript.
@@ -796,11 +875,12 @@ class ReviewJobs:
                 raise InputProblem(review_runtime.STALE)
             updated.pop("inflight", None)
             updated.pop("current_path", None)
-            if run.plan.ranges:
-                number = updated["done"]
-                updated["delivered_through"] = number + 1
-                if not batch.check:
-                    updated["completed_chars"] += run.plan.ranges[number][2]
+            if run.plan.states:
+                parallel.mark(updated, run.plan, ordinal, "done")
+            elif run.plan.ranges:
+                updated["delivered_through"] = ordinal + 1
+            if run.plan.ranges and not batch.check:
+                updated["completed_chars"] += run.plan.ranges[ordinal][2]
             next(row for row in updated["documents"] if row["path"] == batch.path)["done"] += 1
             updated.update(done=updated["done"]+1, added=updated["added"]+added,
                            detail="本批已完成，建议等待人工核对。")
@@ -1098,7 +1178,16 @@ class ReviewJobs:
                        if not old.get("split_pending") else plan.done)
         if old.get("initial_paths"):
             job["initial_paths"] = old["initial_paths"]
-        job["policy_excerpt_count"] = sum(len(b.policy) for b in plan.batches[plan.done:])
+        if plan.states:
+            job.update(
+                batch_states=list(plan.states),
+                active_paths=[],
+                completed_chars=sum(
+                    r[2] for r, state in zip(plan.ranges, plan.states) if not r[1] and state == "done"
+                ),
+            )
+            job.pop("delivered_through", None)
+        job["policy_excerpt_count"] = sum(len(b.policy) for _, b in plan.pending())
         job.update(started_at=_now(), events=old.get("events", []), tools={}, api_calls=0,
                    attempts=old.get("attempts", []), results=old.get("results", []),
                    web_calls=0, web_usage=[], cleaned=old.get("cleaned", False),
@@ -1108,13 +1197,48 @@ class ReviewJobs:
                 {"query": query, "category": "手动补充", "refs": []} for query in job["draft_queries"]])
             job["review_pending"] = False
         if old:
-            job["attempts"].append({key: old.get(key) for key in (
-                "started_at", "ended_at", "status", "done", "tools", "api_calls", "chars_sent",
-                "usage", "web_calls", "web_usage", "execution", "choice", "reported", "api_model",
-                "request_id", "task_id", "runtime_version", "reported_at", "usage_at", "needs_cost_check",
-                "worker_label", "progress_at", "issued", "usage_receipts", "delivered_through",
-                "requested_through", "completed_chars", "batch_version", "split_pending", "total",
-                "last_incomplete_range", "usage_fields")})
+            job["attempts"].append(
+                {
+                    key: old.get(key)
+                    for key in (
+                        "started_at",
+                        "ended_at",
+                        "status",
+                        "done",
+                        "tools",
+                        "api_calls",
+                        "chars_sent",
+                        "usage",
+                        "web_calls",
+                        "web_usage",
+                        "execution",
+                        "choice",
+                        "reported",
+                        "api_model",
+                        "request_id",
+                        "task_id",
+                        "runtime_version",
+                        "reported_at",
+                        "usage_at",
+                        "needs_cost_check",
+                        "worker_label",
+                        "progress_at",
+                        "issued",
+                        "usage_receipts",
+                        "delivered_through",
+                        "requested_through",
+                        "completed_chars",
+                        "batch_version",
+                        "split_pending",
+                        "total",
+                        "last_incomplete_range",
+                        "usage_fields",
+                        "batch_states",
+                        "parallelism",
+                        "rate_limited",
+                    )
+                }
+            )
         if unsettled:
             _event(job, "已核对涉及相同稿件的其他请求费用")
         if request.get("web_for"):
@@ -1145,6 +1269,11 @@ class ReviewJobs:
             self.tracker.start_task("review", "一手资料清洗", task_id=tid, steps=[("review", "准备清洗")],
                                     meta={"project": project, "job_id": job_id})
             run = Running(plan, job, secrets.token_urlsafe(24), time.monotonic()+CLAIM_TTL, lease=lease.pop_all())
+            if plan.states:
+                run.capacity = Capacity(self.engine, job["parallelism"])
+                if plan.previous.get("rate_limited"):
+                    run.capacity.reduce("上次遇到服务限制")
+                parallel.width(run)
             self.running = run
         run.monitor = asyncio.create_task(self._monitor(run))
         self._show(run, job["detail"])
@@ -1152,7 +1281,9 @@ class ReviewJobs:
         if job.get("cleaned"):
             self._done(run)
         elif plan.config:
-            run.runner = asyncio.create_task(self._api(run))
+            run.runner = asyncio.create_task(
+                parallel.execute(self, run, _ask) if plan.states else self._api(run)
+            )
         else:
             prompt = review_agent.task_prompt(job_id, run.code)
             if job.get("discover") and not job.get("cleaned"):
@@ -1340,7 +1471,10 @@ class ReviewJobs:
             self._record(run, tool)
 
             def progress():
-                return {"ok": True, **{k: run.job[k] for k in ("done", "total", "added")}}
+                answer = {"ok": True, **{k: run.job[k] for k in ("done", "total", "added")}}
+                if run.capacity:
+                    answer.update(parallelism=run.capacity.limit, available_slots=parallel.width(run))
+                return answer
 
             index = run.job["done"]
             if tool in ("get_review_progress", "claim_review_task"):
@@ -1363,10 +1497,27 @@ class ReviewJobs:
 
             if tool == "submit_review_proposals":
                 submission = _digest([body.get("batch_id"), body.get("proposals"), body.get("complete", True)])
-                if run.last_submission == submission:
+                if run.last_submission == submission or submission in run.submissions:
                     return progress()
             if index == len(run.plan.batches):
                 raise InputProblem("所有批次均已回交，请调用 finish_review_task。")
+            if tool == "get_review_batch":
+                slot = body.get("slot", 1)
+                if type(slot) is not int or not 1 <= slot <= run.job.get("parallelism", 1):
+                    raise InputProblem("请在获准的并发范围内领取稿件。")
+                if run.capacity:
+                    index = run.slots.get(slot)
+                    if index is None:
+                        if slot > parallel.width(run) or len(run.slots) >= parallel.width(run):
+                            return dict(progress(), waiting=True)
+                        index = parallel.next_index(run)
+                        if index is None:
+                            return dict(progress(), waiting=True)
+            elif run.capacity:
+                batch_id = body.get("batch_id")
+                if type(batch_id) is not int or batch_id - 1 not in run.slots.values():
+                    raise InputProblem("请先领取相应的批次，再核对编号提交。")
+                index = batch_id - 1
             batch = run.plan.batches[index]
             try:
                 await asyncio.to_thread(self._verify, run, batch)
@@ -1376,17 +1527,31 @@ class ReviewJobs:
             if run.expires <= time.monotonic() or not self._exists(run, accepting=True):
                 raise denied
             if tool == "get_review_batch":
-                if run.issued != index + 1:
-                    run.issued = index + 1
+                if slot not in run.slots if run.capacity else run.issued != index + 1:
+                    if run.capacity:
+                        if slot > parallel.width(run) or len(run.slots) >= parallel.width(run):
+                            return dict(progress(), waiting=True)
+                        run.slots[slot] = index
+                        parallel.mark(run.job, run.plan, index, "delivered")
+                    else:
+                        run.issued = index + 1
+                        run.job.update(
+                            current_path=batch.path, issued=run.issued, delivered_through=run.issued
+                        )
                     if not batch.check:
                         run.job["chars_sent"] += sum(len(s["text"]) for s in batch.segments)
-                    run.job.update(current_path=batch.path, issued=run.issued, delivered_through=run.issued)
                     self._show(run, f"助手正在处理第 {index+1} 批。")
                     self._record(run, "交付批次")
                 instructions = batch.instructions() + (review_web.DISCOVER if run.job.get("discover") else "")
-                return {**progress(), **batch.payload(), "batch_id": run.issued, "instructions": instructions}
-            if (type(body.get("batch_id")) is not int or body["batch_id"] != index + 1
-                    or run.issued != index + 1):
+                reply = {**progress(), **batch.payload(), "batch_id": index + 1, "instructions": instructions}
+                if run.capacity:
+                    reply["slot"] = slot
+                return reply
+            if (
+                type(body.get("batch_id")) is not int
+                or body["batch_id"] != index + 1
+                or (not run.capacity and run.issued != index + 1)
+            ):
                 raise InputProblem("请先读取当前待处理的批次，再核对编号提交。")
             if tool == "get_review_context":
                 return {"ok": True, "context": batch.context}
@@ -1395,9 +1560,18 @@ class ReviewJobs:
             proposals = body.get("proposals")
             if (body.get("complete", True) is not True or body.get("truncated", False) is not False
                     or isinstance(proposals, list) and len(proposals) > 200):
-                self._incomplete(run, batch)
+                if run.capacity:
+                    parallel.incomplete(run, index)
+                    self._finish(run, "error", "本批回复不完整，已撤销未回交的批次。请核对后再继续。")
+                else:
+                    self._incomplete(run, batch)
                 raise packing.Incomplete()
-            run.job = await asyncio.to_thread(self._commit, run, batch, proposals)
+            if run.capacity:
+                run.job = await asyncio.to_thread(self._commit, run, batch, proposals, number=index)
+                del run.slots[next(k for k, v in run.slots.items() if v == index)]
+                run.submissions.add(submission)
+            else:
+                run.job = await asyncio.to_thread(self._commit, run, batch, proposals)
             run.last_submission = submission
             self._show(run, "本批建议已收到，等待助手继续。")
             return progress()

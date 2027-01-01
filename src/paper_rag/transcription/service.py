@@ -15,11 +15,13 @@ import re
 import secrets
 import subprocess
 import tempfile
+import threading
 import time
 from typing import BinaryIO
 from urllib.parse import quote
 
 import anyio
+from paper_rag.resources import Capacity, requested
 from starlette.responses import JSONResponse, StreamingResponse, Response
 from functools import lru_cache
 from paper_rag.recognition_guard import identity
@@ -938,8 +940,26 @@ class BatchDraft:
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
     expires: float = field(default_factory=lambda: time.monotonic() + TTL)
     stopping: bool = False
-    active_draft: Draft | None = None
     manifest_digest: str = ""
+    parallelism: int = 1
+    active: dict[int, Draft] = field(default_factory=dict)
+    capacity: Capacity | None = None
+    _manifest_lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
+
+    def stop(self):
+        self.stopping = True
+        for draft in self.active.values():
+            if not draft.saving:
+                draft.stopping = True
+                draft.stop_event.set()
+
+    async def admit_clip(self, draft):
+        """A pressure change applies between clips, not halfway through a paid request."""
+        while self.capacity and not draft.stopping:
+            available = self.capacity.current()
+            if any(draft is v for v in list(self.active.values())[:available]):
+                break
+            await asyncio.sleep(0.15)
 
     def skip_duplicates(self) -> None:
         # Engine, mode, workspace, speakers and hotwords are common to this batch.
@@ -969,6 +989,12 @@ class BatchDraft:
             item.close_audio()
 
     def save_manifest(self, root: Path) -> None:
+        # A receipt is written from a save thread before publishing a transcript.
+        # Never let a slower sibling replace it with an earlier manifest.
+        with self._manifest_lock:
+            self._write_manifest(root)
+
+    def _write_manifest(self, root: Path) -> None:
         path = _batch_path(root, self.batch_id)
         path.parent.mkdir(mode=0o700, exist_ok=True)
         payload = dict(
@@ -2619,6 +2645,7 @@ class Transcriptions:
         if (has_prior_manifest != bool(batch.manifest_digest)
                 or (has_prior_manifest and _file_sha256(manifest) != batch.manifest_digest)):
             raise InputProblem("批量进度已经变化，请刷新后继续。")
+        batch.parallelism = requested(data.get("parallelism", 1), len(runnable))
         queued_behind = self._queue_busy_count() > 0
         self.batch_previews.pop(token, None)
         tid = self.tracker.start_task(
@@ -2633,6 +2660,7 @@ class Transcriptions:
                 "batch": True,
                 "batch_id": batch.batch_id,
                 "engine": batch.engine,
+                "parallelism": batch.parallelism,
                 "queued": queued_behind,
                 "done_count": sum(1 for i in batch.items if i.status == "done"),
                 "total_count": len(batch.items),
@@ -3033,10 +3061,7 @@ class Transcriptions:
                 elif tid in self.running_batches:
                     batch = self.running_batches[tid]
                     if batch.project == project:
-                        batch.stopping = True
-                        if batch.active_draft and not batch.active_draft.saving:
-                            batch.active_draft.stopping = True
-                            batch.active_draft.stop_event.set()
+                        batch.stop()
                         self.tracker.update_task(
                             tid,
                             stage_label="正在暂停批量任务（等待当前步骤安全停下）",
@@ -3304,6 +3329,10 @@ class Transcriptions:
                         on_progress(label, percent, {"remote_phase": draft.remote["phase"]})
 
                     try:
+                        if batch and batch.parallelism > 1:
+                            await batch.admit_clip(draft)
+                        if draft.stopping:
+                            raise filetrans.Stopped()
                         result = await filetrans.run(draft, key, report, save_checkpoint, lambda: self._check(draft))
                     except filetrans.Stopped:
                         phase = draft.remote["phase"]
@@ -3326,6 +3355,8 @@ class Transcriptions:
             else:
                 done = initial_done
                 while done < count:
+                    if batch and batch.parallelism > 1:
+                        await batch.admit_clip(draft)
                     if draft.stopping:
                         await self._record_ledger(
                             draft, kind=kind, initial_done=initial_done, requests_planned=planned_reqs, requests_sent=sent,
@@ -3337,6 +3368,8 @@ class Transcriptions:
                     self._check(draft)
                     on_progress(f"正在转写第 {done + 1} 片", 100 * done / count, {"current": done, "total": count})
                     wav = await anyio.to_thread.run_sync(draft.recording.clip, done)
+                    if batch and batch.parallelism > 1:
+                        await batch.admit_clip(draft)
                     if draft.stopping:
                         continue
                     self._check(draft)
@@ -3382,6 +3415,9 @@ class Transcriptions:
                 raise  # Receipt reconciliation owns the only accounting entry.
             msg = str(exc) if isinstance(exc, InputProblem) else explain(exc, "save")
             phase = draft.remote["phase"] if draft.engine == ENGINE_FILETRANS else ""
+            if batch and _is_account_stop_error(msg):
+                # Stop admission before recording the error (which yields).
+                batch.stop()
             if draft.engine == ENGINE_FILETRANS:
                 sent_actual = 1 if (initial_phase == "ready" and phase in ("submitted", "uncertain", "failed")) else 0
                 risk = (
@@ -3515,10 +3551,15 @@ class Transcriptions:
             root = self._check_root(batch.project, batch.root_id, batch.folder)
             await anyio.to_thread.run_sync(batch.save_manifest, root)
             runnable = [i for i in batch.items if i.runnable]
-            for pos, item in enumerate(runnable, 1):
+            batch.capacity = Capacity(self.engine, batch.parallelism)
+            progress = {}
+            pending = deque(enumerate(runnable, 1))
+            active = set()
+
+            async def process(pos, item):
                 if batch.stopping:
                     item.status = "paused"
-                    continue
+                    return
                 if item.receipt:
                     try:
                         if not await anyio.to_thread.run_sync(self._complete_batch_file, batch, item):
@@ -3526,34 +3567,47 @@ class Transcriptions:
                         item.status, item.error = "done", ""
                     except Exception as exc:
                         item.status = "failed"
-                        item.error = str(exc) if isinstance(exc, InputProblem) else "成稿待核对，请重试本机同步。"
+                        item.error = (
+                            str(exc) if isinstance(exc, InputProblem) else "成稿待核对，请重试本机同步。"
+                        )
                     await anyio.to_thread.run_sync(batch.save_manifest, root)
-                    continue
+                    return
                 draft = item.draft
                 if draft is None:
-                    continue
-                batch.active_draft = draft
-                if not draft.previous:
-                    await anyio.to_thread.run_sync(draft.checkpoint, root)
-                await anyio.to_thread.run_sync(self._bind_draft_audio, root, draft)
-                done_so_far = sum(1 for i in batch.items if i.status == "done")
+                    return
+                batch.active[pos] = draft
 
-                def on_progress(label, pct, extra, *, _item=item, _pos=pos, _done=done_so_far):
-                    stage = f"第 {_pos}/{len(runnable)} 份 · {_item.name}" + (f" · {label}" if label else "")
-                    base_pct = 100 * (_pos - 1) / max(len(runnable), 1)
-                    step_pct = (pct or 0) / max(len(runnable), 1)
+                def on_progress(label, pct, extra):
+                    progress[pos] = max(progress.get(pos, 0), pct or 0)
+                    done = sum(i.status == "done" for i in batch.items)
+                    stage = f"第 {pos}/{len(runnable)} 份 · {item.name}" + (f" · {label}" if label else "")
+                    reason = batch.capacity.reason
+                    if reason:
+                        stage += f" · {reason}，暂按单份处理"
                     self.tracker.update_task(
                         tid,
-                        current=_done,
+                        current=done,
                         total=total,
-                        percent=min(99, base_pct + step_pct),
+                        percent=min(99, sum(progress.values()) / max(len(runnable), 1)),
                         stage_label=stage,
+                        meta_update={
+                            "active_files": len(batch.active),
+                            "done_count": done,
+                            "parallelism": batch.parallelism,
+                            "slow_reason": reason,
+                        },
                     )
 
-                on_progress("准备发送", 0, {})
                 try:
+                    if not draft.previous:
+                        await anyio.to_thread.run_sync(draft.checkpoint, root)
+                    await anyio.to_thread.run_sync(self._bind_draft_audio, root, draft)
+                    if batch.stopping:
+                        item.status = "paused"
+                        return
+                    on_progress("准备发送", 0, {})
                     outcome, info = await self._execute_draft(
-                        draft, key, kind="batch", on_progress=on_progress, batch=batch, item=item,
+                        draft, key, kind="batch", on_progress=on_progress, batch=batch, item=item
                     )
                     if outcome == "stopped":
                         phase = info.get("phase", "")
@@ -3561,11 +3615,10 @@ class Transcriptions:
                         item.status = "uncertain" if phase == "uncertain" else "paused"
                         if phase == "uncertain":
                             item.error = filetrans.UNKNOWN
-                        batch.stopping = True
+                        batch.stop()
                     else:
-                        item.status = "done"
-                        item.path = info["path"]
-                        item.error = ""
+                        item.status, item.path, item.error = "done", info["path"], ""
+                        progress[pos] = 100
                         if not info["audio_bound"]:
                             missing_audio.append(item.path)
                 except Exception as exc:
@@ -3575,12 +3628,28 @@ class Transcriptions:
                     item.status = "uncertain" if phase == "uncertain" else "failed"
                     item.error = msg
                     if _is_account_stop_error(msg):
-                        batch.stopping = True
+                        batch.stop()
+                    elif batch.parallelism > 1:
+                        batch.capacity.reduce("有转写请求未完成")
                 finally:
                     draft.close_audio()
                     item.draft = None
-                    batch.active_draft = None
+                    batch.active.pop(pos, None)
                     await anyio.to_thread.run_sync(batch.save_manifest, root)
+
+            try:
+                while active or (pending and not batch.stopping):
+                    while pending and not batch.stopping and len(active) < batch.capacity.current():
+                        active.add(asyncio.create_task(process(*pending.popleft())))
+                    if active:
+                        finished, active = await asyncio.wait(active, return_when=asyncio.FIRST_COMPLETED)
+                        errors = [t.exception() for t in finished if t.exception() is not None]
+                        if errors:
+                            raise errors[0]
+            finally:
+                if active:
+                    batch.stop()
+                    await asyncio.gather(*active, return_exceptions=True)
 
             if batch.stopping:
                 for item in batch.items:
@@ -3618,6 +3687,8 @@ class Transcriptions:
                 "paused_count": paused_cnt,
                 "skipped_count": skip_cnt,
                 "batch_duplicate_count": duplicates,
+                "active_files": 0,
+                "parallelism": batch.parallelism,
                 "last_path": last_done,
             }
             if issues:
@@ -3687,9 +3758,6 @@ class Transcriptions:
             draft.stopping = True
             draft.stop_event.set()
         for batch in self.running_batches.values():
-            batch.stopping = True
-            if batch.active_draft:
-                batch.active_draft.stopping = True
-                batch.active_draft.stop_event.set()
+            batch.stop()
         if self.workers:
             await asyncio.gather(*self.workers, return_exceptions=True)

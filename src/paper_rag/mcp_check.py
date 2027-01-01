@@ -18,7 +18,7 @@ from pathlib import Path
 
 import anyio
 
-from . import __version__
+from . import __version__, connection_report
 from .config import discover_config_path, load_config
 from .feedback import InputProblem
 
@@ -70,6 +70,10 @@ _FAILURES = {
     "version": (
         "连接程序与工作台的版本不一致。",
         "请检查旧安装目录和旧进程。等待任务完成后，从同一份安装启动。",
+    ),
+    "installation": (
+        "连接程序与工作台来自不同的安装位置。",
+        "请核对安装目录并保留原配置。等待任务结束后再重启对应连接。",
     ),
     "tools": ("未能取回完整的工具清单。", "请重试本机诊断。若仍失败，请在当前目录修复安装。"),
     "tool_set": ("工具清单与所选权限不符。", "请核对只读或完整模式。不要为排查故障扩大助手权限。"),
@@ -165,6 +169,8 @@ def identity(server, scope, mode):
         mode=mode,
         tool_count=len(schemas),
         tool_signature=_signature(schemas),
+        schema_signature=connection_report.schema_signature(schemas),
+        installation=connection_report.installation(),
         library_checked=False,
         client_registration_checked=False,
     )
@@ -175,7 +181,12 @@ class _Stop(Exception):
 
 
 class _Probe:
-    def __init__(self, mode, symptom):
+    def __init__(self, mode, symptom, observed=None):
+        self.observed = connection_report.parse(observed)
+        self.signature_v2 = None
+        self.installation = None
+        self.program = "unknown"
+        self.fresh_version = None
         self.mode = mode
         self.symptom = symptom
         self.expected = _READ if mode == "read" else _READ | _WRITE
@@ -217,16 +228,20 @@ class _Probe:
         prompt = (
             "请仅核对当前助手会话的 PaperRAG MCP 连接。先查看已注册服务的实际名称及已加载的工具，"
             "默认名为 paper-rag。若未找到，说明该会话是否能看到服务、是否需要启用或刷新，不要擅自修改配置。"
-            "先刷新并核对当前服务的工具定义。仅在明确支持 connection_only 时，按此字段原名调用 kb_status(connection_only=true)。"
+            "请核对当前服务的工具定义。仅在明确支持 connection_only 时，按此字段原名调用 kb_status(connection_only=true)。"
             "如不支持，请报告可能是旧连接，不调用无参数的 kb_status。"
             "请报告连接范围、服务版本、权限、可见工具数和工具标识，区分单项目、工作台授权和通用连接。"
             "不要读资料、发送配置或路径、同步、写入、更改权限或重启。"
         )
         if passed:
             prompt += f"本机独立检查为通用{MODES[self.mode]}模式，{self.count} 项，工具标识 {self.signature}。仅在范围和权限相同时比较。"
-        return dict(
+        result = dict(
             ok=True,
             passed=passed,
+            program=self.program,
+            fresh_version=self.fresh_version,
+            schema_signature=self.signature_v2,
+            installation=self.installation,
             code=code,
             mode=self.mode,
             version=__version__,
@@ -238,29 +253,30 @@ class _Probe:
             summary=summary,
             next_steps=steps,
             copy_text=text,
-            assistant_prompt=prompt,
+            assistant_prompt=prompt + connection_report.instructions(self.mode),
             client_registration_checked=False,
             library_checked=False,
         )
+
+        result["comparison"] = connection_report.compare(self.observed, result)
+        return result
 
     def verify_tools(self, tools):
         self.count = len(tools)
         schemas = {t.name: t.input_schema for t in tools}
         if self.count != len(self.expected) or set(schemas) != self.expected:
             raise _Stop("tool_set")
-        required = {
-            "kb_status": {"connection_only", "task_id", "request_id"},
-            "search_primary": {"expand_missing_pages", "exclude_drafts"},
-            "search_theory": {"expand_missing_pages"},
-            "read_document_excerpt": {"doc_id", "revision", "edition"},
-            "audit_manuscript_citations": {"quote_view"},
-        }
-        if self.mode == "full":
-            required["sync_knowledge_base"] = {"background", "request_id", "retry_task_id"}
         if not all(
-            fields <= schemas[name].get("properties", {}).keys() for name, fields in required.items()
+            set(fields) <= schemas[name].get("properties", {}).keys()
+            for name, fields in connection_report.required(self.mode).items()
         ):
             raise _Stop("schema")
+        status = schemas["kb_status"]
+        if status["properties"]["connection_only"].get("type") != "boolean" or set(
+            status.get("required", ())
+        ) - {"connection_only"}:
+            raise _Stop("schema")
+        self.signature_v2 = connection_report.schema_signature(schemas)
         self.signature = _signature(schemas)
         self.passed("tools", f"已列出{MODES[self.mode]}模式的 {self.count} 项工具，关键参数齐全。")
 
@@ -316,6 +332,8 @@ async def _exchange(probe, spec):
                 hello = await client.initialize()
                 if hello.server_info.name != SERVICE:
                     raise _Stop("wrong_service")
+                if connection_report.release_version(hello.server_info.version):
+                    probe.fresh_version = hello.server_info.version
                 if hello.server_info.version != __version__:
                     raise _Stop("version")
                 probe.passed("handshake", f"已收到 {SERVICE} {__version__} 的响应。")
@@ -338,7 +356,14 @@ async def _exchange(probe, spec):
                 if result.is_error or len(result.content) != 1:
                     raise _Stop("reply")
                 data = json.loads(result.content[0].text)
+                if not isinstance(data, dict):
+                    raise _Stop("reply")
+                probe.installation = connection_report.installation()
+                if probe.installation and data.get("installation") != probe.installation:
+                    raise _Stop("installation")
                 if data != dict(
+                    schema_signature=probe.signature_v2,
+                    installation=probe.installation,
                     service=SERVICE,
                     scope="general",
                     mode=probe.mode,
@@ -363,10 +388,10 @@ def _config_check(path, active):
         raise _Stop("config_changed")
 
 
-async def diagnose(config_path, mode="read", symptom="unknown", *, active=None, timeout=12):
+async def diagnose(config_path, mode="read", symptom="unknown", *, active=None, timeout=12, observed=None):
     """A successful fresh client never proves another client's registration."""
     _validate(mode, symptom)
-    probe = _Probe(mode, symptom)
+    probe = _Probe(mode, symptom, observed)
 
     def prepare():
         path = discover_config_path(config_path)
@@ -375,6 +400,7 @@ async def diagnose(config_path, mode="read", symptom="unknown", *, active=None, 
     try:
         with _private_stdio(), anyio.fail_after(timeout) as deadline:
             path, spec = await anyio.to_thread.run_sync(prepare, abandon_on_cancel=True)
+            probe.program = "module" if spec["args"] else "entrypoint"
             await _exchange(probe, spec)
             # The SDK shields pipe cleanup in order to reap the subprocess.
             # Do not misreport a completed but over-deadline cleanup as success.

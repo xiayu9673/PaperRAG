@@ -178,3 +178,17 @@ def test_reranked_top_one_preview_and_rescore_have_the_same_evidence_guard(tmp_p
         )
         assert ranked == preview
         assert ranked[0].content == ANSWER and ranked[0].rerank_score == 0.87
+
+
+def test_only_a_fully_anchored_answer_may_move_ahead_of_an_explicit_empty_form():
+    form=hit(1,EMPTY)
+    published=hit(2,ANSWER,review_version="approved",segment_id="T-2",section="忠实校对稿")
+    ordered=order.prefer_evidence(NEEDLE,[form,published])
+    assert ordered[0] is published and ordered[1] is form
+    for change in ({"review_stale":True},{"segment_id":""},{"review_version":""},
+                   {"relative_path":form.relative_path},{"section":""},{"project":"Beta"},
+                   {"draft_basis":"author"},{"content":EMPTY},{"content":Q}):
+        hits=[form,replace(published,**change)]
+        assert order.prefer_evidence(NEEDLE,hits) is hits
+    first=[replace(published,content=EMPTY),hit(3,ANSWER)]
+    assert order.prefer_evidence(NEEDLE,first) is first

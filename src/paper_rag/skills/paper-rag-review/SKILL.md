@@ -11,7 +11,7 @@ compatibility: 需要本机 PaperRAG 2.0 工作台与已启用的 paper-rag-revi
 ## 执行步骤
 
 1. 调用 claim_review_task，传入指令中的 task_id 和 code。失败时请用户回到工作台核对任务状态。
-2. 用 get_review_progress 核对进度。逐次调用 get_review_batch，通读本批全部段落。需要前后文时用 get_review_context，核对专名时用 lookup_review_terms。只处理当前批次，发言人编号只在本份材料内有效。
+2. 用 get_review_progress 核对进度。调用 get_review_batch，通读本批全部段落。默认逐批读取。只有领取结果声明 available_slots 且本连接支持 slot，才可在同一会话按当前上限用不同 slot 领取不同文稿。重复领取同一槽位只返回原批次，遇到 waiting 先交回在途结果。按各自的 batch_id 提交，禁止跨稿件套用上下文、发言人或词条。需要前后文时用 get_review_context，核对专名时用 lookup_review_terms。只处理当前批次，发言人编号只在本份材料内有效。
 3. 使用 submit_review_proposals 提交当前 batch_id 的建议数组。先发现问题，再逐处核对原话。完整通读并确认无需修改时才提交空数组。工具显示截断或无法完整交回时，若工具支持请传 complete=false 与空数组，停止并交由用户重新预览。旧版没有此参数时直接停止并报告未完成批次。只在工具明确接受后才前进。响应丢失时先查进度，未成功才重交同一批次。
 4. 遇到一致性检查批次时，核对上下文中的专名和发言人是否一贯，补交尚未提出的局部建议。不能通过改名掩盖矛盾。
 5. 所有批次完成后调用 finish_review_task。只报告处理数量、未完成项及人工核对提醒。取消、过期或资料版本变化立即停止，恢复须由研究者重新授权。

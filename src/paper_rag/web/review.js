@@ -2032,6 +2032,7 @@
         ${pre.public_queries?.length?row("另行发送","仅将以上公开关键词交给独立 Codex 会话。搜索可能改写关键词，会消耗额外额度。结果只供核对。"):""}
         ${row("转录文字",`${pre.files} 份 · ${Number(pre.chars).toLocaleString("zh-CN")} 字`)}
         ${row("处理批次",`正文 ${pre.batches} 批，一致性检查 ${pre.checks} 批`)}
+        ${pre.parallelism>1?row("处理顺序",pre.effective_parallelism===1?"上次遇到服务限制，改为逐份处理":`最多同时 ${pre.parallelism} 份，逐稿按序。停止后已发出的请求仍可能计费。`):""}
         ${pre.done?row("保留进度",`已完成 ${pre.done} 批，仅重试剩余步骤`):""}
         ${pre.done&&pre.remaining_chars!=null?row("剩余初校正文",Number(pre.remaining_chars).toLocaleString("zh-CN")+" 字"):""}
         ${row("随稿词条",pre.terms+" 条"+(pre.include_global_terms?" · 允许匹配全局词条":" · 不发送全局词条"))}
@@ -2041,7 +2042,7 @@
       </dl>
       ${pre.remaining_documents?.length?`<details><summary>待处理稿件 · ${pre.remaining_documents.length} 份</summary>
         ${pre.remaining_documents.map(d=>`<div class="rv-line"><span>${esc(displayPath(d.path))}</span><small>剩余 ${Number(d.pending)} 批</small></div>`).join("")}</details>`:""}
-      ${pre.split_retry?'<p class="rv-callout">上次回复不完整。只拆小未完成的那一批，之前已完成的内容不再安排初校。请核对本次批次和费用。</p>':""}
+      ${pre.split_retry?'<p class="rv-callout">上次回复不完整。只拆小回复不完整的批次，之前已完成的内容不再安排初校。请核对本次批次和费用。</p>':""}
       ${pre.batch_version===2?`<details id="review-batch-details"><summary>分批依据</summary>
         <p>优先按完整发言安排。已计入说话人、说明、相邻语境、获准词条和档案摘录。疑点密集时会留出更多回复空间。</p>
         <p class="review-caption">${isAgent?"每批按清洗工具实际交付的文字估算。助手自行控制模型调用和额度，批次数不等于模型调用次数。":
@@ -2119,6 +2120,16 @@
         ${shortBtn('id="review-connect"',"查看助手接入说明")}
       </div>
       <div id="review-price-info" class="hidden"></div>
+      <div id="review-parallel" class="hidden">
+        <label>同时清洗上限
+          <select name="parallelism">
+            <option value="1">逐份处理（默认）</option>
+            <option value="2">最多 2 份</option>
+            <option value="3">最多 3 份</option>
+          </select>
+        </label>
+        <p class="review-caption">同一份稿件仍按顺序处理。查资料或本机繁忙时自动放慢，助手能否同时处理多份取决于客户端。</p>
+      </div>
       <details id="review-capacity" class="hidden"><summary>模型容量（选填）</summary>
         <p class="review-caption">默认按保守容量安排。如服务商给出的上限更小，请相应调低。长发言和疑点密集的段落会拆成小批。</p>
         <div class="rv-pair">
@@ -2160,6 +2171,11 @@
           const m=method.value;
           const selected= picked().length;
           query(form,"#review-chosen").textContent=`已选 ${selected} 份`;
+          const workers=form.elements.parallelism;
+          query(form,"#review-parallel").classList.toggle("hidden",m==="local" || selected<2);
+          workers.disabled=m==="local" || selected<2;
+          workers.options[2].disabled=selected<3;
+          if(Number(workers.value)>selected)workers.value="1";
           query(form,"#review-method-help").textContent={
             local:"根据词表和文本规则生成待审建议。全程在本机进行，原件不会改动。",
             api:"所选访谈全文会分批发给已配置的模型。请先预览请求次数和预计费用。",
@@ -2224,6 +2240,9 @@
             {project:proj,mode:m,paths:chosen.map(f=>f.rel_path),include_terms:form.elements.include_terms.checked,include_global_terms:form.elements.include_global_terms.checked,
               include_policy:!!policyCount && form.elements.include_policy.checked,
               agent:agent.value,launch:m==="agent" && launch.checked};
+          if(!retry && chosen.length>1 && Number(form.elements.parallelism.value)>1){
+            payload.parallelism=Number(form.elements.parallelism.value);
+          }
           if(!retry && m==="api"){
             payload.context_limit=Number(form.elements.context_limit.value);
             payload.output_limit=Number(form.elements.output_limit.value);
@@ -2384,6 +2403,7 @@
         const canCite=segment && j.paths.includes(origin.rel_path) && origin.version===doc?.version && !doc?.stale;
         host.innerHTML=`<div class="rv-line">${shortBtn("data-back-record","‹ 全部记录")}
             <strong>${esc(recordName(j))} · ${esc(jobLabels[j.status])}</strong>${controls}</div>
+          ${j.parallelism>1?`<p class="review-caption">最多同时 ${Number(j.parallelism)} 份${j.status==="running"?` · 当前 ${j.active_paths?.length||0} 份`:""}${j.slow_reason?" · "+esc(j.slow_reason)+"，暂按单份处理":""}</p>`:""}
           <p>${esc(j.detail)} · 已完成 ${j.done}/${j.total} 批 · 新增 ${j.added} 条建议</p>
           ${j.documents?.length?`<details ${["error","stopped"].includes(j.status)?"open":""}><summary>各稿进度 · ${j.documents.length} 份</summary>
             ${j.documents.map(x=>`<div class="rv-line"><span>${esc(displayPath(x.path))}</span>
@@ -2420,13 +2440,17 @@
             <span>${esc(reviewTools[e.label]||e.label)}</span></div>`).join("")}</details>`:"<small>旧任务没有详细过程记录。</small>"}`;
         const coverage=host.querySelector("[data-coverage]");
         if(coverage){
-          let offset=12*Math.floor((j.done<j.total?j.done:0)/12);
+          const pending=j.batch_states?.findIndex(s=>s!=="done") ?? j.done;
+          let offset=12*Math.floor((pending>=0&&pending<j.total?pending:0)/12);
           const showBatchRange=()=>{
             const rows=j.batch_ranges.slice(offset,offset+12);
             const body=coverage.querySelector("[data-batch-rows]");
             body.innerHTML=rows.map(([docNo,check,chars,ranges],index)=>{
               const n=offset+index+1;
-              const stage=n<=j.done?"已完成":n<=j.delivered_through?"已交付，未完整回交":
+              const states={done:"已完成",pending:"未开始",requested:"已发起请求，待核对",delivered:"已交付，未完整回交",
+                failed:"本批未完成",uncertain:"需核对计费",incomplete:"回交不完整"};
+              const stage=j.batch_states?(states[j.batch_states[n-1]]||"待核对"):
+                n<=j.done?"已完成":n<=j.delivered_through?"已交付，未完整回交":
                 n<=j.requested_through?"已发起请求，待核对":"未开始";
               const where=check?"一致性检查 · "+ranges.length+" 处":
                 "初校 · 第 "+ranges[0]+" 段第 "+(ranges[1]+1)+" 字至第 "+ranges[2]+" 段第 "+ranges[3]+" 字";

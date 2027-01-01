@@ -61,3 +61,84 @@ def prefetch_reranker(embedder: EmbedderProtocol, reranker: RerankerProtocol) ->
         return True
     finally:
         reranker._lock.release()
+
+
+def performance_status(engine):
+    from .resources import memory_pressure
+
+    cfg = engine.config
+    saved = cfg.model_profile
+
+    def info(model, settings):
+        if hasattr(model, "residency"):
+            return model.residency()
+        return dict(loaded=bool(getattr(model, "is_loaded", False)), timeout=settings.idle_unload_seconds)
+
+    return dict(
+        ok=True,
+        residency=saved.name,
+        configured=[saved.original_embedding, saved.original_reranker],
+        embedding=info(engine.embedder, cfg.embedding),
+        reranker=info(engine.reranker, cfg.reranker),
+        reranker_enabled=cfg.reranker.enabled,
+        long_recall=cfg.retrieval.long_recall,
+        memory_pressure=memory_pressure(),
+        scope="studio",
+    )
+
+
+def manage(engine, request):
+    """Studio process control. Profiles reload in other connections on their next request."""
+    from .config import set_performance
+    from .feedback import InputProblem
+    from .resources import memory_pressure
+
+    engine.reload_config_if_changed()
+    op = request.get("action")
+    if op == "save" and set(request) == {"action", "changes"}:
+        set_performance(engine.config.config_path, request["changes"])
+        engine.reload_config_if_changed()
+        return dict(performance_status(engine), message="已保存。其他连接在下次读取配置时生效。")
+    if set(request) != {"action"} or op not in ("warm", "release", "status"):
+        raise InputProblem("请选择查看、预热、释放或保存。")
+    if op == "status":
+        return performance_status(engine)
+    if op == "release":
+        for model in (engine.embedder, engine.reranker):
+            if hasattr(model, "unload"):
+                model.unload()
+        return dict(performance_status(engine), message="已释放本工作台的模型。其他助手进程不受影响。")
+    if memory_pressure():
+        raise InputProblem("本机内存紧张，未开始预热。请稍后重试，逐字查找仍可使用。")
+    cache = default_cache_status(engine.config.model_cache_dir)
+    notices = []
+    if (
+        type(engine.embedder) is LocalEmbedder
+        and cache["qwen"]
+        and engine.embedder.model_name == DEFAULT_QWEN3_MODEL
+    ):
+        try:
+            engine.embedder.warm_cached()
+            notices.append("向量模型已就绪")
+        except Exception:  # native runtimes use distinct exceptions for a damaged cache
+            notices.append("向量模型加载失败，请检查本机缓存")
+    else:
+        notices.append("未找到受支持的向量缓存，未下载")
+    engine.reload_config_if_changed()
+    if not engine.config.reranker.enabled:
+        notices.append("精排已关闭，未加载精排模型")
+    elif memory_pressure():
+        notices.append("内存紧张，已跳过精排预热")
+    elif (
+        type(engine.reranker) is LocalReranker
+        and cache["bge"]
+        and engine.reranker.model_name == DEFAULT_RERANKER_MODEL
+    ):
+        try:
+            engine.reranker._ensure_loaded(cached_only=True)
+            notices.append("精排模型已就绪")
+        except Exception:  # same policy, never retry against a downloader
+            notices.append("精排模型加载失败，请检查本机缓存")
+    else:
+        notices.append("未找到受支持的精排缓存，未下载")
+    return dict(performance_status(engine), message="。".join(notices) + "。")

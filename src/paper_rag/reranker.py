@@ -13,6 +13,7 @@ from typing import Any, Callable, Protocol
 
 from paper_rag.embedder import _redirect_stdout_to_stderr
 from paper_rag.feedback import validate_query
+from paper_rag.resources import IdleModel
 from paper_rag.model_cache import (
     BGE_MODEL_NAME,
     BGE_ONNX_REPO,
@@ -39,7 +40,7 @@ def _sigmoid(x: float) -> float:
     return 1.0 / (1.0 + math.exp(-clamped))
 
 
-class LocalReranker:
+class LocalReranker(IdleModel):
     """FastEmbed ONNX Cross-Encoder reranker with lazy load and 15-min idle unload."""
 
     def __init__(
@@ -116,52 +117,14 @@ class LocalReranker:
                     raise RuntimeError(f"BGE 模型文件下载不完整：{file_name}")
                 downloaded.replace(directory / file_name)
 
-    def _schedule_idle_check(self) -> None:
-        # _maybe_unload checks the latest timestamp. Reuse a single timer
-        # instead of spawning two timer threads for every scored batch.
-        if self._model is None or self._idle_unload_seconds <= 0 or self._timer is not None:
-            return
-        timer = threading.Timer(self._idle_unload_seconds, self._maybe_unload)
-        timer.daemon = True
-        timer.start()
-        self._timer = timer
-
-    def _maybe_unload(self) -> None:
-        with self._lock:
-            if self._model is None or self._idle_unload_seconds <= 0:
-                return
-            elapsed = time.monotonic() - self._last_used_at
-            threshold = max(0.0, self._idle_unload_seconds - 0.05)
-            if elapsed >= threshold:
-                self._model = None
-                self._timer = None
-                gc.collect()
-            else:
-                remaining = max(0.05, self._idle_unload_seconds - elapsed)
-                timer = threading.Timer(remaining, self._maybe_unload)
-                timer.daemon = True
-                timer.start()
-                self._timer = timer
-
-    def update_idle_unload_seconds(self, seconds: int) -> None:
-        """Update idle unload timeout and reschedule/cancel timer safely."""
-        with self._lock:
-            self._idle_unload_seconds = max(0, int(seconds))
-            if self._timer is not None:
-                self._timer.cancel()
-                self._timer = None
-            if self._model is not None and self._idle_unload_seconds > 0:
-                self._schedule_idle_check()
-
     def unload(self) -> None:
         """Manually release the ONNX reranker from memory."""
         with self._lock:
             self._prefetch = None
-            if self._timer is not None:
-                self._timer.cancel()
-                self._timer = None
+            self._cancel_timer()
             if self._model is not None:
                 self._model = None
+                self.release_reason = "manual"
                 gc.collect()
 
     def _load_backend(self, *, cached_only: bool):
@@ -215,6 +178,7 @@ class LocalReranker:
                 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
                 with _redirect_stdout_to_stderr():
                     self._model = self._load_backend(cached_only=cached_only)
+                self.load_count += 1
             model = self._model
             self._last_used_at = time.monotonic()
             self._schedule_idle_check()

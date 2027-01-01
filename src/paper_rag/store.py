@@ -1481,6 +1481,7 @@ class KnowledgeBaseStore:
             vector_ranks: dict[int, tuple[int, float]] = {}
             bm25_ranks: dict[int, int] = {}
 
+            leaders = ()
             # 1. Dense semantic leg
             if dense:
                 cache = cache or self._load_vector_cache()
@@ -1532,6 +1533,20 @@ class KnowledgeBaseStore:
                                 part = np.argpartition(-sims, k - 1)[:k]
                                 top_indices = part[np.argsort(-sims[part])]
 
+                            recall = getattr(self.retrieval_cfg, "long_recall", "off")
+                            if (
+                                recall in ("chapters", "windows")
+                                and self.kb_type == "theory"
+                                and reserve is not None
+                                and top_k >= 30
+                                and fusion_tokens is None
+                                and not exact_phrase
+                                and not _single_identifier(query)
+                                and self.retrieval_cfg.vector_weight > 0
+                            ):
+                                from .long_recall import candidates
+
+                                leaders = candidates(self._conn, sub_ids, sims, recall)
                             for rank, idx in enumerate(top_indices, start=1):
                                 cid = int(sub_ids[int(idx)])
                                 vector_ranks[cid] = (rank, float(sims[int(idx)]))
@@ -1658,6 +1673,10 @@ class KnowledgeBaseStore:
                 scored.append((score, cid))
 
             scored.sort(key=lambda pair: (-pair[0], pair[1]))
+            if leaders and not literal and fusion_tokens is None:
+                from .long_recall import supplement
+
+                scored = supplement(scored, leaders, top_k)
             matched_id = None
             if literal:
                 for pos, (_, cid) in enumerate(scored):

@@ -7,6 +7,7 @@ Cursors convey no authority. Check each source before reusing text or offsets.
 """
 from __future__ import annotations
 
+from paper_rag.resources import foreground
 from paper_rag import source_roles
 
 import re
@@ -699,6 +700,7 @@ def options(args, *, default_grouping):
     return params
 
 
+@foreground
 def search(
     cat,
     query,

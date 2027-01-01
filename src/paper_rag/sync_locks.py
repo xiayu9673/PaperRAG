@@ -31,13 +31,13 @@ def directory(index_dir: Path, *, create=True) -> Path:
     return folder
 
 
-def _attempt(fd):
+def _attempt(fd, shared=False):
     try:
         if os.name == "nt":
             os.lseek(fd, 0, os.SEEK_SET)
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
         else:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
         return True
     except OSError as exc:
         if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
@@ -46,7 +46,7 @@ def _attempt(fd):
 
 
 @contextmanager
-def hold(index_dir, key, *, wait=False, queued=None, create=True):
+def hold(index_dir, key, *, wait=False, queued=None, create=True, shared=False):
     root = directory(index_dir, create=create)
     path = check_unlinked(root / (key + ".lock"), root)
     try:
@@ -60,13 +60,13 @@ def hold(index_dir, key, *, wait=False, queued=None, create=True):
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise InputProblem("同步锁文件异常，请检查索引目录。")
-        owns = _attempt(fd)
+        owns = _attempt(fd, shared)
         if wait and not owns:
             if queued:
                 queued()
             while not owns:
                 time.sleep(0.08)
-                owns = _attempt(fd)
+                owns = _attempt(fd, shared)
         yield owns
     finally:
         # Closing the descriptor releases both flock and Windows region locks.

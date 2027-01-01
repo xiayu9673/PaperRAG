@@ -85,7 +85,22 @@ class Local:
     def __call__(self, name, args):
         with self.lock:
             self.s.ensure(args.get("project"))
-            payload = self.run(name, args.copy())
+            activity = getattr(self.s.engine, "activity", None)
+            if activity and name in (
+                "get_bibliography",
+                "get_document_outline",
+                "read_document_excerpt",
+                "verify_quotes",
+                "get_chunk_context",
+                "search_primary",
+                "search_theory",
+                "get_research_brief",
+                "audit_manuscript_citations",
+            ):
+                with activity.reading():
+                    payload = self.run(name, args.copy())
+            else:
+                payload = self.run(name, args.copy())
             self.s.ensure(args.get("project"))
             return payload
 

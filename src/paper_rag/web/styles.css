@@ -3546,6 +3546,14 @@ html, body {
 #mcp-check-result > * + * { margin-top: 10px; }
 #mcp-check-details { background: var(--bg-surface); }
 #mcp-check-status { margin-bottom: 0; }
+#mcp-session-result, #local-models { overflow-wrap: anywhere; }
+#mcp-session-report { min-width: 0; width: 100%; box-sizing: border-box; }
+#local-models label { display: grid; gap: 6px; font-size: 13px; }
+#local-models select { width: fit-content; min-width: 0; max-width: 100%; }
+#local-models [data-current] { white-space: pre-line; }
+#local-models [role=status]:empty, #local-models [hidden] { display: none; }
+#local-models [role=status] { color: var(--ink-secondary); font-size: 13px; }
+
 #mcp-check-status:empty, #mcp-check-result:empty { margin: 0; }
 
 .settings-tab-btn {
