@@ -201,3 +201,98 @@ def test_confirmed_external_value_manual_and_clear_all_survive_rebuild(app):
 def test_only_ordinal_captions_in_masthead(value, year, volume, issue, total):
     data = extract_issue([page(1, line("社会学研究", 25), line(value, 44))])
     assert [data.get(k) for k in ("year", "volume", "issue", "total_issue")] == [year, volume, issue, total]
+
+
+def test_cross_year_cover_and_no_formal_issue_are_not_the_same(tmp_path):
+    from paper_rag.bibliography import Bibliographies
+    from tests.test_v27_compact_delivery import _tools
+    import json
+
+    with _isolated(tmp_path) as e:
+        folder = e.config.theory_dir
+        document(
+            folder / "跨年.pdf",
+            ["网络首发日期：2024-11-19"],
+            [
+                (40, 35, 11, "社会学评论"),
+                (460, 35, 10, "2025 年 第"),
+                (460, 52, 10, "3 期"),
+                (460, 69, 10, "总第"),
+                (460, 86, 10, "79期"),
+                "摘要：登记按人次。",
+                "关键词：口径",
+            ],
+        )
+        document(
+            folder / "待核.pdf",
+            [
+                (40, 35, 11, "政治学研究"),
+                (462, 35, 11, "总第82期"),
+                (60, 178, 11, "摘要：登记仍有例外。"),
+                (60, 210, 11, "关键词：对象"),
+                (60, 318, 10, "在线首发时间：2025-12-24"),
+                (60, 341, 10, "收稿日期：2025-07-08"),
+            ],
+        )
+        assert not e.sync_theory().errors
+        file_names = ["跨年.pdf", "待核.pdf"]
+        b = Bibliographies()
+        a, y = b.run(e, "preview", dict(kb="theory", relative_paths=file_names))["rows"]
+        assert a["current"]["year"] == "2025" and a["current"]["issue"] == "3"
+        assert a["imprint"]["online_date"]["value"] == "2024-11-19"
+        assert a["imprint"]["total_issue"]["value"] == "79"
+        assert "第2页" in a["imprint"]["year"]["source"]
+        assert "第1页" in a["imprint"]["online_date"]["source"]
+        assert not y["current"]["year"] and not y["current"]["issue"]
+        assert y["imprint"]["total_issue"]["value"] == "82"
+        assert "刊年待核" in y["imprint"]["note"] and "当期期号待核" in y["imprint"]["note"]
+        fn = _tools(None)["get_bibliography"]
+        result = json.loads(fn(relative_paths=file_names, include_abstracts=True))
+        assert "整期版" in result["entries"][0]["publication_note"]
+        assert "刊年待核" in result["entries"][1]["publication_note"]
+        assert not any("publication_note" in x for x in json.loads(fn(relative_paths=file_names))["entries"])
+        assert not e.studio_store.bibliography_state("待核.pdf")
+
+
+def test_unresolved_dates_isolate_only_conflicting_fields_from_batch_approval(app):
+    e, p, client, api = app
+    import json
+
+    with e.theory_store._lock, e.theory_store._conn as db:
+        raw = db.execute("SELECT payload FROM journal_metadata WHERE relative_path=?", (p.name,)).fetchone()[
+            0
+        ]
+        old = json.loads(raw)
+        for field in ("year", "issue"):
+            old["fields"].pop(field, None)
+            old["provenance"].pop(field, None)
+        old["fields"]["total_issue"] = "82"
+        old["provenance"]["total_issue"] = "PDF 第1页页眉"
+        db.execute("UPDATE journal_metadata SET payload=? WHERE relative_path=?", (json.dumps(old), p.name))
+    candidates = source([record(issued={"date-parts": [[2024]]}, issue="82")])
+    result = api("preview", **candidates)
+    row = result["rows"][0]
+    (m,) = row["matches"]
+    assert set(m["date_review"]) == {"year", "issue"}
+    assert "year" not in m["safe"] and "issue" not in m["safe"]
+    assert "doi" in m["safe"]
+    saved = e.studio_store.bibliography_state(p.name)
+    for key in ("year", "issue"):
+        response = api(
+            "apply",
+            expected=400,
+            preview_id=result["preview_id"],
+            confirmed=True,
+            changes=[change(**{key: dict(mode="safe", id=m["id"])})],
+        )
+        assert "error" in response and e.studio_store.bibliography_state(p.name) == saved
+    preview = api("preview", **candidates)
+    api(
+        "apply",
+        preview_id=preview["preview_id"],
+        confirmed=True,
+        changes=[change(year=dict(mode="manual", value="2026"), issue=dict(mode="manual", value="1"))],
+    )
+    approved = api("preview")["rows"][0]
+    assert approved["current"]["year"] == "2026" and approved["current"]["issue"] == "1"
+    assert approved["imprint"]["online_date"]["value"].startswith("2024")

@@ -63,6 +63,28 @@
     if (!window.paperRagNativeDownloads) setTimeout(() => URL.revokeObjectURL(link.href), 30000);
   }
 
+  function publicationHint(row) {
+    const d = row.imprint;
+    if (!d) return "";
+    const line = entries => {
+      const groups = new Map();
+      for (const [name, label, suffix = ""] of entries) {
+        const proof = d[name];
+        if (!proof) continue;
+        const page = proof.source?.match(/PDF 第\s*\d+\s*页/)?.[0] || "";
+        if (!groups.has(page)) groups.set(page, []);
+        groups.get(page).push(label + proof.value + suffix);
+      }
+      return [...groups].map(([page, facts]) =>
+        facts.join(" · ") + (page ? "（" + page + "）" : "")
+      ).join(" · ");
+    };
+    const issue = line([["year","刊年候选 "," 年"], ["issue","第 "," 期"], ["total_issue","总第 "," 期"]]);
+    const dates = line([["online_date","网络首发 "], ["received_date","收稿 "]]);
+    return '<div data-bib-imprint>' + hint(issue) + hint(dates) +
+      hint(d.note) + '</div>';
+  }
+
   function field(row, key) {
     const label = labels[key], entry = row.choices[key], match = chosen(row);
     const current = row.current[key], saved = row.confirmed[key], external = match?.fields[key];
@@ -74,7 +96,7 @@
     const conflictText = conflict(row,key) ? `<small class="bib-warn">有冲突${row.conflicts?.[key]?.length ?
       " · " + esc(row.conflicts[key].join(" / ")) : ""}</small>` : "";
     return `<div class="bib-field" data-field="${key}">
-      <strong>${label}</strong>
+      <strong>${key === "year" && row.imprint ? "刊年" : label}</strong>
       <div>${esc(current || (saved ? "已留空" : "—"))}${hint(source)}${conflictText}
         ${saved ? hint("恢复自动后为 " + (row.automatic[key] || "空")) : ""}
         ${key === "author" && match?.author_ambiguous
@@ -82,7 +104,7 @@
         ${pages ? hint("按原页推算 " + pages) : ""}
         ${key === "journal_page_range" && pageWarning(row)
           ? `<small class="bib-warn">${esc(pageWarning(row))}</small>` : ""}</div>
-      <div>${esc(external || "—")}${external && !conflict(row,key) &&
+      <div>${esc(external || "—")}${match?.date_review?.[key] ? hint(match.date_review[key]) : external && !conflict(row,key) &&
         !(key === "journal_page_range" && pageWarning(row)) && !(key === "author" && match?.author_ambiguous) ?
         hint(!current ? "可补缺" : external === current ? "与当前一致" : "") : ""}</div>
       <div><select aria-label="${label}的核对决定">${options.map(mode =>
@@ -222,7 +244,7 @@
         </select>` : "";
       const reason = match ? `书目 #${match.id} · ${match.reason}` :
         row.status === "unmatched" ? "书目没有匹配记录。可直接核对当前值或手动填写。" : "";
-      el("detail").innerHTML = `${heading}${pick}${hint(reason)}
+      el("detail").innerHTML = `${heading}${publicationHint(row)}${pick}${hint(reason)}
         <div class="bib-columns"><strong>字段</strong><strong>当前值与来源</strong>
           <strong>书目候选</strong><strong>本次决定</strong></div>
         ${keys(labels).map(key => field(row,key)).join("")}`;

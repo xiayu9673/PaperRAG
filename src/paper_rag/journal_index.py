@@ -173,12 +173,41 @@ def preferred_title(imported, data, title, path):
 FILENAME_TITLE = "文件名，待核"
 
 
-def enrich(cat, info, ann, fields, provenance, *, probe_pdf_pages):
+def publication_context(native):
+    """Keep printed publication evidence separate from editable citations."""
+    if not native:
+        return {}
+    fields = native["fields"]
+    if not any(fields.get(key) for key in ("online_date", "received_date", "total_issue")):
+        return {}
+    dates = {}
+    for k in ("year", "issue", "total_issue", "online_date", "received_date"):
+        if fields.get(k):
+            dates[k] = dict(value=fields[k], source=native["provenance"].get(k, "PDF 候选"))
+    notes = []
+    if "year" not in dates and dates.keys() & {"online_date", "received_date"}:
+        notes.append("正式刊年待核，首发或收稿日期不能单独确定刊年。")
+    if (
+        "year" in dates
+        and "online_date" in dates
+        and dates["online_date"]["value"][:4] < dates["year"]["value"]
+    ):
+        notes.append("论文可先在网上发表，引用整期版时请核对刊年。")
+    if "total_issue" in dates and "issue" not in dates:
+        notes.append("当期期号待核，总期另计。")
+    if notes:
+        dates["note"] = "".join(notes)
+    return dates
+
+
+def enrich(cat, info, ann, fields, provenance, *, probe_pdf_pages, imprint=None):
     """Read-only projection. Do not let an old automatic result outrank a fresh imprint."""
     rel = info["relative_path"]
     data = cached(cat.raw, info["doc_id"], info["source_version"], rel)
     if data is None and probe_pdf_pages:
         data = probe(cat.s.path("theory", rel), info["source_version"])
+    if imprint is not None:
+        imprint.update(publication_context(data))
     automatic = cat.s.db.automatic_journal_annotation(rel)
     pinned = {"title": ann.get("title")}
     if not automatic:

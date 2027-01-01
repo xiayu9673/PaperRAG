@@ -704,8 +704,11 @@ def _bibliography_entry(cat, rel, probe_pdf_pages, *, compare=False):
         fields[key] = value
         provenance[key] = "旧题录格式候选"
     conflicts = {}
+    imprint = {} if compare else None
     if rel.lower().endswith(".pdf") and d["page_count"]:
-        conflicts = journal_index.enrich(cat, d, ann, fields, provenance, probe_pdf_pages=probe_pdf_pages)
+        conflicts = journal_index.enrich(
+            cat, d, ann, fields, provenance, probe_pdf_pages=probe_pdf_pages, imprint=imprint
+        )
     from paper_rag.bibliography import decisions, overlay
 
     confirmed = decisions(cat.s.db.bibliography_state(rel), d["source_version"])
@@ -726,6 +729,7 @@ def _bibliography_entry(cat, rel, probe_pdf_pages, *, compare=False):
     return dict(
         **pin(d),
         **({"print_alternatives": alternatives} if alternatives else {}),
+        **({"publication_note": imprint["note"]} if imprint and imprint.get("note") else {}),
         **fields,
         pdf_page_count=d["page_count"] or None,
         provenance=provenance,

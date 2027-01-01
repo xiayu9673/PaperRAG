@@ -264,18 +264,49 @@ def _matches(rows, records):
                 reason = "仅有部分线索相符，请人工辨认"
             row["status"] = "ambiguous" if reason else "matched"
             page_warning = _page_warning(row, rec)
-            safe = [] if reason else [
-                k for k in rec if k not in conflict and k not in row["confirmed"]
-                and not (k == "journal_page_range" and page_warning)
-                and not (k == "author" and _ambiguous_authors(rec))
-                and not (k == "title" and row.get("filename_title"))
-            ]
+            # A catalogue export can contain an online-first date instead of
+            # the final year. Leave those fields individually selectable.
+            imprint = row.get("imprint", {})
+            review = {}
+            if not imprint.get("year") and rec.get("year") in {
+                imprint.get(k, {}).get("value", "")[:4] for k in ("online_date", "received_date")
+            }:
+                review["year"] = "书目年份与首发或收稿年相同，请单独核对正式刊年。"
+            if (
+                not imprint.get("issue")
+                and rec.get("issue")
+                and imprint.get("total_issue")
+                and _same("issue", rec["issue"], imprint["total_issue"]["value"])
+            ):
+                review["issue"] = "书目期号与总期相同，请单独核对当期期号。"
+            safe = (
+                []
+                if reason
+                else [
+                    k
+                    for k in rec
+                    if k not in conflict
+                    and k not in row["confirmed"]
+                    and k not in review
+                    and not (k == "journal_page_range" and page_warning)
+                    and not (k == "author" and _ambiguous_authors(rec))
+                    and not (k == "title" and row.get("filename_title"))
+                ]
+            )
             basis = reason or ("DOI 一致" if "doi" in same else "题名、署名和刊期相符")
             if _key(rec) in previous:
                 basis = "曾采用这条书目 · " + basis
             row["matches"].append(
-                dict(id=n, fields=rec, safe=safe, conflicts=sorted(conflict), reason=basis,
-                     page_warning=page_warning, author_ambiguous=_ambiguous_authors(rec))
+                dict(
+                    id=n,
+                    fields=rec,
+                    safe=safe,
+                    conflicts=sorted(conflict),
+                    reason=basis,
+                    page_warning=page_warning,
+                    author_ambiguous=_ambiguous_authors(rec),
+                    **({"date_review": review} if review else {}),
+                )
             )
     return len(records) - len(counts)
 
@@ -317,7 +348,8 @@ def _row(cat, rel):
         **legacy_ris_fields(raw["note"]),
     )
     provenance = {k: "工作台已有值" for k, v in fields.items() if v}
-    conflicts = journal_index.enrich(cat, d, raw, fields, provenance, probe_pdf_pages=False)
+    imprint = {}
+    conflicts = journal_index.enrich(cat, d, raw, fields, provenance, probe_pdf_pages=False, imprint=imprint)
     if raw["year_or_date"] and not fields.get("year") and not db.automatic_journal_annotation(rel):
         conflicts.setdefault("year", [raw["year_or_date"]])
     automatic = {k: fields.get(k, "") for k in FIELDS}
@@ -331,6 +363,7 @@ def _row(cat, rel):
         current=current,
         automatic=automatic,
         confirmed={k: dict(value=v["value"], source=SOURCES[v["source"]]) for k, v in selected.items()},
+        **({"imprint": imprint} if imprint else {}),
         conflicts=conflicts,
         provenance=provenance,
         matches=[],

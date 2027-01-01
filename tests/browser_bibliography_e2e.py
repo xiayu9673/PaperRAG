@@ -116,6 +116,12 @@ def exercise(page, engine, base, requests):
     expect(loc("#bib-message.bib-warn")).to_be_visible()
     expect(loc(".bib-doc")).to_have_count(2)
     select_doc(A)
+    imprint = loc("#bib-detail [data-bib-imprint]")
+    expect(imprint).to_contain_text("刊年候选 2025")
+    expect(imprint).to_contain_text("网络首发 2024-12-03")
+    expect(imprint).to_contain_text("收稿 2022-10-01")
+    expect(imprint).to_contain_text("整期版")
+    expect(choice("year")).to_have_value("")
     unsafe = "<img src=x onerror=alert(1)>"
     load("同名.json", json.dumps([{"title": TITLE, "container-title": v} for v in (unsafe, "示例刊")]))
     loc("#bib-match").select_option("1")
