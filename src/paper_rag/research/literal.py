@@ -548,6 +548,7 @@ def search(
     scope.ensure()
     names = _names(cat, edition, topic, sub_kb, doc_filter)
     scans, versions, saved, groups = set(), [], {}, set()
+    draft_groups, non_draft_groups = set(), set()
     files = unknown = excluded_by_type = 0
     by_turn = bool(speaker) or lower is not None or upper is not None
     exclude=source_roles.mode(exclude_drafts,literal=True)=="exclude"
@@ -587,7 +588,7 @@ def search(
         # Bind even the non-sampled gaps to the cursor without retaining whole
         # page lists for every document until the end of a library-wide scan.
         gap_version = fingerprint(gaps) if gaps else None
-        versions.append((rel, info["revision"], cat.layout(info), info["source_tier"],
+        versions.append((rel, info["revision"], cat.layout(info), info["source_tier"], info.get("draft_basis"),
                          cat.ann(rel).get("material_kind") or "", original, gap_version, missing))
         output.add_gaps(rel, gaps, expand_missing_pages)
         # Page the diagnostics too. Requested bounds are not inferred audio times.
@@ -604,6 +605,8 @@ def search(
         if output.scan(bodies, needle, normalized, source):
             files += 1
             groups.add(group)
+            if cat.project:
+                (draft_groups if info.get("draft_basis") else non_draft_groups).add(group)
     output.finish_gaps()
     cat.validate(scans)
     for rel, version in saved.items():
@@ -619,5 +622,7 @@ def search(
         files=files, sources=len(groups), scanned=len(scans), unknown_segments=unknown,
         **({"excluded_by_type": excluded_by_type} if excluded_by_type else {}),
         **({"excluded_drafts": excluded_drafts} if excluded_drafts else {}),
+        **(dict(working_draft_sources=len(draft_groups), non_draft_sources=len(non_draft_groups))
+           if draft_groups else {}),
         partial=bool(output.unread or output.missing or unknown),
     )

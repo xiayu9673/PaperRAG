@@ -90,6 +90,8 @@ def resolve_existing(rec, resolver, ref, *, context=False):
 
 
 def existing_detail(ref, item, info):
+    if info.get("original_only"):
+        ref["evidence_status"] = "original_only"
     ref.update(quote=item["exact"], kb=item["kb"], relative_path=item["relative_path"],
                edition=item["edition"], location=info["location"], page=info["page"],
                segment_id=item["selector"].get("segment_id", ""), unit=item["selector"]["unit"])
@@ -126,7 +128,8 @@ def approval_links(book, row):
     seen = set()
     for ref in row["references"]:
         if ref.get("evidence_id"):
-            item, _ = resolve_existing(rec, resolver, ref)
+            item, proof = resolve_existing(rec, resolver, ref)
+            check(not proof.get("draft_basis"), "作者成果只能用于对照。请先核对原始出处。")
         else:
             selected, _ = selection(book.scope, resolver, ref)
             result = rec.save(selected, {})
@@ -186,6 +189,8 @@ def evidence_page(book, access, *, cursor=None, max_bytes=8192, studio=False, di
         row = dict(id=item["id"], valid=valid, title=item["title_snapshot"] if studio else
                    "摘录 " + item["id"][:10].upper(), edition=item["edition"],
                    location=proof.get("location", "请核对原件"))
+        if proof.get("draft_basis"):
+            row.update(source_tier="working_draft", source_notice=proof["label"])
         row["roles"] = [u["role"] for u in item["uses"] if not u["pending"]]
         if valid:
             row["roles"].extend(u["role"] for u in item.get("paper_uses", []))

@@ -8,6 +8,7 @@ from pathlib import Path
 import secrets
 
 from paper_rag.platform_utils import check_unlinked, write_recognition
+from . import qwen
 
 CACHE = ".paper-rag-transcription"
 LEDGER = "usage.ledger"
@@ -20,8 +21,13 @@ def _ledger_path(root: Path) -> Path:
     return check_unlinked(root / CACHE / LEDGER, root)
 
 
-def reported_cny(usage: dict | None) -> float | None:
+def reported_cny(usage: dict | None, model: str = "") -> float | None:
     if not isinstance(usage, dict):
+        return None
+    if model == qwen.MODEL_V4:
+        dur = usage.get("duration")
+        if type(dur) is int and dur >= 0:
+            return round(dur * qwen.DURATION_RATE_CNY, 6)
         return None
     inp = usage.get("input_tokens")
     out = usage.get("output_tokens")
@@ -96,7 +102,7 @@ def append_entry(
         "requests_sent": max(0, int(requests_sent)),
         "estimate_cny": [round(float(estimate_cny[0]), 6), round(float(estimate_cny[1]), 6)],
         "usage": safe_usage,
-        "reported_cny": reported_cny(safe_usage),
+        "reported_cny": reported_cny(safe_usage, model=model),
         "status": status,
         "risk": " ".join(risks),
     }
@@ -125,6 +131,7 @@ def summarize(root: Path, *, pending_items: list[dict] | None = None) -> dict:
             "input_tokens": 0,
             "output_tokens": 0,
             "total_tokens": 0,
+            "duration": 0,
             "reported_cny": 0.0,
             "has_reported": False,
             "risk_runs": 0,
@@ -138,6 +145,7 @@ def summarize(root: Path, *, pending_items: list[dict] | None = None) -> dict:
         m_row["input_tokens"] += int(u.get("input_tokens") or 0)
         m_row["output_tokens"] += int(u.get("output_tokens") or 0)
         m_row["total_tokens"] += int(u.get("total_tokens") or 0)
+        m_row["duration"] += int(u.get("duration") or 0)
         if e.get("reported_cny") is not None:
             m_row["reported_cny"] = round(m_row["reported_cny"] + float(e["reported_cny"]), 6)
             m_row["has_reported"] = True

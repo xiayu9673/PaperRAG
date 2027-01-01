@@ -90,6 +90,7 @@ class Source:
         self.base = canonical(self.rel)
         self.suffix = ""
         self.ann = engine.studio_store.get_annotation(kb, self.base, self.project)
+        self.draft_basis = self._role()
         self.title = self.ann.get("title") or Path(self.base).stem
         kind = self.ann.get("material_kind")
         self.units = []
@@ -173,7 +174,14 @@ class Source:
         )
         self.assert_current()
 
+    def _role(self):
+        if self.kb != "primary":
+            return ""
+        from paper_rag.source_roles import current
+        return current(self.engine.studio_store, self.project, self.rel)
+
     def assert_current(self):
+        check(self._role() == self.draft_basis, CHANGED)
         for path, stamp in self.files.items():
             check(source_stamp(check_unlinked(path, self.root).stat()) == stamp, CHANGED)
 
@@ -348,6 +356,16 @@ class Source:
         result = dict(
             valid=True, reason="", location=new["location"], page=new["page"], label=LABELS[self.edition]
         )
+        if self.project and (self.structured_original or self.edition == "original" and (
+                self.ann.get("material_kind") == "interview" or
+                any(u.get("speaker") or "段起" in u["location"] for u in self.units))):
+            # A manually selected transcript can legitimately support a
+            # paraphrase without becoming an authenticated direct quotation.
+            result["original_only"] = True
+        if self.draft_basis:
+            from paper_rag.source_roles import LABELS as ROLE_LABELS
+            result["draft_basis"] = self.draft_basis
+            result["label"] += " · " + ROLE_LABELS[self.draft_basis] + "，请另核原始证据"
         if self.edition == "scan":
             proof, target = self.proof(current)
             result.update(scan_hit=target, available_proof=proof)

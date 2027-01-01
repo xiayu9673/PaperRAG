@@ -91,11 +91,15 @@ THEORY_STARTER_SUBKBS = [
     ("04_目标期刊范文", "目标 C 刊/核心期刊近两年高相关范文与文风锚点", 0),
 ]
 
+PRIMARY_OUTPUT_SUBKB = "05_阶段学术成果"
+PRIMARY_OUTPUT_DESCRIPTION = "本项目的论文、案例分析和研究报告。核对引语请回到原始出处。"
+
 PRIMARY_STARTER_SUBKBS = [
     ("01_访谈转录", "深度访谈逐字录音转录稿（原件只读保护）", 0),
     ("02_田野笔记", "参与式观察记录、田野日志与现场备忘", 0),
     ("03_政策与档案", "红头文件、会议纪要、统计台账与公开档案", 0),
     ("04_反例与冲突材料", "异质性个案、多方叙事分歧与竞争性解释材料", 0),
+    (PRIMARY_OUTPUT_SUBKB, PRIMARY_OUTPUT_DESCRIPTION, 0),
 ]
 
 
@@ -1492,7 +1496,8 @@ class StudioStore:
                     """SELECT sub_kb,description,target_count FROM sub_kb_settings
                        WHERE kb='primary' AND project=?""", (name,)
                 )
-                if sorted(map(tuple, settings)) != sorted(PRIMARY_STARTER_SUBKBS):
+                # Accept only the two complete, untouched template generations.
+                if sorted(map(tuple, settings)) not in (sorted(PRIMARY_STARTER_SUBKBS), sorted(PRIMARY_STARTER_SUBKBS[:-1])):
                     continue
                 tables = ("doc_annotations", "gap_items", "ai_reports", "cleaning_rules", "cleaning_proposals",
                           "review_documents", "review_trash", "scan_citations", "scan_evidence", "scan_page_cache", "evidence_spaces")

@@ -32,12 +32,14 @@ LlmTransportFn = Callable[..., str]
 class ModelServiceError(OperationProblem):
     """Only local, user-facing text may reach Studio or the batch task history."""
 
-    def __init__(self, title: str, advice: str, *, settings: bool = False, stop_batch: bool = False):
+    def __init__(self, title: str, advice: str, *, settings: bool = False, stop_batch: bool = False,
+                 delivery_uncertain: bool = False):
         super().__init__(f"{title}。{advice}")
         self.title = title
         self.advice = advice
         self.settings = settings
         self.stop_batch = stop_batch
+        self.delivery_uncertain = delivery_uncertain
 
 
 def _service_error(status: int, data: Any, text: str = "") -> ModelServiceError:
@@ -267,13 +269,13 @@ def _default_chat_transport(
                 json=body,
             )
     except httpx.TimeoutException:
-        raise ModelServiceError("AI 没有及时回复", "请检查网络连接，稍后重试。") from None
+        raise ModelServiceError("AI 没有及时回复", "请检查网络连接，稍后重试。", delivery_uncertain=True) from None
     except Exception:
         if urlsplit(clean_url).hostname in {"127.0.0.1", "localhost", "::1"}:
             raise ModelServiceError(
                 "无法连接本机的 AI 服务", "请确认本机的模型服务已启动，并核对服务地址。", settings=True,
             ) from None
-        raise ModelServiceError("无法连接 AI 服务", "请检查网络连接和服务地址，再试一次。", settings=True) from None
+        raise ModelServiceError("无法连接 AI 服务", "请检查网络连接和服务地址，再试一次。", settings=True, delivery_uncertain=True) from None
 
     try:
         data = resp.json()

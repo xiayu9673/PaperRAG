@@ -2153,7 +2153,7 @@ function renderDashboard() {
     <div class="kpi-card">
       <div class="kpi-label">一手资料库（全部项目）</div>
       <div class="kpi-value" style="color:var(--primary)">${s.primary_file_count}</div>
-      <div class="kpi-sub">${ov.primary.project_count} 个一手资料项目</div>
+      <div class="kpi-sub">${ov.primary.project_count} 个一手资料项目${s.working_draft_count ? " · 含作者成果及疑似稿件 "+s.working_draft_count+" 份" : ""}</div>
     </div>
     <div class="kpi-card">
       <div class="kpi-label">待补资料缺口</div>
@@ -2580,7 +2580,7 @@ function sortBrowserFiles(files, kb, sortKey) {
       diff = compareNullable(as, bs, (x, y) => BROWSER_SORT_COLLATOR.compare(x, y), desc);
     } else if (col === "clean" && kb === "primary") {
       const rankOf = (f) => {
-        const noClean = policyFolder(f.sub_kb) || Boolean(f.material_kind && f.material_kind !== "interview");
+        const noClean = Boolean(f.draft_label) || policyFolder(f.sub_kb) || Boolean(f.material_kind && f.material_kind !== "interview");
         if (noClean) return null;
         return cleanRank[f.clean_status] ?? 0;
       };
@@ -2617,7 +2617,7 @@ function renderFileTable() {
       if (statusF === "warning" && !f.has_warning) return false;
       if (statusF === "summary" && !f.has_ai_summary) return false;
       if (kb === "primary" && cleanF !== "all") {
-        const noClean = policyFolder(f.sub_kb) || Boolean(f.material_kind && f.material_kind !== "interview");
+        const noClean = Boolean(f.draft_label) || policyFolder(f.sub_kb) || Boolean(f.material_kind && f.material_kind !== "interview");
         if (cleanF === "not_needed") {
           if (!noClean) return false;
         } else if (noClean || f.clean_status !== cleanF) {
@@ -2668,7 +2668,7 @@ function renderFileTable() {
 
   tbody.innerHTML = filtered
     .map((f) => {
-      const noClean = kb === "primary" && (policyFolder(f.sub_kb) || Boolean(f.material_kind && f.material_kind !== "interview"));
+      const noClean = kb === "primary" && (Boolean(f.draft_label) || policyFolder(f.sub_kb) || Boolean(f.material_kind && f.material_kind !== "interview"));
       const [cLabel, cCls] = noClean
         ? ["无需清洗", "badge-neutral"] : CLEAN_STATUS_LABELS[f.clean_status] || CLEAN_STATUS_LABELS.raw;
       const pendingBadge =
@@ -2715,6 +2715,7 @@ function renderFileTable() {
                       }</span>`
                     : ""
                 }
+                ${f.draft_label && !(f.tags||[]).includes(f.draft_label) ? `<span class="badge badge-neutral" title="仅供对照，核引请回到原始出处">${esc(f.draft_label)}</span>` : ""}
                 ${showMaterialBadge ? `<span class="badge badge-neutral">${esc(materialLabel)}</span>` : ""}
                 ${pendingBadge}
                 ${f.ocr_draft_pages ? `<span class="badge badge-warn">按页补扫 · 待核对 ${Number(f.ocr_draft_pages)} 页</span>` : ""}
@@ -3360,7 +3361,7 @@ async function openDocDrawer(kb, project, rel_path, defaultTab = "preview", pdfP
     }
     const reviewBtn = $("btn-drawer-clean");
     const materialKind=doc.annotation?.material_kind;
-    const nonInterview=materialKind && materialKind!=="interview";
+    const nonInterview=doc.draft_label || (materialKind && materialKind!=="interview");
     if (reviewBtn && doc.kb === "primary" && !nonInterview && window.ReviewUI?.supports(doc.relative_path)) {
       reviewBtn.classList.remove("hidden");
       reviewBtn.onclick = () => window.openReview(doc.project, doc.relative_path);
@@ -5513,6 +5514,9 @@ function openCreateSubKbModal(kb, project = "") {
       : `在「${formatProjectName(targetProject)}」下新建一手子库`,
     `
     <form class="modal-form" id="modal-subkb-form">
+      ${projObj ? (projObj.output_sub_kb
+        ? `<small>项目成果可直接存入「${esc(projObj.output_sub_kb)}」，无需另建。</small>`
+        : '<div><button type="button" class="btn btn-secondary btn-sm" data-fill-output>填入「阶段学术成果」</button> <small>用于论文与报告，核引仍需回到原始资料。</small></div>') : ""}
       <label>
         <span>所属父级（可选，留空为一级子库，选择则建为二级子库）</span>
         <select name="parent">
@@ -5535,6 +5539,13 @@ function openCreateSubKbModal(kb, project = "") {
     </form>
     `,
     (root) => {
+      root.querySelector("[data-fill-output]")?.addEventListener("click", () => {
+        const fields = root.querySelector("#modal-subkb-form").elements;
+        fields.parent.value = "";
+        fields.namedItem("name").value = "05_阶段学术成果";
+        if (!fields.description.value) fields.description.value = "本项目的论文、案例分析和研究报告。核对引语请回到原始出处。";
+        fields.namedItem("name").focus();
+      });
       root.querySelector("#modal-subkb-form").addEventListener("submit", async (e) => {
         e.preventDefault();
         const submitBtn = root.querySelector("#btn-create-subkb-submit");
@@ -5548,7 +5559,7 @@ function openCreateSubKbModal(kb, project = "") {
           submitBtn.textContent = "创建中…";
         }
         try {
-          await api("/api/subkb/create", {
+          const created = await api("/api/subkb/create", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -5561,9 +5572,10 @@ function openCreateSubKbModal(kb, project = "") {
           });
           invalidateFrontendSearchCache();
           closeModal();
-          toast(`已创建子库：${fullSub}`, "success");
+          const destination = created.sub_kb || fullSub;
+          toast((created.reused ? "已打开现有子库：" : "已创建子库：") + destination, "success");
           if (!await refreshAfterChange()) return;
-          await openBrowserScope(kb, targetProject, fullSub);
+          await openBrowserScope(kb, targetProject, destination);
         } catch (err) {
           fieldIssue(e.target, err);
           if (submitBtn && submitBtn.isConnected) {
@@ -5587,7 +5599,7 @@ function openCreateProjectModal() {
       </label>
       <label class="inline-check" style="flex-direction:row;align-items:center">
         <input type="checkbox" name="apply_template" checked />
-        <span>一键套用社科标准 4 子库模板（访谈转录 / 田野笔记 / 政策与档案 / 反例与冲突材料）</span>
+        <span>创建 5 个子库（访谈转录、田野笔记、政策与档案、反例与冲突材料、阶段学术成果）</span>
       </label>
       <div class="modal-footer">
         <button type="button" class="btn btn-ghost" onclick="closeModal()">取消</button>
@@ -7403,8 +7415,14 @@ function openMoveFileModal(kb, project, rel_path, onMoved=null) {
     subList.unshift({sub_kb:"01_访谈转录",create:true});
   const current=rel_path.split("/").slice(0,-1).join("/");
   const typeable=kb==="primary" && isTextMaterial(rel_path);
-  const known=typeable ? (onMoved ? "interview" : state.browserFiles?.find(f=>
-    f.kb===kb && f.project===targetProject && f.relative_path===rel_path)?.material_kind || "") : "";
+  const listed=kb==="primary" && !onMoved && state.browserFiles?.find(f=>
+    f.kb===kb && f.project===targetProject && f.relative_path===rel_path);
+  const known=typeable ? (onMoved ? "interview" : listed?.material_kind || "") : "";
+  // Existing PDFs do not enter text classification. Use the same project-scoped
+  // role as search, including manual overrides and the older folder alias.
+  const suggestedOutput=!current && listed?.draft_label ? (projObj.output_sub_kb || "05_阶段学术成果") : "";
+  if(suggestedOutput && !subList.some(s=>s.sub_kb===suggestedOutput))
+    subList.unshift({sub_kb:suggestedOutput,create:true});
   openModal(
     kb === "primary"
       ? `移动归类到「${formatProjectName(targetProject)}」其他子库`
@@ -7415,6 +7433,7 @@ function openMoveFileModal(kb, project, rel_path, onMoved=null) {
         文件：<code>${esc(rel_path)}</code>
         ${kb === "primary" ? `<div style="margin-top:4px">所属项目：<strong>${esc(formatProjectName(targetProject))}</strong></div>` : ""}
       </div>
+      ${suggestedOutput?'<small>根据检索用途，建议归入阶段学术成果。可改选其他子库，确认后才移动原件。</small>':""}
       ${typeable?`<label>材料类型<select name="material_kind">${materialOptions(known,"保留原设置")}</select></label>
         <small>可以只改类型。标为非访谈后不再出现在清洗列表，原有校对历史保留。</small>
         ${!policyFolder(current)?'<div class="rv-line"><button type="button" class="btn btn-sm btn-secondary" data-reclassify>本机识别</button><span role="status" class="review-caption" data-recognition></span></div>':""}`:""}
@@ -7423,7 +7442,8 @@ function openMoveFileModal(kb, project, rel_path, onMoved=null) {
         <select name="target_sub_kb">
           <option value="" ${current||typeable?"":"disabled"}>（根目录 / 未归类）</option>
           ${subList.map((s) => `<option value="${esc(s.sub_kb)}" ${s.sub_kb===current?(typeable?"selected":"disabled"):""}
-            ${!current && kb==="primary" && (!known || known==="interview") && formatSubKbName(s.sub_kb)==="访谈转录"?"selected":""}>${esc(formatSubKbName(s.sub_kb))}${s.create?"（新建）":""}</option>`).join("")}
+            ${(suggestedOutput ? s.sub_kb===suggestedOutput :
+              !current && kb==="primary" && (!known || known==="interview") && formatSubKbName(s.sub_kb)==="访谈转录")?"selected":""}>${esc(formatSubKbName(s.sub_kb))}${s.create?"（新建）":""}</option>`).join("")}
         </select>
       </label>
       <div class="modal-footer">
@@ -7462,7 +7482,8 @@ function openMoveFileModal(kb, project, rel_path, onMoved=null) {
             const paths=(projObj.sub_kbs||[]).map(s=>s.sub_kb);
             type.value=row.kind==="unknown"?"":row.kind;
             type.required=true;
-            folder.innerHTML=filingOptions(type.value,paths,folder.dataset.chosen ?? (type.value?null:current));
+            const suggested=row.suggest_output ? (projObj.output_sub_kb || "05_阶段学术成果") : null;
+            folder.innerHTML=filingOptions(type.value,paths,folder.dataset.chosen ?? suggested ?? (type.value?null:current));
             status.textContent=(type.value?"建议选用"+materialLabels[type.value]+"。":"需要你判断。")+row.reasons.join("，");
           }catch(err){status.textContent=issueMessage(err);}
           finally{detect.disabled=submit.disabled=type.disabled=folder.disabled=false;}
@@ -7811,6 +7832,7 @@ function openMaterialImport(destination, initialFiles=null) {
         results=response.items;
         box.innerHTML=results.map((r,i)=>{
           const kind=r.kind==="unknown"?"":r.kind;
+          const suggestion=r.suggest_output ? (current()?.output_sub_kb || "05_阶段学术成果") : null;
           return `<article data-material-row="${i}">
             <label class="inline-check"><input type="checkbox" data-keep checked>
               <strong>${esc(texts[i].name)}</strong></label>
@@ -7818,7 +7840,7 @@ function openMaterialImport(destination, initialFiles=null) {
             <small data-material-reason>${esc(r.reasons.join("，"))}</small>
             <div class="rv-pair">
               <label>材料类型<select data-material-kind>${materialOptions(kind)}</select></label>
-              <label>归入子库<select data-material-folder ${i===0?'id="review-upload-folder"':""}>${filingOptions(kind,paths,fixed)}</select></label>
+              <label>归入子库<select data-material-folder ${i===0?'id="review-upload-folder"':""}>${filingOptions(kind,paths,fixed ?? suggestion)}</select></label>
             </div>
             <small data-policy-note hidden>归入「政策与档案」后会被视为已核验的参考资料，请确认已有依据。</small>
           </article>`;

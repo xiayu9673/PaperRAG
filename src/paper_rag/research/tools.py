@@ -6,7 +6,7 @@ import functools
 import threading
 from typing import Literal
 
-from paper_rag.mcp_registry import KnowledgeServer
+from paper_rag.mcp_registry import KnowledgeServer, problem
 from mcp.types import ToolAnnotations
 from pydantic import StrictBool, StrictInt
 
@@ -96,8 +96,13 @@ class Local:
         if name in ("kb_status", "list_kb_overview"):
             data = {"project": s.project}
             for kb in ("primary", "theory"):
-                rows = reading.catalog_rows(s.catalog(kb))
-                data[kb] = dict(sources=len(set(map(canonical, rows))), files=len(rows))
+                cat = s.catalog(kb)
+                rows = reading.catalog_rows(cat)
+                sources = set(map(canonical, rows))
+                data[kb] = dict(sources=len(sources), files=len(rows))
+                if kb == "primary":
+                    outputs = {canonical(path) for path in rows if cat.draft_basis(path)}
+                    data[kb].update(working_draft_count=len(outputs), non_draft_sources=len(sources - outputs))
             return data
         if name == "list_kb_gaps":
             kb = args["kb"]
@@ -344,7 +349,7 @@ def server(project, dispatch, *, write=False, studio=False):
                 )
                 return reading.pack(data)
             except InputProblem as exc:
-                return reading.pack(dict(ok=False, error=str(exc)[:260]))
+                return reading.pack(problem(str(exc)[:260]))
             except Exception:
                 return reading.pack(
                     dict(ok=False, error="本次读取未完成。请核对当前项目、资料版本和授权后重试。")
@@ -362,7 +367,7 @@ def server(project, dispatch, *, write=False, studio=False):
 
     @register
     def kb_status(connection_only: StrictBool = False) -> str:
-        """当前研究项目和理论库内的文件与独立资料数。仅检查助手连接可传 connection_only=true，
+        """当前研究项目和理论库内的文件与同源归组数。working_draft_count 单列作者成果，来源数不代表独立佐证数。仅检查助手连接可传 connection_only=true，
         只说明本进程的工具、版本和接入范围，不读取资料、不发起授权，也不能证明项目授权有效。"""
 
     @register
@@ -557,7 +562,7 @@ def server(project, dispatch, *, write=False, studio=False):
         """每批最多50条。示例 quotes=[{"quote":"会上没有通过。","relative_path":"访谈甲.txt","speaker_hint":"说话人 2"}]。
         建议保留 edition、revision，可附 segment_id、page、proof。字符串只找候选。
         多处同文时返回 choices，核对上下文后保留原 revision 并把所选整项作为 selection 重验。
-        缺来源只找候选。草稿、歧义、其他来源、近似、失效均不通过。结果不能证明语境和论证。"""
+        缺来源只找候选。草稿、歧义、其他来源、近似、失效均不通过。text_match 表示文字命中。作者成果即使 exact_match 也只供对照，verified=false。结果不能证明语境和论证。"""
 
     @register
     def get_project_glossary(
@@ -715,6 +720,12 @@ def remote(project, port, readonly):
                     raise InputProblem("项目授权或记录已变化，请在「论文研究」中重新核对。")
                 check(response.is_success, "工作台未能处理该请求，请核对两端版本和项目授权。")
                 result = response.json()
+                if tool == "verify_quotes" and args.get("kb", "primary") == "primary" and any(
+                    "evidence_status" not in row for row in result.get("results", ())
+                ):
+                    # A legacy bridge may return verified=true for an author's
+                    # paraphrase. No local authority to infer its role here.
+                    raise InputProblem("工作台未区分文稿同文和原始出处。请更新工作台后重新核引，本次未计为已核。")
                 if not response.headers.get("X-PaperRAG-Research") and "hits" in result:
                     if tool == "search_primary" and args.get("mode") != "literal":
                         # A pre-2.8 Studio did not distinguish author drafts.

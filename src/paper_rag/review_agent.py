@@ -288,15 +288,18 @@ def reported_settings(line):
             return None
         model = event.get("model")
         effort = event.get("reasoning_effort", event.get("model_reasoning_effort"))
-        if (isinstance(model, str) and re.fullmatch("[a-zA-Z0-9_.-]{1,96}", model) and
-                isinstance(effort, str) and re.fullmatch("[a-z]{1,20}", effort)):
-            return {"model": model, "effort": effort}
+        settings = {}
+        if isinstance(model, str) and re.fullmatch("[a-zA-Z0-9_.-]{1,96}", model):
+            settings["model"] = model
+        if isinstance(effort, str) and re.fullmatch("[a-z]{1,20}", effort):
+            settings["effort"] = effort
+        return settings or None
     except (ValueError, TypeError, AttributeError, RecursionError):
         pass
     return None
 
 
-def usage_event(agent, line, previous=None):
+def usage_event(agent, line, previous=None, *, partial=False):
     """Take only documented usage counters from the agent event stream."""
     try:
         event = json.loads(line)
@@ -315,20 +318,26 @@ def usage_event(agent, line, previous=None):
             counters = step["usage"]
         else:
             return None
-        if any(type(counters[k]) is not int or counters[k] < 0 for k in ("input_tokens", "output_tokens")):
+        keys = ("input_tokens", "output_tokens")
+        if not isinstance(counters, dict) or not any(k in counters for k in keys):
+            return None
+        if any((k in counters or not partial) and (type(counters.get(k)) is not int or counters[k] < 0)
+               for k in keys):
             return None
         cache = counters.get(
             "cached_input_tokens",
             counters.get("cache_read_tokens", counters.get("cache_read_input_tokens")),
         )
         usage = {
-            "input_tokens": counters["input_tokens"], "output_tokens": counters["output_tokens"],
+            "input_tokens": counters.get("input_tokens"), "output_tokens": counters.get("output_tokens"),
             "cache_tokens": cache if type(cache) is int and cache >= 0 else None,
         }
         if previous and event.get("event") == "step_update":
             for key, val in usage.items():
-                if val is not None and previous[key] is not None:
+                if val is not None and previous.get(key) is not None:
                     usage[key] += previous[key]
+                else:
+                    usage[key] = None
         return usage
     except (TypeError, ValueError, KeyError, AttributeError, RecursionError):
         return None
@@ -384,7 +393,7 @@ async def launch(agent, port, prompt, ready, report_usage, choice=None):
                     async for line in process.stdout:
                         if agent == "codex" and (metadata := reported_settings(line)):
                             report_usage({"reported": metadata})
-                        observed = usage_event(agent, line, usage)
+                        observed = usage_event(agent, line, usage, partial=True)
                         if observed is not None:
                             usage = observed
                             report_usage(usage)

@@ -137,6 +137,25 @@ def catalog_rows(cat, topic=None, sub_kb=None, keyword=None):
     return sorted(names)
 
 
+def empty_theory_hint(engine, topic, keyword):
+    """Explain the selected theory folder without opening any field project."""
+    if not topic:
+        return {}
+    try:
+        root = engine.config.theory_dir
+        name = relative(topic)
+        folder = check_unlinked(root / name, root)
+        if not folder.is_dir():
+            return dict(empty_reason="no_directory", next_action="理论库没有这个子库，请核对 topic 和所选资料库。")
+        if keyword and engine.theory_store.list_documents(topic=name):
+            return dict(empty_reason="filtered", next_action="子库有文献，请核对 keyword 筛选条件。")
+        if any(not p.name.startswith(".") for p in folder.iterdir()):
+            return dict(empty_reason="no_match", next_action="目录有内容，请核对筛选条件和同步进度。")
+        return dict(empty_reason="empty", next_action="理论子库目前为空。")
+    except (OSError, ValueError, RuntimeError):
+        return {}
+
+
 def empty_primary_hint(engine, project, sub_kb, keyword):
     """Explain an empty list using authorized directory metadata, never file contents."""
     if not project or not sub_kb:
@@ -156,9 +175,13 @@ def empty_primary_hint(engine, project, sub_kb, keyword):
         else:
             reason, hint = "empty", "这个子库目前为空。"
         theory = engine.config.theory_dir
+        result = dict(empty_reason=reason, next_action=hint)
         if reason in ("no_directory", "empty") and check_unlinked(theory / name, theory).is_dir():
-            hint += "理论库有同名目录，可用 list_theory_sources 并将 topic 设为该目录名。"
-        return dict(empty_reason=reason, next_action=hint)
+            result["next_action"] += "理论库有同名目录，可用 list_theory_sources 并将 topic 设为该目录名。"
+            if len(name.encode("utf-8")) <= 180:
+                result["recovery"] = dict(code="check_library", action="先决定是否改查理论库。未读取该目录的文件。",
+                                          example=dict(tool="list_theory_sources", arguments=dict(topic=name)))
+        return result
     except (OSError, ValueError, RuntimeError):
         return {}
 
@@ -176,7 +199,8 @@ def sources(
             kb=cat.kb,
             total_count=len(names),
             **(empty_primary_hint(cat.s.engine, cat.project, sub_kb, keyword)
-               if not names and cat.kb == "primary" else {}),
+               if not names and cat.kb == "primary" else
+               empty_theory_hint(cat.s.engine, topic, keyword) if not names else {}),
             next_offset=end if end < len(names) else None,
         ),
         "documents",
@@ -434,6 +458,7 @@ def search(
             pick.append(hits[uid])
         seen.add(key)
     chosen = pick[:top_k]
+    authors = {canonical(d["relative_path"]) for d in chosen if d.get("source_tier") == "working_draft"}
     if cross_interview:
         whole_sources = list(dict.fromkeys(canonical(k[0]) for k in original_ranking))[:top_k]
         covered = {canonical(x["relative_path"]) for x in chosen}
@@ -474,6 +499,9 @@ def search(
             selected_count=len(chosen),
             candidates=len(hits),
             sources=len({canonical(x["relative_path"]) for x in chosen}),
+            **(dict(working_draft_sources=len(authors),
+                    non_draft_sources=len({canonical(x["relative_path"]) for x in chosen} - authors))
+               if authors else {}),
             skipped=dict(skipped),
             failed=failures,
             partial=bool(failures or skipped),

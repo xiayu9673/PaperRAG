@@ -5,12 +5,12 @@ import hashlib
 import json
 import math
 import re
-import unicodedata
 import uuid
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 from pathlib import Path
 
+from paper_rag import source_roles
 from paper_rag.feedback import InputProblem
 from paper_rag.review_policy import PolicyLibrary, citation
 from paper_rag.platform_utils import check_unlinked
@@ -337,6 +337,10 @@ class ReviewCore:
             raise InputProblem("未找到原件。请核对文件位置或外部磁盘连接，再重新打开文稿。")
         return path, target
 
+    def check_review_role(self, project, path):
+        if source_roles.current(self.store, project, path):
+            raise InputProblem("作者成果不参加访谈清洗。若这是原始访谈，请在资料详情核对「检索用途」。")
+
     def _record(self, project, path):
         return self.db.execute(
             "SELECT * FROM review_documents WHERE project=? AND relative_path=? AND active=1",
@@ -463,7 +467,7 @@ class ReviewCore:
         files = []
         for f in live:
             path = f["relative_path"]
-            if not _supported(path) or f.get("material_kind", "") not in ("", "interview"):
+            if f.get("draft_label") or not _supported(path) or f.get("material_kind", "") not in ("", "interview"):
                 continue
             row = records.get(path)
             stale = False
@@ -476,7 +480,7 @@ class ReviewCore:
                           "confirmed": bool(row and row["published_id"] and not stale),
                           **{key: row[key] if row else 0 for key in ("total", "checked", "pending")}})
         return {"files": files, "counts": counts,
-                "policy_count": sum(is_policy_path(f["relative_path"]) for f in live)}
+                "policy_count": sum(is_policy_path(f["relative_path"]) and not f.get("draft_label") for f in live)}
 
     def _terms(self, project, include_global=False):
         rows = self.store.list_cleaning_rules(project)
@@ -815,6 +819,25 @@ class ReviewCore:
         added = self._insert(fresh, proposed, "rebase")
         return {"version": fresh["version"], "added": added, "unmatched": unmatched}
 
+    def _initialize(self, project, path, target, digest, *, scanning):
+        """Called only in an immediate transaction, with no active record."""
+        if scanning:
+            # A first scan must not silently accept replacement bytes, even
+            # if the earlier source has just been archived, or not yet reviewed.
+            indexed = self.engine.primary_store.indexed_source(str(target))
+            if indexed and indexed["file_hash"] != digest:
+                raise InputProblem(STALE)
+        restored = self.store._restore_review(project, path, digest)
+        row = self._record(project, path)
+        if scanning:
+            if not restored and self.db.execute(
+                "SELECT 1 FROM review_trash WHERE project=? AND relative_path=? LIMIT 1", (project, path)
+            ).fetchone():
+                raise InputProblem(STALE)
+            self._resolve(project, self._project(project), path)
+            self.check_review_role(project, path)
+        return row or self._new_record(project, path, target, digest)
+
     def handle(self, action: str, body: dict):
         project, rel = body.get("project"), body.get("rel_path")
         root = self._project(project)
@@ -853,14 +876,18 @@ class ReviewCore:
         with self._transaction():
             row = self._record(project, path)
             digest = _digest(target)
+            if action == "scan":
+                self.check_review_role(project, path)
+            first_scan = action == "scan" and not row and "version" not in body
+            if not row and (action == "open" or first_scan):
+                row = self._initialize(project, path, target, digest, scanning=first_scan)
             if action == "open":
-                if not row and self.store._restore_review(project, path, digest):
-                    row = self._record(project, path)
-                row = row or self._new_record(project, path, target, digest)
                 repair = row["digest"] == digest and self._old_clock_parse(row, target)
                 return {**self._document(row, row["digest"] != digest or repair), "clock_repair": repair,
                         "source_digest": row["digest"]}
-            if not row or row["version"] != body.get("version"):
+            if action == "scan" and row and not first_scan and not body.get("version"):
+                raise InputProblem("这份稿件已有校对记录。请重新打开，按当前版本检查。")
+            if not row or (not first_scan and row["version"] != body.get("version")):
                 raise InputProblem(STALE)
             if action == "rebase":
                 return self._rebase(row, target, digest)
@@ -880,7 +907,7 @@ class ReviewCore:
             elif action == "scan":
                 terms = effective_terms(self._terms(project, include_global=True), path)
                 rules = local_proposals(list(turns.values()), terms, path)
-                result = {"added": self._insert(row, rules, "local")}
+                result = {"added": self._insert(row, rules, "local"), "version": row["version"]}
             self._assert_source(row, target)
             return result
 

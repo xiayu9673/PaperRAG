@@ -157,7 +157,7 @@ def _cmd_seed_templates(args: argparse.Namespace) -> int:
             if not owns:
                 raise InputProblem(MUTATION_BUSY)
             t_created = engine.seed_theory_templates()
-            p_created = engine.seed_primary_project_templates(clean_project)
+            p_created = engine.seed_primary_project_templates(clean_project, preserve_existing=True)
         print(
             json.dumps(
                 {

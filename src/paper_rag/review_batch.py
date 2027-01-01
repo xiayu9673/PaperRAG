@@ -15,6 +15,7 @@ CHANGED = "预检后原件或校对记录已变化，请重新检查范围。"
 def _inspect(core, project, root, rel):
     """Read one consistent draft. Never create a review just because a file is present."""
     path, target = core._resolve(project, root, rel)
+    core.check_review_role(project, path)
     with core.store._lock:
         row = core._record(project, path)
         if not row:

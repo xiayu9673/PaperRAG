@@ -24,7 +24,7 @@ from paper_rag import __version__
 from paper_rag.config import load_config, validate_project_name
 from paper_rag.feedback import InputProblem, explain, OperationProblem
 from paper_rag import scan_pages, source_roles
-from paper_rag.mcp_registry import KnowledgeServer
+from paper_rag.mcp_registry import KnowledgeServer, problem
 from paper_rag.indexer import DualKnowledgeEngine, gap_destination
 from paper_rag.research.legacy_bibliography import legacy_ris_fields
 from paper_rag.review_core import ReviewCore
@@ -145,7 +145,7 @@ def _markdown_fence(content: str) -> str:
 
 
 def _json_error(message: str) -> str:
-    return json.dumps({"ok": False, "error": message}, ensure_ascii=False, indent=2)
+    return json.dumps(problem(message), ensure_ascii=False, indent=2)
 
 
 def _citation_lines(items):
@@ -255,6 +255,8 @@ def _format_hits(
         header_note = "[一手资料库检索结果 — 原话只读溯源：严禁擅自改写/润色引号内受访者原话]"
     if drafts_excluded:
         header_note += " " + source_roles.NOTICE
+    if kb == "primary" and (authors := {source_key(h) for h in shown_hits if h.draft_basis}):
+        header_note += f" 入选来源含作者成果或疑似稿件 {len(authors)} 份，不能计为独立佐证。"
     blocks: list[str] = []
     upgrades = []
     catalogs = {}
@@ -662,7 +664,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
             query: 检索关键词、事件、受访者编号（如 "A-03"）或经验主题，最多 4096 字。
             project: 强烈推荐传入论文项目分区名（先调用 list_primary_projects 查看），防止多篇论文串库。
             queries: 可选，最多 6 种问法批量检索（适合多角度与反例交叉检索）。
-            sub_kb: 可选，限定一手子库（如 "01_访谈转录"、"03_政策与档案"、"04_反例与冲突材料"）。
+            sub_kb: 可选，限定一手子库（如 "01_访谈转录"、"03_政策与档案"、"04_反例与冲突材料"、"05_阶段学术成果"）。
             top_k: 合并和分组后的交付上限，1 至 50，默认 6。实际交付和预算省略数见首行。
             doc_filter: 可选，按文件名或路径筛选（如某位受访者访谈稿）。
             exclude_doc_filter: 可选，逗号分隔的排除关键词（如 "分册,草稿"）。
@@ -1265,6 +1267,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         safe_limit = min(int(limit), 500)
         safe_offset = int(offset)
         try:
+            from paper_rag.research.reading import empty_theory_hint
             eng = get_engine()
             docs = eng.theory_store.list_documents(topic=topic, keyword=keyword)
             total_count = len(docs)
@@ -1304,6 +1307,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
             )
             return json.dumps(
                 {
+                    **(empty_theory_hint(eng, topic, keyword) if not total_count else {}),
                     "kb": "theory",
                     "count": returned_count,
                     "total_count": total_count,
@@ -1449,7 +1453,11 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
                 norm_p = normalize_nfc(project.strip())
                 projs = data.get("primary", {}).get("projects", [])
                 filtered = [p for p in projs if normalize_nfc(p.get("project", "")) == norm_p]
-                data["primary"] = {**data.get("primary", {}), "projects": filtered, "project_count": len(filtered)}
+                data["primary"] = {**data.get("primary", {}), "projects": filtered, "project_count": len(filtered),
+                                   "file_count": sum(p["file_count"] for p in filtered),
+                                   "pending_sync_count": sum(p["pending_sync_count"] for p in filtered)}
+                data["summary"]["primary_file_count"] = data["primary"]["file_count"]
+                data["summary"]["working_draft_count"] = sum(p["working_draft_count"] for p in filtered)
             return json.dumps(data, ensure_ascii=False, indent=2)
         except Exception as exc:
             return _json_error(explain(exc, "file"))
@@ -1541,11 +1549,12 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         kb: Literal["all", "theory", "primary"] = "all",
         project: str | None = None,
         force_reindex: bool = False,
-        background: bool = False,
+        background: StrictBool | Literal["auto"] = False,
         request_id: str | None = None,
         retry_task_id: str | None = None,
     ) -> str:
-        """同步本机索引，保留原件。长任务建议 background=true，另传唯一 request_id（4–64 位英文、数字、横线或下划线）。
+        """同步本机索引，保留原件。大库或慢目录建议 background="auto"，必须另传唯一 request_id（4–64 位英文、数字、横线或下划线）。
+        auto 先登记再由后台扫描。background=true 保留原后台模式。
         立即返回 task_id，使用 kb_status(task_id=...) 续查。未收到回复时先按 request_id 查询，
         不要换编号重复提交。失败或中断后仅传 retry_task_id、background 和新的 request_id。
         默认等待完成，保留旧版分库报告。强制重建会重新计算索引，普通更新无需开启。
@@ -1620,7 +1629,8 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
     ) -> str:
         """每批最多 50 条逐字核验。传 project 和 quotes=[{"quote":"会上没有通过。","relative_path":"访谈甲.txt","speaker_hint":"说话人 2"}]。
         理论文献传 kb="theory"。字符串只找候选。多处同文时回看语境，保留来源、稿本和 revision，将所选 choices 整项作为 selection 重验。
-        发言人错位、近似、草稿和缺失来源均不通过。"""
+        发言人错位、近似、草稿和缺失来源均不通过。text_match 表示有同文，核引看 verified 和 evidence_status。
+        作者成果即使 exact_match 也只供对照，verified=false。original_only 须回听。核引不证明事实成立。"""
         try:
             from paper_rag.research import reading
 

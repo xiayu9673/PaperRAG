@@ -12,17 +12,17 @@ import unicodedata
 from pathlib import PurePosixPath
 
 from .feedback import InputProblem
-from .studio_db import is_policy_path
+from .studio_db import PRIMARY_OUTPUT_SUBKB, is_policy_path
 
 DRAFT = "作者旧稿"
 INCLUDE = "原始资料"
 LABELS = {"marked": "作者旧稿", "name": "疑似作者旧稿（按名称）"}
-NOTICE = "已排除作者旧稿及按名称识别的疑似稿件。可传 exclude_drafts=false 一并检索。"
+NOTICE = "已排除作者旧稿、阶段学术成果及按名称识别的疑似稿件。可传 exclude_drafts=false 一并检索。"
 
 # A date, a person's name, an ordinary report, or a generic “稿” is not
 # sufficient. Never guess authorship from the words of the document itself.
 _FOLDER = re.compile(
-    r"^(?:\d+[_ .-]*)?(?:作者旧稿|论文草稿|论文旧稿|论文写作稿|阶段成稿(?:与分析报告)?|案例成稿|写作草稿|作者文稿|working[ _-]drafts?)$",
+    r"^(?:\d+[_ .-]*)?(?:作者旧稿|论文草稿|论文旧稿|论文写作稿|阶段学术成果|阶段成稿(?:与分析报告)?|案例成稿|写作草稿|作者文稿|working[ _-]drafts?)$",
     re.I,
 )
 _NAME = re.compile(
@@ -32,6 +32,16 @@ _NAME = re.compile(
     r"|(?:^|[ _（(【《.-])(?:旧稿|论文稿|论文初稿|论文定稿|working[ _-]draft|manuscript[ _-]draft)(?:$|[ _）)】》.-])",
     re.I,
 )
+
+
+def output_folder(names):
+    """Resolve only the project's top-level output template, never a fuzzy file match."""
+    aliases = {"阶段学术成果", "阶段成稿与分析报告"}
+    found = [
+        name for name in names
+        if re.sub(r"^\d+[_ .-]*", "", unicodedata.normalize("NFKC", name)) in aliases
+    ]
+    return min(found, key=lambda name: (name != PRIMARY_OUTPUT_SUBKB, name), default="")
 
 
 def original_path(rel):

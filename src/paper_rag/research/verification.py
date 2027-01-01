@@ -12,7 +12,7 @@ from pathlib import Path
 from paper_rag.evidence_resolver import Resolver, canonical
 from paper_rag.evidence_store import check, fingerprint
 from paper_rag.feedback import InputProblem
-from paper_rag import journal_index
+from paper_rag import journal_index, source_roles
 from paper_rag.recognition_guard import identity
 from paper_rag.research.catalog import CHANGED, LEGACY, MISSING, PENDING, UNINDEXED
 from paper_rag.research.legacy_bibliography import legacy_ris_fields
@@ -91,7 +91,8 @@ def _elsewhere(cat, quote, rel, *, snapshot=None):
             ):
                 if info.get("draft_basis"):
                     if len(draft_leads)<3:
-                        draft_leads.append(dict(pin(info),source_notice=info["source_notice"]))
+                        draft_leads.append(dict(pin(info), source_tier="working_draft",
+                                                source_notice=info["source_notice"]))
                     continue
                 result.append(pin(info))
                 if len(result) == 3:
@@ -345,7 +346,8 @@ def verify(
                     continue
                 item.update(pin(info))
                 if info.get("draft_basis"):
-                    item["source_notice"] = info["source_notice"]
+                    item.update(source_notice=info["source_notice"], source_tier="working_draft",
+                                draft_basis=info["draft_basis"])
                 if q.get("revision") and q["revision"] != info["revision"]:
                     item["previous_revision"] = q["revision"]
                 src = _source(cat, resolver, info)
@@ -407,6 +409,17 @@ def verify(
                         status="original_only",
                         note="仅原始转录命中，请回听并确认校对稿。",
                     )
+                # Text can occur verbatim in an author's own work without
+                # independently verifying a field quotation. Keep the text
+                # coordinates for comparison, never mint a usable approval.
+                if info.get("draft_basis") and item["status"] in ("exact_match", "original_only"):
+                    item.update(verified=False, evidence_status="working_draft",
+                                note=info["source_notice"] + "。文稿同文不能证明这是受访者原话。")
+                    item.pop("proof", None)
+                    leads = [lead for lead in _elsewhere(cat, quote, rel)
+                             if lead.get("source_tier") != "working_draft"]
+                    if leads:
+                        item["candidates"] = leads
         except (InputProblem, OSError, KeyError, IndexError, ValueError) as exc:
             if isinstance(exc, InputProblem) and str(exc) in (PENDING, UNINDEXED):
                 rows.append(dict(number=num, status="pending_index", verified=False, note=str(exc)))
@@ -420,12 +433,18 @@ def verify(
                 note="资料不可用或版本已变化，请重新查阅。",
             )
         rows.append(item)
+    for row in rows:
+        status = row["status"]
+        row["text_match"] = status in ("exact_match", "original_only", "scan_unverified", "ambiguous",
+                                      "unknown_speaker", "speaker_mismatch", "draft_only")
+        row.setdefault("evidence_status", "verified" if row["verified"] else status)
     resolver.verify()
     cat.validate()
     return page(
         dict(
             counts=dict(Counter(x["status"] for x in rows)),
             verified=sum(x["verified"] for x in rows),
+            text_matches=sum(x["text_match"] for x in rows),
             scope="仅核查文字和出处，语境与论证须另审。",
         ),
         "results",
@@ -469,10 +488,17 @@ class QuoteSnapshot:
                 """SELECT relative_path, published_id FROM review_documents
                    WHERE project=? AND active=1 ORDER BY relative_path""", (scope.project,)
             )])
+            # Unrelated tags and notes must not invalidate a manuscript.
             parts.append([tuple(r) for r in scope.db._conn.execute(
-                """SELECT relative_path, material_kind FROM doc_annotations
-                   WHERE kb='primary' AND project=? AND material_kind<>'' ORDER BY relative_path""",
-                (scope.project,)
+                """SELECT relative_path, material_kind,
+                          EXISTS(SELECT 1 FROM json_each(tags_json) WHERE value=?),
+                          EXISTS(SELECT 1 FROM json_each(tags_json) WHERE value=?)
+                   FROM doc_annotations WHERE kb='primary' AND project=?
+                     AND (material_kind<>'' OR EXISTS(
+                         SELECT 1 FROM json_each(tags_json) WHERE value IN (?, ?)))
+                   ORDER BY relative_path""",
+                (source_roles.DRAFT, source_roles.INCLUDE, scope.project,
+                 source_roles.DRAFT, source_roles.INCLUDE)
             )])
             parts.append([r[0] for r in scope.db._conn.execute(
                 """SELECT token FROM scan_citations
@@ -488,7 +514,10 @@ class QuoteSnapshot:
     @staticmethod
     def _stamp(scope, kb, rel):
         try:
-            return identity(scope.path(kb, rel).stat())
+            stamp = identity(scope.path(kb, rel).stat())
+            if kb == "primary":
+                return stamp, source_roles.current(scope.db, scope.project, rel)
+            return stamp
         except (InputProblem, OSError):
             # A missing companion (e.g. an OCR text without its PDF) must not
             # suppress the rest of the report. Its later availability matters.
@@ -550,7 +579,9 @@ def lookup_unregistered_quote(
     catalogs = {kb: scope.catalog(kb) for kb in ("primary", "theory")}
     leads = [hit for cat in catalogs.values()
              for hit in _elsewhere(cat, quote, None, snapshot=snapshot)]
-    if len(leads) > 1:
+    comparisons = [r for r in leads if r.get("source_tier") == "working_draft"]
+    original_leads = [r for r in leads if r.get("source_tier") != "working_draft"]
+    if len(original_leads) > 1 or (not original_leads and len(comparisons) > 1):
         origins = {row["kb"] for row in leads}
         return dict(
             status="kb_ambiguous",
@@ -559,10 +590,12 @@ def lookup_unregistered_quote(
             in_ledger=False,
             **(dict(kb=leads[0]["kb"]) if len(origins) == 1 else {}),
             candidates=leads,
-            note="知识库存在多处匹配，请核对具体出处。",
+            note=("只有作者成果中有同文，请另核原始证据。" if not original_leads else
+                  "知识库存在多处匹配，请核对具体出处。"),
+            **({"evidence_status": "working_draft"} if not original_leads else {}),
         )
     if leads:
-        cand = leads[0]
+        cand = (original_leads or comparisons)[0]
         kb = cand["kb"]
         outcome = verify(
             catalogs[kb],
@@ -572,11 +605,14 @@ def lookup_unregistered_quote(
         )["results"][0]
         st = outcome["status"]
         notice = outcome.get("source_notice") or cand.get("source_notice")
-        if st == "exact_match":
+        if st == "exact_match" or outcome.get("evidence_status") == "working_draft":
             return dict(
                 status="kb_exact_match",
                 verified=False,
-                source_match=True,
+                source_match=outcome["verified"],
+                text_match=True,
+                evidence_status=outcome["evidence_status"],
+                **({"candidates": comparisons} if comparisons and original_leads else {}),
                 in_ledger=False,
                 kb=kb,
                 relative_path=outcome.get("relative_path", cand["relative_path"]),

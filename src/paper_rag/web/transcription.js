@@ -8,8 +8,25 @@
   const entry=$("review-transcribe");
   const files=new Map();
   const jobFiles=new Map();
-  const engineLabel=engine=>engine==="filetrans" ? "整段转写（Filetrans）" : "分片转写（Flash）";
+  const engineLabel=engine=>engine==="filetrans" ? "整段转写（Filetrans）" : engine==="qwen4" ? "分片转写（千问 4 ASR）" : "分片转写（Flash）";
   const modeLabel=mode=>mode==="both" ? "保留方言并区分说话人" : mode==="dialect" ? "保留方言原话" : "区分说话人";
+  const estimateText=est=>{
+    if(!est || !est.length)return "¥0.00000";
+    const [lo,hi]=est;
+    return Number(lo)===Number(hi) ? "约 ¥"+cny(lo) : "约 ¥"+est.map(cny).join(" – ¥");
+  };
+  const scenePicker=(options={},locked=false)=>`<label>录音场景
+    <select name="acoustic_scene" ${locked?"disabled":""}>
+      <option value="far_field">远场 · 桌面或会议录音</option>
+      <option value="near_field" ${options.acoustic_scene==="near_field"?"selected":""}>近场 · 贴近麦克风</option>
+    </select></label>`;
+  const contextNotice=p=>p.engine==="qwen4"
+    ? (p.acoustic_scene==="near_field"?"按近场录音处理。":"按远场录音处理。")+
+      (p.carry_context?"从第二片起，另附同一录音上一片转写末尾最多 320 字，续转时也会附带。":"不附上一片文字。")
+    : "";
+  const estimateBasis=engine=>engine==="qwen4"
+    ? "按完整音频时长（含静音）计费，北京地域参考单价 ¥0.0002/秒（约 ¥0.72/小时）。热词与上下文增强不计费，未扣除免费额度，最终以千问账单为准。"
+    : "每百万输入、输出 Token 分别按 ¥0.8、¥2.7 估算，每秒假设输入 12–20、输出 2–10 Token。未扣除免费额度，实际费用可能超出估算范围，以服务账单为准。";
   const HY_ENGINES=[
     {value:"16k_zh_large", note:"大模型版 · 推荐"},
     {value:"16k_zh_en_2.0", note:"中英与多方言大模型"},
@@ -122,18 +139,18 @@
     const risks=(data.active_risks||[]).map(r=>`<div class="rv-callout"><strong>重复计费提醒</strong>：${esc(r.name)} · ${esc(r.reason)}</div>`).join("");
     const models=(data.by_model||[]).map(m=>`<div class="asr-usage-row">
       <span><strong>${esc(m.model)}</strong> · ${m.runs} 次 · ${m.requests_sent} 请求</span>
-      <span>预计 ¥${cny(m.estimate_low)}–¥${cny(m.estimate_high)}${m.has_reported ? ` · 回报 ${m.total_tokens} Token（约 ¥${cny(m.reported_cny)}）` : ""}</span>
+      <span>预计 ${m.estimate_low===m.estimate_high ? `¥${cny(m.estimate_low)}` : `¥${cny(m.estimate_low)}–¥${cny(m.estimate_high)}`}${m.has_reported ? (m.model==="qwen-audio-4-asr" ? ` · 回报 ${m.duration || 0} 秒（约 ¥${cny(m.reported_cny)}）` : ` · 回报 ${m.total_tokens} Token（约 ¥${cny(m.reported_cny)}）`) : ""}</span>
     </div>`).join("");
     const recs=(data.by_recording||[]).slice(0,12).map(r=>`<div class="asr-usage-row">
       <span>${esc(r.name)} · ${r.runs} 次整稿${r.segment_runs ? ` / ${r.segment_runs} 次局部` : ""}${r.risks.length ? " · 有风险" : ""}</span>
-      <span>预计 ¥${cny(r.estimate_low)}–¥${cny(r.estimate_high)}${r.has_reported ? ` · 约 ¥${cny(r.reported_cny)}` : ""}</span>
+      <span>预计 ${r.estimate_low===r.estimate_high ? `¥${cny(r.estimate_low)}` : `¥${cny(r.estimate_low)}–¥${cny(r.estimate_high)}`}${r.has_reported ? ` · 约 ¥${cny(r.reported_cny)}` : ""}</span>
       ${r.risks.length ? `<small>${esc(r.risks.join(" "))}</small>` : ""}
     </div>`).join("");
     return `<div class="asr-usage-box">
       ${risks}
       ${models ? `<strong>按模型汇总</strong>${models}` : ""}
       ${recs ? `<strong>按录音核对</strong>${recs}` : ""}
-      <small>回报费用按北京地域每百万输入 ¥0.8 / 输出 ¥2.7 换算，未含免费额度或折扣，最终以千问账单为准。</small>
+      <small>千问 3.1 按北京地域每百万输入 ¥0.8 / 输出 ¥2.7 换算，千问 4 ASR 按 ¥0.0002/秒换算。未扣除免费额度或折扣，最终以千问账单为准。</small>
     </div>`;
   }
 
@@ -249,6 +266,7 @@
           const folder=prior?.folder || draft?.folder || preferred;
           const mode=prior?.mode || draft?.mode || "speakers";
           const speakerCount=prior?.speaker_count ?? draft?.speaker_count ?? "";
+          const clipOptions=prior || draft || {};
           const allHotwords=(data.glossary || []).map(g=>g.term);
           const selectedHotwords=prior ? (prior.hotwords || []) : (draft?.hotwords ?? allHotwords);
           if(prior?.workspace)workspace=prior.workspace;
@@ -278,6 +296,7 @@
             <div class="asr-grid">
               <label>转写模式<select name="engine" ${prior?"disabled":""}>
                 <option value="filetrans">整段转写（Filetrans）</option>
+                <option value="qwen4">分片转写（千问 4 ASR）</option>
                 <option value="flash">分片转写（Flash）</option>
               </select></label>
               <label>转写方式<select name="mode" ${prior?"disabled":""}></select></label>
@@ -290,6 +309,11 @@
                 <input name="speaker_count" type="number" min="2" max="100" step="1" inputmode="numeric"
                   placeholder="留空自动识别（2–100）" value="${esc(String(speakerCount))}" ${prior?"disabled":""} />
               </label>
+            </div>
+            <div data-qwen4 hidden>
+              ${scenePicker(clipOptions,!!prior)}
+              <label class="asr-hotword-item"><input type="checkbox" name="carry_context" ${clipOptions.carry_context===false?"":"checked"} ${prior?"disabled":""}/>
+                附带同一录音上一片的末尾文字，最多 320 字</label>
             </div>
             <small data-mode></small>
             ${prior ? (selectedHotwords.length ? `<small>本次续转沿用原任务热词：${esc(selectedHotwords.join("、"))}</small>` : "") : renderHotwordPicker(data.glossary, selectedHotwords)}
@@ -349,7 +373,8 @@
           }
           function syncModeOptions(preferredMode){
             const isLong=engEl.value==="filetrans";
-            const options=isLong
+            const isV4=engEl.value==="qwen4";
+            const options=(isLong || isV4)
               ? [["speakers","区分说话人"],["both","保留方言并区分说话人"],["dialect","保留方言原话"]]
               : [["speakers","区分说话人"],["dialect","保留方言原话"]];
             modeEl.innerHTML=options.map(([v,t])=>`<option value="${v}">${t}</option>`).join("");
@@ -358,7 +383,9 @@
           }
           function syncHints(){
             const isLong=engEl.value==="filetrans";
+            const isV4=engEl.value==="qwen4";
             const m=modeEl.value;
+            find("[data-qwen4]").hidden=!isV4;
             const showCount=isLong && (m==="speakers" || m==="both");
             spWrap.hidden=!showCount;
             if(!showCount)spInput.value="";
@@ -369,12 +396,20 @@
                 : m==="speakers"
                   ? "整段单声道区分说话人（编号整段一致）；超过 2 小时存在失败风险。"
                   : "同时发送保留方言与整段说话人分离参数；超过 2 小时存在失败风险，真实方言表现需回听核实。")
-              : (m==="dialect"
-                ? "优先保留方言表达，不自动标注说话人。"
-                : "选择此项时无法同时保留方言设置。说话人编号只在各片段内有效，请回听核实。");
+              : isV4
+                ? (m==="dialect"
+                  ? "千问 4 ASR 尽量保留方言原话，不标注说话人。"
+                  : m==="speakers"
+                    ? "千问 4 ASR 区分说话人。编号只在各片段内有效，请回听核实。"
+                    : "千问 4 ASR 同时保留方言与区分说话人。编号只在各片段内有效，请回听核实。")
+                : (m==="dialect"
+                  ? "优先保留方言表达，不自动标注说话人。"
+                  : "选择此项时无法同时保留方言设置。说话人编号只在各片段内有效，请回听核实。");
             find("[data-prep-note]").textContent=isLong
               ? "先在本机转成单声道并估算费用。下一步确认后才会临时上传副本并交千问异步转写。仅需本机回听请直接使用「关联录音」。"
-              : "先在本机切片、估算费用。下一步确认后才会把录音发给千问。仅需本机回听可直接使用「关联录音」。";
+              : isV4
+                ? "先在本机切片（每片 ≤ 220 秒）并按时长估算费用。下一步确认后才会把录音和所选内容发送给千问 4 ASR。"
+                : "先在本机切片、估算费用。下一步确认后才会把录音发给千问。仅需本机回听可直接使用「关联录音」。";
           }
           syncModeOptions(mode);
           engEl.onchange=()=>syncModeOptions(modeEl.value);
@@ -450,7 +485,10 @@
             workspace=form.elements.workspace.value.trim();
             const chosenEngine=engEl.value;
             const hotwords=getHotwords();
+            const clipFields=chosenEngine==="qwen4" ? {acoustic_scene:form.elements.acoustic_scene.value,
+              carry_context:form.elements.carry_context.checked} : {};
             draft={
+              ...clipFields,
               engine:chosenEngine,
               mode:modeEl.value,
               folder:folderEl.value,
@@ -468,14 +506,14 @@
                 confirmBatchPlan(batchPlan.key_configured);
               } else if(chosen.length>1){
                 const body=new FormData();
-                for(const [k,v] of Object.entries({project,workspace,engine:draft.engine,mode:draft.mode,folder:draft.folder,speaker_count:draft.speaker_count,hotwords:JSON.stringify(hotwords)}))body.append(k,v);
+                for(const [k,v] of Object.entries({project,workspace,...draft,hotwords:JSON.stringify(hotwords)}))body.append(k,v);
                 for(const f of chosen)body.append("recording",f);
                 batchPlan=await api(`${base}batch-preview?engine=${encodeURIComponent(chosenEngine)}`,{method:"POST",body});
                 if(!form.isConnected)return release();
                 confirmBatchPlan(batchPlan.key_configured);
               } else {
                 const body=new FormData();
-                for(const [k,v] of Object.entries({project,workspace,resume,engine:draft.engine,mode:draft.mode,folder:draft.folder,speaker_count:draft.speaker_count,hotwords:JSON.stringify(hotwords),recording:chosen[0]}))body.append(k,v);
+                for(const [k,v] of Object.entries({project,workspace,resume,...draft,hotwords:JSON.stringify(hotwords),recording:chosen[0]}))body.append(k,v);
                 plan=await api(`${base}preview?engine=${encodeURIComponent(chosenEngine)}`,{method:"POST",body});
                 if(!form.isConnected)return release();
                 confirmPlan(plan.key_configured, prior);
@@ -502,20 +540,20 @@
               <span>转写模式</span><b>${esc(engineLabel(b.engine))} · ${esc(modeSummary)}</b>
               <span>本次执行</span><b>${b.runnable_count} 份${b.done_count?` · 已完成 ${b.done_count} 份`:""}${b.skipped_count?` · 跳过 ${b.skipped_count} 份`:""}</b>
               ${b.runnable_count ? `<span>合计范围</span><b>${clock(b.total_duration_ms)} · ${b.total_requests} 次请求</b>
-              <span>预估费用</span><b>${b.total_requests ? "约 ¥"+b.estimate.map(cny).join(" – ¥") : "无新增转写费用"}</b>` : ""}
+              <span>预估费用</span><b>${b.total_requests ? estimateText(b.estimate) : "无新增转写费用"}</b>` : ""}
             </div>
             <div class="asr-batch-list">${rows}</div>
             ${b.batch_duplicate_count ? `<div class="rv-callout">本批已跳过 ${b.batch_duplicate_count} 份内容相同的录音。若需另存版本，请单独选择。</div>` : ""}
             ${b.recovery_count ? `<div class="rv-callout">${b.recovery_count} 份已有成稿，仅在本机核对并同步，不重复发送。</div>` : ""}
             ${b.duplicate_count ? `<div class="rv-callout">其中 ${b.duplicate_count} 份录音在项目内已有转录稿。继续转写将另存新稿不覆盖旧稿，对比后请勿重复计入研究资料。</div>` : ""}
             ${b.will_queue ? `<div class="rv-callout">当前有转写任务正在进行，确认后本批录音将排入通知中心按顺序执行，等待期间可随时取消排队。</div>` : ""}
-            ${b.total_requests ? `<div class="rv-callout">待转写录音将按顺序发送至千问（北京）· ${esc(b.model)}。${esc(hotwordsDisclosure(b.hotwords))}不发送文件名和无关资料。可随时在通知中心暂停，失败项保留进度。</div>` : ""}
+            ${b.total_requests ? `<div class="rv-callout">待转写录音将按顺序发送至千问（北京）· ${esc(b.model)}。${contextNotice(b)}${esc(hotwordsDisclosure(b.hotwords))}不发送文件名和无关资料。可随时在通知中心暂停，失败项保留进度。</div>` : ""}
             ${b.needs_key ? `<label>千问 API Key
               <input type="password" name="key" autocomplete="off" spellcheck="false" ${configured?"":"required"}
                 placeholder="${configured?"留空使用后台已配置的密钥":"仅本次批量任务使用，不写入资料库"}" />
             </label>` : ""}
             <details><summary>服务地址与估算依据</summary>
-              <small>${esc(b.endpoint)}<br/>每百万输入、输出 Token 分别按 ¥0.8、¥2.7 估算，每秒假设输入 12–20、输出 2–10 Token。未扣除免费额度，以服务账单为准。</small>
+              <small>${esc(b.endpoint)}<br/>${esc(estimateBasis(b.engine))}</small>
             </details>
             <div class="modal-footer">${close}<button type="button" class="btn btn-secondary" data-back>返回</button>
               ${b.can_start ? start(localOnly ? "确认补同步" : b.will_queue ? `确认并加入队列（${b.runnable_count} 份）` : `确认批量转写（${b.runnable_count} 份）`) : ""}</div>`);
@@ -587,7 +625,7 @@
               </label>`;
             submitLabel="确认上传并整段转写";
           } else {
-            actionBlock=`<div class="rv-callout">将把${p.done?"剩余片段":"所选整份录音"}分片发送至千问（北京）· ${esc(p.model)}。不发送文件名和项目资料。${esc(hwNote)}请确认有权外发。${resume || p.done?"未收到完整答复的请求可能已计费。":""}</div>
+            actionBlock=`<div class="rv-callout">将把${p.done?"剩余片段":"所选整份录音"}分片发送至千问（北京）· ${esc(p.model)}。${contextNotice(p)}不发送文件名和无关资料。${esc(hwNote)}请确认有权外发。${resume || p.done?"未收到完整答复的请求可能已计费。":""}</div>
               <label>千问 API Key
                 <input type="password" name="key" autocomplete="off" spellcheck="false" ${configured?"":"required"}
                   placeholder="${configured?"留空使用后台已配置的密钥":"仅本次任务使用，不写入资料库"}" />
@@ -597,7 +635,7 @@
           const showEstimate=!blocked && (uploadNeeded || (!isLong && count>0));
           const detailsLines=[
             esc(p.endpoint),
-            "每百万输入、输出 Token 分别按 ¥0.8、¥2.7 估算，每秒假设输入 12–20、输出 2–10 Token。未扣除免费额度，实际费用可能超出估算范围，以服务账单为准。",
+            esc(estimateBasis(p.engine)),
           ];
           if(p.hotwords && p.hotwords.length){
             detailsLines.push("获准发送的项目热词：" + esc(p.hotwords.join("、")));
@@ -612,7 +650,7 @@
               <span>录音范围</span><b>${isLong ? `整段 ${clock(p.duration_ms)}` : `${p.done} / ${p.total} 片`}</b>
               ${!isLong && count ? `<span>本次发送</span><b>${span} · ${count} 次请求</b>` : ""}
               ${pollingOnly ? `<span>当前进度</span><b>已提交云端，仅查询结果</b>` : ""}
-              ${showEstimate ? `<span>预估费用</span><b>约 ¥${p.estimate.map(cny).join(" – ¥")}</b>` : ""}
+              ${showEstimate ? `<span>预估费用</span><b>${estimateText(p.estimate)}</b>` : ""}
             </div>
             ${existingHtml}
             ${p.will_queue && !blocked ? `<div class="rv-callout">当前有转写任务正在进行，确认后将排入通知中心按顺序执行，等待期间可随时取消排队。</div>` : ""}
@@ -728,17 +766,31 @@
               <label>结束时间<input name="end" required value="${esc(clock(Math.round(endSec*1000)))}" placeholder="00:00:15" /></label>
             </div>
             <div class="asr-grid">
-              <label>识别方式<select name="mode">
-                <option value="speakers" selected>区分说话人</option>
-                <option value="dialect">保留方言原话</option>
+              <label>千问模型<select name="engine">
+                <option value="flash">千问 3.1 Flash（qwen-audio-3.1-asr-flash）</option>
+                <option value="qwen4">千问 4 ASR（qwen-audio-4-asr）</option>
               </select></label>
-              <label>千问业务空间 ID（选填）<input name="workspace" maxlength="128" autocomplete="off" spellcheck="false"
-                placeholder="留空直连北京域名，或填空间 ID" title="留空直连北京标准域名，或填 llm-/ws- 空间 ID" value="${esc(data.workspace || "")}" /></label>
+              <label>识别方式<select name="mode"></select></label>
+              <div data-qwen4 hidden>${scenePicker()}</div>
             </div>
+            <label>千问业务空间 ID（选填）<input name="workspace" maxlength="128" autocomplete="off" spellcheck="false"
+              placeholder="留空直连北京域名，或填空间 ID" title="留空直连北京标准域名，或填 llm-/ws- 空间 ID" value="${esc(data.workspace || "")}" /></label>
             ${renderHotwordPicker(data.glossary, (data.glossary || []).map(g=>g.term))}
             <small>只截取所选时间段（最多 220 秒）发送给千问重新识别。结果仅用于对照，不会自动改写原稿。</small>
             <div class="modal-footer">${close}<button type="submit" class="btn btn-primary">核对时段与费用</button></div>`);
           bindTabs(data);
+          const segEngEl=form.elements.engine;
+          const segModeEl=form.elements.mode;
+          const syncSegModes=preferred=>{
+            find("[data-qwen4]").hidden=segEngEl.value!=="qwen4";
+            const opts=segEngEl.value==="qwen4"
+              ? [["both","保留方言并区分说话人"],["speakers","区分说话人"],["dialect","保留方言原话"]]
+              : [["speakers","区分说话人"],["dialect","保留方言原话"]];
+            segModeEl.innerHTML=opts.map(([v,t])=>`<option value="${v}">${t}</option>`).join("");
+            segModeEl.value=opts.some(([v])=>v===preferred) ? preferred : opts[0][0];
+          };
+          syncSegModes("speakers");
+          segEngEl.onchange=()=>syncSegModes(segModeEl.value);
           const getHotwords=wireHotwordPicker(form, (data.glossary||[]).length);
           form.onsubmit=async e=>{
             e.preventDefault();
@@ -753,7 +805,9 @@
             body.append("segment_id",segment.id);
             body.append("start_ms",String(sMs));
             body.append("end_ms",String(eMs));
-            body.append("mode",form.elements.mode.value);
+            body.append("engine",segEngEl.value);
+            if(segEngEl.value==="qwen4")body.append("acoustic_scene",form.elements.acoustic_scene.value);
+            body.append("mode",segModeEl.value);
             body.append("workspace",form.elements.workspace.value.trim());
             body.append("hotwords",JSON.stringify(getHotwords()));
             if(file) body.append("recording",file);
@@ -984,10 +1038,11 @@
           frame(`
             <div class="asr-summary">
               <span>目标位置</span><b>${esc(segment.location)} · ${esc(rangeLabel)}</b>
-              <span>发送方式</span><b>${esc(modeLabel(p.mode))} · 1 次请求</b>
-              <span>预估费用</span><b>约 ¥${p.estimate.map(cny).join(" – ¥")}</b>
+              <span>发送方式</span><b>${esc(engineLabel(p.engine))} · ${esc(modeLabel(p.mode))} · 1 次请求</b>
+              <span>预估费用</span><b>${estimateText(p.estimate)}</b>
             </div>
-            <div class="rv-callout">仅发送 ${esc(rangeLabel)} 这一段录音至千问（北京）· ${esc(p.model)}。${esc(hotwordsDisclosure(p.hotwords))}原稿保持不变。</div>
+            <div class="rv-callout">仅发送 ${esc(rangeLabel)} 这一段录音至千问（北京）· ${esc(p.model)}。${esc(hotwordsDisclosure(p.hotwords))}${contextNotice(p)}原稿保持不变。</div>
+            <details><summary>服务地址与估算依据</summary><small>${esc(p.endpoint)}<br/>${esc(estimateBasis(p.engine))}</small></details>
             <label>千问 API Key
               <input type="password" name="key" autocomplete="off" spellcheck="false" ${p.key_configured?"":"required"}
                 placeholder="${p.key_configured?"留空使用后台已配置的密钥":"仅本次重转使用，不写入资料库"}" />
@@ -1019,9 +1074,11 @@
         }
         function showResult(res, rangeLabel){
           const newText=(res.text || "").trim();
-          const usageNote=res.usage?.total_tokens
-            ? `回报 ${res.usage.total_tokens} Token${res.reported_cny!=null ? `（约 ¥${cny(res.reported_cny)}）` : ""}`
-            : `预计 ¥${res.estimate.map(cny).join(" – ¥")}`;
+          const usageNote=res.model==="qwen-audio-4-asr" && res.usage?.duration!=null
+            ? `回报 ${res.usage.duration} 秒${res.reported_cny!=null ? `（约 ¥${cny(res.reported_cny)}）` : ""}`
+            : res.usage?.total_tokens
+              ? `回报 ${res.usage.total_tokens} Token${res.reported_cny!=null ? `（约 ¥${cny(res.reported_cny)}）` : ""}`
+              : estimateText(res.estimate);
           frame(`
             <div class="asr-compare-box">
               <div class="asr-compare-card"><span>当前原稿（保持不变）</span><div>${esc(segment.original)}</div></div>
@@ -1126,7 +1183,7 @@
     if(!pane || pane.childElementCount)return;
     pane.innerHTML=`<form id="asr-settings" class="modal-form rv-form" autocomplete="off">
       <strong>千问语音转录 · 华北 2（北京）</strong>
-      <span class="review-caption">用于千问分片转写、整段转写与局部重转。与文字清洗的模型设置分开。</span>
+      <span class="review-caption">整段转写使用 Filetrans，分片和局部重转可选千问 4 ASR 或 Flash。与文字清洗的模型设置分开。</span>
       <label>业务空间 ID / 接入地址（选填）<input name="workspace" maxlength="128" autocomplete="off" spellcheck="false" placeholder="留空直连北京域名，或填空间 ID" title="留空直连北京标准域名；也可填 llm-/ws- 空间 ID 或官方地址"></label>
       <label>千问 API Key<input type="password" name="key" autocomplete="off" maxlength="512" spellcheck="false" placeholder="sk- 开头的千问北京地域 API Key"></label>
       <small>默认保存在本机系统钥匙串/安全凭据库中（重启软件不丢失），不写入资料库配置与备份包，可随时清除。保存时不联网，开始转写前会单独确认录音范围、热词和费用。</small>

@@ -43,7 +43,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from paper_rag import recognition_guard, sync_locks, source_roles
+from paper_rag import recognition_guard, sync_locks, source_roles, review_runtime
 from paper_rag import backup, materials, scan_pages, evidence_store, page_ocr
 from paper_rag.evidence_routes import Evidence
 from paper_rag.clipper import _get_dest_lock, import_clipped_item, unpacked_clipper_origin, validate_downloads_pdf_path
@@ -1378,6 +1378,8 @@ def create_app(
                     "warnings": document_issue(warnings)[1],
                     "suppressed_warnings": document_issue(suppressed_warnings)[1],
                     "annotation": ann,
+                    "draft_label": (source_roles.LABELS.get(source_roles.basis(rel_path, ann), "")
+                                    if kb == "primary" else ""),
                     "draft_hint": (source_roles.basis(rel_path, {"material_kind": ann.get("material_kind")})
                                    if kb == "primary" else ""),
                     "preview_kind": preview_kind,
@@ -2093,9 +2095,19 @@ def create_app(
             if task_started and not task_settled:
                 task_tracker.fail_task(tid, "任务已取消或异常中断")
 
+    @contextlib.contextmanager
     def _mutation_lock(kb):
         local = active_engine._primary_sync_lock if kb == "primary" else active_engine._theory_sync_lock
-        return sync_locks.mutation_lock(active_engine.config, kb, local)
+        # A second Studio must not acquire a new review between uses_material
+        # and the move. Only admission is shared, not the long-running job.
+        admission = (sync_locks.hold(active_engine.config.index_dir, "admission")
+                     if kb == "primary" else contextlib.nullcontext(True))
+        with admission as admitted:
+            if not admitted:
+                yield False
+                return
+            with sync_locks.mutation_lock(active_engine.config, kb, local) as owns:
+                yield owns
 
     def _project_mutation(project):
         return sync_jobs.project_mutation(active_engine.config, project, active_engine._primary_sync_lock)
@@ -2473,6 +2485,14 @@ def create_app(
             sub_kb = _sanitize_sub_kb(sub_kb_raw)
             if not sub_kb:
                 return _err("子知识库名称不能为空。")
+            if kb == "primary" and source_roles.output_folder([sub_kb]):
+                # Re-check under the same project mutation guard as mkdir.
+                # Do not overwrite a description, even on a repeated request.
+                previous = source_roles.output_folder(
+                    f.name for f in root.iterdir() if not f.is_symlink() and not f.is_junction() and f.is_dir()
+                )
+                if previous:
+                    return JSONResponse({"ok": True, "sub_kb": previous, "reused": True})
             target_dir = check_unlinked(root / sub_kb, root)
             target_dir.mkdir(parents=True, exist_ok=True)
             setting = active_engine.studio_store.upsert_sub_kb_setting(
@@ -2548,6 +2568,8 @@ def create_app(
                 if not owns:
                     return _err(sync_locks.MUTATION_BUSY, 409)
                 root, _ = _resolve_scope_root(active_engine, kb, project, require_writable=True)
+                if kb == "primary" and review_jobs.uses_material(project, [old_sub], folder=True):
+                    return _err("清洗正在使用这个子库中的资料，请等任务完成或停止后再重命名。", 409)
                 src_dir = check_unlinked(root / old_sub, root)
                 dst_path = root / new_sub
                 check_unlinked(dst_path, root)
@@ -2626,8 +2648,6 @@ def create_app(
 
         try:
             async with review_jobs.lock if kb == "primary" else contextlib.nullcontext():
-                if kb == "primary" and review_jobs.uses_material(project, [old_sub], folder=True):
-                    return _err("清洗正在使用这个子库中的资料，请等任务完成或停止后再重命名。", 409)
                 return await anyio.to_thread.run_sync(_do_subkb_rename)
         except PermissionError as exc:
             return _err(exc, 403, action="save")
@@ -2817,6 +2837,8 @@ def create_app(
 
         def _do_project_rename() -> JSONResponse:
             with _project_mutation(old_proj) as owns:
+                if owns and review_runtime.active(active_engine, old_proj):
+                    return _err(review_runtime.BUSY, 409)
                 if not owns:
                     return _err(sync_locks.MUTATION_BUSY, 409)
                 active_engine.reload_config_if_changed()
@@ -2927,6 +2949,8 @@ def create_app(
 
         def _do_delete() -> JSONResponse:
             with _project_mutation(proj) as owns:
+                if owns and review_runtime.active(active_engine, proj):
+                    return _err(review_runtime.BUSY, 409)
                 if not owns:
                     return _err(sync_locks.MUTATION_BUSY, 409)
                 active_engine.reload_config_if_changed()
@@ -3130,7 +3154,7 @@ def create_app(
             project = None
         req_tid = _get_client_task_id(request, body)
         background = body.get("background", False)
-        if type(background) is not bool:
+        if type(background) is not bool and background != "auto":
             return _err("请选择是否在后台执行。")
         try:
             options = dict(
@@ -3140,7 +3164,7 @@ def create_app(
             )
             if background:
                 data = await anyio.to_thread.run_sync(
-                    lambda: sync_jobs.submit(active_engine, background=True, executor=sync_executor, **options)
+                    lambda: sync_jobs.submit(active_engine, background=background, executor=sync_executor, **options)
                 )
                 return JSONResponse(data, headers={"Cache-Control": "no-store"})
             tid, created = await anyio.to_thread.run_sync(lambda: sync_jobs.reserve(active_engine, **options))

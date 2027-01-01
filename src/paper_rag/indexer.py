@@ -42,6 +42,7 @@ from paper_rag.reranker import DEFAULT_RERANKER_MODEL, LocalReranker, RerankerPr
 from paper_rag.store import KnowledgeBaseStore, SearchHit, normalize_nfc
 from paper_rag.studio_db import (
     PRIMARY_STARTER_SUBKBS,
+    PRIMARY_OUTPUT_SUBKB,
     is_policy_path,
     THEORY_STARTER_SUBKBS,
     StudioStore,
@@ -662,7 +663,7 @@ class DualKnowledgeEngine:
             )
         return created
 
-    def seed_primary_project_templates(self, project: str) -> list[str]:
+    def seed_primary_project_templates(self, project: str, *, preserve_existing=False) -> list[str]:
         self.reload_config_if_changed()
         clean_project = validate_project_name(project)
         projects = self.config.resolve_primary_projects()
@@ -675,10 +676,15 @@ class DualKnowledgeEngine:
         proj_dir = candidate_dir.resolve()
         if not is_path_within(proj_dir, primary_root) or proj_dir == primary_root:
             raise ValueError(f"项目目录越界：{project!r}")
+        existing = proj_dir.is_dir()
         proj_dir.mkdir(parents=True, exist_ok=True)
-
+        output = source_roles.output_folder(_discover_sub_kb_dirs(proj_dir, max_depth=1))
         created: list[str] = []
         for name, desc, target in PRIMARY_STARTER_SUBKBS:
+            # Installers also seed 'default' during upgrades. Adding this new
+            # folder to an existing project is a deliberate Studio action.
+            if name == PRIMARY_OUTPUT_SUBKB and (output or existing and preserve_existing):
+                continue
             d = proj_dir / name
             if not d.exists():
                 d.mkdir(parents=True, exist_ok=True)
@@ -2986,6 +2992,8 @@ class DualKnowledgeEngine:
                     "is_external_mount": is_ext,
                     "read_only": is_ext,
                     "file_count": len(p_files),
+                    "working_draft_count": sum(bool(f["draft_label"]) for f in p_files),
+                    "output_sub_kb": source_roles.output_folder(p_dirs),
                     "root_file_count": sum(1 for f in p_files if not f["sub_kb"]),
                     "pending_sync_count": p_pending,
                     "warning_count": sum(1 for f in p_files if f["has_warning"]),
@@ -2999,6 +3007,7 @@ class DualKnowledgeEngine:
             "summary": {
                 "theory_file_count": len(t_files),
                 "primary_file_count": total_p_files,
+                "working_draft_count": sum(p["working_draft_count"] for p in primary_projects),
                 "pending_sync_count": t_pending + total_p_pending,
                 **({"ocr_items": ocr_items} if include_ocr else {}),
                 "warning_count": sum(1 for f in t_files if f["has_warning"])

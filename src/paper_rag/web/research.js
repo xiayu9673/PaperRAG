@@ -316,6 +316,7 @@
     function issueNotes(issues){
       const reasons=new Set(issues.map(x=>x.reason));
       const out=[];
+      if(reasons.delete("working_draft"))out.push("作者成果仅供写作对照，请另核原始出处。原有判断已保留。");
       if(reasons.delete("pending_index"))out.push("检索索引还没准备好。请同步知识库，确认稿可在批量发布中更新检索。");
       if(reasons.delete("needs_recheck"))out.push("旧记录不足以判断原文是否变化，请核对原稿和引用位置。");
       if(reasons.delete("stale"))out.push("原稿、版本或引用位置已不匹配，请重新核对。");
@@ -711,11 +712,12 @@
         <div id="paper-quote-rows"></div></details>`;
     }
     function quoteRow(q){
-      const status=q.status==="short_term" ? "未查库，请按语境判断是否要核对"
+      const status=q.evidence_status==="working_draft" ? "作者成果中有同文，请另核原始出处"
+        : q.status==="short_term" ? "未查库，请按语境判断是否要核对"
         : q.source_match && q.in_ledger ? "研究记录有同文，请核对稿中出处"
         : q.status==="binding_review" ? "本处依据待核，请回看已登记位置，不要用其他同文替代"
         : q.status==="kb_exact_match" ? "库内有同文，尚未登记入研究本，请核对出处与发言人"
-        : q.status==="kb_original_only" ? "仅原始转录命中，请确认校对稿"
+        : (q.status==="kb_original_only" || q.status==="original_only") ? "仅原始转录命中，请回听并确认校对稿"
         : q.status==="draft_only" ? "仅命中未发布清洗草稿，定稿前须发布"
         : (q.status==="ambiguous" || q.status==="kb_ambiguous") ? "多处可能对应，请核对"
         : q.status==="not_found_in_kb" ? "双库未检索到精确原话，请核查是否转述或改写"
@@ -725,7 +727,7 @@
       return `<article><b>${where}</b><p>${esc(q.quote)}</p>
         <p class="paper-hint">${join([status,q.relative_path,q.location,q.speaker])}</p>
         ${q.candidates?.length?`<details><summary>查看候选出处</summary>${q.candidates.map(x=>
-          `<p>${join([x.kb==="primary"?"一手资料":"理论文献",x.relative_path,edition(x)])}</p>`).join("")}</details>`:""}</article>`;
+          `<p>${join([x.kb==="primary"?"一手资料":"理论文献",x.relative_path,edition(x),x.source_notice])}</p>`).join("")}</details>`:""}</article>`;
     }
     function bindQuotes(){
       const picker=el("quote-view");
@@ -953,7 +955,8 @@
           [label(x.state)+" · "+label(x.kind)+"　"+x.title,x.statement,
            x.scope_limit&&"适用范围　"+x.scope_limit,
            x.references.length&&"依据用途　"+x.references.map((r,n)=>(n+1)+" "+(r.role||"待核")+
-             (x.issues.some(t=>t.number===n+1)?"（需重核）":"")).join("、"),
+             (x.issues.some(t=>t.number===n+1&&t.reason==="working_draft")?"（作者成果，需另核原始出处）":
+              x.issues.some(t=>t.number===n+1)?"（需重核）":"")).join("、"),
            x.next_step&&"下一步　"+x.next_step].filter(Boolean).join("\n"))].join("\n\n");
         const options=brief.entries.filter(e=>mayShare(e)&&e.public_note&&!e.issues.length);
         const id=selected;

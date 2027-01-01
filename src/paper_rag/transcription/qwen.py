@@ -15,6 +15,9 @@ from paper_rag.feedback import InputProblem
 logger = logging.getLogger("paper_rag.transcription")
 
 MODEL = "qwen-audio-3.1-asr-flash"
+MODEL_V4 = "qwen-audio-4-asr"
+DURATION_RATE_CNY = 0.0002
+MAX_CONTEXT_CHARS = 360
 BAD_RESULT = "千问未返回完整的转写结果。请核对网络和服务状态，再继续未完成的片段。"
 STANDARD_HOST = "dashscope.aliyuncs.com"
 QIANWEN_BEIJING_HOST = "cn-beijing.maas.qianwenaiapi.com"
@@ -89,10 +92,26 @@ def endpoint(workspace: str) -> str:
             "/api/v1/services/aigc/multimodal-generation/generation")
 
 
-def estimate(seconds: float) -> list[float]:
+def estimate(seconds: float, model: str = MODEL) -> list[float]:
+    if model == MODEL_V4:
+        # Qwen-Audio-4-ASR bills by complete input audio duration (CNY 0.0002/s in Beijing).
+        cost = round(max(0.0, seconds) * DURATION_RATE_CNY, 5)
+        return [cost, cost]
     # CNY per million input/output tokens. Budget scenarios, not a quota or promise.
     return [round(seconds * (i * 0.8 + o * 2.7) / 1_000_000, 5)
             for i, o in ((12, 2), (20, 10))]
+
+
+def _build_messages(data: str, context_text: str | None = None) -> list[dict]:
+    messages: list[dict] = []
+    ctx = " ".join(str(context_text or "").split()).strip()
+    if ctx:
+        # Official Qwen-Audio-4-ASR context limit: <= 400 chars per user+assistant round.
+        ctx = ctx[-MAX_CONTEXT_CHARS:]
+        messages.append({"role": "user", "content": [{"type": "input_text", "text": ctx}]})
+        messages.append({"role": "assistant", "content": [{"type": "text", "text": "已记录上文。"}]})
+    messages.append({"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": data}}]})
+    return messages
 
 
 async def _messages(response: httpx.Response) -> AsyncIterator[dict]:
@@ -114,7 +133,7 @@ def _pieces(s: dict, clip: int, offset: int, limit: int, speakers: bool) -> list
     if not text.strip():
         return []
     speaker = s.get("speaker_id")
-    who = f"片段 {clip} · 说话人 {speaker}" if speakers and type(speaker) is int else ""
+    who = f"片段 {clip} · 说话人 {speaker}" if speakers and type(speaker) is int and speaker >= 0 else ""
 
     def row(content, first, last, accuracy):
         return dict(text=content, speaker=who, start_ms=offset + first, end_ms=offset + last,
@@ -149,16 +168,30 @@ def _pieces(s: dict, clip: int, offset: int, limit: int, speakers: bool) -> list
 
 async def recognize(wav: bytes, workspace: str, key: str, mode: str,
                     clip: int, offset: int, duration: int, *,
-                    hotwords: list[str] | None = None, transport=None) -> dict:
+                    model: str = MODEL,
+                    hotwords: list[str] | None = None,
+                    context_text: str | None = None,
+                    acoustic_scene: str | None = None,
+                    transport=None) -> dict:
     data = "data:audio/wav;base64," + base64.b64encode(wav).decode("ascii")
-    speakers = mode == "speakers"
-    options: dict = {"speaker_diarization_enabled": True} if speakers else {"keep_dialect": True}
+    is_v4 = model == MODEL_V4
+    speakers = mode in ("speakers", "both") if is_v4 else (mode == "speakers")
+    if is_v4:
+        options: dict = {
+            "diarization_enabled": speakers,
+            "keep_dialect": mode in ("dialect", "both"),
+        }
+        if acoustic_scene in ("far_field", "near_field"):
+            options["acoustic_scene"] = acoustic_scene
+        messages = _build_messages(data, context_text)
+    else:
+        options = {"speaker_diarization_enabled": True} if speakers else {"keep_dialect": True}
+        messages = [{"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": data}}]}]
     if hotwords:
         options["vocabulary"] = {term: 4 for term in hotwords}
     body = {
-        "model": MODEL,
-        "input": {"messages": [{"role": "user", "content": [
-            {"type": "input_audio", "input_audio": {"data": data}}]}]},
+        "model": model,
+        "input": {"messages": messages},
         "parameters": {"format": "wav", "sample_rate": "16000", **options},
     }
     headers = {"Authorization": "Bearer " + key, "X-DashScope-SSE": "enable"}
@@ -169,7 +202,7 @@ async def recognize(wav: bytes, workspace: str, key: str, mode: str,
             async with client.stream("POST", endpoint(workspace), json=body, headers=headers) as res:
                 if res.status_code != 200:
                     err_code = _error_code(await res.aread())
-                    logger.warning("Qwen Flash HTTP %s (host=%s, code=%s)", res.status_code, host_for(workspace), err_code or "unknown")
+                    logger.warning("Qwen ASR (%s) HTTP %s (host=%s, code=%s)", model, res.status_code, host_for(workspace), err_code or "unknown")
                 if res.status_code in (401, 403):
                     raise Rejected("千问没有接受本次授权。请核对北京地域的接入地址、密钥和模型权限。")
                 if res.status_code in (402, 429):
@@ -183,7 +216,10 @@ async def recognize(wav: bytes, workspace: str, key: str, mode: str,
                 async for event in _messages(res):
                     if event.get("code") or event.get("error"):
                         raise InputProblem(BAD_RESULT)
-                    out = event["output"]
+                    # Qwen-Audio-4-ASR returns sentence/sentences/text at top level; 3.x nests them under output.
+                    out = event["output"] if isinstance(event.get("output"), dict) else event
+                    if not isinstance(out, dict):
+                        raise InputProblem(BAD_RESULT)
                     # Both text and the diarization array are cumulative. Never
                     # concatenate intermediate hypotheses or count them as receipts.
                     if isinstance(out.get("text"), str):

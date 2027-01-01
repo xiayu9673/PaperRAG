@@ -1797,7 +1797,8 @@
     cursor:"Cursor",
     other:"其他 MCP 智能助手",
   };
-  const jobLabels={running:"进行中",error:"未完成",stopped:"已停止",done:"已完成"};
+  const jobLabels={running:"进行中",error:"未完成",stopped:"已停止",done:"已完成",unknown:"执行状态待核对",
+    partial:"部分完成",pending:"待处理",check:"费用待核对"};
   function setJob(j) {
     job=j;
     recordReviewJob(j);
@@ -1827,7 +1828,7 @@
     const total=j?.total ?? t.total;
     const done=j?.done ?? t.current;
     const added=j?.added ?? t.meta?.added;
-    const controls=active ? shortBtn("data-stop",!j?"停止任务":j.mode==="api"?"停止后续请求":"撤销并停止"):
+    const controls=j?.status==="unknown" || (active && j?.stop_requested) ? "" : active ? shortBtn("data-stop",!j?"停止任务":j.mode==="api"?"停止后续请求":"撤销并停止"):
       t.status==="done"?"":shortBtn("data-resume","仅重试未完成步骤");
     const more=usage || chars || j?.mode==="agent";
     const detail=j?.detail || t.error || t.summary || t.detail;
@@ -1840,7 +1841,7 @@
       ${detail && (!more || t.status!=="done")?`<div class="task-card-detail">${esc(detail)}</div>`:""}
       ${more?`<details><summary>用量明细</summary>
         <div class="review-caption">${detail && t.status==="done"?esc(detail)+"<br>":""}已交给助手 ${esc(chars || 0)} 字<br>
-        ${usage?`已用 Token（模型处理文字的计量单位）<br>输入 ${esc(usage.input_tokens)} / 输出 ${esc(usage.output_tokens)}${usage.cache_tokens==null?"":` / 缓存 ${esc(usage.cache_tokens)}`}`:"Token 用量未提供"}<br>
+        ${usage?`已用 Token（模型处理文字的计量单位）<br>输入 ${esc(usage.input_tokens??"未回报")} / 输出 ${esc(usage.output_tokens??"未回报")}${usage.cache_tokens==null?"":` / 缓存 ${esc(usage.cache_tokens)}`}`:"Token 用量未提供"}<br>
         客户端未提供剩余额度</div></details>`:""}
       ${shortBtn("data-review-open","查看清洗任务")} ${controls} ${dismiss}
     </div>`;
@@ -1856,7 +1857,7 @@
     button.disabled=true;
     try {
       if ("stop" in button.dataset) {
-        const result=await post("job_stop",scope);
+        const result=await post("job_stop",{...scope,task_id:task.task_id});
         recordReviewJob(result.job);
         if(result.job.status==="stopped") flashNotification("已停止","info",result.job.detail);
         if(project===scope.project && state.activeView==="cleaning") watchJob();
@@ -1905,7 +1906,21 @@
   }
   const strengths={none:"关闭",minimal:"最少",low:"低",medium:"中等",high:"高",xhigh:"很高",max:"最大",ultra:"超高",persistent:"持续"};
   const strength=k=>strengths[k] || k;
-  const selection=c=>c ? c.model+" · "+strength(c.effort) : "由客户端决定";
+  const selection=c=>c ? (c.model || "模型未回报")+" · "+(c.effort?strength(c.effort):"强度未回报") : "由客户端决定";
+  async function startWithReceipt(pre,options={}) {
+    const scope={project:pre.project,request_id:pre.request_id};
+    try {
+      return await post("job_start",{...scope,ticket:pre.ticket,confirmed:true,...options});
+    } catch (err) {
+      // The initial reply might have been lost. Never replay a write or
+      // recover the one-time code from the journal.
+      if (!pre.request_id || project!==pre.project) throw err;
+      let saved;
+      try { saved=(await post("job_status",scope)).job; } catch { /* original error below */ }
+      if (!saved || saved.request_id!==pre.request_id) throw err;
+      return {job:saved,recovered:true};
+    }
+  }
   function showPreview(pre, paths) {
     const isAgent=pre.mode==="agent", recipient=isAgent ? clients[pre.agent] : pre.model+" · "+pre.base_url;
     const money=n=>Number(n).toLocaleString("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:5});
@@ -1933,20 +1948,23 @@
       ${!pre.batches&&!pre.checks?'<div class="rv-callout">已完成校对，不再发送访谈文字。</div>':`
       <div class="rv-callout">所选访谈全文及获准的词条和档案摘录将分批交给${isAgent?"助手，助手可能将文字发给云端模型":"上述模型服务"}。不会发送原始录音。请确认有权分享这些内容。</div>`}
       <small class="review-caption">${isAgent?"助手自行安排工具调用，可能消耗订阅额度或产生费用。请使用独立对话，仅开启清洗工具。":"费用按填写的模型单价估算，以服务商实际账单为准。停止后，已发出的请求仍可能计费。"}</small>
+      ${pre.needs_cost_check?'<label class="inline-check rv-warning"><input type="checkbox" name="cost_checked" required />上次请求可能已经计费。我已向服务商核对，确认重新发送未完成批次。</label>':""}
       <div class="modal-footer">${closeBtn}<button class="btn btn-primary" id="review-send" type="submit">${isAgent?"授权本次清洗":"确认并开始"}</button></div>`,
       form=>form.onsubmit=e=>{
         e.preventDefault();
         // Older tasks can have both transcript batches and searches left. Require both screens.
         if(pre.public_queries?.length) return confirmSearch(pre,()=>showPreview(pre,paths));
         guarded(query(form,"#review-send"),async()=>{
-          const result=await post("job_start",{project:pre.project,ticket:pre.ticket,confirmed:true});
+          const result=await startWithReceipt(pre,{cost_checked:form.elements.cost_checked?.checked===true});
           if (project===pre.project && state.activeView==="cleaning") {setJob(result.job);watchJob();}
           else recordReviewJob(result.job);
           if (!form.isConnected) return;
           if(result.prompt && (!pre.launch || result.launch_error)) agentInstructions(result);
           else {
             closeModal();
-            if(!state.tasks.finished.has(result.job.task_id))
+            if(result.recovered) toast(result.job.execution==="manual" && !result.job.claimed && result.job.status==="running"
+              ? "已查回任务。领取指令不能重新显示，请在执行记录停止后重新授权。" : "已查回原任务，未重复提交。","info");
+            else if(!state.tasks.finished.has(result.job.task_id))
               flashNotification("清洗已提交","success","点通知中心查看进度或停止后续请求");
           }
         },form);
@@ -2105,22 +2123,28 @@
     lookup_review_terms:"查阅词表",submit_review_proposals:"回交建议",get_review_progress:"核对进度",finish_review_task:"提交完成"};
   const recordDate=v=>v?new Date(v).toLocaleString("zh-CN",{hour12:false}):"旧任务未记录";
   const recordName=j=>j.mode==="local"?"本机检查":j.mode==="api"?"外部 API":clients[j.agent] || "智能助手";
-  const tokenText=u=>u?`输入 ${u.input_tokens} · 输出 ${u.output_tokens}${u.cache_tokens==null?"":" · 缓存 "+u.cache_tokens}`:"未回报";
+  const tokenText=u=>u?`输入 ${u.input_tokens??"未回报"} · 输出 ${u.output_tokens??"未回报"}${u.cache_tokens==null?"":" · 缓存 "+u.cache_tokens}`:"未回报";
   function runFields(j){
     const tools=Object.entries(j.tools||{}).map(([key,n])=>(reviewTools[key]||key)+" "+n+" 次");
     const way={cli:"独立命令行任务",manual:"复制指令，参数由助手决定",api:"外部 API",handoff:"开放平台转交",web:"独立联网核验"};
     return `<dl class="confirm-fields rv-preview">
       ${row("开始",recordDate(j.started_at))}
+      ${j.worker_label?row("执行后台",(j.external_worker?"其他工作台 · ":"")+"v"+j.runtime_version+" · "+j.worker_label):""}
+      ${j.progress_at?row("最近进展",recordDate(j.progress_at)):""}
+      ${j.status==="running" && j.heartbeat_at?row("最近连接",recordDate(j.heartbeat_at)):""}
+      ${j.request_id?row("请求编号",j.request_id):""}
       ${row("结束",j.ended_at?recordDate(j.ended_at):j.status==="running"?"进行中":"未记录")}
       ${j.mode==="local"?"":row("执行方式",way[j.execution]||"未记录")}
       ${j.choice?row(j.execution==="manual"?"原计划参数":"启动参数",selection(j.choice)):""}
       ${j.api_model?row("请求模型",j.api_model):""}
       ${j.mode==="agent"?row("助手回报的模型与强度",j.reported?selection(j.reported):"未回报"):""}
       ${j.mode==="local"?"":row("校对用量",tokenText(j.usage)+"（以 Token 为单位，表示模型处理的文字量）")}
+      ${j.usage_at?row("用量回报时间",recordDate(j.usage_at)):""}
+      ${j.reported_at?row("模型回报时间",recordDate(j.reported_at)):""}
       ${j.api_calls?row("模型请求",j.api_calls+" 次"):""}
       ${j.include_policy?row("已授权档案摘录",(j.policy_excerpt_count||0)+" 段"):""}
       ${tools.length?row("清洗工具调用",tools.join("，")):""}
-      ${row("网页工具调用",j.web_calls==null?"旧任务未记录":j.web_calls+" 次")}
+      ${j.mode==="agent"?row("网页工具调用",j.web_calls==null?"旧任务未记录":j.web_calls+" 次"):""}
       ${(j.web_usage||[]).map((u,i)=>row("核验 Token "+(i+1),tokenText(u))).join("")}
     </dl>`;
   }
@@ -2186,7 +2210,7 @@
       form.onsubmit=e=>{
         e.preventDefault();
         guarded(query(form,"#review-search-send"),async()=>{
-          const data=await post("job_start",{project:pre.project,ticket:pre.ticket,confirmed:true,confirm_web:true});
+          const data=await startWithReceipt(pre,{confirm_web:true});
           if(project===pre.project && state.activeView==="cleaning"){setJob(data.job);watchJob();}
           if(form.isConnected)closeModal();
           toast(pre.batches||pre.checks?"已开始清洗，完成后将单独联网核验。":"已开始独立联网核验，可在执行记录查看进度或停止。","success");
@@ -2220,13 +2244,19 @@
         }
         const {job:j}=await post("job_record",{project:proj,id});
         if(!form.isConnected||seq!==sequence)return;
-        const controls=j.status==="running"?shortBtn("data-end-record","停止任务"):
+        const controls=j.status==="unknown" && !j.worker_label && j.task_id
+          ?shortBtn(`data-check-inactive data-attempt="${esc(j.task_id)}"`,"我已核实旧任务停止")
+          :j.status==="running"?(j.stop_requested?"":shortBtn(`data-end-record data-attempt="${esc(j.task_id)}"`,"停止任务")):
           ["stopped","error"].includes(j.status)?shortBtn("data-retry-record","仅重试未完成步骤"):"";
         const canCite=segment && j.paths.includes(origin.rel_path) && origin.version===doc?.version && !doc?.stale;
         host.innerHTML=`<div class="rv-line">${shortBtn("data-back-record","‹ 全部记录")}
             <strong>${esc(recordName(j))} · ${esc(jobLabels[j.status])}</strong>${controls}</div>
           <p>${esc(j.detail)} · 已完成 ${j.done}/${j.total} 批 · 新增 ${j.added} 条建议</p>
-          <div class="review-caption">${esc(j.paths.map(displayPath).join("、"))}</div>
+          ${j.documents?.length?`<details><summary>各稿进度 · ${j.documents.length} 份</summary>
+            ${j.documents.map(x=>`<div class="rv-line"><span>${esc(displayPath(x.path))}</span>
+              <small>${esc(jobLabels[x.status]||"待核对")} · ${x.done}/${x.total} 批</small></div>`).join("")}
+            <small>仅统计已回交的批次。待审建议经你确认并发布后才用于正式检索。</small></details>` :
+            `<div class="review-caption">${esc(j.paths.map(displayPath).join("、"))}</div>`}
           ${j.review_pending?`<div class="rv-callout">
             <strong>待确认的公开事项</strong>
             <p>待选事项尚未发送给网页搜索。可以修改、补充或跳过，关闭窗口后保留。</p>
@@ -2276,8 +2306,12 @@
           }else if("skipItems" in d){
             await post("job_skip",{project:proj,id});
             if(project===proj)watchJob();
+          }else if("checkInactive" in d){
+            if(!await confirmAction("记录旧任务已停止？","请先在原工作台或脚本中确认任务已结束。这里只更新本机记录，不会终止外部进程，也不会重发。","已核实停止"))return;
+            await post("job_confirm_inactive",{project:proj,id,task_id:d.attempt,confirmed:true});
+            if(project===proj)watchJob();
           }else if("endRecord" in d){
-            await post("job_stop",{project:proj,id});
+            await post("job_stop",{project:proj,id,task_id:d.attempt});
             if(project===proj)watchJob();
           }else if("retryRecord" in d){
             const {job:previous}=await post("job_status",{project:proj,id});

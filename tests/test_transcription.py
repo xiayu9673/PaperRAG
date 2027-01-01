@@ -2203,4 +2203,247 @@ def test_external_imported_transcript_persistent_audio_bind_move_and_unbind(revi
         assert not (root / service.CACHE / service.AUDIO_CACHE / f"{sha_b}.wav").exists()
 
 
+def test_qwen_audio_4_asr_protocol_and_top_level_response():
+    seen_bodies = []
 
+    def send_sse(request):
+        body = json.loads(request.content.decode("utf-8"))
+        seen_bodies.append(body)
+        # Official Qwen-Audio-4-ASR top-level response (no "output" wrapper)
+        payload = {
+            "sentence": {
+                "sentence_id": 1,
+                "begin_time": 0,
+                "end_time": 1800,
+                "text": "青泉新村推进片区化建设。",
+                "channel_id": 0,
+                "speaker_id": 0,
+                "sentence_end": True,
+            },
+            "text": "青泉新村推进片区化建设。",
+            "sentences": [
+                {
+                    "sentence_id": 1,
+                    "begin_time": 0,
+                    "end_time": 1800,
+                    "text": "青泉新村推进片区化建设。",
+                    "channel_id": 0,
+                    "speaker_id": 0,
+                    "sentence_end": True,
+                }
+            ],
+            "usage": {"duration": 2, "input_tokens": 18, "output_tokens": 0, "total_tokens": 18},
+        }
+        sse = f"data: {json.dumps(payload, ensure_ascii=False)}\n\ndata: [DONE]\n\n"
+        return httpx.Response(200, text=sse, headers={"content-type": "text/event-stream"})
+
+    long_ctx = "上文背景" * 120  # > 400 chars; must be trimmed safely under official limit
+    res = asyncio.run(
+        qwen.recognize(
+            b"RIFF", "ws-1", "secret_test", "both", 2, 220000, 2000,
+            model=qwen.MODEL_V4,
+            hotwords=["青泉新村", "沿河堤"],
+            context_text=long_ctx,
+            acoustic_scene="far_field",
+            transport=httpx.MockTransport(send_sse),
+        )
+    )
+    assert len(seen_bodies) == 1
+    req = seen_bodies[0]
+    assert req["model"] == "qwen-audio-4-asr"
+    params = req["parameters"]
+    assert params["diarization_enabled"] is True
+    assert params["keep_dialect"] is True
+    assert params["acoustic_scene"] == "far_field"
+    assert "speaker_diarization_enabled" not in params
+    assert params["vocabulary"] == {"青泉新村": 4, "沿河堤": 4}
+    msgs = req["input"]["messages"]
+    assert len(msgs) == 3
+    assert msgs[0]["role"] == "user" and msgs[0]["content"][0]["type"] == "input_text"
+    assert msgs[1]["role"] == "assistant" and msgs[1]["content"][0]["type"] == "text"
+    assert msgs[2]["role"] == "user" and msgs[2]["content"][0]["type"] == "input_audio"
+    assert len(msgs[0]["content"][0]["text"]) + len(msgs[1]["content"][0]["text"]) <= 400
+
+    assert res["text"] == "青泉新村推进片区化建设。"
+    assert res["usage"]["duration"] == 2
+    assert len(res["turns"]) == 1
+    assert res["turns"][0]["speaker"] == "片段 2 · 说话人 0"
+    assert res["turns"][0]["start_ms"] == 220000 and res["turns"][0]["end_ms"] == 221800
+
+    assert qwen.estimate(100, qwen.MODEL_V4) == [0.02, 0.02]
+    assert ledger.reported_cny({"duration": 100, "input_tokens": 0, "output_tokens": 0}, model=qwen.MODEL_V4) == 0.02
+
+
+def test_qwen4_end_to_end_multi_clip_context_and_segment_retranscribe(review, monkeypatch):
+    monkeypatch.setattr(audio, "CLIP_SECONDS", 2)
+    captured = []
+    real = qwen.recognize
+
+    async def fake(*args, **kwargs):
+        clip_no = args[4]
+
+        def send(request):
+            body = json.loads(request.content.decode("utf-8"))
+            captured.append(body)
+            txt = f"第{clip_no}片青泉原话。"
+            payload = {
+                "sentence": {
+                    "sentence_id": 1,
+                    "begin_time": 0,
+                    "end_time": 1500,
+                    "text": txt,
+                    "channel_id": 0,
+                    "speaker_id": 0,
+                    "sentence_end": True,
+                },
+                "text": txt,
+                "sentences": [
+                    {
+                        "sentence_id": 1,
+                        "begin_time": 0,
+                        "end_time": 1500,
+                        "text": txt,
+                        "channel_id": 0,
+                        "speaker_id": 0,
+                        "sentence_end": True,
+                    }
+                ],
+                "usage": {"duration": 2, "input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
+            }
+            return httpx.Response(200, json=payload)
+
+        return await real(*args, transport=httpx.MockTransport(send), **kwargs)
+
+    monkeypatch.setattr(qwen, "recognize", fake)
+    wav_5s = recording(5.0)
+    with session(review) as client:
+        pv = client.post(
+            BASE + "preview?engine=qwen4",
+            data={"project": "甲", "folder": "01_访谈转录", "engine": "qwen4", "mode": "both", "workspace": "ws-1"},
+            files={"recording": ("青泉四代测试.wav", wav_5s, "audio/wav")},
+        )
+        assert pv.status_code == 200, pv.text
+        pdata = pv.json()
+        assert pdata["engine"] == "qwen4"
+        assert pdata["model"] == "qwen-audio-4-asr"
+        assert pdata["mode"] == "both"
+        assert pdata["estimate"][0] == pdata["estimate"][1] and pdata["estimate"][0] > 0
+
+        st = start(client, pdata["token"]).json()
+        done_task = wait(client, st["task_id"])
+        assert done_task["status"] == "done", done_task
+        assert "回报 6 秒" in done_task["detail"]
+
+        # Clip 1 has no prior context; clip 2 carries clip 1 text; clip 3 carries clip 2 text.
+        assert len(captured) == 3
+        assert len(captured[0]["input"]["messages"]) == 1
+        assert len(captured[1]["input"]["messages"]) == 3
+        assert "第1片青泉原话。" in captured[1]["input"]["messages"][0]["content"][0]["text"]
+        assert "第2片青泉原话。" in captured[2]["input"]["messages"][0]["content"][0]["text"]
+
+        # Saved transcript metadata & ledger usage
+        rel_path = done_task["meta"]["path"]
+        saved_json = json.loads((review.engine.config.primary_dir / "甲" / rel_path).read_bytes())
+        assert saved_json["source"]["engine"] == "qwen4"
+        assert saved_json["source"]["model"] == "qwen-audio-4-asr"
+        assert saved_json["source"]["mode"] == "both"
+
+        usage_summary = client.post(BASE + "usage", json={"project": "甲"}).json()
+        v4_rows = [m for m in usage_summary["by_model"] if m["model"] == "qwen-audio-4-asr"]
+        assert len(v4_rows) == 1
+        assert v4_rows[0]["duration"] == 6
+        assert v4_rows[0]["reported_cny"] == round(6 * qwen.DURATION_RATE_CNY, 6)
+
+        # Segment retranscribe with engine=qwen4 and mode=both
+        seg_pv = client.post(
+            BASE + "segment-preview",
+            data={
+                "project": "甲",
+                "rel_path": rel_path,
+                "segment_id": "seg-1",
+                "start_ms": "0",
+                "end_ms": "2000",
+                "engine": "qwen4",
+                "mode": "both",
+                "workspace": "ws-1",
+                "use_bound_audio": "1",
+            },
+        )
+        assert seg_pv.status_code == 200, seg_pv.text
+        sp = seg_pv.json()
+        assert sp["engine"] == "qwen4" and sp["model"] == "qwen-audio-4-asr"
+        seg_res = client.post(
+            BASE + "segment-start",
+            json={"project": "甲", "token": sp["token"], "key": "secret_test", "confirmed": True},
+        )
+        assert seg_res.status_code == 200, seg_res.text
+        sr = seg_res.json()
+        assert sr["model"] == "qwen-audio-4-asr"
+        assert sr["reported_cny"] == round(2 * qwen.DURATION_RATE_CNY, 6)
+
+
+def test_qwen4_resume_counts_each_receipt_once_and_skips_context_after_silence(review, monkeypatch):
+    monkeypatch.setattr(audio, "CLIP_SECONDS", 2)
+    calls = []
+
+    async def fake(*args, **kw):
+        n = args[4]
+        calls.append((n, kw.get("context_text")))
+        assert kw["model"] == qwen.MODEL_V4 and kw["acoustic_scene"] == "far_field"
+        if len(calls) == 2:
+            raise qwen.Rejected("拒收")
+        spoken = "" if n == 2 else "片段" + str(n)
+        return dict(usage={"duration": 2}, text=spoken, turns=[
+            dict(start_ms=args[5], end_ms=args[5]+600, text=spoken, timing="sentence")
+        ] if spoken else [])
+
+    monkeypatch.setattr(qwen, "recognize", fake)
+    with session(review) as client:
+        pre = preview(client, engine="qwen4").json()
+        first = start(client, pre["token"]).json()
+        assert wait(client, first["task_id"])["status"] == "error"
+        assert not preview(client, engine="flash", resume=first["job"]).is_success
+    with session(review) as client:
+        retry = preview(client, engine="qwen4", resume=first["job"]).json()
+        assert retry["done"] == 1 and retry["estimate"][0] < pre["estimate"][0]
+        last = wait(client, start(client, retry["token"]).json()["task_id"])
+        assert last["status"] == "done"
+        assert calls == [(1, None), (2, "片段1"), (2, "片段1"), (3, None)]
+        data = client.post(BASE+"usage", json={"project":"甲"}).json()
+        record, = data["by_model"]
+        assert record["duration"] == 6 and record["reported_cny"] == 0.0012
+        assert record["requests_sent"] == 3
+
+
+def test_qwen4_near_field_without_previous_text_is_pinned_to_preview(review, monkeypatch, tmp_path):
+    monkeypatch.setattr(audio, "CLIP_SECONDS", 2)
+    seen = []
+
+    async def fake(*args, **kwargs):
+        seen.append((args[4], kwargs["acoustic_scene"], kwargs.get("context_text")))
+        return dict(usage={"duration": 2}, text="测试。", turns=[
+            dict(start_ms=args[5], end_ms=args[5] + 500, text="测试。", timing="sentence")
+        ])
+
+    monkeypatch.setattr(qwen, "recognize", fake)
+    folder = tmp_path / "synthetic"
+    folder.mkdir()
+    for n in range(2):
+        (folder / f"test{n}.wav").write_bytes(recording(3, freq=440 + n * 30))
+    data = dict(project="甲", source_dir=str(folder), engine="qwen4", mode="both",
+                folder="01_访谈转录", workspace="ws-1", acoustic_scene="near_field", carry_context=False)
+    with session(review) as client:
+        for bad in (dict(acoustic_scene="any"), dict(carry_context="wrong")):
+            assert not client.post(BASE+"folder-preview", json={**data, **bad}).is_success
+        plan = client.post(BASE+"folder-preview", json=data).json()
+        assert plan["acoustic_scene"] == "near_field" and not plan["carry_context"] and not seen
+        # A start message cannot extend the original preview.
+        task = client.post(BASE+"batch-start", json=dict(project="甲", token=plan["token"],
+                           key="test_key", confirmed=True, acoustic_scene="far_field", carry_context=True))
+        assert wait(client, task.json()["task_id"])["status"] == "done"
+        assert seen == [(1, "near_field", None), (2, "near_field", None)] * 2
+        files = list((review.engine.config.primary_dir / "甲").rglob("*转录稿*.json"))
+        assert len(files) == 2
+        for file in files:
+            source = json.loads(file.read_bytes())["source"]
+            assert source["acoustic_scene"] == "near_field" and not source["carry_context"]

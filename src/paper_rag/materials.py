@@ -8,6 +8,7 @@ import unicodedata
 from pathlib import Path
 from xml.etree import ElementTree
 
+from paper_rag import source_roles
 from paper_rag.feedback import InputProblem
 from paper_rag.office_input import word_body
 from paper_rag.parsers import decode_text_bytes
@@ -253,7 +254,10 @@ def inspect_upload(key, project, name, stream):
         else:
             info = classify(_body(stream, name), name)
     except Exception:
-        info = _unclear("无法安全读取正文，可能是格式、编码或文件大小问题。请核实或跳过。")
+        return {**_unclear("无法安全读取正文，可能是格式、编码或文件大小问题。请核实或跳过。"), "ticket": signature}
+    if info["kind"] in ("unknown", "report", "other") and source_roles.basis(name, {}):
+        info = dict(kind="other" if info["kind"] == "unknown" else info["kind"], suggest_output=True,
+                    reasons=["文件名像作者文稿，建议归入阶段学术成果。请核对是否为外部资料。"])
     return {**info, "ticket":signature}
 
 

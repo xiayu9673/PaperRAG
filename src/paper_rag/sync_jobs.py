@@ -290,6 +290,9 @@ def _view(engine, row, *, detail=False):
 
     failed = p.get("failed_count", counts("failed_count"))
     retryable = status != "running" and not row["retried_by"] and (status == "error" or failed > 0)
+    if retryable and row["inputs"] == "{}":
+        retryable = False
+        error = "未能取得文件清单。已保留原索引，请检查目录和权限后重新发起同步。"
     if retryable and _settings(engine, kb) != row["settings"]:
         retryable = False
         error = _CHANGED
@@ -321,6 +324,10 @@ def _view(engine, row, *, detail=False):
         retry_of=row["retry_of"] or "",
         retried_by=row["retried_by"] or "",
         remaining_count=pending,
+        completed_count=max(0, current - failed),
+        processing_count=int(status == "running" and bool(p.get("file")) and stage not in ("file_done", "scanning")),
+        review_count=sum(part.get("warning_count", len({w["file"] for w in part.get("warnings", [])}))
+                         for part in report.values()),
         failed_count=failed,
         searchable_count=p.get("searchable_count", 0),
         skipped_count=p.get("skipped", 0),
@@ -399,7 +406,7 @@ def recent(engine, limit=20):
             return []
         rows = db.execute(
             """SELECT id,created,updated,finished,kb,project,force,source,binding,settings,
-                      retry_of,retried_by,claimed,status,stage,progress,error FROM jobs
+                      inputs,retry_of,retried_by,claimed,status,stage,progress,error FROM jobs
                ORDER BY (status='running') DESC,created DESC LIMIT ?""",
             (limit + db.execute("SELECT COUNT(*) FROM jobs WHERE status='running'").fetchone()[0],),
         ).fetchall()
@@ -427,6 +434,7 @@ def reserve(
     request_id=None,
     retry_task_id=None,
     preferred_id=None,
+    defer_inventory=False,
 ):
     """Atomically reuse a running job or allocate an independently recoverable one."""
     _check_config(engine)
@@ -463,9 +471,15 @@ def reserve(
         with _db(engine) as db:
             if prior_id := existing_request(db):
                 return prior_id, False
-    inputs = _inputs(engine, kb, project)
+    # "auto" acknowledges before filesystem traversal (network mounts in
+    # particular can stall). Only the worker may bind the initial inventory.
+    # A retry is still constrained by the old task's original inventory.
+    if defer_inventory:
+        inputs = old["inputs"] if retry_task_id else "{}"
+    else:
+        inputs = _inputs(engine, kb, project)
     idx = engine.config.index_dir
-    with sync_locks.hold(idx, "admission", wait=True) as owns:
+    with sync_locks.hold(idx, "admission", wait=not defer_inventory) as owns:
         _check(owns, "资料库正在切换或接受任务，请稍后重试。")
         _check_config(engine)
         _check(binding == _namespace(engine, kb, project) and settings == _settings(engine, kb), _CHANGED)
@@ -487,6 +501,7 @@ def reserve(
                     if request_id:
                         db.execute("INSERT INTO requests VALUES(?,?,?)", (request_id, tid, spec))
                     return tid, False
+                _check(parent["inputs"] != "{}", "上次尚未取得文件清单，请核对资料范围后重新发起同步。")
                 if parent["status"] == "attention":
                     only = {
                         k: sorted(set(err["file"] for err in r["errors"]))
@@ -615,6 +630,17 @@ def execute(engine, tid, notify=None, *, leased=False):
                     outputs[k][file] = pdf, side
         try:
             _verify(engine, row)
+            if row["inputs"] == "{}":
+                _checkpoint(engine, tid, "scanning", {"current": 0})
+                inventory = _inputs(engine, row["kb"], row["project"])
+                _verify(engine, row)
+                with _db(engine, write=True) as db:
+                    changed = db.execute(
+                        "UPDATE jobs SET inputs=?,updated=? WHERE id=? AND status='running' AND inputs='{}'",
+                        (inventory, time.time(), tid),
+                    )
+                    if not changed.rowcount:
+                        raise _Invalidated()
             only = json.loads(row["only_files"]) if row["only_files"] else {}
             targets = list(only) if only else (["theory", "primary"] if row["kb"] == "all" else [row["kb"]])
             work = {k: only.get(k) for k in targets}
@@ -713,6 +739,7 @@ def execute(engine, tid, notify=None, *, leased=False):
                 results[kb] = counts
                 overview[kb] = {key: value for key, value in counts.items() if isinstance(value, int)}
                 overview[kb].update(
+                    warning_count=len({w["file"] for w in counts["warnings"]}),
                     issue_count=len(counts["errors"]) + len(counts["warnings"]),
                     errors=counts["errors"][:100],
                     warnings=counts["warnings"][:100],
@@ -814,7 +841,12 @@ def start(engine, tid, executor=None):
 
 def submit(engine, *, background=False, executor=None, **options):
     """Legacy callers still receive their report. New callers can reconnect by either ID."""
-    tid, new = reserve(engine, **options)
+    _check(type(background) is bool or background == "auto", "background 请选择 true、false 或 auto。")
+    automatic = background == "auto"
+    if automatic:
+        _check(options.get("request_id") is not None,
+               "自动接续请先指定唯一 request_id。断线后可按这个编号查回任务。")
+    tid, new = reserve(engine, defer_inventory=automatic, **options)
     if new:
         if background:
             start(engine, tid, executor)
@@ -828,6 +860,9 @@ def submit(engine, *, background=False, executor=None, **options):
         if result["task"]["status"] == "error":
             raise InputProblem(result["task"]["error"])
         return result["report"]
+    if automatic:
+        result["request_id"] = options["request_id"]
+        result["next_action"] = "调用 kb_status，沿用本次 request_id 或 task_id 查询。请勿换编号重复提交。"
     result["reused"] = not new
     result["already_running"] = not new and result["task"]["status"] == "running"
     return result
@@ -864,11 +899,13 @@ def project_mutation(config, project, thread_lock=None, *, templates=False):
 def transfer_guard(engine):
     """Block switch/restore while a detached job owns the old library."""
     from .backup import BUSY
+    from . import review_runtime
 
     idx = engine.config.index_dir
     with ExitStack() as stack:
         for key in ("admission", "theory", "primary"):
             _check(stack.enter_context(sync_locks.hold(idx, key)), BUSY)
+        _check(not review_runtime.active(engine), BUSY)
         if (idx / ".sync" / "jobs.sqlite3").exists():
             with _db(engine, write=True) as db:
                 _recover(idx, db)

@@ -6,6 +6,7 @@ text is read from ReviewCore, and accepted batches only add pending proposals.
 from __future__ import annotations
 
 import asyncio
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_CEILING
@@ -15,7 +16,7 @@ import re
 import secrets
 import time
 
-from paper_rag import review_agent, review_policy, review_web
+from paper_rag import __version__, review_agent, review_policy, review_runtime, review_web
 from paper_rag.config import LlmConfig
 from paper_rag.feedback import InputProblem, explain
 from paper_rag.indexer import compute_file_sha256
@@ -50,10 +51,12 @@ def _digest(value):
 
 
 def _now():
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
 def _event(job, label):
+    if label not in review_agent.TOOLS or (label == "claim_review_task" and job.get("tools", {}).get(label) == 1):
+        job["progress_at"] = _now()
     trail = job.setdefault("events", [])
     trail.append({"at": _now(), "label": label, "done": job["done"]})
     if len(trail) > 500:
@@ -67,8 +70,10 @@ def _remaining(job):
 
 
 def _public(job):
-    private = {"events", "attempts", "public_queries", "results", "candidates", "draft_queries", "verified_indices", "initial_paths"}
+    private = {"events", "attempts", "public_queries", "results", "candidates", "draft_queries", "verified_indices", "initial_paths", "policy_paths", "worker", "binding"}
     data = {k: v for k, v in job.items() if k not in private}
+    if "documents" in job:
+        data["documents"] = review_runtime.progress_view(job)
     data["candidate_count"] = _remaining(job)
     data["public_count"] = len(job.get("public_queries", []))
     return data
@@ -249,6 +254,7 @@ class Plan:
     done: int = 0
     added: int = 0
     previous: dict = field(default_factory=dict)
+    binding: str = ""
 
     def preview(self, ticket):
         remaining = self.batches[self.done:]
@@ -256,6 +262,8 @@ class Plan:
         full = [b for b in self.batches if not b.check]
         p = {
             "project": self.project, "mode": self.options["mode"], "agent": self.options["agent"],
+            "request_id": review_runtime.request_number(ticket),
+            "needs_cost_check": bool(self.previous.get("needs_cost_check")),
             "launch": self.options["launch"], "ticket": ticket, "files": len(self.source),
             "chars": sum(len(s["text"]) for b in full for s in b.segments),
             "batches": len(remaining) - checks, "checks": checks, "done": self.done,
@@ -320,6 +328,9 @@ class Running:
     runner: asyncio.Task | None = None
     launcher: asyncio.Task | None = None
     gate: asyncio.Lock = field(default_factory=asyncio.Lock)
+    lease: ExitStack = field(default_factory=ExitStack)
+    monitor: asyncio.Task | None = None
+    telemetry: dict = field(default_factory=dict)
 
 
 class ReviewJobs:
@@ -342,15 +353,9 @@ class ReviewJobs:
 
     def uses_material(self, project, paths, *, folder=False):
         """Called under self.lock so a new plan cannot start during a file operation."""
-        run = self.running
-        if not run or run.plan.project != project:
-            return False
-        protected = set(run.plan.source)
-        for batch in run.plan.batches:
-            for ref in batch.policy:
-                protected.add(ref["rel_path"])
-                if ref.get("scan_pdf"):
-                    protected.add(ref["scan_pdf"])
+        protected = set()
+        for job in review_runtime.active(self.engine, project):
+            protected.update(review_runtime.bound_paths(job))
         # Both default macOS and Windows volumes can alias case variants.
         targets = {normalize_relative_path(p).casefold() for p in paths}
         for path in protected:
@@ -385,7 +390,8 @@ class ReviewJobs:
             result = self.core.handle("scan", body)
             job = dict(id=secrets.token_hex(12), project=body["project"], mode="local", status="done",
                        started_at=started, ended_at=_now(), done=1, total=1, paths=[body["rel_path"]],
-                       detail="本机检查完成，原件未修改。", added=result["added"], web_calls=0)
+                       detail="本机检查完成，原件未修改。", added=result["added"], web_calls=0,
+                       runtime_version=__version__, documents=[dict(path=body["rel_path"], total=1, done=1)])
             _event(job, "项目词表与本机规则检查完成")
             with self.db:
                 self.db.execute("INSERT INTO review_jobs VALUES(?,?,?,?)",
@@ -397,22 +403,58 @@ class ReviewJobs:
         if not job_id:
             query += " AND json_extract(summary, '$.mode') != 'local'"
         with self.store._lock:
-            row = self.db.execute(query + (" AND id=?" if job_id else " ORDER BY rowid DESC LIMIT 1"),
+            row = self.db.execute(query + (" AND id=?" if job_id else
+                                   " ORDER BY json_extract(summary,'$.started_at') DESC,rowid DESC LIMIT 1"),
                                    (project, job_id) if job_id else (project,)).fetchone()
         if not row:
             return None, ""
         job = json.loads(row["summary"])
-        if job["status"] == "running" and (not self.running or self.running.job["id"] != job["id"]):
-            job.update(status="stopped", claimed=False, detail="后台已重启。已完成的批次保留，请重新确认剩余批次。")
+        if job["status"] == "running" and (not self.running or self.running.job.get("worker") != job.get("worker")):
+            review_runtime.visible(self.engine.config.index_dir, job)
+            if job.get("interrupted"):
+                # The owner can commit the last batch between SELECT and
+                # lock probe. Never offer that batch for re-submission.
+                with self.store._lock:
+                    current = self.db.execute("SELECT summary FROM review_jobs WHERE project=? AND id=?",
+                                              (project, job["id"])).fetchone()
+                if not current:
+                    return None, ""
+                if current[0] != row["summary"]:
+                    return self._load(project, job["id"])
         return job, row["fingerprint"]
 
     def _save(self, job):
         # Also called under ReviewCore's proposal transaction. Never resurrect
         # records after the user removes an external mount or project.
-        changed = self.db.execute("UPDATE review_jobs SET summary=? WHERE id=? AND project=?",
-                                  (_json(job), job["id"], job["project"]))
+        # Compare the *attempt*, not just the task id. A stale callback
+        # must roll back both the checkpoint and its proposals. Preserve a
+        # stop requested from another Studio while an API call was in flight.
+        run = self.running
+        if run and run.job["worker"] == job.get("worker"):
+            job.update(run.telemetry)
+        payload = _json(job)
+        permit_stop = job["mode"] == "api" or job["status"] != "running"
+        changed = self.db.execute(
+            """UPDATE review_jobs SET summary=CASE WHEN json_extract(summary,'$.stop_requested')=1
+                     THEN json_set(?, '$.stop_requested', json('true')) ELSE ? END
+               WHERE id=? AND project=? AND json_extract(summary,'$.worker') IS ?
+                 AND json_extract(summary,'$.task_id') IS ?
+                 AND json_extract(summary,'$.done')<=?
+                 AND (json_extract(summary,'$.status')='running' OR
+                      (?='done' AND json_extract(summary,'$.status')='done'))
+                 AND (? OR coalesce(json_extract(summary,'$.stop_requested'),0)=0)""",
+            (payload, payload, job["id"], job["project"], job.get("worker"), job.get("task_id"),
+             job["done"], job["status"], permit_stop),
+        )
         if not changed.rowcount:
-            raise InputProblem("项目或任务已移除。已停止后续请求。")
+            raise InputProblem(review_runtime.STALE)
+
+    def _binding(self, project, root):
+        # Only used during one authorization. Reboot and restoration must
+        # never renew old permissions; previous content checks stay portable.
+        stat = root.stat()
+        return _digest([project, str(root), stat.st_dev, stat.st_ino, getattr(stat, "st_birthtime_ns", 0),
+                        self.store.project_epoch(project), str(self.engine.config.index_dir)])
 
     def _plan(self, project, body, *, prior_paths=None):
         old, expected = None, ""
@@ -483,7 +525,9 @@ class ReviewJobs:
         source, batches, checks = {}, [], []
         root = self.engine.config.resolve_primary_projects().get(project)
         for i, path in enumerate(paths, 1):
+            self.core.check_review_role(project, path)
             doc = self.core.handle("open", {"project": project, "rel_path": path})
+            self.core.check_review_role(project, path)
             if doc["stale"]:
                 raise InputProblem("有原稿已变化。请先在工作台核对新版本。")
             source[path] = doc["version"]
@@ -516,13 +560,27 @@ class ReviewJobs:
         stamp = _digest([project, str(root), {**options, "paths": stamp_paths, "launch": False},
                          stamp_versions, _identity(cfg) if cfg else None, _digest(POLICY),
                          [_digest(batch.messages()) for batch in batches]])
+        if not old and cfg:
+            # Starting from the file list instead of the history must not
+            # accidentally resend the entirety of an interrupted paid plan.
+            with self.store._lock:
+                uncertain = [r[0] for r in self.db.execute(
+                    """SELECT id FROM review_jobs WHERE project=? AND fingerprint=? AND (
+                       json_extract(summary,'$.needs_cost_check')=1 OR
+                       (json_extract(summary,'$.status')='running' AND json_extract(summary,'$.inflight') IS NOT NULL))""",
+                    (project, stamp),
+                )]
+            for prior in uncertain:
+                earlier = self._load(project, prior)[0]
+                if earlier and earlier.get("needs_cost_check"):
+                    raise InputProblem("这组稿件已有费用待核对的清洗请求。请先从执行记录核对上次结果，仅继续未完成步骤。")
         if old and expected != stamp:
             raise InputProblem("文稿、词条或接收方已变化，无法直接续跑。请核对后重新清洗。")
         if old and discover and old.get("cleaned") and old.get("public_queries"):
             # Approved searches are a separate grant, never part of the transcript fingerprint.
             options.update(public_queries=old["public_queries"], verified_indices=old["verified_indices"])
         return Plan(project, options, source, str(root), batches, cfg, price, stamp, old["done"] if old else 0,
-                    old["added"] if old else 0, old or {})
+                    old["added"] if old else 0, old or {}, self._binding(project, root))
 
     def _verify(self, run, batch):
         """Check the current source, not just the path saved in the task."""
@@ -532,12 +590,14 @@ class ReviewJobs:
             raise InputProblem("模型或价格已变更，后续请求已停止，请重新核对。")
         root = self.engine.config.resolve_primary_projects().get(plan.project)
         stale = "原稿或项目已变化。后续请求已停止，请重新核对。"
-        if not root or str(root) != plan.root or not self._exists(run):
+        if (not root or str(root) != plan.root or plan.binding != self._binding(plan.project, root)
+                or not self._exists(run)):
             raise InputProblem(stale)
-        review_policy.check_sources(root, batch.policy)
+        review_policy.check_sources(root, batch.policy, studio=self.store, project=plan.project)
         # A consistency batch also has limited context from the other selected
         # documents, so verify their original identity before granting it.
         for path in (plan.source if batch.check else (batch.path,)):
+            self.core.check_review_role(plan.project, path)
             with self.store._lock:
                 record = self.db.execute(
                     "SELECT digest FROM review_documents WHERE project=? AND relative_path=? AND version=? AND active=1",
@@ -546,13 +606,48 @@ class ReviewJobs:
             if not record or compute_file_sha256(check_unlinked(root / path, root)) != record["digest"]:
                 raise InputProblem(stale)
 
-    def _exists(self, run):
+    def _exists(self, run, *, accepting=False):
         with self.store._lock:
-            return self.db.execute("SELECT 1 FROM review_jobs WHERE id=?", (run.job["id"],)).fetchone() is not None
+            row = self.db.execute(
+                """SELECT json_extract(summary,'$.stop_requested') FROM review_jobs
+                   WHERE id=? AND project=? AND json_extract(summary,'$.worker')=?
+                   AND json_extract(summary,'$.status')='running'""",
+                (run.job["id"], run.plan.project, run.job["worker"]),
+            ).fetchone()
+        if row and row[0]:
+            run.stopping = True
+        return bool(row) and not (accepting and run.stopping)
+
+    async def _monitor(self, run):
+        """Observe cross-process stop; a delayed heartbeat never releases a grant."""
+        pulse = 0
+        while self.running is run:
+            await asyncio.sleep(.5)
+            if self.running is not run:
+                break
+            try:
+                exists = self._exists(run, accepting=True)
+                if not exists and run.plan.config:
+                    run.stopping = True
+                    continue  # preserve the in-flight result before stopping
+                if not exists:
+                    async with run.gate:
+                        self._finish(run, "stopped", "已撤销助手授权，保留已收到的建议。")
+                    break
+                if time.monotonic() >= pulse:
+                    pulse = time.monotonic() + 10
+                    with self.store._lock, self.db:
+                        run.job["heartbeat_at"] = _now()
+                        self.db.execute("""UPDATE review_jobs SET summary=json_set(summary,'$.heartbeat_at',?)
+                                         WHERE id=? AND project=? AND json_extract(summary,'$.worker')=?
+                                         AND json_extract(summary,'$.status')='running'""",
+                                        (run.job["heartbeat_at"], run.job["id"], run.plan.project, run.job["worker"]))
+            except (OSError, InputProblem):
+                run.stopping = True
 
     def _commit(self, run, batch, proposals):
         discovering = run.job.get("discover")
-        updated = dict(run.job)
+        updated = dict(run.job, documents=[dict(item) for item in run.job["documents"]])
         if discovering and isinstance(proposals, list):
             # Reuse the strict segment/range checks, then keep search candidates
             # outside the approval queue and out of the transcript.
@@ -566,6 +661,12 @@ class ReviewJobs:
         else:
             checked = batch.normalize(proposals)
         def checkpoint(added):
+            self.core.check_review_role(run.plan.project, batch.path)
+            if not self._exists(run, accepting=not run.plan.config):
+                raise InputProblem(review_runtime.STALE)
+            updated.pop("inflight", None)
+            updated.pop("current_path", None)
+            next(row for row in updated["documents"] if row["path"] == batch.path)["done"] += 1
             updated.update(done=updated["done"]+1, added=updated["added"]+added,
                            detail="本批已完成，建议等待人工核对。")
             _event(updated, ("一致性检查" if batch.check else "逐段校对") + f"已完成，新增 {added} 条建议")
@@ -575,6 +676,7 @@ class ReviewJobs:
         return updated
 
     def _show(self, run, detail):
+        run.job.update(run.telemetry)
         run.job["detail"] = detail
         done, total = run.job["done"], run.job["total"]
         self.tracker.update_task(
@@ -598,23 +700,39 @@ class ReviewJobs:
             run.launcher.cancel()
         if run.runner and run.runner != asyncio.current_task() and not run.runner.done():
             run.runner.cancel()
-        with self.store._lock, self.db:
-            if self.db.execute("SELECT 1 FROM review_jobs WHERE id=?", (run.job["id"],)).fetchone():
-                self._save(run.job)
+        run.job.update(run.telemetry)
+        if run.monitor and run.monitor != asyncio.current_task():
+            run.monitor.cancel()
+        try:
+            with self.store._lock, self.db:
+                if self._exists(run):
+                    self._save(run.job)
+        finally:
+            run.lease.close()
 
     async def _api(self, run):
         try:
             while run.job["done"] < len(run.plan.batches):
                 batch = run.plan.batches[run.job["done"]]
                 await asyncio.to_thread(self._verify, run, batch)
-                if run.stopping:
+                if run.stopping or not self._exists(run, accepting=True):
                     break
+                run.job.update(current_path=batch.path, inflight=run.job["done"] + 1)
                 self._show(run, "正在检查跨段一致性…" if batch.check else "正在逐段校对…")
                 run.job["api_calls"] += 1
                 if not batch.check:
                     run.job["chars_sent"] += sum(len(s["text"]) for s in batch.segments)
                 self._record(run, "请求模型 · " + ("一致性检查" if batch.check else "逐段校对"))
-                result = await asyncio.to_thread(_ask, run.plan, batch, self.transport)
+                # Persist the in-flight receipt before crossing the network
+                # boundary. Never auto-replay after loss of a paid response.
+                try:
+                    result = await asyncio.to_thread(_ask, run.plan, batch, self.transport)
+                except Exception as exc:
+                    if getattr(exc, "delivery_uncertain", False) or isinstance(exc, (TimeoutError, OSError)):
+                        run.job["needs_cost_check"] = True
+                        raise InputProblem(review_runtime.BILLING) from None
+                    run.job.pop("inflight", None)
+                    raise
                 await asyncio.to_thread(self._verify, run, batch)
                 run.job = await asyncio.to_thread(self._commit, run, batch, result)
                 self._show(run, run.job["detail"])
@@ -625,7 +743,8 @@ class ReviewJobs:
             else:
                 self._finish(run, "stopped", "已停止后续请求，已完成的批次保留。")
         except Exception as exc:
-            self._finish(run, "error", explain(exc, "model") + " 已完成的批次保留。")
+            message = review_runtime.BILLING if run.job.get("needs_cost_check") else explain(exc, "model")
+            self._finish(run, "error", message + " 已完成的批次保留。")
 
     def _record(self, run, label):
         _event(run.job, label)
@@ -635,12 +754,22 @@ class ReviewJobs:
     def _usage(self, run, usage):
         # These counts come from the client itself. Never infer remaining quota
         # from them, and never save the client's complete event or message.
+        if self.running is not run or run.verifying:
+            return
         if "reported" in usage:
-            run.job["reported"] = usage["reported"]
+            run.telemetry["reported"] = {**run.telemetry.get("reported", {}), **usage["reported"]}
+            run.telemetry["reported_at"] = _now()
         else:
-            run.job["usage"] = usage
-        if self.running is run:
-            self._show(run, run.job["detail"])
+            run.telemetry.update(usage=usage, usage_at=_now())
+        # A submission may be committing in a worker thread. Never overwrite
+        # its progress with the event loop's earlier copy of the job.
+        with self.store._lock, self.db:
+            self.db.execute("""UPDATE review_jobs SET summary=json_patch(summary,?)
+                               WHERE id=? AND project=? AND json_extract(summary,'$.worker')=?
+                               AND json_extract(summary,'$.status')='running'""",
+                            (_json(run.telemetry), run.job["id"], run.plan.project, run.job["worker"]))
+            run.job.update(run.telemetry)
+        self._show(run, run.job["detail"])
 
     def _done(self, run):
         job = run.job
@@ -675,7 +804,7 @@ class ReviewJobs:
 
         try:
             for question in job["public_queries"][len(job["results"]):]:
-                if self.running is not run or not self._exists(run):
+                if self.running is not run or not self._exists(run, accepting=True):
                     raise InputProblem("关联项目已移除。")
                 self._show(run, f"正在独立核验第 {len(job['results'])+1} 项公开事实…")
                 self._record(run, "开始独立联网核验")
@@ -757,25 +886,35 @@ class ReviewJobs:
             raise InputProblem("已有清洗任务在执行，请先查看进度或停止任务。")
         if body.get("confirmed") is not True:
             raise InputProblem("发送前请先核对资料范围和接收方。")
-        ticket = self.tickets.pop(str(body.get("ticket", "")), None)
+        code = str(body.get("ticket", ""))
+        ticket = self.tickets.pop(code, None)
         if not ticket or ticket[0] < time.monotonic() or ticket[1] != project:
             raise InputProblem("预览已过期，请重新核对发送范围。")
-        _, _, request, stamp, config, price = ticket
+        _, _, request, stamp, config, price, binding, attempt = ticket
+        request_id = review_runtime.request_number(code)
+        if body.get("request_id", request_id) != request_id:
+            raise InputProblem("请求编号与本次预览不符，未发送。请重新预览。")
         # The ticket, never the client's start payload, determines whether a search is authorized.
         if (request.get("web_for") or request.get("public_queries")) and body.get("confirm_web") is not True:
             raise InputProblem("请单独确认本次联网关键词。尚未执行搜索。")
         planner = self._web_plan if request.get("web_for") else self._plan
         plan = await asyncio.to_thread(planner, project, request)
-        if (plan.fingerprint, plan.config, plan.price) != (stamp, config, price):
+        if (plan.fingerprint, plan.config, plan.price, plan.binding, plan.previous.get("task_id")) != (
+                stamp, config, price, binding, attempt):
             raise InputProblem("预览后文稿、模型或单价有变化，请重新核对。")
+        if plan.previous.get("needs_cost_check") and body.get("cost_checked") is not True:
+            raise InputProblem(review_runtime.BILLING)
         self.tickets.clear()
         job_id = request.get("web_for") or request.get("retry_id") or secrets.token_hex(12)
-        tid = self.tracker.start_task("review", "一手资料清洗", steps=[("review", "准备清洗")],
-                                      meta={"project": project, "job_id": job_id}).task_id
+        tid = secrets.token_hex(16)
         job = {"id": job_id, "project": project, "task_id": tid, "status": "running", "claimed": False,
                **plan.options, "done": plan.done, "total": len(plan.batches), "added": plan.added,
                "chars_sent": 0, "usage": None, "detail": "准备发送" if config else "等待助手领取"}
         old = plan.previous
+        policy = {p for batch in plan.batches for ref in batch.policy
+                  for p in (ref["rel_path"], ref.get("scan_pdf")) if p}
+        job.update(request_id=request_id, runtime_version=__version__, policy_paths=sorted(policy),
+                   documents=review_runtime.document_progress(plan), heartbeat_at=_now())
         if old.get("initial_paths"):
             job["initial_paths"] = old["initial_paths"]
         job["policy_excerpt_count"] = sum(len(b.policy) for b in plan.batches[plan.done:])
@@ -790,16 +929,37 @@ class ReviewJobs:
         if old:
             job["attempts"].append({key: old.get(key) for key in (
                 "started_at", "ended_at", "status", "done", "tools", "api_calls", "chars_sent",
-                "usage", "web_calls", "web_usage", "execution", "choice", "reported", "api_model")})
+                "usage", "web_calls", "web_usage", "execution", "choice", "reported", "api_model",
+                "request_id", "task_id", "runtime_version", "reported_at", "usage_at", "needs_cost_check",
+                "worker_label", "progress_at", "issued")})
         if request.get("web_for"):
             _event(job, "研究者已确认公开关键词，允许独立联网核验")
         else:
             _event(job, "已确认继续未完成步骤" if old else "已确认清洗范围")
-        with self.store._lock, self.db:
-            self.db.execute("INSERT OR REPLACE INTO review_jobs VALUES(?,?,?,?)",
-                            (job_id, project, stamp, _json(job)))
-        run = Running(plan, job, secrets.token_urlsafe(24), time.monotonic()+CLAIM_TTL)
-        self.running = run
+        with review_runtime.admit(self.engine, project, plan.source) as (worker, lease):
+            self.engine.reload_config_if_changed()
+            root = self.engine.config.resolve_primary_projects().get(project)
+            if not root or plan.binding != self._binding(project, root):
+                raise InputProblem("项目已切换，请重新核对范围。")
+            job.update(worker=worker, worker_label=worker[:8])
+            with self.store._lock, self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                if old:
+                    # A second preview can be confirmed after the first
+                    # attempt has already finished. Do not replace its work.
+                    current = self._load(project, job_id)[0]
+                    if (not current or current.get("task_id") != attempt or current["status"] != old["status"]
+                            or current["done"] != old["done"] or current.get("review_pending") != old.get("review_pending")):
+                        raise InputProblem(review_runtime.STALE)
+                    self.db.execute("UPDATE review_jobs SET fingerprint=?,summary=? WHERE id=? AND project=?",
+                                    (stamp, _json(job), job_id, project))
+                else:
+                    self.db.execute("INSERT INTO review_jobs VALUES(?,?,?,?)", (job_id, project, stamp, _json(job)))
+            self.tracker.start_task("review", "一手资料清洗", task_id=tid, steps=[("review", "准备清洗")],
+                                    meta={"project": project, "job_id": job_id})
+            run = Running(plan, job, secrets.token_urlsafe(24), time.monotonic()+CLAIM_TTL, lease=lease.pop_all())
+            self.running = run
+        run.monitor = asyncio.create_task(self._monitor(run))
         self._show(run, job["detail"])
         prompt = error = ""
         if job.get("cleaned"):
@@ -851,27 +1011,69 @@ class ReviewJobs:
             if type(offset) is not int or not 0 <= offset <= 10000000:
                 raise InputProblem("请重新打开任务列表。")
             with self.store._lock:
-                rows = self.db.execute("SELECT id FROM review_jobs WHERE project=? ORDER BY rowid DESC LIMIT 21 OFFSET ?",
+                rows = self.db.execute("SELECT id FROM review_jobs WHERE project=? "
+                                       "ORDER BY json_extract(summary,'$.started_at') DESC,rowid DESC LIMIT 21 OFFSET ?",
                                        (project, offset)).fetchall()
                 return {"jobs": [_public(self._load(project, row[0])[0]) for row in rows[:20]], "more": len(rows)>20}
+        if action in ("job_record", "job_status") and "request_id" in body:
+            if job_id is not None:
+                raise InputProblem("请用任务编号或请求编号中的一个查询。")
+            job_id = review_runtime.find_request(self.store, project, body["request_id"])
+            if not job_id:
+                return {"job": None}
         if action == "job_record":
             job = self._load(project, job_id)[0] if isinstance(job_id, str) and job_id else None
             if not job:
                 raise InputProblem("该项目下未找到这次清洗，请刷新列表。")
-            return {"job": job}
+            safe = {k: v for k, v in job.items() if k not in ("worker", "policy_paths")}
+            safe["documents"] = review_runtime.progress_view(job)
+            return {"job": safe}
         if action == "job_status":
             run = self.running
             if run and run.plan.project == project and job_id in (None, run.job["id"]):
                 return {"job": _public(run.job)}
             job = self._load(project, job_id)[0]
             return {"job": _public(job) if job else None}
+        if action == "job_confirm_inactive":
+            # There is no reliable process probe for pre-lease records. A
+            # researcher who has checked the old client can close that
+            # record only. Never override a current kernel-backed grant.
+            with self.store._lock, self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                prior = self._load(project, job_id)[0] if isinstance(job_id, str) and job_id else None
+                if (not prior or prior["status"] != "unknown" or prior.get("worker")
+                        or not prior.get("task_id") or prior["task_id"] != body.get("task_id")
+                        or body.get("confirmed") is not True):
+                    raise InputProblem(review_runtime.STALE)
+                prior.update(status="stopped", ended_at=_now(), claimed=False, detail="已人工核对旧进程停止，原有成果保留。",
+                             needs_cost_check=prior["mode"] == "api")
+                _event(prior, "已人工核对旧进程停止")
+                self._save(prior)
+            return {"job": _public(prior)}
         if action == "job_stop":
             run = self.running
             if not run or run.plan.project != project or run.job["id"] != job_id:
-                raise InputProblem("未找到本项目正在执行的清洗任务，请刷新进度。")
+                job = self._load(project, job_id)[0] if isinstance(job_id, str) and job_id else None
+                if not job or job["status"] != "running" or body.get("task_id") != job["task_id"]:
+                    raise InputProblem("未找到本项目正在执行的清洗任务，请刷新进度。")
+                with self.store._lock, self.db:
+                    changed = self.db.execute(
+                        """UPDATE review_jobs SET summary=json_set(summary,'$.stop_requested',json('true'))
+                           WHERE id=? AND project=? AND json_extract(summary,'$.worker')=?
+                           AND json_extract(summary,'$.status')='running'""",
+                        (job_id, project, job["worker"]),
+                    )
+                    if not changed.rowcount:
+                        raise InputProblem(review_runtime.STALE)
+                job.update(stop_requested=True, detail="已要求停止后续请求，正在等待执行进程确认。")
+                return {"job": _public(job)}
+            if "task_id" in body and body["task_id"] != run.job["task_id"]:
+                raise InputProblem(review_runtime.STALE)
             if run.job["mode"] == "api":
                 run.stopping = True
                 self._show(run, "已停止安排新请求。当前请求仍可能返回结果并计费。")
+                run.job["stop_requested"] = True
+                self._record(run, "已要求停止后续请求")
             else:
                 async with run.gate:
                     self._finish(run, "stopped", "助手授权已撤销。已收到的建议和核验结果保留。")
@@ -900,7 +1102,7 @@ class ReviewJobs:
                     self.tickets.pop(next(iter(self.tickets)))
                 ticket = secrets.token_urlsafe(24)
                 self.tickets[ticket] = (time.monotonic()+PREVIEW_TTL, project, request, plan.fingerprint,
-                                        plan.config, plan.price)
+                                        plan.config, plan.price, plan.binding, plan.previous.get("task_id"))
                 return plan.preview(ticket)
             if action == "job_start":
                 return await self._start(project, body)
@@ -930,7 +1132,7 @@ class ReviewJobs:
                 or tool not in review_agent.TOOLS):
             raise denied
         async with run.gate:
-            if self.running is not run or run.released or run.expires <= time.monotonic() or not self._exists(run):
+            if self.running is not run or run.released or run.expires <= time.monotonic() or not self._exists(run, accepting=True):
                 raise denied
             if tool == "claim_review_task":
                 if not run.session:
@@ -984,14 +1186,16 @@ class ReviewJobs:
             except Exception as exc:
                 self._finish(run, "error", explain(exc, "file"))
                 raise denied from None
-            if run.expires <= time.monotonic():
+            if run.expires <= time.monotonic() or not self._exists(run, accepting=True):
                 raise denied
             if tool == "get_review_batch":
                 if run.issued != index + 1:
                     run.issued = index + 1
                     if not batch.check:
                         run.job["chars_sent"] += sum(len(s["text"]) for s in batch.segments)
+                    run.job.update(current_path=batch.path, issued=run.issued)
                     self._show(run, f"助手正在处理第 {index+1} 批。")
+                    self._record(run, "交付批次")
                 instructions = batch.instructions() + (review_web.DISCOVER if run.job.get("discover") else "")
                 return {**progress(), **batch.payload(), "batch_id": run.issued, "instructions": instructions}
             if (type(body.get("batch_id")) is not int or body["batch_id"] != index + 1

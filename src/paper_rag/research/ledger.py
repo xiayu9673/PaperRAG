@@ -206,8 +206,12 @@ def _recheck_rows(scope, rows, *, saved, book):
                             item, info = collab.resolve_existing(rec, resolver, ref)
                         detail = {}
                         collab.existing_detail(detail, item, info)
+                        if info.get("draft_basis"):
+                            detail["source_tier"] = "working_draft"
                         existing[key] = detail
                     ref.update(existing[key])
+                    if ref.get("source_tier") == "working_draft":
+                        row["issues"].append(dict(number=n, reason="working_draft"))
                     continue
                 if ref.get("linked_id") and book is not None:
                     uid = ref["linked_id"]
@@ -233,7 +237,7 @@ def _recheck_rows(scope, rows, *, saved, book):
             for (_, uses), item in zip(batch, outcomes, strict=True):
                 for row, n, ref in uses:
                     if not item["verified"]:
-                        row["issues"].append(dict(number=n, reason=item["status"]))
+                        row["issues"].append(dict(number=n, reason=item.get("evidence_status", item["status"])))
                     elif saved and ref["revision"] != item["revision"]:
                         # Project only. Keep the original row, proof, approval
                         # history and retry digest intact.

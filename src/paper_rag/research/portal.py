@@ -164,8 +164,9 @@ def manuscript_report(
                     )
                 )
             if row["decision"] == "accepted":
-                for ref in row["references"]:
-                    if not ref.get("quote"):
+                flagged = {issue["number"] for issue in row["issues"]}
+                for number, ref in enumerate(row["references"], 1):
+                    if number in flagged or not ref.get("quote"):
                         continue
                     key = ref.get("linked_id") or ref.get("evidence_id") or (
                         ref["kb"], ref["relative_path"], ref["revision"], ref["proof"]
@@ -199,11 +200,19 @@ def manuscript_report(
                 item["in_ledger"] = True
                 if ref.get("evidence_id"):
                     # This selection was just resolved in the bound research book.
-                    outcome = dict(status="evidence_match", verified=True, location=ref["location"])
+                    if ref.get("evidence_status") == "original_only":
+                        outcome = dict(status="original_only", verified=False, location=ref["location"],
+                                       text_match=True, evidence_status="original_only",
+                                       note="仅原始转录命中，请回听并确认校对稿。")
+                    else:
+                        outcome = dict(status="evidence_match", verified=True, location=ref["location"])
                 else:
                     selector = {k: v for k, v in ref.items() if k not in ("role", "linked_id", "selection_key")}
                     outcome = verify(active_scope.catalog(ref["kb"]), [selector])["results"][0]
                 item["status"] = outcome["status"]
+                for field in ("text_match", "evidence_status", "note", "source_notice"):
+                    if field in outcome:
+                        item[field] = outcome[field]
                 # Matching a ledger quote is a lead, not proof of the Word attribution.
                 item["source_match"] = outcome.get("verified", False)
                 item["location"] = outcome.get("location", "")

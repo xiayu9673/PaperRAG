@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 
+from paper_rag import source_roles
 from paper_rag.feedback import InputProblem
 from paper_rag.indexer import compute_file_sha256, source_stamp
 from paper_rag.platform_utils import check_unlinked
@@ -31,15 +32,19 @@ class PolicyLibrary:
         self.project = project
         self.root = engine.config.resolve_primary_projects()[project]
         self.store = engine.get_store("primary")
+        self.studio = engine.studio_store
         self.documents = {
             row["relative_path"]: row for row in self.store.get_indexed_documents(project).values()
             if row["project"] == project and is_policy_path(row["relative_path"])
+            and not source_roles.current(self.studio, project, row["relative_path"])
         }
         self.keys = {(project, rel) for rel in self.documents}
         self.checked = {}
         self.pdfs = {rel[:-4]: rel for rel in self.documents if rel.lower().endswith(".pdf")}
 
     def _checked_stamp(self, rel):
+        if source_roles.current(self.studio, self.project, rel):
+            return None
         row = self.documents[rel]
         path = check_unlinked(self.root / rel, self.root)
         if str(path.resolve()) != row["source_path"]:
@@ -110,13 +115,14 @@ class PolicyLibrary:
         return result
 
 
-def check_sources(root, refs):
+def check_sources(root, refs, *, studio, project):
     for ref in refs:
         try:
             path = check_unlinked(root / ref["rel_path"], root)
             scan = ref.get("scan_pdf")
             scan_ok = not scan or source_stamp(check_unlinked(root / scan, root).stat()) == ref["scan_stamp"]
-            if scan_ok and is_policy_path(ref["rel_path"]) and source_stamp(path.stat()) == ref["stamp"]:
+            if (scan_ok and is_policy_path(ref["rel_path"]) and source_stamp(path.stat()) == ref["stamp"]
+                    and not source_roles.current(studio, project, ref["rel_path"])):
                 continue
         except (OSError, ValueError):
             pass

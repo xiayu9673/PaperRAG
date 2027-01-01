@@ -236,8 +236,10 @@ window.SyncJobs = (() => {
     const querying = queries.has(id);
     const retryable = meta.retryable && !task.unconfirmed && ["attention", "error"].includes(status);
     const busy = retrying.has(id) || active(meta.kb, meta.project);
-    const counts = [[meta.searchable_count, "可检索"], [meta.skipped_count, "跳过"],
-      [status === "running" && meta.failed_count, "失败"], [meta.remaining_count, "待处理"]]
+    const counts = [[meta.completed_count, "已处理成功"], [meta.searchable_count, "可检索"],
+      [meta.processing_count, "处理中"], [meta.review_count, "需检查"], [meta.skipped_count, "跳过"],
+      [status === "running" && meta.failed_count, "失败"],
+      [meta.remaining_count == null ? null : Math.max(0, meta.remaining_count - (meta.processing_count || 0)), "待处理"]]
       .filter(([n]) => Number.isInteger(n) && n > 0).map(([n,label]) => label + " " + n + " 份");
     if (status === "running" && meta.kb === "all" && meta.active_kb) {
       counts.unshift(meta.active_kb === "theory" ? "理论文献库" : "一手资料库");

@@ -37,6 +37,7 @@ CACHE = ".paper-rag-transcription"
 AUDIO_CACHE = "audio"
 TTL = 15 * 60
 ENGINE_FLASH = "flash"
+ENGINE_QWEN4 = "qwen4"
 ENGINE_FILETRANS = "filetrans"
 MAX_HOTWORDS = 200
 MAX_BATCH_FILES = 50
@@ -74,24 +75,63 @@ def _identity(
     return hashlib.sha256(json.dumps(values, ensure_ascii=False).encode()).hexdigest()
 
 
+def _engine_from_model(model: str) -> str:
+    if model == filetrans.MODEL:
+        return ENGINE_FILETRANS
+    if model == qwen.MODEL_V4:
+        return ENGINE_QWEN4
+    return ENGINE_FLASH
+
+
 def _model_for(engine: str) -> str:
-    return filetrans.MODEL if engine == ENGINE_FILETRANS else qwen.MODEL
+    if engine == ENGINE_FILETRANS:
+        return filetrans.MODEL
+    if engine == ENGINE_QWEN4:
+        return qwen.MODEL_V4
+    return qwen.MODEL
 
 
 def _endpoint_for(engine: str, workspace: str) -> str:
     return filetrans.endpoint(workspace) if engine == ENGINE_FILETRANS else qwen.endpoint(workspace)
 
 
+def _estimate_for(engine: str, seconds: float) -> list[float]:
+    if engine == ENGINE_FILETRANS:
+        return filetrans.estimate(seconds)
+    return qwen.estimate(seconds, _model_for(engine))
+
+
+def _clip_context(results: list[dict]) -> str:
+    """Carry the tail of the latest completed clip as free context for Qwen-Audio-4-ASR."""
+    # Silence is a boundary. Do not borrow a different, older speaker's line.
+    return " ".join(str(results[-1].get("text") or "").split())[-320:] if results else ""
+
+
+def _clip_options(engine: str, values, *, segment=False) -> dict:
+    """Only these two choices can travel from a preview to a Qwen 4 request."""
+    if engine != ENGINE_QWEN4:
+        return {}
+    scene = values.get("acoustic_scene", "far_field")
+    if scene not in ("near_field", "far_field"):
+        raise InputProblem("请重新选择录音场景。")
+    carry = values.get("carry_context", True)
+    if isinstance(carry, str) and carry in ("true", "false"):
+        carry = carry == "true"
+    if type(carry) is not bool:
+        raise InputProblem("请核对是否附带上一片转写文字。")
+    return {"acoustic_scene": scene, "carry_context": carry and not segment}
+
+
 def _parse_engine(value: object) -> str:
     engine = str(value or ENGINE_FLASH).strip().lower()
-    if engine not in (ENGINE_FLASH, ENGINE_FILETRANS):
-        raise InputProblem("请选择分片转写或整段转写。")
+    if engine not in (ENGINE_FLASH, ENGINE_QWEN4, ENGINE_FILETRANS):
+        raise InputProblem("请选择整段转写、千问 4 ASR 分片转写或 Flash 分片转写。")
     return engine
 
 
 def _parse_mode(engine: str, value: object) -> str:
     mode = str(value or "").strip()
-    allowed = ("dialect", "speakers", "both") if engine == ENGINE_FILETRANS else ("dialect", "speakers")
+    allowed = ("dialect", "speakers", "both") if engine in (ENGINE_FILETRANS, ENGINE_QWEN4) else ("dialect", "speakers")
     if mode not in allowed:
         raise InputProblem("请先选择转写方式。")
     return mode
@@ -516,7 +556,7 @@ def _existing_transcripts(root: Path, audio_sha256: str) -> list[dict]:
         source = data.get("source") if isinstance(data, dict) else None
         if isinstance(source, dict) and source.get("audio_sha256") == audio_sha256:
             model = str(source.get("model") or "")
-            engine = str(source.get("engine") or (ENGINE_FILETRANS if model == filetrans.MODEL else ENGINE_FLASH))
+            engine = str(source.get("engine") or _engine_from_model(model))
             matches.append({
                 "path": rel.as_posix(),
                 "name": path.name,
@@ -582,6 +622,7 @@ class Draft:
     duration_ms: int = 0
     source_audio_path: str = ""
     source_audio_name: str = ""
+    clip_options: dict = field(default_factory=dict)
     remote: dict = field(default_factory=_default_remote)
     expires: float = field(default_factory=lambda: time.monotonic() + TTL)
     stopping: bool = False
@@ -679,8 +720,9 @@ class Draft:
             total=self.total,
             done=done,
             start_ms=start,
+            **self.clip_options,
             duration_ms=times[-1],
-            estimate=qwen.estimate((times[-1] - start) / 1000),
+            estimate=_estimate_for(self.engine, (times[-1] - start) / 1000),
             can_start=True,
             needs_key=self.needs_key,
         )
@@ -702,6 +744,7 @@ class Draft:
             duration_ms=self.duration_ms,
             total=self.total,
             results=self.results,
+            **self.clip_options,
         )
         if self.engine == ENGINE_FILETRANS:
             data["remote"] = dict(self.remote)
@@ -716,6 +759,7 @@ class Draft:
             "engine": self.engine,
             "mode": self.mode,
             "audio_sha256": self.audio_sha256,
+            **self.clip_options,
             "clips": [{k: v for k, v in entry.items() if k != "turns"} for entry in self.results],
         }
         if self.speaker_count:
@@ -742,11 +786,17 @@ class SegmentDraft:
     workspace: str
     hotwords: list[str]
     root_id: tuple
+    engine: str = ENGINE_FLASH
+    clip_options: dict = field(default_factory=dict)
     expires: float = field(default_factory=lambda: time.monotonic() + TTL)
 
     @property
     def duration_ms(self) -> int:
         return self.end_ms - self.start_ms
+
+    @property
+    def model(self) -> str:
+        return _model_for(self.engine)
 
     def preview(self, token: str) -> dict:
         return dict(
@@ -758,12 +808,14 @@ class SegmentDraft:
             start_ms=self.start_ms,
             end_ms=self.end_ms,
             duration_ms=self.duration_ms,
+            engine=self.engine,
             mode=self.mode,
-            model=qwen.MODEL,
+            model=self.model,
             endpoint=qwen.endpoint(self.workspace),
             workspace=self.workspace,
             hotwords=list(self.hotwords),
-            estimate=qwen.estimate(self.duration_ms / 1000),
+            **self.clip_options,
+            estimate=_estimate_for(self.engine, self.duration_ms / 1000),
         )
 
 
@@ -882,6 +934,7 @@ class BatchDraft:
     source_dir: str
     root_id: tuple
     items: list[BatchItem]
+    clip_options: dict = field(default_factory=dict)
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
     expires: float = field(default_factory=lambda: time.monotonic() + TTL)
     stopping: bool = False
@@ -930,6 +983,7 @@ class BatchDraft:
             hotwords=list(self.hotwords),
             source_dir=self.source_dir,
             created_at=self.created_at,
+            **self.clip_options,
             items=[item.to_manifest() for item in self.items],
         )
         write_recognition(path, json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
@@ -955,6 +1009,7 @@ class BatchDraft:
             speaker_count=self.speaker_count,
             hotwords=list(self.hotwords),
             source_dir=self.source_dir,
+            **self.clip_options,
             total_files=len(self.items),
             runnable_count=len(runnable),
             done_count=len(done),
@@ -1427,11 +1482,12 @@ class Transcriptions:
                 if data["id"] != f.stem:
                     continue
                 model = str(data.get("model") or qwen.MODEL)
-                engine = str(data.get("engine") or (ENGINE_FILETRANS if model == filetrans.MODEL else ENGINE_FLASH))
+                engine = str(data.get("engine") or _engine_from_model(model))
                 remote = _normalize_remote(data.get("remote")) if engine == ENGINE_FILETRANS else None
                 done = len(data["results"])
                 pending.append(dict(
                     job=f.stem,
+                    **_clip_options(engine, data),
                     name=data["name"],
                     engine=engine,
                     model=model,
@@ -1493,6 +1549,7 @@ class Transcriptions:
         folder: str,
         workspace: str,
         hotwords: list[str],
+        clip_options: dict,
         resume: str = "",
         source_path: str = "",
     ) -> Draft:
@@ -1503,6 +1560,10 @@ class Transcriptions:
             project, recording.sha256, recording.boundaries, mode, folder,
             model, workspace, speaker_count, hotwords,
         )
+        # Existing far-field, contextual recordings keep their original identity.
+        # Changing either choice must not continue a different grant.
+        if clip_options != _clip_options(engine, {}):
+            job = hashlib.sha256(json.dumps([job, clip_options], sort_keys=True).encode()).hexdigest()
         # Preserve backward compatibility with Phase 1 Flash pending files.
         if engine == ENGINE_FLASH and not hotwords:
             legacy = _legacy_identity(recording.sha256, recording.boundaries, mode, folder)
@@ -1511,6 +1572,13 @@ class Transcriptions:
         if resume and resume != job:
             raise InputProblem("录音、转写模式、业务空间、热词、参数或保存位置和上次不同。请重新核对原录音与选项。")
         prior, fingerprint, saved = _prior(root, job)
+        if saved and engine == ENGINE_QWEN4 and (
+            saved.get("audio_sha256") != recording.sha256 or saved.get("model") != model
+            or saved.get("mode") != mode or saved.get("workspace") != workspace
+            or saved.get("folder") != folder or _clip_options(engine, saved) != clip_options
+            or any(not isinstance(r, dict) or not isinstance(r.get("text"), str) for r in prior)
+        ):
+            raise InputProblem("上次转写的录音或选项不一致，未恢复进度。请核对原录音和转写设置。")
         remote = _normalize_remote(saved.get("remote")) if (saved and engine == ENGINE_FILETRANS) else _default_remote()
         draft = Draft(
             recording=recording,
@@ -1527,6 +1595,7 @@ class Transcriptions:
             speaker_count=speaker_count,
             hotwords=hotwords,
             source_audio_path=source_path,
+            clip_options=clip_options,
             source_audio_name=Path(str(raw_filename).replace("\\", "/")).name,
             remote=remote,
         )
@@ -1552,6 +1621,7 @@ class Transcriptions:
             root=root,
             recording=recording,
             raw_filename=form["recording"].filename,
+            clip_options=_clip_options(engine, form),
             engine=engine,
             mode=mode,
             speaker_count=speaker_count,
@@ -1567,7 +1637,7 @@ class Transcriptions:
         if saved is None:
             raise InputProblem("未找到这份待续的转写进度，可能已完成或已放弃。")
         model = str(saved.get("model") or qwen.MODEL)
-        engine = _parse_engine(saved.get("engine") or (ENGINE_FILETRANS if model == filetrans.MODEL else ENGINE_FLASH))
+        engine = _parse_engine(saved.get("engine") or _engine_from_model(model))
         if engine != ENGINE_FILETRANS:
             raise InputProblem("分片转写续转需要重新选择原录音以核对内容。")
         remote = _normalize_remote(saved.get("remote"))
@@ -1648,7 +1718,7 @@ class Transcriptions:
                 if not getattr(item, "filename", None):
                     raise InputProblem("请先选择一份录音。")
                 engine = _parse_engine(form.get("engine") or hint_engine)
-                if engine == ENGINE_FLASH and length > audio.MAX_BYTES + 65536:
+                if engine != ENGINE_FILETRANS and length > audio.MAX_BYTES + 65536:
                     raise InputProblem("录音超过 512 MB。请先在本机分段或压缩后再选择。")
                 project = str(form.get("project", ""))
                 root = self._root(project)
@@ -2087,7 +2157,10 @@ class Transcriptions:
                 segment_id = str(form.get("segment_id", "")).strip()
                 if not rel_path or not segment_id:
                     raise InputProblem("缺少目标发言位置，请重新打开局部重转。")
-                mode = _parse_mode(ENGINE_FLASH, form.get("mode", "dialect"))
+                seg_engine = _parse_engine(form.get("engine", ENGINE_FLASH))
+                if seg_engine == ENGINE_FILETRANS:
+                    raise InputProblem("局部重转仅支持分片模型（千问 4 ASR 或 Flash）。")
+                mode = _parse_mode(seg_engine, form.get("mode", "dialect"))
                 workspace = qwen.normalize_workspace(str(form.get("workspace", "")).strip())
                 qwen.endpoint(workspace)
                 hotwords = self._parse_hotwords(project, form.get("hotwords", ""))
@@ -2129,6 +2202,8 @@ class Transcriptions:
                     workspace=workspace,
                     hotwords=hotwords,
                     root_id=_stamp(root),
+                    engine=seg_engine,
+                    clip_options=_clip_options(seg_engine, form, segment=True),
                 )
             token = secrets.token_urlsafe(32)
             self.segment_previews[token] = seg
@@ -2152,9 +2227,17 @@ class Transcriptions:
         if not re.fullmatch(r"[!-~]{1,512}", key):
             raise InputProblem("请填写北京地域的千问 API Key。", "key")
         self.segment_previews.pop(token, None)
-        est = qwen.estimate(seg.duration_ms / 1000)
+        est = _estimate_for(seg.engine, seg.duration_ms / 1000)
         try:
-            if seg.hotwords:
+            if seg.engine == ENGINE_QWEN4:
+                result = await qwen.recognize(
+                    seg.wav, seg.workspace, key, seg.mode, 1,
+                    seg.start_ms, seg.duration_ms,
+                    model=seg.model,
+                    hotwords=seg.hotwords or None,
+                    acoustic_scene=seg.clip_options["acoustic_scene"],
+                )
+            elif seg.hotwords:
                 result = await qwen.recognize(
                     seg.wav, seg.workspace, key, seg.mode, 1,
                     seg.start_ms, seg.duration_ms, hotwords=seg.hotwords,
@@ -2172,7 +2255,7 @@ class Transcriptions:
                 lambda: ledger.append_entry(
                     root, kind="segment", recording_name=seg.recording_name, audio_sha256=seg.audio_sha256,
                     duration_ms=seg.duration_ms, range_ms=[seg.start_ms, seg.end_ms],
-                    engine=ENGINE_FLASH, model=qwen.MODEL, mode=seg.mode,
+                    engine=seg.engine, model=seg.model, mode=seg.mode,
                     hotword_count=len(seg.hotwords), requests_planned=1, requests_sent=0 if rejected else 1,
                     estimate_cny=[0.0, 0.0] if rejected else est, usage={}, status="error", risk=risk,
                 )
@@ -2183,7 +2266,7 @@ class Transcriptions:
             lambda: ledger.append_entry(
                 root, kind="segment", recording_name=seg.recording_name, audio_sha256=seg.audio_sha256,
                 duration_ms=seg.duration_ms, range_ms=[seg.start_ms, seg.end_ms],
-                engine=ENGINE_FLASH, model=qwen.MODEL, mode=seg.mode,
+                engine=seg.engine, model=seg.model, mode=seg.mode,
                 hotword_count=len(seg.hotwords), requests_planned=1, requests_sent=1,
                 estimate_cny=est, usage=usage, status="done",
             )
@@ -2193,14 +2276,15 @@ class Transcriptions:
             "rel_path": seg.rel_path,
             "start_ms": seg.start_ms,
             "end_ms": seg.end_ms,
-            "model": qwen.MODEL,
+            "engine": seg.engine,
+            "model": seg.model,
             "mode": seg.mode,
             "hotwords": list(seg.hotwords),
             "text": result.get("text", ""),
             "turns": result.get("turns", []),
             "usage": usage,
             "estimate": est,
-            "reported_cny": ledger.reported_cny(usage),
+            "reported_cny": ledger.reported_cny(usage, model=seg.model),
         }
 
     def _build_batch_item(
@@ -2218,6 +2302,7 @@ class Transcriptions:
         folder: str,
         workspace: str,
         hotwords: list[str],
+        clip_options: dict,
         expected_sha256: str = "",
     ) -> BatchItem:
         suffix = Path(raw_name).suffix.lower()
@@ -2240,7 +2325,7 @@ class Transcriptions:
                 project=project, root=root, recording=rec, raw_filename=raw_name,
                 engine=engine, mode=mode, speaker_count=speaker_count,
                 folder=folder, workspace=workspace, hotwords=hotwords,
-                source_path=source_path,
+                source_path=source_path, clip_options=clip_options,
             )
         except Exception as exc:
             rec.close()
@@ -2291,6 +2376,7 @@ class Transcriptions:
         root = self._root(project)
         engine = _parse_engine(data.get("engine", ENGINE_FLASH))
         mode = _parse_mode(engine, data.get("mode", "dialect"))
+        clip_options = _clip_options(engine, data)
         speaker_count = _parse_speaker_count(engine, mode, data.get("speaker_count", ""))
         hotwords = self._parse_hotwords(project, data.get("hotwords", []))
         folder = self.sanitize_folder(str(data.get("folder", "")))
@@ -2311,7 +2397,7 @@ class Transcriptions:
                 with fpath.open("rb") as stream:
                     item = self._build_batch_item(
                         index=idx, project=project, root=root, stream=stream,
-                        raw_name=rel_name, source_path=str(fpath),
+                        raw_name=rel_name, source_path=str(fpath), clip_options=clip_options,
                         engine=engine, mode=mode, speaker_count=speaker_count,
                         folder=folder, workspace=workspace, hotwords=hotwords,
                     )
@@ -2332,6 +2418,7 @@ class Transcriptions:
             source_dir=str(directory),
             root_id=_stamp(root),
             items=items,
+            clip_options=clip_options,
         )
 
     async def _batch_upload_preview(self, request) -> dict:
@@ -2351,6 +2438,7 @@ class Transcriptions:
                 root = self._root(project)
                 engine = _parse_engine(form.get("engine") or hint_engine)
                 mode = _parse_mode(engine, form.get("mode", "dialect"))
+                clip_options = _clip_options(engine, form)
                 speaker_count = _parse_speaker_count(engine, mode, form.get("speaker_count", ""))
                 hotwords = self._parse_hotwords(project, form.get("hotwords", ""))
                 folder = self.sanitize_folder(str(form.get("folder", "")))
@@ -2363,7 +2451,7 @@ class Transcriptions:
                     item = await anyio.to_thread.run_sync(
                         lambda i=idx, u=up: self._build_batch_item(
                             index=i, project=project, root=root, stream=u.file,
-                            raw_name=u.filename, source_path="",
+                            raw_name=u.filename, source_path="", clip_options=clip_options,
                             engine=engine, mode=mode, speaker_count=speaker_count,
                             folder=folder, workspace=workspace, hotwords=hotwords,
                         )
@@ -2381,6 +2469,7 @@ class Transcriptions:
                 source_dir="",
                 root_id=_stamp(root),
                 items=items,
+                clip_options=clip_options,
             )
             items = []
             return await self._register_batch_preview(batch)
@@ -2403,6 +2492,7 @@ class Transcriptions:
             raise InputProblem("批量任务进度文件已损坏，请放弃后重新选择。") from None
         engine = _parse_engine(data.get("engine", ENGINE_FLASH))
         mode = _parse_mode(engine, data.get("mode", "dialect"))
+        clip_options = _clip_options(engine, data)
         speaker_count = _parse_speaker_count(engine, mode, data.get("speaker_count"))
         hotwords = [str(t) for t in (data.get("hotwords") or []) if isinstance(t, str) and t.strip()]
         folder = self.sanitize_folder(str(data.get("folder", "")))
@@ -2465,7 +2555,7 @@ class Transcriptions:
                             index=idx, project=project, root=root, stream=stream,
                             raw_name=name, source_path=spath, engine=engine, mode=mode,
                             speaker_count=speaker_count, folder=folder, workspace=workspace,
-                            hotwords=hotwords, expected_sha256=sha,
+                            hotwords=hotwords, expected_sha256=sha, clip_options=clip_options,
                         )
                     items.append(item)
                 else:
@@ -2491,6 +2581,7 @@ class Transcriptions:
             source_dir=source_dir,
             root_id=_stamp(root),
             items=items,
+            clip_options=clip_options,
             created_at=str(data.get("created_at") or ""),
             manifest_digest=hashlib.sha256(manifest).hexdigest(),
         )
@@ -3141,6 +3232,7 @@ class Transcriptions:
         requests_sent: int,
         range_ms: list[int],
         estimate_cny: list[float],
+        initial_done: int,
         status: str,
         risk: str = "",
     ) -> None:
@@ -3148,7 +3240,9 @@ class Transcriptions:
             root = self._root(draft.project)
         except Exception:
             return
-        usage = _sum_usage(draft.results) if draft.results else {}
+        # Only this attempt's receipts belong to this cost entry. Earlier
+        # clips have already been recorded on stop or failure.
+        usage = _sum_usage(draft.results[initial_done:])
         await anyio.to_thread.run_sync(
             lambda: ledger.append_entry(
                 root,
@@ -3187,13 +3281,13 @@ class Transcriptions:
         initial_done = len(draft.results)
         initial_phase = draft.remote["phase"] if draft.engine == ENGINE_FILETRANS else ""
         sent = 0
-        range_start = times[initial_done] if draft.engine == ENGINE_FLASH and initial_done < len(times) else 0
+        range_start = times[initial_done] if draft.engine != ENGINE_FILETRANS and initial_done < len(times) else 0
         range_end = times[-1]
         planned_est = (
             filetrans.estimate(draft.duration_ms / 1000)
             if (draft.engine == ENGINE_FILETRANS and initial_phase == "ready" and not draft.results)
-            else qwen.estimate((range_end - range_start) / 1000)
-            if (draft.engine == ENGINE_FLASH and initial_done < count)
+            else _estimate_for(draft.engine, (range_end - range_start) / 1000)
+            if (draft.engine != ENGINE_FILETRANS and initial_done < count)
             else [0.0, 0.0]
         )
         planned_reqs = (1 if (initial_phase == "ready" and not draft.results) else 0) if draft.engine == ENGINE_FILETRANS else (count - initial_done)
@@ -3220,7 +3314,7 @@ class Transcriptions:
                             else ""
                         )
                         await self._record_ledger(
-                            draft, kind=kind, requests_planned=planned_reqs,
+                            draft, kind=kind, initial_done=initial_done, requests_planned=planned_reqs,
                             requests_sent=1 if submitted else 0, range_ms=[0, draft.duration_ms],
                             estimate_cny=planned_est if submitted else [0.0, 0.0],
                             status="uncertain" if phase == "uncertain" else "stopped", risk=risk,
@@ -3234,9 +3328,9 @@ class Transcriptions:
                 while done < count:
                     if draft.stopping:
                         await self._record_ledger(
-                            draft, kind=kind, requests_planned=planned_reqs, requests_sent=sent,
+                            draft, kind=kind, initial_done=initial_done, requests_planned=planned_reqs, requests_sent=sent,
                             range_ms=[range_start, times[done]],
-                            estimate_cny=qwen.estimate((times[done] - range_start) / 1000),
+                            estimate_cny=_estimate_for(draft.engine, (times[done] - range_start) / 1000),
                             status="stopped",
                         )
                         return "stopped", {"done": done, "total": count}
@@ -3247,7 +3341,16 @@ class Transcriptions:
                         continue
                     self._check(draft)
                     sent += 1
-                    if draft.hotwords:
+                    if draft.engine == ENGINE_QWEN4:
+                        result = await qwen.recognize(
+                            wav, draft.workspace, key, draft.mode, done + 1,
+                            times[done], times[done + 1] - times[done],
+                            model=draft.model,
+                            hotwords=draft.hotwords or None,
+                            context_text=(_clip_context(draft.results) or None) if draft.clip_options["carry_context"] else None,
+                            acoustic_scene=draft.clip_options["acoustic_scene"],
+                        )
+                    elif draft.hotwords:
                         result = await qwen.recognize(
                             wav, draft.workspace, key, draft.mode, done + 1,
                             times[done], times[done + 1] - times[done], hotwords=draft.hotwords,
@@ -3265,12 +3368,12 @@ class Transcriptions:
             on_progress("正在保存访谈稿并同步", 99, {"stopping": True, "current": count, "total": count})
             if batch is not None:
                 accounting = dict(planned=planned_reqs, sent=sent, range_ms=[range_start, range_end],
-                                  estimate=planned_est, usage=_sum_usage(draft.results))
+                                  estimate=planned_est, usage=_sum_usage(draft.results[initial_done:]))
                 saved = await anyio.to_thread.run_sync(self._save, draft, batch, item, accounting)
                 return "done", saved
             saved = await anyio.to_thread.run_sync(self._save, draft)
             await self._record_ledger(
-                draft, kind=kind, requests_planned=planned_reqs, requests_sent=sent,
+                draft, kind=kind, initial_done=initial_done, requests_planned=planned_reqs, requests_sent=sent,
                 range_ms=[range_start, range_end], estimate_cny=planned_est, status="done",
             )
             return "done", saved
@@ -3292,7 +3395,7 @@ class Transcriptions:
                 sent_actual = max(0, sent - 1) if isinstance(exc, qwen.Rejected) else sent
                 risk = "" if (_is_account_stop_error(msg) or isinstance(exc, qwen.Rejected) or sent_actual == 0) else "部分分片请求未返回完整答复，已发出的片段可能已计费。"
             await self._record_ledger(
-                draft, kind=kind, requests_planned=planned_reqs, requests_sent=sent_actual,
+                draft, kind=kind, initial_done=initial_done, requests_planned=planned_reqs, requests_sent=sent_actual,
                 range_ms=[range_start, range_end], estimate_cny=planned_est if sent_actual else [0.0, 0.0],
                 status="uncertain" if phase == "uncertain" else "error", risk=risk,
             )
@@ -3353,6 +3456,7 @@ class Transcriptions:
             path, searchable = info["path"], info["searchable"]
             usage = [r["usage"] for r in draft.results]
             tokens = sum(u["total_tokens"] for u in usage) if all("total_tokens" in u for u in usage) else None
+            billed_sec = sum(u["duration"] for u in usage) if all("duration" in u for u in usage) else None
             if draft.engine == ENGINE_FILETRANS:
                 turns = [t for r in draft.results for t in r["turns"]]
                 unlocated = sum(t.get("timing") == "unlocated" for t in turns)
@@ -3369,7 +3473,9 @@ class Transcriptions:
                     detail.append(f"{empty} 片未识别到文字")
             if draft.hotwords:
                 detail.append(f"使用 {len(draft.hotwords)} 个项目热词")
-            if tokens is not None:
+            if draft.engine == ENGINE_QWEN4 and billed_sec is not None:
+                detail.append(f"成功请求回报 {billed_sec} 秒")
+            elif tokens is not None:
                 detail.append(f"成功请求回报 {tokens} Token")
             meta = dict(info, engine=draft.engine)
             summary = "转写完成，可回听"

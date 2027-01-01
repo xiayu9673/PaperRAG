@@ -54,6 +54,18 @@ const wait = (selector, text='')=>until(()=>{
   return el&&!el.disabled&&el.textContent.includes(text)&&el;
 },selector);
 await wait('#primary-project-select option[value="default"]');
+// Adding the optional fifth folder to a legacy project is always explicit.
+(await wait('#btn-new-primary-subkb')).click();
+(await wait('[data-fill-output]')).click();
+const outputField=await wait('#modal-subkb-form input[name="name"]');
+if(outputField.value!=='05_阶段学术成果')return 'output template not selected';
+(await wait('#btn-create-subkb-submit')).click();
+await wait('#primary-tree [data-sub="05_阶段学术成果"]');
+await until(()=>!document.querySelector('#modal-subkb-form'),'close template');
+(await wait('#btn-new-primary-subkb')).click();
+await wait('#modal-subkb-form','无需另建');
+if(document.querySelector('[data-fill-output]'))return 'duplicate output template';
+(await wait('#modal-subkb-form .btn-ghost')).click();
 (await wait('#theory-tree [data-sub=""]')).click();
 (await wait('#file-table-body tr[data-rel="田野手册.pdf"]')).click();
 (await wait('#btn-page-ocr')).click();
@@ -150,6 +162,7 @@ await until(()=>document.querySelector('.pr-page-input')?.value==='2','detected 
 await wait('#review-files-toggle');
 if (!document.querySelector('#review-files').offsetWidth) (await wait('#review-files-toggle')).click();
 (await wait('[data-file="试验.txt"]')).click();
+if(document.querySelector('#review-files [data-file="论文初稿.md"]'))return 'author output offered for cleaning';
 (await wait('#review-more-btn')).click();
 await wait('#review-consistency');
 await wait('#review-evaluate');
@@ -299,7 +312,7 @@ if((await compareDrafts()).querySelector('select').selectedOptions[0].text!=='�
 // A short refusal matters even in a draft full of labels and dates.
 await draft('#paper-file','复核.md',[
   claim,'## 验收阶段（2021—2023）','当地称为“协作议事”。',
-  '“仍需核对具体范围。”','受访者说：“没同意”（访谈编号 A02）。'
+  '“仍需核对具体范围。”','受访者说：“没同意”（访谈编号 A02）。','“作者推断存在三种门槛。”'
 ].join('\\n'));
 (await wait('#paper-compare')).click();
 (await wait('#paper-quotes > summary')).click();
@@ -309,6 +322,7 @@ if(quoteView.value!=='priority'||!(await wait('#paper-quote-rows article')).text
 await resizePaper(446);
 quoteView.value='likely';quoteView.dispatchEvent(new Event('change'));
 await wait('#paper-quote-rows article','仍需核对');
+await wait('#paper-quote-rows','作者成果中有同文');
 quoteView.value='all';quoteView.dispatchEvent(new Event('change'));
 const term=await wait('#paper-quote-rows article','协作议事');
 if(!term.textContent.includes('未查库')||paper.scrollWidth>paper.clientWidth+1)
@@ -565,6 +579,7 @@ def test_coding_in_native_webkit(tmp_path):
     ):
         folder = engine.config.primary_dir / "default"
         folder.mkdir()
+        (folder / "论文初稿.md").write_text("作者推断存在三种门槛。", "utf8")
         (folder / "试验.txt").write_text("说话人 1 00:01:00\n这次有人代送。", "utf8")
         assert not engine.sync_primary().errors
         mixed(engine.config.theory_dir / NAME)
