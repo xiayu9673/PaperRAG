@@ -100,7 +100,12 @@ def exercise(page, engine, base, requests):
     loc("#review-agent").select_option("workbuddy")
     # Only an unclaimed local authorization. Never start a real assistant.
     expect(loc("#review-launch")).not_to_be_checked()
+    expect(loc("#review-capacity")).to_be_hidden()
     loc("#review-preview").click()
+    loc("#review-batch-details summary").click()
+    expect(loc("#review-batch-details")).to_contain_text("批次数不等于模型调用次数")
+    expect(loc(".rv-preview")).to_contain_text("一致性检查")
+    assert not writes
     loc("#review-send").click()
     expect(loc("#review-send")).to_have_count(0)
     assert len(writes) == 1 and any(row.get("request_id") == writes[0]["request_id"] for row in reads)
@@ -116,6 +121,10 @@ def exercise(page, engine, base, requests):
     expect(host).to_contain_text("example.md")
     expect(host).not_to_contain_text("论文初稿")
     page.set_viewport_size(dict(width=446, height=820))
+    host.locator("[data-coverage] summary").click()
+    expect(host.locator("[data-batch-rows]")).to_contain_text("初校 · 第 1 段第 1 字")
+    expect(host.locator("[data-batch-rows]")).to_contain_text("未开始")
+    expect(host.locator("[data-batch-rows]")).to_contain_text("一致性检查")
     assert host.evaluate("el => el.scrollWidth<=el.clientWidth+2")
     if folder := os.getenv("PAPER_V29_SHOTS"):
         page.screenshot(path=str(Path(folder) / "record.png"))

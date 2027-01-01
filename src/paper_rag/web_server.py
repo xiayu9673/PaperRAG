@@ -43,7 +43,7 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from paper_rag import recognition_guard, sync_locks, source_roles, review_runtime
+from paper_rag import evidence_order, recognition_guard, sync_locks, source_roles, review_runtime
 from paper_rag import backup, materials, scan_pages, evidence_store, page_ocr
 from paper_rag.evidence_routes import Evidence
 from paper_rag.clipper import _get_dest_lock, import_clipped_item, unpacked_clipper_origin, validate_downloads_pdf_path
@@ -1664,6 +1664,7 @@ def create_app(
             headers = {"Cache-Control": "no-store"}
             if action == "research/bridge":
                 headers["X-PaperRAG-Research"] = "draft-filter"
+                headers["X-PaperRAG-Literal"] = "sources-v1"
             return JSONResponse(result, headers=headers)
         except sqlite3.IntegrityError:
             return _err("关联已存在或已失效，请刷新后核对。", 409)
@@ -3367,7 +3368,11 @@ def create_app(
         def _do_search():
             t_start = time.perf_counter()
             if kb == "all":
-                fetch_k = recall_size(top_k, active_engine.config.reranker.candidate_multiplier) if use_rr_expected else top_k
+                question = evidence_order.question(
+                    query, exact_phrase, body.get("doc_filter"), active_engine.config.retrieval.prefer_evidence
+                )
+                fetch_k = (recall_size(top_k, active_engine.config.reranker.candidate_multiplier)
+                           if use_rr_expected else max(5, top_k) if question else top_k)
                 reserve = [] if use_rr_expected else None
                 followups = {} if use_rr_expected else None
                 t_th: dict[str, Any] = {}
@@ -3383,6 +3388,7 @@ def create_app(
                     rerank=False,
                     progress_cb=_search_cb,
                     timing_out=t_th, reserve=reserve, followups=followups,
+                    defer_evidence=True,
                 )
                 if cancelled.is_set():
                     return []
@@ -3400,6 +3406,7 @@ def create_app(
                     rerank=False,
                     progress_cb=_search_cb,
                     timing_out=t_pr, reserve=reserve, followups=followups,
+                    defer_evidence=True,
                 )
                 if t_pr.get("drafts_excluded"):
                     timing_info["drafts_excluded"] = True
@@ -3423,12 +3430,13 @@ def create_app(
                     priority = active_engine.config.retrieval.primary_priority
                     cleaned = (active_engine.studio_store.cleaned_primary_keys(project=body.get("project") or None)
                                if priority.enabled and primary_hits and theory_hits else None)
-                    return merge_recall(theory_hits, primary_hits, top_k, mode, priority, cleaned)
+                    merged = merge_recall(theory_hits, primary_hits, fetch_k, mode, priority, cleaned)
+                    return evidence_order.prefer_evidence(question, merged, timing_info)[:top_k]
                 merged = sorted([*theory_hits, *primary_hits], key=lambda h: -h.score)
                 rerank_start = time.perf_counter()
                 ranked = active_engine._apply_rerank(
                     query, merged, top_k, _search_cb, reserve=reserve, mode=mode, followups=followups,
-                    preview=preview, cancelled=cancelled, stats=timing_info,
+                    preview=preview, cancelled=cancelled, stats=timing_info, evidence_query=question,
                 )
                 timing_info.update(
                     rerank_ms=round((time.perf_counter() - rerank_start) * 1000, 1),

@@ -87,7 +87,7 @@ def run(root, files=350, rounds=20):
             return elapsed, data, {k: round(v, 2) for k, v in stats.items()}
 
         with ExitStack() as stack:
-            for method in ("_names", "_read", "_pdf"):
+            for method in ("_names", "_read", "_extract", "_pdf"):
                 stack.enter_context(patch.object(literal, method, timed(method, getattr(literal, method))))
             stack.enter_context(patch.object(literal._Results, "scan", timed("scan", literal._Results.scan)))
             first, data, first_profile = query()

@@ -3,7 +3,7 @@
 Offsets are half-open character ranges in decoded text, extracted Word/PDF body
 or one utterance. PDF pages and Word paragraphs are joined by one LF. Gaps,
 different speakers and excluded regions are hard boundaries, even in folded mode.
-A cursor is only a position: every request checks scope and scans again.
+Cursors convey no authority. Check each source before reusing text or offsets.
 """
 from __future__ import annotations
 
@@ -26,7 +26,9 @@ from paper_rag.indexer import _strip_ocr_header, compute_file_sha256
 from paper_rag.office_input import read_word
 from paper_rag.pdf_worker import pdf_session
 from paper_rag.research.catalog import CHANGED, PENDING, UNINDEXED, allows_speaker
-from paper_rag.research.reading import pin, size
+from paper_rag.research.literal_cache import occurrences, parsed_cost
+from paper_rag.research.literal_summary import fit_context, representative
+from paper_rag.research.reading import empty_primary_hint, empty_theory_hint, pin, size
 from paper_rag.review_text import mark_times, parse_turns, seconds, time_label
 from paper_rag.store import normalize_nfc
 from paper_rag.web_snapshot import read_snapshot
@@ -316,14 +318,12 @@ def _text(path, root, gaps, parent=None):
     return [_Body(text[start:], "line", offsets, first, start)]
 
 
-def _read(cat, info, speaker, lower, upper, gaps, saved, parent=None):
+def _extract(cat, info, path, speaker, lower, upper, gaps, saved, parent):
     rel = info["relative_path"]
-    path = cat.s.path(cat.kb, rel)
     if info["edition"] == "confirmed":
         # Location (for example a field-notes sublibrary) is a retrieval
         # priority, never a reason to substitute the original transcript.
         return _turns(cat, path, info, speaker, lower, upper)
-    check(compute_file_sha256(path) == info["source_version"], CHANGED)
     filtered = bool(speaker) or lower is not None or upper is not None
     if cat.is_transcript(info, include_unclassified=filtered):
         return _turns(cat, path, info, speaker, lower, upper)
@@ -344,6 +344,45 @@ def _read(cat, info, speaker, lower, upper, gaps, saved, parent=None):
         return [_joined(parts, "paragraph")], ()
     check(ext in (".txt", ".md", ".markdown"), "缺少可读的正文。")
     return _text(path, cat.s.roots[cat.kb], gaps, parent), ()
+
+
+_SOURCE_CHANGED = "这篇资料的范围、版本或用途已变化。请在原授权范围重新获取篇目。"
+
+
+def _read(cat, info, speaker, lower, upper, gaps, saved, parent, key):
+    """Only after fresh enumeration and Catalog.inspect. No result or grant cache."""
+    cache = cat.s.engine.literal_cache
+    rel = info["relative_path"]
+    # Original bytes are still authenticated on every page. Confirmed
+    # editions were checked by the review core in inspect and will be
+    # checked again by validate before any position can leave this call.
+    path = cat.s.path(cat.kb, rel)
+    if info["edition"] != "confirmed":
+        check(compute_file_sha256(path) == info["source_version"], CHANGED)
+    memo = cache.parsed.get(key)
+    if memo is None:
+        overlay = saved.get(rel)
+        before = path.stat()
+        bodies, unknown = _extract(cat, info, path, speaker, lower, upper, gaps, saved, parent)
+        after = path.stat()
+        # Do not retain a result if the file or supplement moved under the
+        # parser. Catalog.validate will still check the entire set at delivery.
+        check(saved.get(rel) == overlay and before.st_ino == after.st_ino and before.st_dev == after.st_dev
+              and before.st_size == after.st_size and before.st_ctime_ns == after.st_ctime_ns
+              and before.st_mtime_ns == after.st_mtime_ns, CHANGED)
+        size = parsed_cost(bodies, gaps, unknown)
+        # Offset arrays point into this particular parse. They can outlive
+        # a parsed entry in their separate memory window; never apply them
+        # to a reparse, even if it has the same catalog revision.
+        generation = object()
+        if size > 8 << 20 or not cache.parsed.put(key, (bodies, unknown, tuple(gaps), generation), size):
+            generation = None
+        return bodies, unknown, generation
+    if rel.lower().endswith(".snapshot.md"):
+        read_snapshot(path, cat.s.roots[cat.kb])
+    bodies, unknown, missing, generation = memo
+    gaps.extend(missing)
+    return bodies, unknown, generation
 
 
 def _names(cat, edition, topic, sub_kb, doc_filter):
@@ -424,6 +463,7 @@ class _Results:
         self.diagnostics = _Window(position if self.diagnostics_only else 0, budget)
         self.unread = self.missing = 0
         self.summaries = []
+        self.positions = 0
 
     def add_gaps(self, rel, gaps, expand):
         if not gaps:
@@ -447,15 +487,48 @@ class _Results:
             else:
                 self.diagnostics.pages(row["relative_path"], row["sample_pages"])
 
-    def scan(self, bodies, needle, normalized, source):
+    def scan(self, bodies, needle, normalized, source, *, memo, key, overview=None):
         hits = self.hits
         before = hits.count
-        for body in bodies:
-            for start, end in _matches(body.text, needle, normalized):
+        packed = memo.get(key) if memo else None
+        if packed is not None:
+            # Advance directly to the first result needed for this page.
+            # Long runs of the same short word must not be re-enumerated.
+            count = len(packed) // 3
+            if overview is None:
+                i = max(0, hits.skip - before) * 3
+                while i < len(packed) and hits.left > 0:
+                    hits.count = before + i // 3
+                    body = bodies[packed[i]]
+                    hits.append("hits", dict(source, **body.hit(packed[i+1], packed[i+2])))
+                    i += 3
+                hits.count = before + count
+            elif count:
+                if hits.count >= hits.skip and hits.left > 0:
+                    _, hit = representative((bodies[packed[i]], packed[i+1], packed[i+2])
+                                             for i in range(0, len(packed), 3))
+                    hits.append("hits", {**source, **overview, **hit})
+                else:
+                    hits.count += 1
+            self.positions += count
+            return count > 0
+        matches = occurrences(bodies, needle, normalized, _matches, memo, key)
+        if overview is not None:
+            if hits.count < hits.skip or hits.left <= 0:
+                count = sum(1 for _ in matches)
+                hits.count += int(count > 0)
+            else:
+                count, hit = representative(matches)
+                if count:
+                    hits.append("hits", {**source, **overview, **hit})
+            self.positions += count
+        else:
+            for body, start, end in matches:
                 if hits.count >= hits.skip and hits.left > 0:
                     hits.append("hits", dict(source, **body.hit(start, end)))
                 else:
                     hits.count += 1
+            self.positions += hits.count - before
         return hits.count > before
 
     def page(self, cursor, budget, signature, **data):
@@ -470,17 +543,35 @@ class _Results:
         data.update(total=self.hits.count, offset=offset, unread_count=self.unread,
                     missing_page_count=self.missing, hits=[], unread=[], missing_pages=[],
                     unknown_ranges=[], next_cursor=None)
+        overview = data.get("literal_view") == "sources"
+        if overview:
+            data.update(position_count=self.positions, delivered_count=self.hits.count)
         left = budget - size(data) - 110  # cursor and optional delivery_id
         delivered = 0
         for window in windows:
             position = window.skip
             for key, row, cost in window.rows:
                 if cost > left and not delivered and key == "hits":
-                    # Context may shrink, but never silently drop any matched text.
-                    begin = row["start"] - row["context_start"]
-                    context = row["context"][begin:begin + row["end"] - row["start"]]
-                    row = dict(row, context=context, context_start=row["start"])
-                    cost = size(row) + 1
+                    # Prefer a complete sentence over optional summaries.
+                    if overview:
+                        row = dict(row)
+                        for optional in ("title", "other_signals", "signals"):
+                            if cost <= left:
+                                break
+                            if optional == "title":
+                                row.pop("title", None)
+                                row.pop("title_truncated", None)
+                            elif row.pop(optional, None) and row["occurrences"] > 1:
+                                row["check_other_positions"] = True
+                            cost = size(row) + 1
+                    if cost > left:
+                        row = fit_context(row, left - 1, overview=overview)
+                        cost = size(row) + 1
+                        # The pre-existing positions contract also allows
+                        # a bare match when even the excerpt flag cannot fit.
+                        if not overview and cost > left:
+                            row.pop("excerpt", None)
+                            cost = size(row) + 1
                 if cost > left:
                     break
                 data[key].append(row)
@@ -491,6 +582,8 @@ class _Results:
                 check(delivered, _BUDGET)
                 data["next_cursor"] = token(window, position)
                 break
+        if overview:
+            data["delivered_count"] = len(data["hits"])
         check(size(data) <= budget - 64, _BUDGET)
         return data
 
@@ -524,10 +617,14 @@ def options(args, *, default_grouping):
 def search(
     cat, query, *, edition="auto", sub_kb=None, topic=None, doc_filter=None, speaker=None,
     start_time=None, end_time=None, normalized=False, cursor=None, max_bytes=8192, exclude_drafts=None,
-    expand_missing_pages=False,
+    expand_missing_pages=False, literal_view="positions", literal_source=None,
 ):
     """Find every occurrence, including overlaps. Time filters apply to utterance starts."""
     string(query, 4096, required=True)
+    check(literal_view in ("positions", "sources"), "literal_view 请选 positions 或 sources。")
+    if literal_source is not None:
+        check(literal_view == "positions" and isinstance(literal_source, str)
+              and re.fullmatch(r"[a-f0-9]{24}\.[a-f0-9]{24}", literal_source), _SOURCE_CHANGED)
     check(type(normalized) is bool and edition in ("auto", "original", "confirmed"),
           "请核对检索方式和稿本。")
     check(type(expand_missing_pages) is bool, "expand_missing_pages 请用 true 或 false。")
@@ -553,6 +650,16 @@ def search(
     by_turn = bool(speaker) or lower is not None or upper is not None
     exclude=source_roles.mode(exclude_drafts,literal=True)=="exclude"
     excluded_drafts=0
+    # A source selector binds a specific file and edition to the exact
+    # original request. The query itself is never cached as a key.
+    scope_id = fingerprint([scope.binding, scope.library_id, scope.project, scope.epoch, scope.space,
+                            cat.kb, edition, topic, sub_kb, doc_filter, speaker, lower, upper, exclude])
+    match_id = fingerprint([scope_id, query, normalized])
+    def selector(rel):
+        return fingerprint([match_id, rel])[:24]
+    if literal_source is not None:
+        names = [n for n in names if selector(n) == literal_source[:24]]
+        check(len(names) == 1, _SOURCE_CHANGED)
     for rel in names:
         # An intentionally excluded written source is not a failed read. In
         # contrast, keep reporting missing speaker/time data in actual turns.
@@ -570,13 +677,27 @@ def search(
             if canonical(rel) != rel:
                 base = canonical(rel)
                 parent = cat.raw_info(base) or cat.raw_info(base[:-4] + ".PDF")
-            bodies, unresolved = _read(cat, info, speaker, lower, upper, gaps, saved, parent)
+            # Page supplements may change independently of the PDF hash.
+            overlay = None
+            if rel.lower().endswith(".pdf"):
+                overlay = fingerprint(scope.db.page_ocr_record(cat.kb, cat.project, rel))
+                saved[rel] = overlay
+            key = fingerprint([scope_id, rel, info["revision"], cat.layout(info), info["source_tier"],
+                               info.get("draft_basis"), cat.ann(rel).get("material_kind") or "",
+                               info["page_count"], cat.is_transcript(info, include_unclassified=by_turn),
+                               overlay, (parent["file_hash"], parent["page_count"]) if parent else None])
+            token = selector(rel) + "." + key[:24] if literal_source or literal_view=="sources" else None
+            if literal_source is not None:
+                check(literal_source == token, _SOURCE_CHANGED)
+            bodies, unresolved, generation = _read(cat, info, speaker, lower, upper, gaps, saved, parent, key)
             # Only byte-identical originals or validated PDF/recognition pairs
             # share a group. Matching prose does not establish shared origin.
             original = cat.turns[rel]["digest"] if info["edition"] == "confirmed" else info["source_version"]
             if parent:
                 original = parent["file_hash"]
         except (ValueError, OSError, RuntimeError, KeyError, TypeError, IndexError, BadZipFile) as exc:
+            if literal_source is not None:
+                raise InputProblem(_SOURCE_CHANGED) from None
             reason = str(exc) if str(exc) in (PENDING, UNINDEXED, CHANGED) else "无法读取正文，请核对资料与筛选条件。"
             output.unread += 1
             output.diagnostics.append("unread", dict(relative_path=rel, reason=reason))
@@ -602,27 +723,55 @@ def search(
         source = dict(pin(info), layout=cat.layout(info), source_group=group)
         if info.get("draft_basis"):
             source.update(source_tier="working_draft",draft_basis=info["draft_basis"],source_notice=info["source_notice"])
-        if output.scan(bodies, needle, normalized, source):
+        view = None
+        if literal_view == "sources":
+            title = info.get("title") or ""
+            view = dict(literal_source=token, title=title[:120])
+            if len(title) > 120:
+                view["title_truncated"] = True
+        positions = scope.engine.literal_cache.offsets if generation is not None else None
+        if output.scan(bodies, needle, normalized, source, memo=positions,
+                       key=(generation, match_id), overview=view):
             files += 1
             groups.add(group)
             if cat.project:
                 (draft_groups if info.get("draft_basis") else non_draft_groups).add(group)
+    if literal_source is not None:
+        check(len(scans) == 1, _SOURCE_CHANGED)
     output.finish_gaps()
     cat.validate(scans)
     for rel, version in saved.items():
         check(version == fingerprint(scope.db.page_ocr_record(cat.kb, cat.project, rel)), CHANGED)
+    hints = {}
+    incomplete = bool(output.unread or output.missing or unknown)
+    if not files:
+        if incomplete:
+            hints["empty_reason"] = "not_fully_read"
+        elif not names and (topic or sub_kb):
+            hints = (empty_primary_hint(scope.engine, cat.project, sub_kb, doc_filter) if cat.project
+                     else empty_theory_hint(scope.engine, topic, doc_filter))
+            if hints.get("empty_reason") == "filtered":
+                hints["next_action"] = "子库有资料，请核对文件筛选 doc_filter 和所选稿本。"
+            if size(hints) > max_bytes - 524:
+                hints.pop("recovery", None)
+        elif excluded_drafts or excluded_by_type:
+            hints.update(empty_reason="filtered", next_action="请核对稿本、旧稿和发言范围。")
+        hints.setdefault("empty_reason", "no_match")
     scope.ensure()
     signature = fingerprint([
         scope.binding, scope.library_id, scope.project, scope.epoch, scope.space, cat.kb, query,
         edition, topic, sub_kb, doc_filter, speaker, lower, upper, normalized, versions, saved,
         output.hits.count, output.diagnostics.count, expand_missing_pages, excluded_by_type, exclude, excluded_drafts,
+        literal_view, literal_source, output.positions,
     ])
     return output.page(
         cursor, max_bytes, signature, mode="literal", kb=cat.kb, project=scope.project, normalized=normalized,
         files=files, sources=len(groups), scanned=len(scans), unknown_segments=unknown,
+        **(dict(literal_view="sources") if literal_view == "sources" else {}),
+        **hints,
         **({"excluded_by_type": excluded_by_type} if excluded_by_type else {}),
         **({"excluded_drafts": excluded_drafts} if excluded_drafts else {}),
         **(dict(working_draft_sources=len(draft_groups), non_draft_sources=len(non_draft_groups))
            if draft_groups else {}),
-        partial=bool(output.unread or output.missing or unknown),
+        partial=incomplete,
     )

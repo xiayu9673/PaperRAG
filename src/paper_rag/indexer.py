@@ -15,7 +15,7 @@ from typing import Any, Callable
 
 import numpy as np
 
-from paper_rag import journal_index, journal_pdf, page_ocr, recognition_guard, source_roles
+from paper_rag import evidence_order, journal_index, journal_pdf, page_ocr, recognition_guard, source_roles
 from paper_rag.chunker import TextChunk, chunk_primary_document, chunk_theory_document
 from paper_rag.cleaning import CleaningWorkbenchService
 from paper_rag.config import MountConflict, RagConfig, load_config, validate_project_name
@@ -34,6 +34,7 @@ from paper_rag.parsers import (
 )
 from paper_rag.feedback import InputProblem, document_issue, explain, validate_query
 from paper_rag.platform_utils import is_path_within
+from paper_rag.research.literal_cache import LiteralCache
 from paper_rag.ranking import (
     Memo, SearchStopped, admit_supplements, batch_key, batches, by_library, combine, digest, needs_more,
     rank_primary_hits, recall_size, FOCUS_CUTOFF, finish_weak, recall_focus,
@@ -560,6 +561,7 @@ class DualKnowledgeEngine:
         self.cleaning = CleaningWorkbenchService(self.studio_store)
         self._vectors = Memo(64)
         self._scores = Memo(2048)
+        self.literal_cache = LiteralCache()
         # Local BGE already serializes scores. Avoid repeatedly handing the
         # CPU to another cold multi-question RPC between every group of eight.
         self._primary_queries_lock = threading.RLock()
@@ -570,6 +572,7 @@ class DualKnowledgeEngine:
     def close(self) -> None:
         self._vectors.clear()
         self._scores.clear()
+        self.literal_cache.clear()
         self.theory_store.close()
         self.primary_store.close()
         self.studio_store.close()
@@ -595,6 +598,7 @@ class DualKnowledgeEngine:
             fresh = load_config(self.config.config_path)
             self._vectors.clear()
             self._scores.clear()
+            self.literal_cache.clear()
             self.config.mounted_primary_projects = fresh.mounted_primary_projects
             self.config.embedding = fresh.embedding
             self.config.theory_chunking = fresh.theory_chunking
@@ -2263,14 +2267,14 @@ class DualKnowledgeEngine:
     # ------------------------------------------------------------------
     def _apply_rerank(
         self, query, hits, top_k, progress_cb=None, *, mode="hybrid", preview=None, cancelled=None,
-        stats=None, reserve=None, followups=None,
+        stats=None, reserve=None, followups=None, evidence_query="",
     ):
         check = _stop_check(cancelled)
         check()
         if not hits or not query.strip():
             return hits[:top_k]
         if preview:
-            preview(hits[:top_k])
+            preview(evidence_order.prefer_evidence(evidence_query, hits)[:top_k])
         check()
         pools = by_library(hits)
         model = self.reranker
@@ -2357,7 +2361,7 @@ class DualKnowledgeEngine:
             else None
         )
         if weak:
-            return finish_weak(
+            result = finish_weak(
                 combine(
                     pools,
                     len(hits) + len(reserve or []),
@@ -2369,13 +2373,17 @@ class DualKnowledgeEngine:
                 mode,
                 priority_cfg=priority_cfg,
                 cleaned_keys=cleaned_keys,
+                evidence_query=evidence_query,
+                stats=stats,
             )
-        return combine(
+            return result
+        ranked = combine(
             pools,
-            top_k,
+            max(5, top_k) if evidence_query else top_k,
             priority_cfg=priority_cfg,
             cleaned_keys=cleaned_keys,
         )
+        return evidence_order.prefer_evidence(evidence_query, ranked, stats)[:top_k]
 
     def _focus_callback(self, search, query, q_vec, mode, **filters):
         # Use the same filters and the same original/confirmed choice. No
@@ -2447,6 +2455,7 @@ class DualKnowledgeEngine:
         cancelled=None,
         reserve=None,
         followups=None,
+        defer_evidence=False,
     ) -> list[SearchHit]:
         validate_query(query, exact_phrase)
         t_all = time.perf_counter()
@@ -2472,8 +2481,13 @@ class DualKnowledgeEngine:
             else top_k
         )
 
+        question = evidence_order.question(
+            query, exact_phrase, doc_filter, self.config.retrieval.prefer_evidence
+        ) if not defer_evidence and reserve is None and followups is None else ""
         if use_rerank:
             reserve, followups = [], {}
+        elif question:
+            fetch_k = max(fetch_k, 5)
         if source_keys is not None:
             allowed_keys = source_keys if allowed_keys is None else allowed_keys & source_keys
         q_vec, embed_ms = self._compute_query_vec_with_progress(
@@ -2509,10 +2523,10 @@ class DualKnowledgeEngine:
             t_rr = time.perf_counter()
             out_hits = self._apply_rerank(
                 query, hits, top_k, progress_cb, reserve=reserve, mode=mode, followups=followups,
-                preview=preview, cancelled=cancelled, stats=timing_out)
+                preview=preview, cancelled=cancelled, stats=timing_out, evidence_query=question)
             rerank_ms = (time.perf_counter() - t_rr) * 1000.0
         else:
-            out_hits = hits[:top_k]
+            out_hits = evidence_order.prefer_evidence(question, hits, timing_out)[:top_k]
 
         if timing_out is not None:
             timing_out.update(
@@ -2549,6 +2563,7 @@ class DualKnowledgeEngine:
         cancelled=None,
         reserve=None,
         followups=None,
+        defer_evidence=False,
     ) -> list[SearchHit]:
         validate_query(query, exact_phrase)
         t_all = time.perf_counter()
@@ -2587,8 +2602,13 @@ class DualKnowledgeEngine:
             )
         )
 
+        question = evidence_order.question(
+            query, exact_phrase, doc_filter, self.config.retrieval.prefer_evidence
+        ) if not defer_evidence and reserve is None and followups is None else ""
         if use_rerank:
             reserve, followups = [], {}
+        elif question:
+            fetch_k = max(fetch_k, 5)
         if source_keys is not None:
             allowed_keys = source_keys if allowed_keys is None else allowed_keys & source_keys
         eligible, drafts, excluded = source_roles.selection(self, project, sub_kb, draft_scope)
@@ -2639,13 +2659,13 @@ class DualKnowledgeEngine:
             t_rr = time.perf_counter()
             out_hits = self._apply_rerank(
                 query, hits, top_k, progress_cb, reserve=reserve, mode=mode, followups=followups,
-                preview=preview, cancelled=cancelled, stats=timing_out)
+                preview=preview, cancelled=cancelled, stats=timing_out, evidence_query=question)
             rerank_ms = (time.perf_counter() - t_rr) * 1000.0
         else:
             if not defer_to_rerank and priority_cfg.enabled and hits:
                 cleaned_keys = self.studio_store.cleaned_primary_keys(project=project)
                 hits = rank_primary_hits(hits, priority_cfg, cleaned_keys, mode=mode)
-            out_hits = hits[:top_k]
+            out_hits = evidence_order.prefer_evidence(question, hits, timing_out)[:top_k]
 
         if timing_out is not None:
             timing_out.update(

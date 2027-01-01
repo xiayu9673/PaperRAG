@@ -4297,6 +4297,7 @@ async function runSearch(e, { force = false } = {}) {
     if (bar && resp.timing_ms) {
       const tm = resp.timing_ms;
       const pills = [`<span class="timing-pill">找到 ${resp.count ?? resp.hits.length} 条相关内容</span>`];
+      if (tm.leading_prompts) pills.push('<span class="timing-pill" title="仅调整开头重复题干的空白提纲。请查原文核实内容。">已将仅列问题的片段后移</span>');
       if (resp.drafts_excluded) pills.push('<span class="timing-pill">已排除旧稿及疑似稿件</span>');
       bar.title = `总耗时 ${formatDuration(tm.total_ms)} · 准备 ${formatDuration(tm.embed_ms)} · 检索 ${formatDuration(tm.recall_ms)} · 排序 ${formatDuration(tm.rerank_ms)}`;
       bar.classList.remove("hidden");
@@ -8349,7 +8350,8 @@ async function runGlobalFulltextSearch() {
         const tm = resp.timing_ms;
         gbar.classList.remove("hidden");
         gbar.textContent = `已找到 ${resp.count ?? (resp.hits || []).length} 条相关内容` +
-          (resp.drafts_excluded ? " · 已排除旧稿及疑似稿件" : "");
+          (resp.drafts_excluded ? " · 已排除旧稿及疑似稿件" : "") +
+          (tm.leading_prompts ? " · 仅列问题的片段已后移" : "");
         gbar.title = `耗时 ${formatDuration(tm.total_ms)}`;
       } else {
         gbar.classList.add("hidden");

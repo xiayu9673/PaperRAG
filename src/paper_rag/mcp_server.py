@@ -547,6 +547,8 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         cursor: str | None = None,
         max_bytes: int | None = None,
         expand_missing_pages: bool = False,
+        literal_view: Literal["positions", "sources"] = "positions",
+        literal_source: str | None = None,
     ) -> str:
         """检索全局【理论文献库】（theory_kb，中英混合检索 + 可开关本地重排器，支持多问法、来源去重与紧凑预算）。
 
@@ -567,17 +569,21 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
             normalized: 仅 literal 可选，忽略大小写、空白并规范常用标点，仍返回原文位置。
             cursor: 仅 literal，保留原参数传 next_cursor 续取。partial 为真时仍有范围未查全。
             max_bytes: 仅 literal，按字节分页（默认 8192，范围 1024..60000），不按 top_k 截断或合并同源结果。
+            literal_view: 仅 literal，默认 positions。sources 每个命中文件给一处原句与 occurrences。position_count 为全部位置数，files 为文件数，sources 为同源组数。不能用代表句概括全文。
+            literal_source: 按篇展开时保留原问题和筛选，去掉 cursor，改用 positions 并传该篇返回的 literal_source。
             expand_missing_pages: 仅 literal，先返回命中。缺页总数超过 3 时，missing_pages 按文件列出 missing_page_count 和前 3 个页码 sample_pages。设为 true 从头逐页列出。缺页不能判定为无命中。
         """
         if mode == "literal":
             return _literal_result(
                 "theory", query=query, topic=topic, doc_filter=doc_filter, normalized=normalized,
-                expand_missing_pages=expand_missing_pages,
+                expand_missing_pages=expand_missing_pages, literal_view=literal_view, literal_source=literal_source,
                 cursor=cursor, max_bytes=8192 if max_bytes is None else max_bytes,
                 queries=queries, top_k=top_k, exclude_doc_filter=exclude_doc_filter, tag=tag,
                 exact_phrase=exact_phrase, rerank=rerank, group_by_source=group_by_source,
                 detail=detail, max_chars=max_chars,
             )
+        if literal_view != "positions" or literal_source is not None:
+            return _json_error("literal_view、literal_source 只适用于 mode='literal'。")
         if expand_missing_pages is not False:
             return _json_error("expand_missing_pages 只适用于 mode='literal'。")
         if normalized or cursor is not None or max_bytes is not None:
@@ -657,6 +663,8 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         cross_interview: bool = False,
         exclude_drafts: bool | None = None,
         expand_missing_pages: bool = False,
+        literal_view: Literal["positions", "sources"] = "positions",
+        literal_source: str | None = None,
     ) -> str:
         """检索按「论文项目 -> 一手子库」分区的【一手资料库】（primary_kb）。
 
@@ -685,11 +693,15 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
             normalized: 仅 literal 可选，忽略大小写、空白并规范常用标点，仍返回原文位置。
             cursor: 仅 literal，保留原参数传 next_cursor 续取。partial 为真时仍有范围未查全。
             max_bytes: 仅 literal，按字节分页（默认 8192，范围 1024..60000），不按 top_k 截断或合并同源结果。
+            literal_view: 仅 literal，默认 positions。sources 每个命中文件给一处原句与 occurrences。position_count 为全部位置数，files 为文件数，sources 为同源组数。不能用代表句概括全文。
+            literal_source: 按篇展开时保留原问题和筛选，去掉 cursor，改用 positions 并传该篇返回的 literal_source。
             expand_missing_pages: 仅 literal，先返回命中。缺页总数超过 3 时，missing_pages 按文件列出 missing_page_count 和前 3 个页码 sample_pages。设为 true 从头逐页列出。缺页不能判定为无命中。
             start_time: 仅 literal，筛选发言段起点，含本时刻（HH:MM:SS 或 MM:SS）。
             end_time: 仅 literal，筛选发言段起点，不含本时刻。
             cross_interview: 指定项目后跨访谈分查，queries 可列各方分问。按来源分组，返回 JSON，可按 max_bytes 和 cursor 续页。interview.whole_outside 表示整问前列未入选的来源数。
         """
+        if mode != "literal" and (literal_view != "positions" or literal_source is not None):
+            return _json_error("literal_view、literal_source 只适用于 mode='literal'。")
         if mode != "literal" and expand_missing_pages is not False:
             return _json_error("expand_missing_pages 只适用于 mode='literal'。")
         if cross_interview:
@@ -713,7 +725,7 @@ def create_server(locked_project: str | None = None, *, studio_port: int | None 
         if mode == "literal":
             return _literal_result(
                 "primary", project=project, query=query, sub_kb=sub_kb, doc_filter=doc_filter,
-                expand_missing_pages=expand_missing_pages,
+                expand_missing_pages=expand_missing_pages, literal_view=literal_view, literal_source=literal_source,
                 exclude_drafts=exclude_drafts,
                 edition=edition, speaker=speaker, start_time=start_time, end_time=end_time,
                 normalized=normalized, cursor=cursor, max_bytes=8192 if max_bytes is None else max_bytes,

@@ -6,6 +6,7 @@ import threading
 import time
 from collections import OrderedDict
 
+from paper_rag import evidence_order
 from paper_rag.reranker import DEFAULT_RERANKER_MODEL
 
 
@@ -382,7 +383,8 @@ def recall_focus(search, query, vector, mode, previous, encode, check, **filters
     return focus.choose(previous)
 
 
-def finish_weak(ranked, focused, top_k, mode, *, priority_cfg=None, cleaned_keys=None):
+def finish_weak(ranked, focused, top_k, mode, *, priority_cfg=None, cleaned_keys=None,
+                evidence_query="", stats=None):
     """Conservative promotion. Keep the original query's best evidence protected."""
     def _w(hit):
         return primary_priority_weight(hit, priority_cfg, cleaned_keys)
@@ -403,4 +405,4 @@ def finish_weak(ranked, focused, top_k, mode, *, priority_cfg=None, cleaned_keys
                 len(ranked),
             )
             ranked.insert(pos, best)
-    return prefer_identifier(ranked)[:top_k]
+    return evidence_order.prefer_evidence(evidence_query, prefer_identifier(ranked), stats)[:top_k]

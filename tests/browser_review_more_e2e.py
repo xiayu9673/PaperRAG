@@ -124,13 +124,23 @@ def exercise(page, engine, base, requests):
     assert "paper-rag-review" in skill.read_text(encoding="utf-8")
     page.keyboard.press("Escape")
     review_action(page, "start")
+    expect(loc("#review-capacity")).to_be_hidden()
     loc('[name="review-method"][value="api"]').check()
+    expect(loc("#review-capacity")).to_be_visible()
+    loc("#review-capacity summary").click()
+    loc("#review-capacity [name=context_limit]").select_option("16384")
+    loc("#review-capacity [name=output_limit]").select_option("2048")
     loc("#review-select-all").click()
     loc("#review-preview").click()
     expect(loc(".rv-preview")).to_contain_text("预计费用")
+    loc("#review-batch-details summary").click()
+    expect(loc("#review-batch-details")).to_contain_text("16,384")
+    expect(loc("#review-batch-details")).to_contain_text("2,048")
     sent = []
 
     def check_batch(plan, batch, transport):
+        assert plan.options["context_limit"] == 16384 and plan.options["output_limit"] == 2048
+        assert batch.wire_bytes + 2048 + 128 <= 16384
         sent.append((batch.path, batch.check))
         if len(sent) == 2:
             raise InputProblem("模拟本批失败")

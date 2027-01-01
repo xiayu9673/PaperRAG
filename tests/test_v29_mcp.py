@@ -140,6 +140,17 @@ async def run_stdio(cfg, locked):
         args = dict(project="Alpha", mode="literal", query="字句")
         hits = await call("search_primary", **args)
         assert hits["total"] == 2
+        view = await call("search_primary", **args, literal_view="sources", max_bytes=2048)
+        assert (view["total"], view["files"], view["sources"], view["position_count"]) == (2, 2, 1, 2)
+        assert len(view["hits"]) == view["delivered_count"]
+        key = view["hits"][0]["literal_source"]
+        detail = await call("search_primary", **args, literal_source=key)
+        assert detail["total"] == detail["scanned"] == 1
+        assert detail["hits"][0]["relative_path"] == view["hits"][0]["relative_path"]
+        invalid = await call("search_primary", **dict(args, query="另一问"), literal_source=key)
+        assert not invalid["ok"] and not invalid.get("hits")
+        wrong = await call("search_primary", **args, literal_view="sources", sub_kb="范文")
+        assert wrong["empty_reason"] == "no_directory" and wrong["scanned"] == 0
         bad_cursor = await call("search_primary", **args, cursor="bad")
         assert bad_cursor["recovery"]["code"] == "restart_page", bad_cursor
         issue = await call("search_primary", **args, max_bytes=10)
@@ -187,3 +198,25 @@ def test_legacy_studio_without_role_verification_never_proves_an_author_draft(mo
     result = json.loads(fn(quotes=[{"quote": "合成句子", "relative_path": "demo.txt"}]))
     assert result["ok"] is False and "重新核引" in result["error"]
     assert "verified" not in result
+
+
+def test_old_bridge_cannot_silently_expand_another_source(monkeypatch):
+    import httpx
+
+    def dispatch(self, url, json):
+        return httpx.Response(
+            200,
+            headers={"X-PaperRAG-Research": "draft-filter"},
+            json={"total": 1, "hits": [{"text": "仅允许在原来的逐项查找中出现"}]},
+        )
+
+    monkeypatch.setattr(httpx.Client, "post", dispatch)
+    server = tools.remote("Alpha", 8765, True)
+    for name in ("search_theory", "search_primary"):
+        fn = server._tool_manager.get_tool(name).fn
+        args = dict(query="合成字句", mode="literal")
+        assert len(json.loads(fn(**args))["hits"]) == 1
+        for specific in (dict(literal_view="sources"), dict(literal_source="a" * 24 + "." + "b" * 24)):
+            blocked = json.loads(fn(**args, **specific))
+            assert blocked["ok"] is False and "按篇" in blocked["error"]
+            assert "hits" not in blocked

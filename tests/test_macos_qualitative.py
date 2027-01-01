@@ -171,6 +171,27 @@ await wait('#review-privacy');
 (await wait('dialog.prv[open] [data-pr="close"]')).click();
 await until(()=>document.activeElement?.id==='review-more-btn','privacy focus',2400);
 if(document.activeElement?.id!=='review-more-btn')return 'privacy focus not restored';
+(await wait('#review-more-btn')).click();
+(await wait('#review-start')).click();
+const packChoice=await wait('#review-capacity');
+if(packChoice.offsetWidth)return 'model capacity visible for local mode';
+(await wait('input[name="review-method"][value="api"]')).click();
+await until(()=>packChoice.offsetWidth,'capacity visible');
+packChoice.open=true;
+if((await wait('[name="context_limit"]')).value!=='32768' ||
+   (await wait('[name="output_limit"]')).value!=='4096')return 'review limits';
+(await wait('input[name="review-method"][value="agent"]')).click();
+await until(()=>!packChoice.offsetWidth,'agent mode does not estimate an API cost');
+const packAgent=await wait('#review-agent');
+packAgent.value='workbuddy';
+packAgent.dispatchEvent(new Event('change',{bubbles:true}));
+(await wait('#review-preview')).click();
+const packDetails=await wait('#review-batch-details','批次数不等于模型调用次数');
+packDetails.open=true;
+if(!packDetails.offsetWidth||document.querySelector('.rv-preview').textContent.includes('预计费用'))
+  return 'agent preflight missing or priced as API';
+packDetails.closest('form').querySelector('.modal-footer .btn-ghost').click();
+await until(()=>!document.querySelector('#review-batch-details'),'close preflight without authorization');
 (await wait('[data-turn-more]')).click();
 (await wait('[data-qualify]')).click();
 (await wait('#ev-all')).click();

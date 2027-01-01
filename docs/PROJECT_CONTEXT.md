@@ -33,7 +33,7 @@
   - `review_index.py` 在检索前排除已被校对稿替代的原稿，跨索引统一候选排名，按设置重叠切分长发言。缺口诊断的项目范围以实际入选题录为准，保存前复核项目及目录身份。
   - `review_edits.py` 处理人工直接修正、同项目逐字匹配、确认与成组撤销。预览绑定原件和已有校对状态，原件或决定变化时拒绝提交。保存只改工作台草稿，逐稿确认后才更新研究索引。
   - 清洗词表按当前访谈、本项目、全局通用的顺序匹配。普通旧词条仍属本项目，发言人代号仅限本稿。全局词条保存在独立规则类型中，不携带来源项目和访谈路径。清洗模型接收全局词条需要单独勾选。
-  - `review_jobs.py` 管理全文授权、费率、断点、跨段检查和按项目保存的执行记录。直接启动 Codex 时可指定模型和思考强度。v2.9 开发版的 `review_runtime.py` 负责跨进程执行权、回执和按稿进度。后台失联后请先核对原请求，执行进程在线不等于已回交新批次。见[清洗任务接续](../USAGE.md#review-recovery-v29)。
+  - `review_jobs.py` 管理全文授权、费率、断点、跨段检查和按项目保存的执行记录。直接启动 Codex 时可指定模型和思考强度。v2.9 开发版的 `review_runtime.py` 负责跨进程执行权、回执和按稿进度。后台失联后请先核对原请求，执行进程在线不等于已回交新批次。见[清洗任务接续](../USAGE.md#review-recovery-v29)。新任务由 `review_packing.py` 按正文和通道预算分批，`llm_client.chat_body` 同时用于测量和实际请求。旧任务保留 v1 规则。截断时只在核对旧范围并重新确认后拆批，正文和一致性检查分别计数。
   - `transcription/` 分开处理录音授权、音频准备、时码、局部重转和费用记录。千问 4 ASR 支持远场与近场及可选的同一录音上片末尾文字。热词、场景和上文选项由本次预览确定。回报时长或 Token 仅按本次执行新增回执统计。
   - `review_policy.py` 先在本项目「政策与档案」中筛选可用依据，核对文件版本，将识别稿关联回原始 PDF。工作台本地参考与向助手或 API 发送档案摘录分开授权。
   - 清洗页和一手资料库通过 `materials.py` 在本机给出导入建议。确认前只预览，按文件核对项目与内容后再保存类型和子库。`doc_annotations.material_kind` 为空的旧记录继续兼容。同项目访谈归类由 `web_server.py` 协调文件、索引与校对记录的路径变更，保留文档编号和既有进度。
@@ -41,6 +41,7 @@
   - `review_agent.py` 和 `review_mcp.py` 对接清洗助手，支持 Codex、Claude Code、Antigravity、WorkBuddy、DeepSeek Harness、Trae、Qwen Code、Kimi Code、Cursor 及其他标准 MCP 智能助手（其中 Codex / Claude Code / Antigravity 支持隔离权限的命令行直连，DeepSeek Harness 提供专属 `@deepseek-ai/dsh-mcp-client` YAML 配置）。`paper-rag-review` 单独提供 7 个工具，不能批准建议或访问未授权的其他项目。`web/review.js` 仅在浏览器端播放录音。
   - `pdf_layout.py` 保留阅读顺序与未旋转的原页坐标，`pdf_structure.py` 将标题位置交给切片、目录和精读。书签优先，推测的跨页标题不写回正文。`table_layout.py` 和 `table_review.py` 保留表头层级、单位和原页依据。旧 PDF 需要在相关库或项目增量同步，`documents.native_layout` 按文件标记进度。
   - `research/word_delivery.py` 生成可编辑的 DOCX 及原生脚注或尾注，`research/paper_links.py` 在本机保存已确认稿件位置与可分享说明。恢复支持 PaperRAG/15，临时授权不转移。详见[稿件交付和按次授权](../USAGE.md#paper-word-v27)。
+  - v2.9 的 `research/literal_cache.py` 在进程内短时保留已解析的文字和位置。`research/literal.py` 每次重查授权、来源、稿本和覆盖，`research/literal_summary.py` 提供[按篇速览](../USAGE.md#literal-sources-v29)。`evidence_order.py` 只对排序检索开头照抄问题的空白片段做有限调整，`retrieval.prefer_evidence` 可关闭。
   - v2.9 开发版的 `source_roles.py` 统一识别作者成果，保留人工改判。核引要同时查看 `research/verification.py` 返回的文字命中和证据状态。研究本复用摘录时也需要复查用途。见[阶段成果与核引](../USAGE.md#outputs-v29)。
   - `sync_jobs.py` 记录任务编号和跨进程回执。助手可通过 `background="auto"` 先拿到任务编号。只读连接只能查询进度。测试 `tests/benchmark_v29_sync.py` 通过临时配置在本机排队超过 182 秒。
   - v2.8 开发预览的 `mcp_check.py` 共用本机配置生成器，以临时 stdio 连接核对服务和工具。`mcp_registry.py` 从 v2.9 起按当前工具定义检查参数，避免错误拼写丢失项目、子库或稿本限制。见[诊断边界](../USAGE.md#mcp-check-v28)、[缺页汇总](../USAGE.md#literal-pages-v28)和[中文引语筛选](../USAGE.md#quote-priority-v28)。

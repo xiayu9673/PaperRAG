@@ -1840,9 +1840,9 @@
       <div class="review-stats">${esc(formatProjectName(t.meta?.project))} · 新增 ${esc(added || 0)} 条建议</div>
       ${detail && (!more || t.status!=="done")?`<div class="task-card-detail">${esc(detail)}</div>`:""}
       ${more?`<details><summary>用量明细</summary>
-        <div class="review-caption">${detail && t.status==="done"?esc(detail)+"<br>":""}已交给助手 ${esc(chars || 0)} 字<br>
-        ${usage?`已用 Token（模型处理文字的计量单位）<br>输入 ${esc(usage.input_tokens??"未回报")} / 输出 ${esc(usage.output_tokens??"未回报")}${usage.cache_tokens==null?"":` / 缓存 ${esc(usage.cache_tokens)}`}`:"Token 用量未提供"}<br>
-        客户端未提供剩余额度</div></details>`:""}
+        <div class="review-caption">${detail && t.status==="done"?esc(detail)+"<br>":""}${j?.mode==="api"?"已发起初校请求":"已交给助手"} ${esc(chars || 0)} 字<br>
+        ${usage?`${partialUsage(j)?"部分请求的用量（Token）":"已用 Token（模型处理文字的计量单位）"}<br>${esc(tokenText(usage," / "))}`:"Token 用量未提供"}<br>
+        ${j?.mode==="api"?"实际用量和费用以服务商账单为准":"客户端未提供剩余额度"}</div></details>`:""}
       ${shortBtn("data-review-open","查看清洗任务")} ${controls} ${dismiss}
     </div>`;
   }
@@ -1937,18 +1937,29 @@
         ${row("转录文字",`${pre.files} 份 · ${Number(pre.chars).toLocaleString("zh-CN")} 字`)}
         ${row("处理批次",`正文 ${pre.batches} 批，一致性检查 ${pre.checks} 批`)}
         ${pre.done?row("保留进度",`已完成 ${pre.done} 批，仅重试剩余步骤`):""}
+        ${pre.done&&pre.remaining_chars!=null?row("剩余初校正文",Number(pre.remaining_chars).toLocaleString("zh-CN")+" 字"):""}
         ${row("随稿词条",pre.terms+" 条"+(pre.include_global_terms?" · 允许匹配全局词条":" · 不发送全局词条"))}
         ${row("政策与档案",pre.include_policy?(pre.policy_references.length?"将发送 "+pre.policy_references.length+" 段摘录":"未匹配到可用摘录，不发送档案"):"仅在本机参考")}
         ${isAgent?row("启动方式",pre.launch?(pre.agent==="workbuddy"?"通过 WorkBuddy 开放平台转交指令和一次性领取码":"启动独立助手任务"):"复制清洗任务指令"):
           row("预计请求",pre.requests+" 次")+row("预计费用",`${money(pre.cost_min)} ～ ${money(pre.cost_max)} ${pre.currency==="CNY"?"人民币":"美元"}`)}
       </dl>
+      ${pre.remaining_documents?.length?`<details><summary>待处理稿件 · ${pre.remaining_documents.length} 份</summary>
+        ${pre.remaining_documents.map(d=>`<div class="rv-line"><span>${esc(displayPath(d.path))}</span><small>剩余 ${Number(d.pending)} 批</small></div>`).join("")}</details>`:""}
+      ${pre.split_retry?'<p class="rv-callout">上次回复不完整。只拆小未完成的那一批，之前已完成的内容不再安排初校。请核对本次批次和费用。</p>':""}
+      ${pre.batch_version===2?`<details id="review-batch-details"><summary>分批依据</summary>
+        <p>优先按完整发言安排。已计入说话人、说明、相邻语境、获准词条和档案摘录。疑点密集时会留出更多回复空间。</p>
+        <p class="review-caption">${isAgent?"每批按清洗工具实际交付的文字估算。助手自行控制模型调用和额度，批次数不等于模型调用次数。":
+          "单次总容量按 "+Number(pre.context_limit).toLocaleString("zh-CN")+" Token 估算。每次最多预留 "+Number(pre.max_output_tokens/Math.max(1,pre.requests)).toLocaleString("zh-CN")+" Token 用于回复，实际计量以服务商为准。"}
+          本次最大一批约 ${Number(pre.largest_request_bytes).toLocaleString("zh-CN")} 字节。</p></details>`:
+        pre.batch_version===1?'<p class="review-caption">旧任务沿用原来的分批方式，已完成范围保持不变。</p>':""}
       ${pre.policy_references?.length?`<details class="rv-policy-preview"><summary>核对将发给${isAgent?"助手":"模型"}的档案标题、位置和摘录</summary>
         ${pre.policy_references.map(r=>`<div class="rv-sample">第 ${r.batch} 批 · ${esc(r.title)} · ${esc(r.location)}<br>${esc(r.excerpt)}</div>`).join("")}</details>`:""}
       <details><summary>核对文件清单</summary><div class="rv-sample">${paths.map(p=>esc(displayPath(p))).join("\n")}</div></details>
       ${!pre.batches&&!pre.checks?'<div class="rv-callout">已完成校对，不再发送访谈文字。</div>':`
-      <div class="rv-callout">所选访谈全文及获准的词条和档案摘录将分批交给${isAgent?"助手，助手可能将文字发给云端模型":"上述模型服务"}。不会发送原始录音。请确认有权分享这些内容。</div>`}
+      <div class="rv-callout">所选访谈${pre.done?"的剩余任务所需原话、相邻语境":"全文"}及获准的词条和档案摘录将分批交给${isAgent?"助手，助手可能将文字发给云端模型":"上述模型服务"}。不会发送原始录音。请确认有权分享这些内容。</div>`}
       <small class="review-caption">${isAgent?"助手自行安排工具调用，可能消耗订阅额度或产生费用。请使用独立对话，仅开启清洗工具。":"费用按填写的模型单价估算，以服务商实际账单为准。停止后，已发出的请求仍可能计费。"}</small>
-      ${pre.needs_cost_check?'<label class="inline-check rv-warning"><input type="checkbox" name="cost_checked" required />上次请求可能已经计费。我已向服务商核对，确认重新发送未完成批次。</label>':""}
+      ${pre.other_unsettled?'<p class="rv-callout">同一稿件还有费用待核对的任务。本次按以上范围发送，可能包含已处理的正文。可关闭并从「执行记录」继续原任务。</p>':""}
+      ${pre.needs_cost_check?'<label class="inline-check rv-warning"><input type="checkbox" name="cost_checked" required />上次请求可能已经计费。我已向服务商核对，确认按本次范围发送。</label>':""}
       <div class="modal-footer">${closeBtn}<button class="btn btn-primary" id="review-send" type="submit">${isAgent?"授权本次清洗":"确认并开始"}</button></div>`,
       form=>form.onsubmit=e=>{
         e.preventDefault();
@@ -2012,6 +2023,17 @@
         ${shortBtn('id="review-connect"',"查看助手接入说明")}
       </div>
       <div id="review-price-info" class="hidden"></div>
+      <details id="review-capacity" class="hidden"><summary>模型容量（选填）</summary>
+        <p class="review-caption">默认按保守容量安排。如服务商给出的上限更小，请相应调低。长发言和疑点密集的段落会拆成小批。</p>
+        <div class="rv-pair">
+          <label>总容量（Token）<select name="context_limit">
+            ${[8192,16384,32768,65536,131072].map(n=>`<option value="${n}" ${n===32768?"selected":""}>${n.toLocaleString("zh-CN")}</option>`).join("")}
+          </select></label>
+          <label>每次预留回复（Token）<select name="output_limit">
+            ${[1024,2048,4096,8192].map(n=>`<option value="${n}" ${n===4096?"selected":""}>${n.toLocaleString("zh-CN")}</option>`).join("")}
+          </select></label>
+        </div>
+      </details>
       <div class="modal-footer">${closeBtn}<button class="btn btn-primary" type="submit" id="review-preview">开始检查</button></div>`, form=>{
         const submit=query(form,"#review-preview");
         const inputs=Array.from(form.querySelectorAll("[data-idx]"));
@@ -2052,7 +2074,12 @@
           query(form,"#review-include-global").classList.toggle("hidden",m==="local");
           query(form,"#review-include-policy").classList.toggle("hidden",m==="local" || !policyCount);
           info.classList.toggle("hidden",m!=="api");
+          query(form,"#review-capacity").classList.toggle("hidden",m!=="api");
           if(m==="api"){
+            const reply=form.elements.output_limit;
+            const room=Number(form.elements.context_limit.value)-4096;
+            for(const option of reply.options)option.disabled=Number(option.value)>room;
+            if(Number(reply.value)>room)reply.value="4096";
             const ready=config?.price && config.configured;
             info.innerHTML=`<div class="rv-line"><span class="review-caption">${!config?"正在核对设置…":ready?
               esc(config.model)+" · 费用按已保存单价估算":"请先保存模型设置和访谈清洗单价。"}</span>${shortBtn("data-config","模型与单价设置")}</div>`;
@@ -2101,6 +2128,10 @@
             {project:proj,mode:m,paths:chosen.map(f=>f.rel_path),include_terms:form.elements.include_terms.checked,include_global_terms:form.elements.include_global_terms.checked,
               include_policy:!!policyCount && form.elements.include_policy.checked,
               agent:agent.value,launch:m==="agent" && launch.checked};
+          if(!retry && m==="api"){
+            payload.context_limit=Number(form.elements.context_limit.value);
+            payload.output_limit=Number(form.elements.output_limit.value);
+          }
           if(!retry && direct()){
             if(model.value)payload.choice={model:model.value,effort:effort.value};
             if(web.checked){
@@ -2123,7 +2154,13 @@
     lookup_review_terms:"查阅词表",submit_review_proposals:"回交建议",get_review_progress:"核对进度",finish_review_task:"提交完成"};
   const recordDate=v=>v?new Date(v).toLocaleString("zh-CN",{hour12:false}):"旧任务未记录";
   const recordName=j=>j.mode==="local"?"本机检查":j.mode==="api"?"外部 API":clients[j.agent] || "智能助手";
-  const tokenText=u=>u?`输入 ${u.input_tokens??"未回报"} · 输出 ${u.output_tokens??"未回报"}${u.cache_tokens==null?"":" · 缓存 "+u.cache_tokens}`:"未回报";
+  const tokenText=(u,sep=" · ")=>u?[
+    "输入 "+(u.input_tokens??"未回报"),"输出 "+(u.output_tokens??"未回报"),
+    ...(u.cache_tokens==null?[]:["缓存 "+u.cache_tokens]),
+    ...(u.total_tokens==null?[]:["合计 "+u.total_tokens]),
+  ].join(sep):"未回报";
+  const partialUsage=j=>j?.mode==="api" && j.usage && (j.usage_fields?
+    Object.values(j.usage_fields).some(n=>n<j.api_calls) : j.usage_receipts<j.api_calls);
   function runFields(j){
     const tools=Object.entries(j.tools||{}).map(([key,n])=>(reviewTools[key]||key)+" "+n+" 次");
     const way={cli:"独立命令行任务",manual:"复制指令，参数由助手决定",api:"外部 API",handoff:"开放平台转交",web:"独立联网核验"};
@@ -2138,10 +2175,10 @@
       ${j.choice?row(j.execution==="manual"?"原计划参数":"启动参数",selection(j.choice)):""}
       ${j.api_model?row("请求模型",j.api_model):""}
       ${j.mode==="agent"?row("助手回报的模型与强度",j.reported?selection(j.reported):"未回报"):""}
-      ${j.mode==="local"?"":row("校对用量",tokenText(j.usage)+"（以 Token 为单位，表示模型处理的文字量）")}
+      ${j.mode==="local"?"":row(partialUsage(j)?"校对用量（部分回报）":"校对用量",tokenText(j.usage)+"（以 Token 为单位，表示模型处理的文字量）")}
       ${j.usage_at?row("用量回报时间",recordDate(j.usage_at)):""}
       ${j.reported_at?row("模型回报时间",recordDate(j.reported_at)):""}
-      ${j.api_calls?row("模型请求",j.api_calls+" 次"):""}
+      ${j.api_calls?row("模型请求",j.api_calls+" 次"+(j.usage_receipts?"，其中 "+j.usage_receipts+" 次回报用量":"，服务商未回报用量")):""}
       ${j.include_policy?row("已授权档案摘录",(j.policy_excerpt_count||0)+" 段"):""}
       ${tools.length?row("清洗工具调用",tools.join("，")):""}
       ${j.mode==="agent"?row("网页工具调用",j.web_calls==null?"旧任务未记录":j.web_calls+" 次"):""}
@@ -2252,11 +2289,14 @@
         host.innerHTML=`<div class="rv-line">${shortBtn("data-back-record","‹ 全部记录")}
             <strong>${esc(recordName(j))} · ${esc(jobLabels[j.status])}</strong>${controls}</div>
           <p>${esc(j.detail)} · 已完成 ${j.done}/${j.total} 批 · 新增 ${j.added} 条建议</p>
-          ${j.documents?.length?`<details><summary>各稿进度 · ${j.documents.length} 份</summary>
+          ${j.documents?.length?`<details ${["error","stopped"].includes(j.status)?"open":""}><summary>各稿进度 · ${j.documents.length} 份</summary>
             ${j.documents.map(x=>`<div class="rv-line"><span>${esc(displayPath(x.path))}</span>
               <small>${esc(jobLabels[x.status]||"待核对")} · ${x.done}/${x.total} 批</small></div>`).join("")}
             <small>仅统计已回交的批次。待审建议经你确认并发布后才用于正式检索。</small></details>` :
             `<div class="review-caption">${esc(j.paths.map(displayPath).join("、"))}</div>`}
+          ${j.batch_ranges?.length?`<details data-coverage><summary>核对批次范围 · 初校已完成 ${Number(j.completed_chars||0).toLocaleString("zh-CN")} / ${Number(j.planned_chars).toLocaleString("zh-CN")} 字</summary>
+            <small>以下为当次原稿的发言位置。相邻语境和一致性复查不重复计入正文进度。完成表示已回交建议，不代表已人工批准。</small>
+            <div data-batch-rows></div></details>`:""}
           ${j.review_pending?`<div class="rv-callout">
             <strong>待确认的公开事项</strong>
             <p>待选事项尚未发送给网页搜索。可以修改、补充或跳过，关闭窗口后保留。</p>
@@ -2282,6 +2322,31 @@
           ${j.events?.length?`<details open><summary>执行过程${j.shortened?"（保留开始及最近 499 条）":""}</summary>
             ${[...j.events].reverse().map(e=>`<div class="rv-line"><small>${esc(recordDate(e.at))} · ${e.done}/${j.total}</small>
             <span>${esc(reviewTools[e.label]||e.label)}</span></div>`).join("")}</details>`:"<small>旧任务没有详细过程记录。</small>"}`;
+        const coverage=host.querySelector("[data-coverage]");
+        if(coverage){
+          let offset=12*Math.floor((j.done<j.total?j.done:0)/12);
+          const showBatchRange=()=>{
+            const rows=j.batch_ranges.slice(offset,offset+12);
+            const body=coverage.querySelector("[data-batch-rows]");
+            body.innerHTML=rows.map(([docNo,check,chars,ranges],index)=>{
+              const n=offset+index+1;
+              const stage=n<=j.done?"已完成":n<=j.delivered_through?"已交付，未完整回交":
+                n<=j.requested_through?"已发起请求，待核对":"未开始";
+              const where=check?"一致性检查 · "+ranges.length+" 处":
+                "初校 · 第 "+ranges[0]+" 段第 "+(ranges[1]+1)+" 字至第 "+ranges[2]+" 段第 "+ranges[3]+" 字";
+              const time=timestamp(j.batch_clocks?.[n-1]);
+              return `<p>第 ${n} 批 · ${esc(displayPath(j.paths[docNo-1]))}<br><small>${esc(where)} · ${Number(chars)} 字 · ${stage}${time?" · 首段发言起点 "+time:""}</small></p>`;
+            }).join("")+`<div class="rv-line">${offset?shortBtn("data-batch-prev","上一页"):""}${offset+rows.length<j.batch_ranges.length?shortBtn("data-batch-next","下一页"):""}</div>`;
+          };
+          coverage.ontoggle=()=>{if(coverage.open)showBatchRange();};
+          coverage.onclick=e=>{
+            const step=e.target.closest("[data-batch-prev],[data-batch-next]");
+            if(!step)return;
+            e.stopPropagation();
+            offset+=step.hasAttribute("data-batch-next")?12:-12;
+            showBatchRange();
+          };
+        }
         if(canCite)host.querySelectorAll("[data-cite]").forEach(btn=>btn.onclick=()=>{
           if(project!==proj || origin.rel_path!==rel || origin.version!==doc?.version)return;
           const r=j.results[Number(btn.dataset.cite)];

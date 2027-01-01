@@ -276,6 +276,8 @@ class Local:
                 args.pop("mode")
                 check(not args.pop("cross_interview", False), "逐字检索不拆问，请关闭跨访谈分查。")
                 return literal.search(cat, **literal.options(args, default_grouping=True))
+            check(args.pop("literal_view", "positions") == "positions" and args.pop("literal_source", None) is None,
+                  "literal_view、literal_source 只适用于 mode='literal'。")
             check(args.pop("expand_missing_pages", False) is False,
                   "expand_missing_pages 只适用于 mode='literal'。")
             for key, default in (("normalized", False), ("start_time", None), ("end_time", None)):
@@ -333,8 +335,13 @@ def server(project, dispatch, *, write=False, studio=False):
                                                  "write" if write else "read"))
                 # Do not send a new default-only argument to a running
                 # older Studio bridge. Never drop an explicit detail request.
-                if fn.__name__ in ("search_primary", "search_theory") and args.get("expand_missing_pages") is False:
-                    args.pop("expand_missing_pages")
+                if fn.__name__ in ("search_primary", "search_theory"):
+                    if args.get("expand_missing_pages") is False:
+                        args.pop("expand_missing_pages")
+                    if args.get("literal_view") == "positions":
+                        args.pop("literal_view")
+                    if args.get("literal_source") is None:
+                        args.pop("literal_source")
                 if fn.__name__ == "search_primary" and args.get("exclude_drafts") is None:
                     args.pop("exclude_drafts", None)
                 data = dispatch(fn.__name__, args)
@@ -440,6 +447,8 @@ def server(project, dispatch, *, write=False, studio=False):
         cross_interview: bool = False,
         exclude_drafts: bool | None = None,
         expand_missing_pages: bool = False,
+        literal_view: Literal["positions", "sources"] = "positions",
+        literal_source: str | None = None,
     ) -> str:
         """最多六种问法，优先确认稿。cross_interview=True 跨访谈分查并按来源分组。可用 queries 指定各方分问，省略时尝试拆分整问。
         interview.queries 按顺序列出实际问法，not_visible 只标记本页未逐字出现的编号。whole_outside 是整问前列未入选的来源数。
@@ -455,6 +464,8 @@ def server(project, dispatch, *, write=False, studio=False):
         mode="literal" 逐项查找单个 query 的全部出现位置，可选 sub_kb、doc_filter、edition、speaker，
         按发言段起点筛选 [start_time,end_time)，格式 HH:MM:SS。normalized 可忽略大小写、空白并规范常用标点。
         不按 top_k 截断或合并同源结果。保留原参数传 cursor=next_cursor，partial 为真时仍有范围未查全。
+        literal_view 默认 positions。sources 先按文件给一处原句与 occurrences。position_count、files、sources 分别为位置数、文件数、同源组数。
+        按篇展开请沿用原查询及筛选，删去 cursor，改用 positions 并传该篇的 literal_source。不能用代表句概括全文。
         literal 先返回命中。缺页总数超过 3 时，missing_pages 按文件列出 missing_page_count 和前 3 个页码 sample_pages。
         设 expand_missing_pages=true 从头逐页列出。缺页不能判定为无命中。"""
 
@@ -476,6 +487,8 @@ def server(project, dispatch, *, write=False, studio=False):
         cursor: str | None = None,
         normalized: bool = False,
         expand_missing_pages: bool = False,
+        literal_view: Literal["positions", "sources"] = "positions",
+        literal_source: str | None = None,
     ) -> str:
         """检索理论与相反观点。命中条目可用 relative_path、edition、revision 展开。
         detail="auto" 在预算内补全已选片段。按来源分组时，additional_hits 是同一稿本的其他命中，
@@ -486,6 +499,8 @@ def server(project, dispatch, *, write=False, studio=False):
         mode="literal" 逐项查找单个 query 的全部位置，可选 topic、doc_filter。
         normalized 可忽略大小写、空白并规范常用标点。不按 top_k 截断或合并同源结果。
         保留原参数传 cursor=next_cursor，partial 为真时仍有范围未查全，识别稿请核对影印页。
+        literal_view 默认 positions。sources 先按文件给一处原句与 occurrences。position_count、files、sources 分别为位置数、文件数、同源组数。
+        按篇展开请沿用原查询及筛选，删去 cursor，改用 positions 并传该篇的 literal_source。不能用代表句概括全文。
         literal 先返回命中。缺页总数超过 3 时，missing_pages 按文件列出 missing_page_count 和前 3 个页码 sample_pages。
         设 expand_missing_pages=true 从头逐页列出。缺页不能判定为无命中。"""
 
@@ -720,6 +735,12 @@ def remote(project, port, readonly):
                     raise InputProblem("项目授权或记录已变化，请在「论文研究」中重新核对。")
                 check(response.is_success, "工作台未能处理该请求，请核对两端版本和项目授权。")
                 result = response.json()
+                if (tool in ("search_primary", "search_theory") and "hits" in result
+                        and (args.get("literal_source") or args.get("literal_view") == "sources")):
+                    # An older Studio must never silently widen an expansion
+                    # into a library-wide search or return positions as files.
+                    check(response.headers.get("X-PaperRAG-Literal") == "sources-v1",
+                          "当前工作台不支持按篇速览或展开。请更新工作台后重试，或改用逐项查找。")
                 if tool == "verify_quotes" and args.get("kb", "primary") == "primary" and any(
                     "evidence_status" not in row for row in result.get("results", ())
                 ):

@@ -1607,6 +1607,10 @@ class StudioStore:
             # Retain the paths originally used for the authorization fingerprint, even after multiple moves.
             job.setdefault("initial_paths", paths)
             job["paths"] = moved
+            for document in job.get("documents", []):
+                document["path"] = relocate(document["path"])
+            if job.get("current_path"):
+                job["current_path"] = relocate(job["current_path"])
             for item in job.get("candidates", []):
                 for ref in item.get("refs", []):
                     ref["path"] = relocate(ref["path"])

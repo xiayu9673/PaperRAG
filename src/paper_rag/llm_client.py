@@ -214,6 +214,30 @@ def _native_reply(provider: str, data: Any) -> str:
     ))
 
 
+def chat_body(provider, clean_model, messages, max_tokens, temperature):
+    """Build the same credential-free request for preflight and transmission."""
+    system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+    turns = [m for m in messages if m["role"] != "system"]
+    body: dict[str, Any]
+    if provider == "gemini":
+        body = {
+            "contents": [{"role": "model" if m["role"] == "assistant" else "user",
+                          "parts": [{"text": m["content"]}]} for m in turns],
+            "generationConfig": {"maxOutputTokens": max(1024, max_tokens + 1024)},
+        }
+        if system:
+            body["systemInstruction"] = {"parts": [{"text": system}]}
+    elif provider == "anthropic":
+        body = {"model": clean_model, "messages": turns, "max_tokens": max_tokens}
+        if system:
+            body["system"] = system
+    else:
+        body = {"model": clean_model, "messages": messages, "max_tokens": max_tokens}
+        if temperature is not None and "reasoner" not in clean_model.lower():
+            body["temperature"] = temperature
+    return body
+
+
 def _default_chat_transport(
     *,
     url: str,
@@ -224,6 +248,7 @@ def _default_chat_transport(
     max_tokens: int = 1600,
     temperature: float | None = 0.3,
     provider: str = "openai_compatible",
+    inspect_completion=None,
 ) -> str:
     clean_url = _normalize_http_base_url(url, label="API Base URL")
     clean_key = _reject_control_chars(api_key, "API Key")
@@ -235,28 +260,13 @@ def _default_chat_transport(
 
     verify = _build_httpx_verify()
     headers = {"Content-Type": "application/json"}
-    system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
-    turns = [m for m in messages if m["role"] != "system"]
-    body: dict[str, Any]
+    body = chat_body(provider, clean_model, messages, max_tokens, temperature)
     if provider == "gemini":
         headers["x-goog-api-key"] = clean_key
-        body = {
-            "contents": [{"role": "model" if m["role"] == "assistant" else "user",
-                          "parts": [{"text": m["content"]}]} for m in turns],
-            "generationConfig": {"maxOutputTokens": max(1024, max_tokens + 1024)},
-        }
-        if system:
-            body["systemInstruction"] = {"parts": [{"text": system}]}
     elif provider == "anthropic":
         headers.update({"x-api-key": clean_key, "anthropic-version": "2023-06-01"})
-        body = {"model": clean_model, "messages": turns, "max_tokens": max_tokens}
-        if system:
-            body["system"] = system
     else:
         headers["Authorization"] = f"Bearer {clean_key}"
-        body = {"model": clean_model, "messages": messages, "max_tokens": max_tokens}
-        if temperature is not None and "reasoner" not in clean_model.lower():
-            body["temperature"] = temperature
 
     try:
         with httpx.Client(
@@ -284,6 +294,8 @@ def _default_chat_transport(
     if not resp.is_success or (isinstance(data, dict) and data.get("error")):
         raise _service_error(resp.status_code, data, resp.text if data is None else "")
 
+    if inspect_completion is not None:
+        inspect_completion(data)
     reply = (_native_reply(provider, data) if provider in {"gemini", "anthropic"}
              else _extract_choice_text(data))
     if not reply:

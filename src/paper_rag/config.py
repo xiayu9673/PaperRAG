@@ -67,6 +67,7 @@ class RetrievalConfig:
     bm25_weight: float = 0.35
     rrf_k: int = 60
     primary_priority: PrimaryPriorityConfig = field(default_factory=PrimaryPriorityConfig)
+    prefer_evidence: bool = True
 
 
 @dataclass(frozen=True)
@@ -275,6 +276,7 @@ def load_config(config_path: str | Path | None = None) -> RagConfig:
         bm25_weight=float(ret.get("bm25_weight", 0.35)),
         rrf_k=int(ret.get("rrf_k", 60)),
         primary_priority=primary_priority_cfg,
+        prefer_evidence=ret.get("prefer_evidence", True) is True,
     )
 
     rr = raw.get("reranker", {})

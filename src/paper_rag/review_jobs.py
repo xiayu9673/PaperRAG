@@ -16,7 +16,7 @@ import re
 import secrets
 import time
 
-from paper_rag import __version__, review_agent, review_policy, review_runtime, review_web
+from paper_rag import __version__, review_agent, review_packing as packing, review_policy, review_runtime, review_web
 from paper_rag.config import LlmConfig
 from paper_rag.feedback import InputProblem, explain
 from paper_rag.indexer import compute_file_sha256
@@ -24,6 +24,7 @@ from paper_rag.llm_client import _default_chat_transport, model_endpoint
 from paper_rag.platform_utils import check_unlinked
 from paper_rag.studio_db import normalize_relative_path
 from paper_rag.review_rules import effective_terms
+from paper_rag.review_text import mark_times
 
 MAX_TEXT = 4000
 MAX_OUTPUT = 4096
@@ -71,6 +72,7 @@ def _remaining(job):
 
 def _public(job):
     private = {"events", "attempts", "public_queries", "results", "candidates", "draft_queries", "verified_indices", "initial_paths", "policy_paths", "worker", "binding"}
+    private.update({"batch_ranges", "source_versions", "subdivisions", "batch_clocks", "clock_overrides", "last_incomplete_range"})
     data = {k: v for k, v in job.items() if k not in private}
     if "documents" in job:
         data["documents"] = review_runtime.progress_view(job)
@@ -101,6 +103,10 @@ class Batch:
     terms: list[dict]
     check: bool = False
     policy: list[dict] = field(default_factory=list)
+    wire_bytes: int = 0
+    estimated_output: int = 0
+    usage: dict = field(default_factory=dict)
+    api_completion_hint: bool = False
 
     def payload(self):
         return {
@@ -110,7 +116,10 @@ class Batch:
         }
 
     def instructions(self):
-        return POLICY + (review_policy.GUIDANCE if self.policy else "")
+        instructions = POLICY + (review_policy.GUIDANCE if self.policy else "")
+        if self.api_completion_hint:
+            instructions += '\n若未能读完或回复容量不足，只返回 {"complete":false,"proposals":[]}，不要以部分结果代替完整回交。'
+        return instructions
 
     def messages(self):
         content = {**self.payload(), "context": self.context, "terms": self.terms}
@@ -162,7 +171,9 @@ class Batch:
         return items
 
 
-def _parts(turns, number):
+# Frozen v1 planner. Pending v2.8 / phase-one jobs must reproduce their
+# original messages exactly, including ids and consistency sampling.
+def _legacy_parts(turns, number):
     """Split only oversized turns and retain the original Unicode coordinates."""
     for turn in turns:
         text, start = turn["original"], 0
@@ -180,7 +191,7 @@ def _parts(turns, number):
             start = stop
 
 
-def _batches(path, parts, terms):
+def _legacy_batches(path, parts, terms):
     assigned = []
     for term in terms:
         if term.get("rel_path") and term["rel_path"] != path:
@@ -211,7 +222,7 @@ def _make_batch(path, parts, rows, end, assigned):
     return Batch(path, rows, context, matches)
 
 
-def _consistency_batches(path, batches):
+def _legacy_consistency(path, batches):
     """A bounded second pass over names, speaker samples and numbers from all turns."""
     seen = set()
     snippets = []
@@ -236,7 +247,7 @@ def _consistency_batches(path, batches):
     if not snippets:
         return
     terms = list({_json(t): t for batch in batches for t in batch.terms}.values())
-    for batch in _batches(path, snippets, terms):
+    for batch in _legacy_batches(path, snippets, terms):
         batch.check = True
         yield batch
 
@@ -255,6 +266,10 @@ class Plan:
     added: int = 0
     previous: dict = field(default_factory=dict)
     binding: str = ""
+    ranges: list = field(default_factory=list)
+    clocks: dict = field(default_factory=dict)
+    overrides: list = field(default_factory=list)
+    unsettled: tuple = ()
 
     def preview(self, ticket):
         remaining = self.batches[self.done:]
@@ -263,7 +278,8 @@ class Plan:
         p = {
             "project": self.project, "mode": self.options["mode"], "agent": self.options["agent"],
             "request_id": review_runtime.request_number(ticket),
-            "needs_cost_check": bool(self.previous.get("needs_cost_check")),
+            "needs_cost_check": bool(self.previous.get("needs_cost_check") or self.unsettled),
+            "other_unsettled": len(self.unsettled),
             "launch": self.options["launch"], "ticket": ticket, "files": len(self.source),
             "chars": sum(len(s["text"]) for b in full for s in b.segments),
             "batches": len(remaining) - checks, "checks": checks, "done": self.done,
@@ -277,13 +293,31 @@ class Plan:
             "discover": self.options.get("discover", False), "draft_queries": self.options.get("draft_queries", []),
             "public_queries": self.options.get("public_queries", [])[len(self.previous.get("results", [])):],
         }
+        version = self.options.get("batch_version", 1)
+        if self.done:
+            p["remaining_documents"] = [
+                {"path": row["path"], "pending": row["total"]-row["done"]}
+                for row in review_runtime.document_progress(self) if row["done"] < row["total"]
+            ]
+        p.update(batch_version=version, remaining_chars=sum(
+            len(s["text"]) for b in remaining if not b.check for s in b.segments),
+            split_retry=bool(self.previous.get("split_pending")),
+            planned_batches=len(self.batches))
+        if version == packing.VERSION:
+            cap = packing.Capacity.from_options(self.options, self.config is not None)
+            p.update(context_limit=cap.context, output_limit=cap.output,
+                     input_bytes_limit=cap.limit(self.config),
+                     largest_request_bytes=max((b.wire_bytes for b in remaining), default=0),
+                     planned_bytes=sum(b.wire_bytes for b in remaining),
+                     largest_reply_estimate=max((b.estimated_output for b in remaining), default=0))
         if self.config:
-            # An estimate, not a provider token count or a cost guarantee. Charge
-            # the actual per-call input including role prompts and repeated context.
-            prompts = [_json(b.messages()) for b in remaining]
-            low = sum(max(1, len(m.encode()) // 4) for m in prompts)
-            high = sum(len(m.encode()) + 32 for m in prompts)
-            output = MAX_OUTPUT + (1024 if self.config.provider == "gemini" else 0)
+            # A planning range only. Include the actual serialized provider
+            # request, per-call protocol margin and reserved response capacity.
+            cap = packing.Capacity.from_options(self.options, True)
+            sizes = [b.wire_bytes or cap.size(b, self.config, False) for b in remaining]
+            low = sum(max(1, n // 4) for n in sizes)
+            high = sum(n + packing.MARGIN for n in sizes)
+            output = cap.output + (1024 if self.config.provider == "gemini" else 0)
 
             def cost(inputs, outputs):
                 amount = (inputs * Decimal(str(self.price["input"])) +
@@ -291,9 +325,9 @@ class Plan:
                 return float(amount.quantize(Decimal("0.0001"), rounding=ROUND_CEILING))
 
             p.update(model=self.config.model, base_url=self.config.base_url, currency=self.price["currency"],
-                     cost_min=cost(low, 0), cost_max=cost(high, output * len(prompts)),
-                     requests=len(prompts), input_tokens_estimate=[low, high],
-                     max_output_tokens=output * len(prompts), price=self.price)
+                     cost_min=cost(low, 0), cost_max=cost(high, output * len(remaining)),
+                     requests=len(remaining), input_tokens_estimate=[low, high],
+                     max_output_tokens=output * len(remaining), price=self.price)
         return p
 
 
@@ -301,13 +335,27 @@ def _ask(plan, batch, transport):
     cfg = plan.config
     kwargs = dict(url=model_endpoint(cfg.provider, cfg.base_url, cfg.model), api_key=cfg.api_key,
                   model=cfg.model, messages=batch.messages(), timeout_seconds=cfg.timeout_seconds,
-                  max_tokens=MAX_OUTPUT, temperature=0.1)
-    raw = transport(**kwargs) if transport else _default_chat_transport(**kwargs, provider=cfg.provider)
+                  max_tokens=plan.options.get("output_limit", MAX_OUTPUT), temperature=0.1)
+
+    def inspect(data):
+        batch.usage = packing.completion_usage(cfg.provider, data)
+        packing.require_complete(data)
+
+    raw = transport(**kwargs) if transport else _default_chat_transport(
+        **kwargs, provider=cfg.provider, inspect_completion=inspect)
     try:
         body = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip())
         data = json.loads(body)
+        packing.require_complete(data)
         if isinstance(data, dict) and isinstance(data.get("proposals"), list):
+            if len(data["proposals"]) > 200:
+                raise packing.Incomplete()
             return data["proposals"]
+    except InputProblem:
+        raise
+    except json.JSONDecodeError as exc:
+        if exc.pos >= len(body.rstrip())-1 or "Unterminated string" in exc.msg:
+            raise packing.Incomplete() from None
     except (TypeError, ValueError, RecursionError, AttributeError):
         pass
     raise InputProblem("本批模型回复不完整，请核对模型设置后重试未完成的批次。")
@@ -449,6 +497,58 @@ class ReviewJobs:
         if not changed.rowcount:
             raise InputProblem(review_runtime.STALE)
 
+    def _clock_state(self, project, path, version, turns=None):
+        # Read the original turn list only while planning. A live check can
+        # compare the tiny override map without rereading the full transcript.
+        cols = "progress_json,segments_json" if turns is not None else "progress_json"
+        with self.store._lock:
+            row = self.db.execute(
+                f"SELECT {cols} FROM review_documents WHERE project=? AND relative_path=? AND version=? AND active=1",
+                (project, path, version),
+            ).fetchone()
+        if not row:
+            raise InputProblem("原稿已变，请重新核对清洗范围。")
+        overrides = json.loads(row["progress_json"]).get("times", {})
+        if turns is not None:
+            original = json.loads(row["segments_json"])
+            mark_times(original, overrides)
+            def signature(items):
+                return [(v["id"], v["start"], v["end"], v["time_warning"]) for v in items]
+            if signature(original) != signature(turns):
+                raise InputProblem("发言时间已变化，请重新预览。")
+        return overrides
+
+    def _verify_clocks(self, plan, batch):
+        if not plan.clocks:
+            return
+        for path in (plan.source if batch.check else (batch.path,)):
+            if plan.clocks[path] != _digest(self._clock_state(plan.project, path, plan.source[path])):
+                raise InputProblem("发言时间已变化。原建议保留，请核对原稿并重新预览。")
+
+    def _unsettled(self, project, paths, stamp, retry_id=None):
+        # A different packing version, file selection or capacity changes the
+        # fingerprint, not the fact that the previous provider may have billed.
+        with self.store._lock:
+            uncertain = [row[0] for row in self.db.execute(
+                """SELECT id FROM review_jobs WHERE project=? AND json_extract(summary,'$.mode')='api' AND (
+                   json_extract(summary,'$.needs_cost_check')=1 OR
+                   (json_extract(summary,'$.status')='running' AND json_extract(summary,'$.inflight') IS NOT NULL))
+                   ORDER BY id""", (project,),
+            )]
+        overlapping = []
+        selected = {p.casefold() for p in paths}
+        for prior in uncertain:
+            if prior == retry_id:
+                continue
+            job, previous = self._load(project, prior)
+            if not job or not job.get("needs_cost_check"):
+                continue
+            if not retry_id and previous == stamp:
+                raise InputProblem("这组稿件已有费用待核对的清洗请求。请先从执行记录核对上次结果，仅继续未完成步骤。")
+            if any(p.casefold() in selected for p in job.get("paths", ())):
+                overlapping.append((prior, job.get("task_id")))
+        return tuple(overlapping)
+
     def _binding(self, project, root):
         # Only used during one authorization. Reboot and restoration must
         # never renew old permissions; previous content checks stay portable.
@@ -456,7 +556,7 @@ class ReviewJobs:
         return _digest([project, str(root), stat.st_dev, stat.st_ino, getattr(stat, "st_birthtime_ns", 0),
                         self.store.project_epoch(project), str(self.engine.config.index_dir)])
 
-    def _plan(self, project, body, *, prior_paths=None):
+    def _plan(self, project, body, *, prior_paths=None, continuing=None):
         old, expected = None, ""
         retry_id = body.get("retry_id")
         if retry_id is not None:
@@ -522,7 +622,18 @@ class ReviewJobs:
         global_terms = options.get("include_global_terms", False)
         terms = self.core.handle("terms", {"project": project, "include_global": global_terms})["terms"] \
             if options["include_terms"] or global_terms else []
-        source, batches, checks = {}, [], []
+        previous = old or continuing
+        version = previous.get("batch_version", 1) if previous else packing.VERSION
+        if type(version) is not int or version not in (1, packing.VERSION):
+            raise InputProblem("上次分批规则不兼容，已完成记录保留。请先在执行记录核对剩余稿件和批次。")
+        planner = None
+        if version == packing.VERSION:
+            capacity = packing.Capacity.from_options(body, cfg is not None)
+            options.update(batch_version=version, context_limit=capacity.context, output_limit=capacity.output,
+                           subdivisions=list(previous.get("subdivisions", [])) if previous else [])
+            library = review_policy.PolicyLibrary(self.engine, project) if options.get("include_policy") else None
+            planner = packing.Planner(options, cfg, library)
+        source, batches, checks, clocks, overrides = {}, [], [], {}, []
         root = self.engine.config.resolve_primary_projects().get(project)
         for i, path in enumerate(paths, 1):
             self.core.check_review_role(project, path)
@@ -533,54 +644,71 @@ class ReviewJobs:
             source[path] = doc["version"]
             allowed = [t for t in effective_terms(terms, path)
                        if (global_terms if t["scope"] == "global" else options["include_terms"])]
-            current = list(_batches(path, list(_parts(doc["segments"], i)), allowed))
+            if planner:
+                current, snippets = planner.document(path, doc["segments"], i, allowed)
+                overrides.append(self._clock_state(project, path, doc["version"], doc["segments"]))
+                clocks[path] = _digest(overrides[-1])
+                checks.append((path, snippets))
+            else:
+                current = list(_legacy_batches(path, list(_legacy_parts(doc["segments"], i)), allowed))
+                checks.extend(_legacy_consistency(path, current))
             batches.extend(current)
-            checks.extend(_consistency_batches(path, current))
-        # Cross-document consistency is limited to names in the selected
-        # transcripts. No speaker labels, paths or unapproved glossary items.
-        names = {}
-        for batch in batches:
-            for turn in batch.segments:
-                for match in re.finditer(r"[\u3400-\u9fff]{2,6}(?:委员会|办事处|街道|社区|村|镇|乡|县|局|站)", turn["text"]):
-                    names.setdefault(batch.path, set()).add(match[0])
-        for batch in checks:
-            others = {word for path, words in names.items() if path != batch.path for word in words}
-            if others:
-                batch.context.append("其他获准稿件中的专名候选，仅供核对：" + "、".join(sorted(others)[:100]))
-        batches.extend(checks)
-        if options.get("include_policy"):
-            library = review_policy.PolicyLibrary(self.engine, project)
+        if planner:
+            for path, snippets in checks:
+                batches.extend(planner.pack(path, snippets, True))
+            for index in options["subdivisions"]:
+                planner.subdivide(batches, index)
+        else:
+            # Cross-document consistency is limited to names in the selected
+            # transcripts. No speaker labels, paths or unapproved glossary items.
+            names = {}
             for batch in batches:
-                text = "\n".join(s["text"] for s in batch.segments)
-                batch.policy = library.search(text, automatic=True, limit=3)
+                for turn in batch.segments:
+                    for match in re.finditer(r"[\u3400-\u9fff]{2,6}(?:委员会|办事处|街道|社区|村|镇|乡|县|局|站)", turn["text"]):
+                        names.setdefault(batch.path, set()).add(match[0])
+            for batch in checks:
+                others = {word for path, words in names.items() if path != batch.path for word in words}
+                if others:
+                    batch.context.append("其他获准稿件中的专名候选，仅供核对：" + "、".join(sorted(others)[:100]))
+            batches.extend(checks)
+            if options.get("include_policy"):
+                library = review_policy.PolicyLibrary(self.engine, project)
+                for batch in batches:
+                    text = "\n".join(s["text"] for s in batch.segments)
+                    batch.policy = library.search(text, automatic=True, limit=3)
         # The launch mechanism can be changed on retry. It is not part of
         # the material fingerprint. The preview ticket still binds that option.
         stamp_paths = prior_paths or paths
         stamp_versions = dict(zip(stamp_paths, source.values(), strict=True))
-        stamp = _digest([project, str(root), {**options, "paths": stamp_paths, "launch": False},
+        def plan_id():
+            signature = [project, str(root), {**options, "paths": stamp_paths, "launch": False},
                          stamp_versions, _identity(cfg) if cfg else None, _digest(POLICY),
-                         [_digest(batch.messages()) for batch in batches]])
-        if not old and cfg:
-            # Starting from the file list instead of the history must not
-            # accidentally resend the entirety of an interrupted paid plan.
-            with self.store._lock:
-                uncertain = [r[0] for r in self.db.execute(
-                    """SELECT id FROM review_jobs WHERE project=? AND fingerprint=? AND (
-                       json_extract(summary,'$.needs_cost_check')=1 OR
-                       (json_extract(summary,'$.status')='running' AND json_extract(summary,'$.inflight') IS NOT NULL))""",
-                    (project, stamp),
-                )]
-            for prior in uncertain:
-                earlier = self._load(project, prior)[0]
-                if earlier and earlier.get("needs_cost_check"):
-                    raise InputProblem("这组稿件已有费用待核对的清洗请求。请先从执行记录核对上次结果，仅继续未完成步骤。")
-        if old and expected != stamp:
-            raise InputProblem("文稿、词条或接收方已变化，无法直接续跑。请核对后重新清洗。")
+                         [_digest(batch.messages()) for batch in batches]]
+            ranges = packing.manifest(batches) if planner else []
+            if planner:
+                signature.extend([ranges, list(clocks.values()), _digest(review_web.DISCOVER) if discover else ""])
+            return _digest(signature), ranges
+
+        stamp, ranges = plan_id()
+        if old:
+            completed = old["done"]
+            if (expected != stamp or old["total"] != len(batches)
+                    or type(completed) is not int or not 0 <= completed <= len(batches)
+                    or (planner and old.get("batch_ranges") != ranges)):
+                raise InputProblem(f"文稿、词条或接收方已变化，无法直接续跑。原计划已完成 {completed} 批，"
+                                   f"剩余 {old['total']-completed} 批。请在执行记录核对范围，未重发。")
+            if old.get("split_pending") and planner:
+                # Only after proving the whole old plan: keep every finished
+                # range and split the failed unit. A fresh ticket is required.
+                planner.subdivide(batches, completed)
+                options["subdivisions"].append(completed)
+                stamp, ranges = plan_id()
         if old and discover and old.get("cleaned") and old.get("public_queries"):
             # Approved searches are a separate grant, never part of the transcript fingerprint.
             options.update(public_queries=old["public_queries"], verified_indices=old["verified_indices"])
         return Plan(project, options, source, str(root), batches, cfg, price, stamp, old["done"] if old else 0,
-                    old["added"] if old else 0, old or {}, self._binding(project, root))
+                    old["added"] if old else 0, old or {}, self._binding(project, root), ranges, clocks,
+                    overrides, self._unsettled(project, paths, stamp, retry_id) if cfg else ())
 
     def _verify(self, run, batch):
         """Check the current source, not just the path saved in the task."""
@@ -593,6 +721,7 @@ class ReviewJobs:
         if (not root or str(root) != plan.root or plan.binding != self._binding(plan.project, root)
                 or not self._exists(run)):
             raise InputProblem(stale)
+        self._verify_clocks(plan, batch)
         review_policy.check_sources(root, batch.policy, studio=self.store, project=plan.project)
         # A consistency batch also has limited context from the other selected
         # documents, so verify their original identity before granting it.
@@ -661,11 +790,17 @@ class ReviewJobs:
         else:
             checked = batch.normalize(proposals)
         def checkpoint(added):
+            self._verify_clocks(run.plan, batch)
             self.core.check_review_role(run.plan.project, batch.path)
             if not self._exists(run, accepting=not run.plan.config):
                 raise InputProblem(review_runtime.STALE)
             updated.pop("inflight", None)
             updated.pop("current_path", None)
+            if run.plan.ranges:
+                number = updated["done"]
+                updated["delivered_through"] = number + 1
+                if not batch.check:
+                    updated["completed_chars"] += run.plan.ranges[number][2]
             next(row for row in updated["documents"] if row["path"] == batch.path)["done"] += 1
             updated.update(done=updated["done"]+1, added=updated["added"]+added,
                            detail="本批已完成，建议等待人工核对。")
@@ -710,6 +845,34 @@ class ReviewJobs:
         finally:
             run.lease.close()
 
+    def _incomplete(self, run, batch):
+        # The client may have been charged. Never schedule smaller requests
+        # until the researcher has seen the revised counts and total cost.
+        split = bool(run.plan.ranges and packing.can_subdivide(batch))
+        if run.plan.ranges:
+            run.job["last_incomplete_range"] = run.plan.ranges[run.job["done"]]
+        run.job.update(split_pending=split, delivered_through=run.job["done"] + 1)
+        run.job.pop("inflight", None)
+        detail = "本批回复不完整，未保存本批建议。已完成的批次保留。"
+        if split:
+            detail += "重试时只拆小这一批，请先核对更新后的范围和费用。"
+        else:
+            detail += "请先核对模型输出和本批范围。"
+        self._finish(run, "error", detail)
+
+    @staticmethod
+    def _account(job, batch):
+        if not batch.usage:
+            return
+        job["usage_at"] = _now()
+        job["usage_receipts"] = job.get("usage_receipts", 0) + 1
+        counts = job.get("usage") or {}
+        fields = job.setdefault("usage_fields", {})
+        for name, amount in batch.usage.items():
+            fields[name] = fields.get(name, 0) + 1
+            counts[name] = counts.get(name, 0) + amount
+        job["usage"] = counts
+
     async def _api(self, run):
         try:
             while run.job["done"] < len(run.plan.batches):
@@ -720,6 +883,7 @@ class ReviewJobs:
                 run.job.update(current_path=batch.path, inflight=run.job["done"] + 1)
                 self._show(run, "正在检查跨段一致性…" if batch.check else "正在逐段校对…")
                 run.job["api_calls"] += 1
+                run.job["requested_through"] = run.job["done"] + 1
                 if not batch.check:
                     run.job["chars_sent"] += sum(len(s["text"]) for s in batch.segments)
                 self._record(run, "请求模型 · " + ("一致性检查" if batch.check else "逐段校对"))
@@ -727,12 +891,19 @@ class ReviewJobs:
                 # boundary. Never auto-replay after loss of a paid response.
                 try:
                     result = await asyncio.to_thread(_ask, run.plan, batch, self.transport)
+                except packing.Incomplete:
+                    self._account(run.job, batch)
+                    self._incomplete(run, batch)
+                    return
                 except Exception as exc:
+                    self._account(run.job, batch)
                     if getattr(exc, "delivery_uncertain", False) or isinstance(exc, (TimeoutError, OSError)):
                         run.job["needs_cost_check"] = True
                         raise InputProblem(review_runtime.BILLING) from None
                     run.job.pop("inflight", None)
                     raise
+                self._account(run.job, batch)
+                run.job["delivered_through"] = run.job["done"] + 1
                 await asyncio.to_thread(self._verify, run, batch)
                 run.job = await asyncio.to_thread(self._commit, run, batch, result)
                 self._show(run, run.job["detail"])
@@ -872,7 +1043,8 @@ class ReviewJobs:
     def _web_plan(self, project, request):
         job, stamp = self._completed(project, request["web_for"])
         indices, queries = review_web.select(job, request["items"])
-        plan = self._plan(project, {**job, "public_queries": []}, prior_paths=job.get("initial_paths"))
+        plan = self._plan(project, {**job, "public_queries": []}, prior_paths=job.get("initial_paths"),
+                          continuing=job)
         if plan.fingerprint != stamp:
             raise InputProblem("访谈或词表已变化。请重新核对原稿，未执行搜索。")
         plan.previous = job
@@ -890,7 +1062,7 @@ class ReviewJobs:
         ticket = self.tickets.pop(code, None)
         if not ticket or ticket[0] < time.monotonic() or ticket[1] != project:
             raise InputProblem("预览已过期，请重新核对发送范围。")
-        _, _, request, stamp, config, price, binding, attempt = ticket
+        _, _, request, stamp, config, price, binding, attempt, unsettled = ticket
         request_id = review_runtime.request_number(code)
         if body.get("request_id", request_id) != request_id:
             raise InputProblem("请求编号与本次预览不符，未发送。请重新预览。")
@@ -902,7 +1074,9 @@ class ReviewJobs:
         if (plan.fingerprint, plan.config, plan.price, plan.binding, plan.previous.get("task_id")) != (
                 stamp, config, price, binding, attempt):
             raise InputProblem("预览后文稿、模型或单价有变化，请重新核对。")
-        if plan.previous.get("needs_cost_check") and body.get("cost_checked") is not True:
+        if plan.unsettled != unsettled:
+            raise InputProblem("另一次清洗的计费状态已变化，未发送。请重新核对。")
+        if (unsettled or plan.previous.get("needs_cost_check")) and body.get("cost_checked") is not True:
             raise InputProblem(review_runtime.BILLING)
         self.tickets.clear()
         job_id = request.get("web_for") or request.get("retry_id") or secrets.token_hex(12)
@@ -915,6 +1089,13 @@ class ReviewJobs:
                   for p in (ref["rel_path"], ref.get("scan_pdf")) if p}
         job.update(request_id=request_id, runtime_version=__version__, policy_paths=sorted(policy),
                    documents=review_runtime.document_progress(plan), heartbeat_at=_now())
+        if plan.ranges:
+            job.update(batch_ranges=plan.ranges, source_versions=list(plan.source.values()),
+                       clock_overrides=plan.overrides, batch_clocks=[b.segments[0]["time"] for b in plan.batches],
+                       planned_chars=sum(r[2] for r in plan.ranges if not r[1]),
+                       completed_chars=sum(r[2] for r in plan.ranges[:plan.done] if not r[1]),
+                       delivered_through=old.get("delivered_through", plan.done)
+                       if not old.get("split_pending") else plan.done)
         if old.get("initial_paths"):
             job["initial_paths"] = old["initial_paths"]
         job["policy_excerpt_count"] = sum(len(b.policy) for b in plan.batches[plan.done:])
@@ -931,7 +1112,11 @@ class ReviewJobs:
                 "started_at", "ended_at", "status", "done", "tools", "api_calls", "chars_sent",
                 "usage", "web_calls", "web_usage", "execution", "choice", "reported", "api_model",
                 "request_id", "task_id", "runtime_version", "reported_at", "usage_at", "needs_cost_check",
-                "worker_label", "progress_at", "issued")})
+                "worker_label", "progress_at", "issued", "usage_receipts", "delivered_through",
+                "requested_through", "completed_chars", "batch_version", "split_pending", "total",
+                "last_incomplete_range", "usage_fields")})
+        if unsettled:
+            _event(job, "已核对涉及相同稿件的其他请求费用")
         if request.get("web_for"):
             _event(job, "研究者已确认公开关键词，允许独立联网核验")
         else:
@@ -944,6 +1129,8 @@ class ReviewJobs:
             job.update(worker=worker, worker_label=worker[:8])
             with self.store._lock, self.db:
                 self.db.execute("BEGIN IMMEDIATE")
+                if config and unsettled != self._unsettled(project, plan.source, stamp, request.get("retry_id")):
+                    raise InputProblem("另一次清洗的计费状态已变化，未发送。请重新核对。")
                 if old:
                     # A second preview can be confirmed after the first
                     # attempt has already finished. Do not replace its work.
@@ -1102,7 +1289,7 @@ class ReviewJobs:
                     self.tickets.pop(next(iter(self.tickets)))
                 ticket = secrets.token_urlsafe(24)
                 self.tickets[ticket] = (time.monotonic()+PREVIEW_TTL, project, request, plan.fingerprint,
-                                        plan.config, plan.price, plan.binding, plan.previous.get("task_id"))
+                                        plan.config, plan.price, plan.binding, plan.previous.get("task_id"), plan.unsettled)
                 return plan.preview(ticket)
             if action == "job_start":
                 return await self._start(project, body)
@@ -1175,7 +1362,7 @@ class ReviewJobs:
                 return progress()
 
             if tool == "submit_review_proposals":
-                submission = _digest([body.get("batch_id"), body.get("proposals")])
+                submission = _digest([body.get("batch_id"), body.get("proposals"), body.get("complete", True)])
                 if run.last_submission == submission:
                     return progress()
             if index == len(run.plan.batches):
@@ -1193,7 +1380,7 @@ class ReviewJobs:
                     run.issued = index + 1
                     if not batch.check:
                         run.job["chars_sent"] += sum(len(s["text"]) for s in batch.segments)
-                    run.job.update(current_path=batch.path, issued=run.issued)
+                    run.job.update(current_path=batch.path, issued=run.issued, delivered_through=run.issued)
                     self._show(run, f"助手正在处理第 {index+1} 批。")
                     self._record(run, "交付批次")
                 instructions = batch.instructions() + (review_web.DISCOVER if run.job.get("discover") else "")
@@ -1205,7 +1392,12 @@ class ReviewJobs:
                 return {"ok": True, "context": batch.context}
             if tool == "lookup_review_terms":
                 return {"ok": True, "terms": batch.terms}
-            run.job = await asyncio.to_thread(self._commit, run, batch, body.get("proposals"))
+            proposals = body.get("proposals")
+            if (body.get("complete", True) is not True or body.get("truncated", False) is not False
+                    or isinstance(proposals, list) and len(proposals) > 200):
+                self._incomplete(run, batch)
+                raise packing.Incomplete()
+            run.job = await asyncio.to_thread(self._commit, run, batch, proposals)
             run.last_submission = submission
             self._show(run, "本批建议已收到，等待助手继续。")
             return progress()

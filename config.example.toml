@@ -26,6 +26,8 @@ chunk_overlap = 100
 vector_weight = 0.65
 bm25_weight = 0.35
 rrf_k = 60
+# 研究提问仅被空白提纲复述时，优先展示相关材料。精确短语和指定文件查找保留原顺序。
+prefer_evidence = true
 
 [retrieval.primary_priority]
 # 一手资料检索四级证据优先级加权（仅作用于 primary 一手资料库，不影响理论文献库）：

@@ -29,7 +29,13 @@ def test_long_manuscript_offsets_and_read_accounting():
         assert row["last_ms"] == pages[-1]["elapsed_ms"] >= 0
         for page in pages:
             assert page["scope_checks"] >= 2 and page["source_bytes_read"] >= fixture["bytes"]
-            assert page["scans"] == 1 and page["scanned_chars"] == fixture["chars"]
+            # Every page still checks the source bytes above. A second
+            # full match pass over an unchanged document is now a regression.
+            assert page["scans"] in (0, 1)
+            assert page["scanned_chars"] == page["scans"] * fixture["chars"]
+        assert sum(p["scans"] for p in pages[1:]) == 0
+        if row["connection"] == "general":
+            assert pages[0]["scans"] == 1
 
 
 @pytest.mark.parametrize("gap", [True, False])
