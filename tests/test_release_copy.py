@@ -139,3 +139,30 @@ def test_release_accepts_short_fixes_without_copying_the_backlog(tmp_path):
     (docs / "CHANGELOG_2026-02-01_v1.2.3.md").touch()
     with pytest.raises(ValueError):
         release_log(tmp_path, "v1.2.3")
+
+
+def test_installed_guide_links_resolve_offline_or_lead_to_tracked_online_files(tmp_path):
+    import posixpath
+    from zipfile import ZipFile
+    from scripts.pack_macos_lite import build_macos_lite_zip
+    from scripts.pack_windows_lite import build_windows_lite_zip
+
+    guides = [
+        "README.md", "USAGE.md", "安装与体验指南.md", "browser_extension/README.md",
+        release_log(ROOT, TAG).relative_to(ROOT).as_posix(),
+    ]
+    prefix = f"https://github.com/xiayu9673/PaperRAG/blob/{TAG}/"
+    for platform, build in (("macOS", build_macos_lite_zip), ("Windows", build_windows_lite_zip)):
+        file = tmp_path / (platform + ".zip")
+        build(file, ROOT)
+        with ZipFile(file) as bundle:
+            members = set(bundle.namelist())
+            for page in guides:
+                entry = f"PaperRAG_{platform}_Lite/{page}"
+                text = bundle.read(entry).decode("utf-8-sig")
+                for link in re.findall(r"\]\(([^)]+)\)", text):
+                    path = unquote(link.partition("#")[0])
+                    if path.startswith(prefix):
+                        assert (ROOT / path.removeprefix(prefix)).is_file(), (page, path)
+                    elif path and "://" not in path:
+                        assert posixpath.normpath(posixpath.join(posixpath.dirname(entry), path)) in members, (page, path)

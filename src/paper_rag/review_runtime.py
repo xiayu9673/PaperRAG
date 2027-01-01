@@ -21,6 +21,13 @@ STALE = "清洗记录已更新或项目已移除。请刷新执行记录，已�
 BILLING = "上一次请求可能已经计费。请先向服务商核对是否已受理，再决定是否重发这一批。"
 
 
+def ensure_receipts(db):
+    """Available to bare restoration engines even before the first Studio session."""
+    db.execute("""CREATE TABLE IF NOT EXISTS review_jobs (
+        id TEXT PRIMARY KEY, project TEXT NOT NULL, fingerprint TEXT NOT NULL, summary TEXT NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_review_jobs_project ON review_jobs(project)")
+
+
 _SPLIT_FINGERPRINT = re.compile(r"review2:([0-9a-f]{64}):[0-9a-f]{64}")
 
 

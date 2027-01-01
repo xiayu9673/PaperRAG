@@ -1,6 +1,6 @@
 # 个人rag知识库 · PaperRAG
 
-**[下载 v2.9.0](https://github.com/xiayu9673/PaperRAG/releases/tag/v2.9.0)** · [安装与升级](./安装与体验指南.md) · [使用指南](./USAGE.md) · [Chrome / Edge 采集](./browser_extension/README.md) · [本版更新记录](./docs/CHANGELOG_2027-01-02_v2.9.0.md) · [开发计划](./docs/ROADMAP.md#v29)
+**[下载 v2.9.0](https://github.com/xiayu9673/PaperRAG/releases/tag/v2.9.0)** · [安装与升级](./安装与体验指南.md) · [使用指南](./USAGE.md) · [Chrome / Edge 采集](./browser_extension/README.md) · [本版更新记录](./docs/CHANGELOG_2027-01-02_v2.9.0.md) · [开发计划](https://github.com/xiayu9673/PaperRAG/blob/v2.9.0/docs/ROADMAP.md#v29)
 
 把论文、访谈、田野笔记和网页资料放在自己的电脑上管理。理论文献可跨课题复用，一手资料按项目隔离。可以在工作台核对来源，也可以让助手在授权范围内查阅资料、比较证据和协作写作。
 
@@ -28,9 +28,9 @@
 
 [跨访谈核对](USAGE.md#跨访谈核对)已接入一手资料清洗和研究证据，可在本机对读原话、关联补证、检查可比条件和失效版本，单独授权后可请助手主动取证或只复核指定原话对。
 
-[缺证记录、远距补查与按范围复核](USAGE.md#跨访谈补证与缺项)已完成 [R3 双平台技术验收](docs/CROSS_INTERVIEW_R3.md)，并在 v2.3.0 中将 D0–D4 语义判别（逐条件结构化复核与有界独立复核，见[分条件核验方案](docs/CROSS_INTERVIEW_DECISION.md)）与[七类逐项事实核对](USAGE.md#逐项事实与语义复核)（量值口径、保管控制、全称反例、阶段时间、人物任次与政策条款，见[主线协议对齐与集成方案](docs/CROSS_INTERVIEW_INTEGRATION.md)）收敛为统一判别管线与单一复核入口。
+[缺证记录、远距补查与按范围复核](USAGE.md#跨访谈补证与缺项)已完成 [R3 双平台技术验收](https://github.com/xiayu9673/PaperRAG/blob/v2.9.0/docs/CROSS_INTERVIEW_R3.md)，并在 v2.3.0 中将 D0–D4 语义判别（逐条件结构化复核与有界独立复核，见[分条件核验方案](https://github.com/xiayu9673/PaperRAG/blob/v2.9.0/docs/CROSS_INTERVIEW_DECISION.md)）与[七类逐项事实核对](USAGE.md#逐项事实与语义复核)（量值口径、保管控制、全称反例、阶段时间、人物任次与政策条款，见[主线协议对齐与集成方案](https://github.com/xiayu9673/PaperRAG/blob/v2.9.0/docs/CROSS_INTERVIEW_INTEGRATION.md)）收敛为统一判别管线与单一复核入口。
 
-[本机半自动匿名化与脱敏](USAGE.md#本机半自动匿名化与脱敏)已接入清洗、研究证据和质性分析的访谈原句。脱敏副本独立保存。交给助手、复制引文或导出分析前，仍须核对实际包含的文字。支持逐处复核、独立加密映射、统一项目代号、导出独立副本和按接收方授权复核，已通过[双平台技术验收](docs/INTERVIEW_PRIVACY_P3.md)。
+[本机半自动匿名化与脱敏](USAGE.md#本机半自动匿名化与脱敏)已接入清洗、研究证据和质性分析的访谈原句。脱敏副本独立保存。交给助手、复制引文或导出分析前，仍须核对实际包含的文字。支持逐处复核、独立加密映射、统一项目代号、导出独立副本和按接收方授权复核，已通过[双平台技术验收](https://github.com/xiayu9673/PaperRAG/blob/v2.9.0/docs/INTERVIEW_PRIVACY_P3.md)。
 
 ## [v2.1.2 能力一览](./docs/CHANGELOG_2026-12-19_v2.1.2.md) · 检索和引文核验
 

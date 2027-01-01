@@ -812,12 +812,14 @@ def populate(path, digest, engine, progress, *, rehearsal=False):
                     db.execute("UPDATE research_identity SET library_id=? WHERE singleton=1",
                                (m["research_library_id"],))
                 for table in tables:
+                    if table == "review_jobs":
+                        from paper_rag import review_runtime
+                        review_runtime.ensure_receipts(db)
                     _import_table(z, f"records/{key}/{table}", table, db, engine.config, m, skip, rehearsal)
                     if table in evidence_store.TABLES + qualitative.TABLES + research_ledger.TABLES + paper_links.TABLES or table in ("review_documents", "doc_annotations", "gap_items", "scan_citations", "scan_evidence"):
                         _check(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == m["counts"][table])
                     if table == "review_jobs" and not rehearsal:
-                        from paper_rag.review_runtime import on_verified_restore
-                        on_verified_restore(db, engine.config)
+                        review_runtime.on_verified_restore(db, engine.config)
                     if table == "meta":
                         _check(store.get_meta("kb_type") == key)
                         model = store.get_meta("embedding_model")

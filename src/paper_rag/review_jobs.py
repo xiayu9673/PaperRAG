@@ -430,9 +430,7 @@ class ReviewJobs:
         with self.store._lock, self.db:
             self.db.execute("""CREATE TABLE IF NOT EXISTS review_prices (
                 model_key TEXT PRIMARY KEY, price TEXT NOT NULL)""")
-            self.db.execute("""CREATE TABLE IF NOT EXISTS review_jobs (
-                id TEXT PRIMARY KEY, project TEXT NOT NULL, fingerprint TEXT NOT NULL, summary TEXT NOT NULL)""")
-            self.db.execute("CREATE INDEX IF NOT EXISTS idx_review_jobs_project ON review_jobs(project)")
+            review_runtime.ensure_receipts(self.db)
 
     def uses_material(self, project, paths, *, folder=False):
         """Called under self.lock so a new plan cannot start during a file operation."""
