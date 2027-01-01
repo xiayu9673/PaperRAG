@@ -10,7 +10,7 @@ from collections import Counter, defaultdict
 from contextlib import contextmanager
 from pathlib import Path
 
-from paper_rag import source_roles
+from paper_rag import review_decisions, source_roles
 from paper_rag.feedback import InputProblem
 from paper_rag.review_policy import PolicyLibrary, citation
 from paper_rag.platform_utils import check_unlinked
@@ -215,7 +215,7 @@ def _proposal(row):
                 reason=row["rationale"], source=row["created_by"], created_at=row["created_at"])
 
 
-def _anchor(turn, proposal):
+def _anchor(turn, proposal, *, line_checks=None):
     """No fuzzy offsets on writes. Python offsets here count original Unicode code points."""
     kind = _field(proposal, "type", 32)
     target = _field(proposal, "target", 32, "corrected")
@@ -249,21 +249,9 @@ def _anchor(turn, proposal):
         "prefix": source[max(0, start-24):start], "suffix": source[end:end+24],
         "evidence": _field(proposal, "evidence", 4096),
         "low_risk": (kind == "format" and target == "readable"
-                     and simple_format(original, suggestion, source)),
+                     and simple_format(original, suggestion, source, line_checks=line_checks)),
         "history": [],
     }
-
-
-def _conflict(a, b):
-    if a["segment_id"] != b["segment_id"] or a["id"] == b["id"]:
-        return False
-    if a["type"] in {"fact", "listen"} or b["type"] in {"fact", "listen"}:
-        return False
-    if "speaker" in (a["type"], b["type"]):
-        return a["type"] == b["type"]
-    if "fold" in (a["type"], b["type"]):
-        return a["type"] == b["type"]
-    return a["start"] < b["end"] and b["start"] < a["end"]
 
 
 def _render(row, proposals):
@@ -280,20 +268,22 @@ def _render(row, proposals):
         speaker = seg["speaker"]
         folded = False
         annotations = []
-        for p in sorted(grouped[seg["id"]], key=lambda p: p["start"], reverse=True):
+        approved = grouped[seg["id"]]
+        for p in sorted(approved, key=lambda p:p["start"], reverse=True):
             if p["type"] == "speaker":
                 speaker = p["suggestion"]
             elif p["type"] == "fold":
                 folded = True
             elif p["type"] in _ANNOTATIONS:
-                annotations.append(p)
-            else:
-                a, b = p["start"], p["end"]
-                if seg["original"][a:b] != p["original"]:
-                    raise InputProblem(STALE)
-                readable = readable[:a] + p["suggestion"] + readable[b:]
-                if p["target"] == "corrected":
-                    corrected = corrected[:a] + p["suggestion"] + corrected[b:]
+                # Personal follow-up notes and prior drafts stay in the decision history.
+                annotations.append({key:p[key] for key in ("id","segment_id","type","original","suggestion",
+                                   "start","end","reason","source","evidence","status")})
+            elif seg["original"][p["start"]:p["end"]] != p["original"]:
+                raise InputProblem(STALE)
+        patches = review_decisions.spans(approved)
+        if patches:
+            readable = review_decisions.project_text(seg["original"], patches)
+            corrected = review_decisions.project_text(seg["original"], patches, faithful=True)
         seg.update(corrected=corrected, readable=readable, corrected_speaker=speaker,
                    readable_speaker=speaker, checked=seg["id"] in checked,
                    folded=folded, annotations=annotations)
@@ -312,6 +302,7 @@ class ReviewCore:
         self.store = engine.studio_store
         self.db = self.store._conn
         self.edit_tickets = {}
+        self.decision_tickets = {}
         self._clock_checks = {}
 
     def _project(self, project):
@@ -368,7 +359,10 @@ class ReviewCore:
     def _proposals(self, version, *, history=False):
         result = []
         for row in self.db.execute(
-                f"SELECT p.*, ({WITHDRAWN_EDIT}) AS withdrawn FROM cleaning_proposals p WHERE version=? ORDER BY id",
+                f"""SELECT p.*, ({WITHDRAWN_EDIT}) AS withdrawn
+                    FROM review_documents d JOIN cleaning_proposals p
+                    ON p.project=d.project AND p.relative_path=d.relative_path AND p.version=d.version
+                    WHERE d.version=? ORDER BY p.id""",
                 (version,)):
             if row["withdrawn"]:
                 if history:
@@ -458,11 +452,15 @@ class ReviewCore:
                 ]
             }
             records = {r["relative_path"]: r for r in self.db.execute(
-                f"""SELECT relative_path,digest,version,published_id,json_array_length(segments_json) AS total,
-                       coalesce(json_array_length(progress_json,'$.checked'),0) AS checked,
-                       (SELECT count(*) FROM cleaning_proposals p WHERE p.version=d.version AND p.status='pending'
-                           AND NOT ({WITHDRAWN_EDIT})) AS pending
-                   FROM review_documents d WHERE project=? AND active=1""", (project,)
+                f"""SELECT d.relative_path,d.digest,d.version,d.published_id,json_array_length(d.segments_json) AS total,
+                       coalesce(json_array_length(d.progress_json,'$.checked'),0) AS checked,
+                       coalesce(sum(p.status='pending'),0) AS pending,
+                       coalesce(sum(p.status='unverified'),0) AS unverified,
+                       coalesce(sum(p.status='approved' AND p.proposal_type='listen'),0) AS retained_listen
+                   FROM review_documents d LEFT JOIN cleaning_proposals p
+                   ON p.project=d.project AND p.relative_path=d.relative_path AND p.version=d.version
+                       AND NOT ({WITHDRAWN_EDIT})
+                   WHERE d.project=? AND d.active=1 GROUP BY d.id""", (project,)
             )}
         files = []
         for f in live:
@@ -478,17 +476,18 @@ class ReviewCore:
                     stale = True
             files.append({"rel_path": path, "title": f["title"], "stale": stale, "material_kind": f.get("material_kind", ""),
                           "confirmed": bool(row and row["published_id"] and not stale),
-                          **{key: row[key] if row else 0 for key in ("total", "checked", "pending")}})
+                          **{key: row[key] if row else 0 for key in ("total", "checked", "pending", "unverified", "retained_listen")}})
         return {"files": files, "counts": counts,
                 "policy_count": sum(is_policy_path(f["relative_path"]) and not f.get("draft_label") for f in live)}
 
-    def _terms(self, project, include_global=False):
+    def _terms(self, project, include_global=False, *, with_confirmation=False):
         rows = self.store.list_cleaning_rules(project)
         if include_global:
             with self.store._lock:
                 rows += [dict(r) for r in self.db.execute(
                     "SELECT * FROM cleaning_rules WHERE project='' AND rule_type='global_glossary' ORDER BY id DESC")]
         return [{"id": r["id"], "canonical": r["canonical_value"], "alias": r["source_pattern"],
+                 **({"confirmed_by_human":r["confirmed_by_human"]==1} if with_confirmation else {}),
                  "kind": r["kind"] or "专名", "reason": r["rationale"], "rel_path": r["relative_path"],
                  "scope": "global" if not r["project"] else "file" if r["relative_path"] else "project"}
                 for r in rows if r["enabled"] and r["rule_type"] in ("entity_glossary", "global_glossary")]
@@ -565,10 +564,11 @@ class ReviewCore:
         proposals = self._proposals(row["version"])
         segments = _render(row, proposals)
         current = row["published_id"] and not stale
+        decisions = review_decisions.Decisions(self, row, proposals, segments)
         return {"version": row["version"], "confirmed": bool(current), "stale": stale,
                 "published_id": row["published_id"], "segments": segments,
                 "dirty": bool(current and _changed(segments, json.loads(row["published_json"]))),
-                "proposals": proposals, "total": len(segments),
+                **decisions.presentation(), "total": len(segments),
                 "checked": sum(s["checked"] for s in segments),
                 "pending": sum(p["status"] == "pending" for p in proposals)}
 
@@ -589,11 +589,14 @@ class ReviewCore:
         # Match obvious name corrections on this machine, even when no references
         # were shared with the agent. Matching a name does not approve a correction.
         policy, evidence = None, {}
+        line_checks = {}
         for proposal in proposals:
             if not isinstance(proposal, dict):
                 raise InputProblem("修改建议格式不完整，请检查原句、建议和位置。")
             turn = _segment(turns, proposal)
-            meta = _anchor(turn, proposal)
+            meta = _anchor(turn, proposal, line_checks=line_checks)
+            if source == "local" and proposal.get("spelling_match") in ("exact", "phonetic"):
+                meta.update(spelling_match=proposal["spelling_match"], rule_id=proposal["rule_id"])
             reason = _field(proposal, "reason", 4096)
             kind = proposal["type"]
             original, suggestion = proposal.get("original", ""), proposal.get("suggestion", "")
@@ -637,53 +640,6 @@ class ReviewCore:
             if checkpoint is not None:
                 checkpoint(added)
             return added
-
-    def _decide(self, row, body, turns, batch=False):
-        proposals = self._proposals(row["version"])
-        if batch:
-            seg = _segment(turns, body)
-            selected = [p for p in proposals if p["segment_id"] == seg["id"]
-                        and p["low_risk"] and p["status"] == "pending"]
-            if "ids" in body:
-                preview = body["ids"]
-                if (not isinstance(preview, list) or not all(type(i) is int for i in preview)
-                        or sorted(preview) != sorted(p["id"] for p in selected)):
-                    raise InputProblem("待核对的格式建议已变化，请重新预览本段后再接受。")
-            status = "approved"
-        else:
-            pid = _identifier(body)
-            selected = [p for p in proposals if p["id"] == pid]
-            status = body.get("status")
-        if not selected or status not in ("approved", "rejected", "pending"):
-            raise InputProblem("建议已变更，请重新打开文稿，核对后再决定。")
-        for p in selected:
-            if status == "approved" and any(other["status"] == "approved" and _conflict(p, other)
-                                             for other in proposals):
-                raise InputProblem("已有修改覆盖这处文字。请先撤销冲突的修改，或保留原文。")
-            if status != "pending" and p["status"] != "pending":
-                raise InputProblem("已处理过这条建议，请刷新后查看。")
-            revision = dict(p)
-            if not batch and status == "approved":
-                revision["suggestion"] = body.get("suggestion", p["suggestion"])
-                if p["type"] == "fact":
-                    revision["evidence"] = _field(body, "evidence", 4096, p["evidence"]).strip()
-                    if not revision["evidence"]:
-                        raise InputProblem("请点「修改后接受」补充可核对的出处，或先查找本地依据。")
-            turn = turns[p["segment_id"]]
-            meta = _anchor(turn, revision)  # also recalculate risk after a user edit
-            if batch and not meta["low_risk"]:
-                raise InputProblem("此处需要单独核对，请逐条处理。")
-            now = _utc_now()
-            meta["history"] = p["history"] + [dict(
-                status=status, suggestion=revision["suggestion"], evidence=revision["evidence"], at=now
-            )]
-            self.db.execute(
-                """UPDATE cleaning_proposals SET proposed_text=?, status=?, reviewed_at=?, metadata_json=?
-                   WHERE version=? AND id=?""",
-                (revision["suggestion"], status, now, _encode(meta), row["version"], p["id"]),
-            )
-            p["status"] = status
-        return {"changed": len(selected)}
 
     def _progress(self, row, action, body, turns):
         progress = json.loads(row["progress_json"])
@@ -870,13 +826,14 @@ class ReviewCore:
                     raise InputProblem("未找到该词条，请刷新词表。")
                 return {"deleted": changed}
         if action not in {"open", "rebase", "propose", "decide", "approve_format",
-                          "time", "check", "confirm", "unconfirm", "scan"}:
+                          "time", "check", "confirm", "unconfirm", "scan",
+                          "decision_preview", "decision_apply", "decision_undo"}:
             raise InputProblem("未知校对操作，请刷新工作台。")
         path, target = self._resolve(project, root, rel)
         with self._transaction():
             row = self._record(project, path)
             digest = _digest(target)
-            if action == "scan":
+            if action in ("scan","decide","approve_format","decision_preview","decision_apply","decision_undo"):
                 self.check_review_role(project, path)
             first_scan = action == "scan" and not row and "version" not in body
             if not row and (action == "open" or first_scan):
@@ -896,13 +853,31 @@ class ReviewCore:
             turns = {s["id"]: s for s in json.loads(row["segments_json"])}
             if action == "propose":
                 result = {"added": self._insert(row, [body], "manual")}
-            elif action in {"decide", "approve_format"}:
-                result = self._decide(row, body, turns, batch=action == "approve_format")
+            elif action in {"decide", "approve_format", "decision_preview", "decision_apply", "decision_undo"}:
+                from paper_rag import review_groups
+                state = review_groups.state(self, row)
+                state.check(body)
+                if action == "decision_preview":
+                    result = review_groups.preview(self, row, state, body)
+                elif action == "decision_apply":
+                    result = review_groups.apply(self, row, state, body)
+                elif action == "decision_undo":
+                    result = review_groups.undo(self, row, state, body)
+                else:
+                    result = review_groups.decide(self, row, state, body, batch=action=="approve_format")
                 if action == "decide" and body.get("status") == "approved" and body.get("save_to"):
                     chosen = next(p for p in self._proposals(row["version"]) if p["id"] == _identifier(body))
                     result["terms_added"] = self._remember(project, root, path, chosen["original"],
                                                           chosen["suggestion"], chosen["type"], body["save_to"])
             elif action in {"time", "check", "confirm", "unconfirm"}:
+                if action in ("confirm","unconfirm") and "decision_stamp" in body:
+                    from paper_rag import review_groups
+                    state = review_groups.state(self, row)
+                    state.check(body)
+                    if action=="confirm":
+                        self.check_review_role(project,path)
+                        if state.counts["unresolved"] and body.get("include_pending") is not True:
+                            raise InputProblem("仍有待核对事项，请先核对范围再确认校对稿。")
                 result = self._progress(row, action, body, turns)
             elif action == "scan":
                 terms = effective_terms(self._terms(project, include_global=True), path)

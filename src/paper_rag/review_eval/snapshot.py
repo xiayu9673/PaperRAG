@@ -146,11 +146,14 @@ def from_core(core, project, path, version, edition, publication="", proposal_id
             else:
                 approved = [p for p in history if p["status"] == "approved" and not p.get("withdrawn_edit")]
             turns = _render(row, approved)
+            from paper_rag.review_decisions import spans
+            by_segment = {}
             for p in approved:
-                if p["type"] in ("fact", "listen", "fold", "speaker"):
-                    continue
-                if edition == "readable" or p["target"] == "corrected":
-                    patches.setdefault(p["segment_id"], []).append([p["start"], p["end"], p["suggestion"]])
+                by_segment.setdefault(p["segment_id"], []).append(p)
+            for key, items in by_segment.items():
+                for p, a, b, replacement in spans(items):
+                    if edition == "readable" or p["target"] == "corrected":
+                        patches.setdefault(key, []).append([a, b, replacement])
         result = []
         for s in turns:
             key = (

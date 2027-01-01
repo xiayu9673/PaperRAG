@@ -139,7 +139,7 @@ def html(result):
             n = turns[item["segment_id"]][0]
             parts.append(f"<p>第 {n} 段 · {escape(item['original'])}</p>")
             for step in item["history"]:
-                status = {"pending": "待核对", "approved": "已接受", "rejected": "保留原话"}[step["status"]]
+                status = {"pending": "待核对", "approved": "已接受", "rejected": "未采用", "unverified": "已阅，未核实"}[step["status"]]
                 parts.append(
                     f"<p><small>{escape(step['at'])}</small>　{status}　{escape(step['suggestion'])}</p>"
                 )

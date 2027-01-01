@@ -13,7 +13,7 @@ from paper_rag.feedback import InputProblem
 from paper_rag.office_input import validate_package
 
 SPEAKER_KINDS = {"speaker", "说话人", "发言人", "角色"}
-# Only whitespace and punctuation changes qualify for *paragraph* approval.
+# Only mechanical spacing and punctuation differences qualify for grouped approval.
 # Protect numbers, questions, corrections, uncertainty, interjections and short answers.
 _PROTECTED = re.compile(
     r"[0-9零〇一二三四五六七八九十百千万两亿！？?!…（）()\[\]【】“”《》]|"
@@ -25,10 +25,58 @@ _SOUND_CHECK = re.compile(r"^(?:试音|测试麦克风|调试录音设备|喂[�
 _DUPLICATE = re.compile(r"(这个|那个|然后|就是|嗯|呃)(?:[，, ]*\1)+")
 
 
-def simple_format(original: str, suggestion: str, line: str) -> bool:
-    if len(line.strip()) <= 4 or _PROTECTED.search(line):
+_CAUTION = re.compile(
+    r"\d|[％%‰㎡㎞℃幺两俩廿卅壹贰叁肆伍陆柒捌玖拾佰仟萬億]|"
+    r"公斤|千克|公顷|千米|公里|平方|立方|元钱|块钱|万吨|万元|[亩吨]|"
+    r"更正|改口|说错|记错|改称|记不清|应该说|或者说|准确[地点]说|好似|差不多|大约|"
+    r"几乎|完全|非常|尤其|未必|或许|仅|从来|本来|恐怕|拒绝|否则|方言|口音|听成|音近|同音|"
+    r"冇|咱俩|哎|哼|哎哟|嗐|诶|咦|唔|嗯|哩|嘞|[「」『』‘’]|"
+    r"\b(?:not|no|never|only|perhaps|maybe)\b", re.I
+)
+_SENSITIVE_CHANGE = re.compile(
+    r"[\d零〇一二三四五六七八九十百千万亿两％%]|金额|单位|数字|数量|日期|时间|时点|编号|角色|发言人|说话人|"
+    r"公斤|克重|公顷|千米|公里|平方|立方|人民币|[元亩吨]|否定|改口|程度|不|没|无|非|未|"
+    r"只有|仅|极其|似乎|几乎|应该|可能|大概|也许|好像|很|非常|听不清|口音|方言|同音|音近|回听"
+)
+
+
+def needs_individual(original: str, suggestion: str, kind: str = "") -> bool:
+    """An exact spelling does not in itself make a material decision safe."""
+    return any(_SENSITIVE_CHANGE.search(v) or _CAUTION.search(v)
+               for v in (original, suggestion, kind))
+
+
+_UNCERTAIN = re.compile(
+    r"没|不|并非|未曾|无关|否认|别|更正|改口|实际是|说错|记错|口误|也许|似乎|好像|应该|可能|"
+    r"大概|非常|尤其|只是|仅|很|听辨|回听|听不清|方言|口音|[嗯呃冇]|沉默|停顿|交叠"
+)
+
+
+def sensitive_context(line: str, start: int, end: int) -> bool:
+    """A verified spelling can still sit inside a denial or self-correction."""
+    before = re.split(r"[。！？!?\n；;]", line[max(0,start-18):start])[-1]
+    after = re.split(r"[。！？!?\n；;]", line[end:end+18], 1)[0]
+    return bool(_UNCERTAIN.search(before) or _UNCERTAIN.search(after))
+
+
+def _format_line(line: str) -> bool:
+    # Keep Latin word boundaries, tables, decimals and protected expressions.
+    return (len(line.strip()) > 4 and not _PROTECTED.search(line) and not _CAUTION.search(line)
+            and "\t" not in line and not re.search(r"[a-zA-Z]", line)
+            and not re.search(r"[,.]\s*\d", line))
+
+
+def simple_format(original: str, suggestion: str, line: str, *, line_checks=None) -> bool:
+    """The caller can share a line test only for this read/transaction."""
+    if original == suggestion or not original:
         return False
-    if original == suggestion:
+    if line_checks is None:
+        allowed = _format_line(line)
+    else:
+        if line not in line_checks:
+            line_checks[line] = _format_line(line)
+        allowed = line_checks[line]
+    if not allowed:
         return False
     return (_FORMAT.sub("", original) == _FORMAT.sub("", suggestion)
             and original.translate(_WIDTH) == suggestion.translate(_WIDTH))
@@ -164,6 +212,7 @@ def local_proposals(segments: list[dict], terms: list[dict], rel_path: str):
             if (rank, inferred) == best and term["canonical"] not in seen:
                 seen.add(term["canonical"])
                 yield dict(original=value, suggestion=term["canonical"], evidence=term["reason"],
+                           spelling_match="phonetic" if inferred else "exact", rule_id=term.get("id"),
                            reason="与词表中的专名读音相近，请回听核实。" if inferred else
                                   "与词表中记录的错写一致，请核对语境。")
 

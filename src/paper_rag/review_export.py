@@ -14,7 +14,7 @@ from paper_rag.review_text import time_label
 # XML 1.0 Char production. Use a visible replacement only in the Word copy.
 _INVALID_XML = re.compile(r"[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 _NAMES = {"corrected": "忠实校对稿", "readable": "易读整理稿", "history": "修改记录"}
-_STATUS = {"pending": "待核对", "approved": "已接受", "rejected": "保留原文"}
+_STATUS = {"pending": "待核对", "approved": "已接受", "rejected": "未采用", "unverified": "已阅，未核实"}
 _TYPES = {"entity": "专名", "speaker": "发言人", "number": "数字与时间", "format": "格式",
           "fold": "折叠", "fact": "事实旁注", "listen": "建议回听", "text": "校正"}
 _SOURCES = {"manual": "手动", "api": "外部模型", "agent": "智能助手",
@@ -47,7 +47,24 @@ def _history(items):
                         yield 0, f"{event['at']}　已撤销新增修正，仅保留修改历史"
                         continue
                     yield 0, "已撤销本次人工修正"
-                yield 0, f"{event['at']}　{_STATUS[event['status']]}　{event['suggestion']}"
+                elif event.get("action") == "decision_group":
+                    label = {"format":"易读稿格式", "exact":"词表逐处核对", "conflict":"冲突裁决"}[event["kind"]]
+                    yield 0, f"{label} · 共 {event['count']} 处 · 批次 {event['decision_group']}"
+                    if rule := event.get("rule"):
+                        layer = {"file":"本稿", "project":"项目", "global":"全局通用"}[rule["scope"]]
+                        yield 0, f"{layer}词表 · {rule['alias']} → {rule['canonical']} · {rule['reason']}"
+                elif event.get("action") == "undo_decision_group":
+                    yield 0, "已撤销本批决定 · " + event["undo_group"]
+                if event.get("displaced_by"):
+                    yield 0, f"因采用建议 {event['displaced_by']} 而未采用此候选"
+                if event.get("human_revision"):
+                    yield 0, "人工另写，原候选　"+event["prior_suggestion"]
+                status = _STATUS[event["status"]]
+                if event["status"]=="approved" and proposal["type"]=="listen":
+                    status="仅保留回听提示"
+                yield 0, f"{event['at']}　{status}　{event['suggestion']}"
+                if event.get("note"):
+                    yield 0, "待查备注　" + event["note"]
                 if event.get("evidence") and event["evidence"] != proposal["evidence"]:
                     yield 0, "当时依据　" + event["evidence"]
         for event in json.loads(version["progress_json"]).get("history", []):

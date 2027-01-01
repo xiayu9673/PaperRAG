@@ -192,6 +192,25 @@ if(!packDetails.offsetWidth||document.querySelector('.rv-preview').textContent.i
   return 'agent preflight missing or priced as API';
 packDetails.closest('form').querySelector('.modal-footer .btn-ghost').click();
 await until(()=>!document.querySelector('#review-batch-details'),'close preflight without authorization');
+// No model invocation. Change only the readable view, then compare alternatives without approving.
+(await wait('[data-decision-menu]')).click();
+(await wait('[data-whole-format]','1 处')).click();
+await wait('[data-projection]','这次 有人代送');
+(await wait('[data-apply-group]')).click();
+await wait('[data-undo-recent-decision]');
+(await wait('[data-view-mode="readable"]')).click();
+await wait('.rv-turn .rv-body','这次 有人代送');
+(await wait('[data-view-mode="original"]')).click();
+await wait('.rv-turn .rv-body','这次有人代送');
+(await wait('[data-review-conflict]')).click();
+await wait('[data-keep-group]');
+if(document.querySelectorAll('[data-decision-id]').length!==2 ||
+   !document.querySelector('[data-apply-group]')?.disabled)return 'unreviewed resolution';
+(await wait('[data-decision-id]')).click();
+await wait('[data-impact]','同时不采用');
+(await wait('.rv-decisions .modal-footer .btn-ghost')).click();
+await until(()=>!document.querySelector('.rv-decisions'),'close without deciding');
+await wait('#review-toggle-queue','待核对 2 条');
 (await wait('[data-turn-more]')).click();
 (await wait('[data-qualify]')).click();
 (await wait('#ev-all')).click();
@@ -602,6 +621,16 @@ def test_coding_in_native_webkit(tmp_path):
         folder.mkdir()
         (folder / "论文初稿.md").write_text("作者推断存在三种门槛。", "utf8")
         (folder / "试验.txt").write_text("说话人 1 00:01:00\n这次有人代送。", "utf8")
+        from paper_rag.review_core import ReviewCore
+
+        core = ReviewCore(engine)
+        ref = dict(project="default", rel_path="试验.txt")
+        opened = core.handle("open", ref)
+        turn = opened["segments"][0]["id"]
+        edits = [dict(type="format", segment_id=turn, original="这次有人", suggestion="这次 有人", target="readable")]
+        edits.extend(dict(type="text", segment_id=turn, original="代送", suggestion=v, target="corrected")
+                     for v in ("代领", "代办"))
+        assert core.add_proposals("default", "试验.txt", opened["version"], edits, "agent")==3
         assert not engine.sync_primary().errors
         mixed(engine.config.theory_dir / NAME)
         from tests.test_v27_table_review import grid
@@ -633,6 +662,9 @@ def test_coding_in_native_webkit(tmp_path):
                 text=True,
             )
             assert "PASS: manual coding in WKWebView" in result.stdout
+            after = core.handle("open",ref)
+            assert after["pending"]==2 and after["decision_counts"]["conflict"]==2
+            assert after["segments"][0]["original"]==after["segments"][0]["corrected"]=="这次有人代送。"
             assert engine.search_theory("河岸校验原句", mode="keyword", rerank=False)[0].location == "p.2 · 按页补扫"
             from docx import Document
 

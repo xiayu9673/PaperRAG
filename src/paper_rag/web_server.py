@@ -1027,7 +1027,7 @@ def create_app(
         html = html.replace("<!-- privacy-assets -->",
                             '<link rel="stylesheet" href="/assets/privacy.css">'
                             '<script src="/assets/privacy.js"></script>')
-        for asset in ("sync_jobs.js", "privacy.js", "privacy.css", "consistency.css", "consistency.js", "review_eval.js", "review_eval.css", "review.css", "review.js",
+        for asset in ("sync_jobs.js", "privacy.js", "privacy.css", "consistency.css", "consistency.js", "review_eval.js", "review_eval.css", "review.css", "review_decisions.js", "review.js",
                       "citations.js", "backup.js", "evidence.js", "evidence.css",
                       "bibliography.js", "bibliography.css"):
             file = WEB_ASSETS_DIR / asset

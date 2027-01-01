@@ -9,7 +9,7 @@
   const kinds = {entity:"专名", speaker:"发言人", number:"数字与时间", format:"标点与断句",
     fold:"折叠片段", fact:"事实旁注", listen:"建议回听", text:"文字修正"};
   const names = {original:"原始转录稿", corrected:"忠实校对稿", readable:"易读整理稿", history:"修改记录"};
-  const decisions = {pending:"待核对", approved:"已接受", rejected:"已保留原文"};
+  const decisions = {pending:"待核对", approved:"已接受", rejected:"未采用",unverified:"已阅，未核实"};
   // Only format folders. Numbered filenames and all API paths must stay exact.
   const displayPath = raw => {
     const parts=String(raw||"").split("/"), file=parts.pop();
@@ -28,8 +28,9 @@
   let filter="pending", type="", queueHidden=false, turnFilter="all", generation=0, saving=false;
   let requested=null, search="", panels=null, compactFiles=false;
   let policyCount=0;
+  let pendingListening=new Set();
   const isListenTurn = s => Boolean(
-    s && ((s.annotations || []).some(a => a.type === "listen") ||
+    s && (pendingListening.has(s.id) || (s.annotations || []).some(a => a.type === "listen") ||
       /\[待核\]/.test(`${s.corrected || ""} ${s.readable || ""} ${s.original || ""}`))
   );
   const moreBtn = $("review-more-btn");
@@ -138,7 +139,26 @@
     finally { if(btn.isConnected) {btn.textContent=text; btn.disabled=false;} }
   }
 
+  const smallReview=window.matchMedia("(max-width:780px)");
+  const navToggle=$("review-nav-toggle");
+  function navigation(open,returnFocus=false){
+    const next=Boolean(open && smallReview.matches && state.activeView==="cleaning");
+    document.querySelector(".app-shell").classList.toggle("rv-nav-open",next);
+    navToggle.setAttribute("aria-expanded",String(next));
+    $("view-cleaning").inert=next;
+    if(next)$("review-nav-return").focus();
+    else if(returnFocus)navToggle.focus();
+  }
+  navToggle.onclick=()=>navigation(true);
+  $("review-nav-return").onclick=$("review-nav-shade").onclick=()=>navigation(false,true);
+  $("nav-cleaning").addEventListener("click",()=>{
+    if(navToggle.getAttribute("aria-expanded")==="true")navigation(false,true);
+  });
+  smallReview.addEventListener("change",()=>navigation(false));
+
   function leave() {
+    navigation(false);
+    if(document.querySelector("#modal-body .rv-decisions"))closeModal();
     comparisonAnchor=null;
     setMoreMenuOpen(false);
     closeTurnMenus();
@@ -182,6 +202,7 @@
       setJob(null);
     }
     $("review-breadcrumb").textContent = project ? formatProjectName(project) : "";
+    $("review-breadcrumb").title = $("review-breadcrumb").textContent;
     $("review-glossary").disabled=!project;
     hide("review-transcribe",!writable());
     $("review-history").textContent="执行记录";
@@ -217,12 +238,15 @@
   }
 
   function resetDoc() {
+    if(document.querySelector("#modal-body .rv-decisions"))closeModal();
     comparisonAnchor=null;
     setMoreMenuOpen(false);
     closeTurnMenus();
     window.ReviewEvaluation?.leave();
     stopPlayer();
     doc=null; target=""; selected="";
+    pendingListening.clear();
+    recentDecision=null;
     turns.replaceChildren();
     selectionButton.classList.add("hidden");
     view="original"; filter="pending"; type=""; queueHidden=false; turnFilter="all";
@@ -244,7 +268,10 @@
     const fileTitle=f=>counts.get(f.title)>1 ? f.rel_path.split("/").pop() : f.title || displayPath(f.rel_path);
     const list=files.map(f=>`<button type="button" data-file="${esc(f.rel_path)}" ${[f.title,f.rel_path].join(" ").toLowerCase().includes(search.toLowerCase())?"":"hidden"} aria-pressed="${rel===f.rel_path}" title="${esc(displayPath(f.rel_path))}">
       <strong>${esc(fileTitle(f))}</strong><small>${esc(formatSubKbName(f.rel_path.split("/").slice(0,-1).join("/")) || "未归类")}</small>
-      <small class="rv-indicator">${f.stale ? "原件已变更" : f.pending ? `${f.confirmed?"已确认 · ":""}${f.pending} 条待核对` : f.confirmed ? "已确认" : f.total ? `已检查 ${f.checked}/${f.total} 段` : "未开始"}</small></button>`).join("");
+      <small class="rv-indicator">${f.stale?"原件已变更":[f.confirmed?"已确认":"",
+        f.pending?f.pending+" 条待核对":"",f.unverified?f.unverified+" 条已阅未核":"",
+        f.retained_listen?f.retained_listen+" 条待回听":""].filter(Boolean).join(" · ") ||
+        (f.total?`已检查 ${f.checked}/${f.total} 段`:"未开始")}</small></button>`).join("");
     box.innerHTML = `<div class="rv-line"><strong>访谈稿 · ${files.length}</strong><button type="button" class="icon-btn" aria-label="收起访谈稿" data-hide-files>✕</button></div>
       ${files.length>5?`<input type="search" placeholder="查找文件" aria-label="查找访谈稿" value="${esc(search)}" />`:""}
       <div class="rv-file-list">${list || '<small>未找到访谈稿</small>'}</div>`;
@@ -296,6 +323,8 @@
       const changedVersion=doc && doc.version!==next.version;
       if (changedVersion || next.stale) stopPlayer();
       doc=next;
+      pendingListening=new Set(doc.proposals.filter(p=>p.lane==="listen").map(p=>p.segment_id));
+      if (recentDecision && !doc.proposals.some(p=>p.undo_group===recentDecision.decision_group))recentDecision=null;
       if (change || changedVersion) {
         const hasApprovedClean = next.proposals.some(
           p => p.status === "approved" && p.type !== "fact" && p.type !== "listen"
@@ -305,14 +334,20 @@
         filter = "pending"; selected = ""; queueHidden = false; turnFilter = "all";
       }
       if(segmentId && byId(segmentId)) target=segmentId;
-      const eligible=next.proposals.filter(p=>(filter==="all" || p.status===filter) && (!type || type===p.type));
+      if(!["pending","approved","rejected","all"].includes(filter) && !next.decision_counts?.[filter]) {
+        filter=doc.pending?"pending":"all";
+        type="";
+        selected="";
+      }
+      const eligible=next.proposals.filter(matchesFilter);
       if (!eligible.some(p=>String(p.id)===selected)) {
         const first=(segmentId && eligible.filter(p=>p.segment_id===segmentId).at(-1)) || eligible[0];
         selected=first?String(first.id):"";
         if(first && !segmentId) target=first.segment_id;
       }
       if (!byId(target)) target=next.segments[0]?.id;
-      Object.assign(f,{checked:doc.checked,total:doc.total,pending:doc.pending,stale:doc.stale,confirmed:doc.confirmed});
+      Object.assign(f,{checked:doc.checked,total:doc.total,pending:doc.pending,stale:doc.stale,confirmed:doc.confirmed,
+        unverified:doc.decision_counts.unverified,retained_listen:doc.decision_counts.retained_listen});
       syncMoreMenuState();
       hide("review-player",!!doc.stale);
       renderFiles();
@@ -355,10 +390,16 @@
     saving=true;
     if (action==="confirm") notice("正在更新本地检索，完成后显示确认版本。");
     try {
-      const result=await post(action,{...scope(),...values});
+      const validate=["decide","decision_apply","decision_undo","confirm","unconfirm"].includes(action);
+      const result=await post(action,{...scope(),...(validate?{decision_stamp:doc.decision_stamp}:{}),...values});
       if(!current(gen)) return;
       if(container?.isConnected) closeModal();
       notice("");
+      if(action==="decision_apply" && result.decision_group) {
+        recentDecision=result;
+        recentEdit=null;
+      }
+      if(action==="decision_undo")recentDecision=null;
       if (focus.filter) { filter=focus.filter; type=""; queueHidden=false; }
       if ("selected" in focus) selected=focus.selected;
       if (focus.view) view=focus.view;
@@ -385,7 +426,28 @@
     <small>${kind==="speaker"?"发言人对照仅适用于本稿。":"全局词条可在其他一手项目使用，请勿加入私人身份或敏感信息。"}</small>
   </fieldset>`;
   const layersIn=el=>Array.from(el.querySelectorAll("[data-save-term]:checked"),n=>n.value);
-  let recentEdit=null;
+  let recentEdit=null, recentDecision=null;
+  const reviewGroups=window.createReviewDecisions({
+    post,scope,sameDraft,documentState:()=>doc,displayPath,mutate,guarded,jump:jumpLane,refresh,notice,
+    byId,layerNames,closeBtn,kinds,
+    canPlay:p=>Boolean(!doc?.stale && p.time && activeAudioSrc()),
+    play:s=>{if(!audio.paused && target===s?.id)audio.pause();else if(s)playTurn(s);},
+    pause:()=>audio.pause()
+  });
+  const matchesFilter=p=>reviewGroups.matches(p,filter) && (!type || p.type===type);
+  function jumpLane(lane,id=null){
+    if(!doc)return;
+    filter=lane;
+    type="";
+    queueHidden=false;
+    turnFilter="all";
+    const p=doc.proposals.find(item=>matchesFilter(item)&&(id==null||item.id===id));
+    selected=p?String(p.id):"";
+    if(p)target=p.segment_id;
+    view="original";
+    renderDocument(true);
+    $("review-status")?.focus({preventScroll:true});
+  }
   function undoGroup(edit,count){
     const before=scope();
     confirmAction("撤销这次修改",`将一起撤销这次确认的 ${count} 处修改。已有建议恢复之前的状态，新增修正只保留在修改记录中。已加入的词条单独保留。已发布的校对稿需重新确认后才更新检索。`,"撤销修改")
@@ -440,12 +502,14 @@
     if(view!=="original"){
       const revisions=doc.proposals.filter(p=>p.segment_id===s.id && p.status==="approved" &&
         ["text","entity","number","format"].includes(p.type) &&
-        (p.target==="corrected" || view==="readable" && !s.folded)).sort((a,b)=>a.start-b.start);
+        (p.target==="corrected" || view==="readable" && !s.folded))
+        .sort((a,b)=>(a.applied_span?.[0]??a.start)-(b.applied_span?.[0]??b.start));
       for(const p of revisions){
-        const left=p.start+delta, right=left+Array.from(p.suggestion).length;
+        const [from,to,replacement]=p.applied_span || [p.start,p.end,p.suggestion];
+        const left=from+delta, right=left+Array.from(replacement).length;
         if(pos+length<=left)break;
-        if(pos>=right){delta+=right-left-(p.end-p.start);continue;}
-        if(pos>=left && pos+length<=right)return {existing:p,within:pos-left};
+        if(pos>=right){delta+=right-left-(to-from);continue;}
+        if(!p.applied_span && pos>=left && pos+length<=right)return {existing:p,within:pos-left};
         throw error("选区跨过了已接受的修改。请分开编辑，或切回原始转录稿选择。");
       }
     }
@@ -542,6 +606,7 @@
     const result=await post("edit_apply",{...d.base,ticket:preview.ticket,confirmed:true,selected:selectedRows,save_to:d.layers});
     if(form.isConnected)closeModal();
     if(d.base.project!==project || state.activeView!=="cleaning")return;
+    recentDecision=null;
     recentEdit={...result,project,version:d.base.version};
     view=d.target;target=d.s.id;selected="";type="";filter="pending";queueHidden=false;
     await refresh();
@@ -551,13 +616,13 @@
   }
   function previewEdits(d,pre){
     const available=pre.items.filter(x=>!x.blocked);
-    const picked=new Set(available.filter(x=>x.here).map(x=>x.slot));
+    const picked=new Set(available.filter(x=>x.here && !pre.individual).map(x=>x.slot));
     modal("核对相同表述",`
       <div class="rv-diff"><span>${esc(d.original)}</span><div>${esc(d.value||"删除这段文字")}</div></div>
       <small>查找 ${pre.files} 份访谈，匹配 ${pre.items.length} 处，${pre.items.length-available.length} 处受保护。只改勾选位置，请核对专名、数字和上下文。</small>
       ${pre.excluded.length?`<details><summary>未纳入 ${pre.excluded.length} 份材料</summary>${pre.excluded.map(x=>`<small>${esc(displayPath(x.path))} · ${esc(x.reason)}</small><br>`).join("")}</details>`:""}
       ${d.layers.length?`<small>同时加入词表　${d.layers.map(k=>layerNames[k]).join("、")}</small>`:""}
-      <div class="rv-line"><strong data-picked></strong><span>${shortBtn("data-check-all",pre.items.length>80?"全选已显示位置":"全选可用位置")}${shortBtn("data-check-none","清空")}</span></div>
+      <div class="rv-line"><strong data-picked></strong><span>${pre.individual?'<small>请逐处核对并勾选</small>':shortBtn("data-check-all",pre.items.length>80?"全选已显示位置":"全选可用位置")}${shortBtn("data-check-none","清空")}</span></div>
       <div class="rv-edit-list"></div>
       <small>不会覆盖已有决定。确认校对稿后才更新研究检索，也可在「⋯」中批量确认发布。</small>
       <div class="modal-footer">${closeBtn}${shortBtn("data-return-edit","返回修改")}
@@ -590,7 +655,7 @@
         picked.clear();if(check)available.filter(x=>x.slot<shown).forEach(x=>picked.add(x.slot));
         host.querySelectorAll("[data-match]").forEach(el=>el.checked=!el.disabled && check);stats();
       };
-      query(form,"[data-check-all]").onclick=()=>all(true);
+      if(!pre.individual)query(form,"[data-check-all]").onclick=()=>all(true);
       query(form,"[data-check-none]").onclick=()=>all(false);
       query(form,"[data-return-edit]").onclick=()=>editDialog(d);
       form.onsubmit=e=>{
@@ -617,7 +682,10 @@
       p=>p.id===recentEdit.current_id && p.status==="approved" && p.history.at(-1)?.edit===recentEdit.edit);
     const confirmPrimary = !doc.confirmed || doc.dirty;
     const filesOpen = layout.classList.contains("with-files");
-    heads.innerHTML=`${recentEdit?.project===project && recentEdit.version===doc.version?`<div class="rv-edit-saved rv-line">
+    heads.innerHTML=`${recentDecision&&!doc.stale?`<div class="rv-edit-saved rv-line" role="status">
+      <span>已处理 ${recentDecision.changed} 条 · 接受 ${recentDecision.approved} 条${recentDecision.rejected?" · 未采用 "+recentDecision.rejected+" 条":""}</span>
+      <span>${shortBtn("data-undo-recent-decision","撤销这批决定")}${shortBtn("data-close-recent-decision","关闭")}</span>
+    </div>`:""}${recentEdit?.project===project && recentEdit.version===doc.version?`<div class="rv-edit-saved rv-line">
       <span>已修改 ${recentEdit.files} 份访谈的 ${recentEdit.changed} 处${recentEdit.terms_added?" · 新增 "+recentEdit.terms_added+" 条词条":""}，原件未改动。</span>
       <span>${justSaved?shortBtn("data-repeat-saved","应用到同类表述"):""}${shortBtn("data-undo-group","撤销这次修改")}${shortBtn("data-close-edit","关闭")}</span>
     </div>`:""}<div class="rv-line rv-head-main">
@@ -651,9 +719,11 @@
       <div class="rv-filters" role="group" aria-label="段落与建议筛选">
         ${listenCount > 0 ? `<button type="button" class="rv-filter-pill" data-turn-filter="all" aria-pressed="${turnFilter==="all"}">全部</button>
         <button type="button" class="rv-filter-pill rv-filter-listen" data-turn-filter="listen" aria-pressed="${turnFilter==="listen"}">建议回听 ${listenCount}</button>` : ""}
-        ${doc.proposals.length ? `<button type="button" class="rv-filter-pill${doc.pending ? " rv-filter-pending" : ""}" id="review-toggle-queue" aria-pressed="${!queueHidden && (doc.pending > 0 || filter !== "pending")}">${doc.pending ? `待核对 ${doc.pending} 条` : "核对记录"}</button>` : ""}
+        ${doc.proposals.length ? `<button type="button" class="rv-filter-pill${doc.pending ? " rv-filter-pending" : ""}" id="review-toggle-queue" aria-pressed="${!queueHidden && (doc.pending > 0 || filter !== "pending")}">${doc.pending ? `待核对 ${doc.pending} 条` : doc.decision_counts?.unverified?`已阅未核 ${doc.decision_counts.unverified} 条`:"核对记录"}</button>` : ""}
       </div>
     </div>`;
+    query(heads,"[data-undo-recent-decision]")?.addEventListener("click",()=>reviewGroups.undo(recentDecision.decision_group,recentDecision.changed));
+    query(heads,"[data-close-recent-decision]")?.addEventListener("click",()=>{recentDecision=null;renderDocument();});
     query(heads,"[data-repeat-saved]")?.addEventListener("click",()=>directEdit(byId(justSaved.segment_id),null,justSaved,"file"));
     query(heads,"[data-undo-group]")?.addEventListener("click",()=>undoGroup(recentEdit.edit,recentEdit.changed));
     query(heads,"[data-close-edit]")?.addEventListener("click",()=>{recentEdit=null;renderDocument();});
@@ -673,7 +743,7 @@
     if ($("review-toggle-queue")) {
       const b=$("review-toggle-queue");
       b.onclick=()=> {
-        if (!doc.pending && filter==="pending") { filter="all";type="";queueHidden=false;}
+        if (!doc.pending && filter==="pending") { filter=doc.decision_counts?.unverified?"unverified":"all";type="";queueHidden=false;}
         else queueHidden=!queueHidden;
         renderDocument();
       };
@@ -683,12 +753,13 @@
       renderDocument(true);
     });
     const publish=async undo=>{
-      const ver=doc.version;
+      const base={...scope(),decision_stamp:doc.decision_stamp};
+      const count=doc.decision_counts?.unresolved??doc.pending;
       const msg=undo?"工作台检索和后续分析将恢复使用原始转录稿，校对记录仍保留。":
-        `已检查 ${doc.checked}/${doc.total} 段。仅将已接受的忠实校对内容用于工作台检索和后续分析。${doc.pending?`仍有 ${doc.pending} 条建议待核对。`:""}原件保持不变。`;
+        `已检查 ${doc.checked}/${doc.total} 段。仅将已接受的忠实校对内容用于工作台检索和后续分析。${count?reviewGroups.unresolved(doc.decision_counts)+"。未决修改不写入正文。":""}原件保持不变。`;
       const message=msg+" 已有 AI 摘要会移入修改记录，需要时请重新生成。";
       const ok=await confirmAction(undo?"退回原始转录稿":"确认忠实校对稿",message,undo?"退回原稿":"确认使用校对稿");
-      if(ok && doc?.version===ver) mutate(undo?"unconfirm":"confirm",{},{view:undo?"original":"corrected"});
+      if(ok && sameDraft(base))mutate(undo?"unconfirm":"confirm",{decision_stamp:base.decision_stamp,include_pending:!!count},{view:undo?"original":"corrected"});
     };
     $("review-confirm")?.addEventListener("click",()=>publish(doc.confirmed && !doc.dirty));
     $("review-revert")?.addEventListener("click",()=>publish(true));
@@ -794,16 +865,21 @@
       return;
     }
     hide("review-queue",false);
-    let rows=all.filter(p=>(filter==="all" || p.status===filter) && (!type || p.type===type));
+    const rows=all.filter(matchesFilter);
     const at=Math.max(rows.findIndex(p=>String(p.id)===selected),0);
     const p=rows[at];
     const s=p && byId(p.segment_id);
-    const statusMap={...decisions,all:"所有记录"};
-    const matching=all.filter(other=>other.segment_id===p?.segment_id && other.status==="pending" && other.low_risk);
+    const statusMap=reviewGroups.filters(doc.decision_counts);
+    const matching=all.filter(other=>other.segment_id===p?.segment_id && other.lane==="format");
+    const locked=p && ["conflict","deferred"].includes(p.lane);
+    const finalDecision=p?.history.at(-1);
+    const chosenInstead=finalDecision?.displaced_by && all.find(o=>o.id===finalDecision.displaced_by)
+      ?.history.find(step=>step.decision_group===finalDecision.decision_group);
     const source={rebase:"从旧稿重新定位",manual:"人工",human:"人工",ai:"模型",agent:"智能助手",api:"模型接口",local:"本机规则",rule:"本机规则",glossary:"项目词表"};
     const options=(vals,chosen)=>Object.entries(vals).map(([k,v])=>`<option value="${k}" ${chosen===k?"selected":""}>${v}</option>`).join("");
     queue.scrollTop=0;
     queue.innerHTML=`<div class="rv-line"><strong>核对建议</strong>
+      ${doc.decision_counts.unresolved&&!doc.stale?shortBtn("data-decision-menu","集中核对"):""}
       <button type="button" class="icon-btn" data-hide-queue title="收起核对建议" aria-label="收起核对建议">✕</button></div>
       <div class="rv-line"><select id="review-status" aria-label="建议状态" class="select-sm">${options(statusMap,filter)}</select>
       <select id="review-kind" aria-label="建议类别" class="select-sm">${options({"":"全部类型",...kinds},type)}</select></div>
@@ -811,12 +887,22 @@
       <div class="rv-line rv-nav">${shortBtn("data-step=-1","上一条",at===0)}
         <span>${at+1} / ${rows.length}</span>${shortBtn("data-step=1","下一条",at===rows.length-1)}</div>
       <div class="rv-proposal">
-        <strong>${esc(kinds[p.type] || "修改")} · ${esc(decisions[p.status])}</strong>
-        <div class="review-caption">${p.history.at(-1)?.edit && p.source!=="manual"?"人工修正 · ":""}${esc(source[p.source] || p.source)} · ${esc(p.type==="fact"?"仅作旁注":names[p.target])}</div>
-        <div class="rv-diff">
-          <span>${esc(compact(p.original || "未标注",220))}</span>
-          <div>${esc(p.type==="fold"?"仅在易读稿折叠":p.type==="listen"?"请先回听核实":p.suggestion || "移除此处")}</div>
+        <strong>${esc(kinds[p.type] || "修改")} · ${esc(p.status==="pending"||p.lane==="retained_listen"?reviewGroups.label(p.lane):decisions[p.status])}</strong>
+        <div class="review-caption">${(p.history.at(-1)?.edit || p.history.at(-1)?.human_revision) && p.source!=="manual"?"人工修正 · ":""}${esc(source[p.source] || p.source)} · ${esc(p.type==="fact"?"仅作旁注":names[p.target])}</div>
+        <div class="rv-diff${["fact","listen","fold"].includes(p.type)?" rv-annotation":""}">
+          <span>${esc(reviewGroups.queueText(p.format_change?.[0]??p.original,p.repositioned?"此处插入":"未标注"))}</span>
+          <div>${esc(p.type==="fold"?"仅在易读稿折叠":p.type==="listen"?"请先回听核实":p.type==="fact"?(p.suggestion||"待核对事实") : reviewGroups.queueText(p.format_change?.[1]??p.suggestion,"移除此处"))}</div>
         </div>
+        ${locked?`<p class="rv-warning">${p.lane==="deferred"?
+          p.protected?"已有确认修改覆盖这处标点。可不采用此条，或先撤销已有决定。":"同处文字仍待核对。先处理文字，再重新定位格式。":
+          p.protected?"同一处已有人工决定，本次不会替换。":"同一处另有不同写法，请比较后决定。"}</p>`:""}
+        ${p.sensitive_rule?'<p class="rv-warning">虽与词表匹配，原话或修改仍需单独核对。</p>':""}
+        ${p.previously_kept?'<p class="rv-warning">这里曾选择保留原文。请单独核对，本次不会一起接受。</p>':""}
+        ${p.unconfirmed_rule?'<p class="rv-warning">关联词条尚未人工确认，请单独核对。</p>':""}
+        ${p.repositioned?'<p class="rv-callout">已保留确认的文字修改。请预览本段格式，核对当前写法。</p>':""}
+        ${p.outdated_rule?'<p class="rv-warning">原词条已变化。请核对原句，此项不参与词表成组处理。</p>':""}
+        ${chosenInstead?`<p class="review-caption">本次裁决采用了${chosenInstead.suggestion?"「"+esc(chosenInstead.suggestion)+"」":"另一条建议"}。可在修改记录中核对。</p>`:""}
+        ${p.review_note?`<p class="rv-callout">${p.status==="approved"?"此前待查备注":"待查备注"}　${esc(p.review_note)}</p>`:""}
         <p>${esc(p.reason || "请结合上下文核实。")}</p>
         ${p.evidence?`<div class="rv-footnote" tabindex="0" aria-label="核对依据">${esc(p.evidence)}</div>`:""}
       </div>
@@ -824,23 +910,32 @@
         <div class="rv-tools">${shortBtn("data-locate", "定位原句")}
         ${(s.start!=null || estimatedTimes.has(s.id))?shortBtn("data-listen",s.start!=null?"回听原音":"估算回听"):""}
         ${shortBtn("data-evidence","查找依据")}</div>
-        ${p.status==="pending" && learnable(p.type,p.original,p.suggestion)?saveLayers(p.type):""}
+        ${p.status==="pending" && !locked && learnable(p.type,p.original,p.suggestion)?
+          (p.lane==="exact" && compactWidth.matches?`<details class="rv-also-terms"><summary>另存到其他词表</summary>${saveLayers(p.type)}</details>`:saveLayers(p.type)):""}
         ${p.type==="listen" && p.status!=="rejected"?
           '<button class="btn btn-sm btn-primary" type="button" data-direct-proposal>回听后直接修正</button>':""}
-        ${editTypes.includes(p.type) && p.status!=="rejected"?
-          shortBtn("data-same","应用到同类表述"):""}
+        ${p.lane==="exact"?shortBtn("data-preview-exact","核对同一词条"):
+          editTypes.includes(p.type) && p.status==="approved"?shortBtn("data-same","应用到同类表述"):""}
+        ${p.undo_group?shortBtn("data-undo-decision","撤销这批决定（"+p.history.at(-1).count+" 条）"):""}
         ${p.status==="approved" && p.history.at(-1)?.edit?
           shortBtn("data-undo-edit","撤销这次修改（"+p.history.at(-1).count+" 处）"):""}
         <div class="rv-tools">
         ${p.status==="pending"? `
-          <button type="button" class="btn btn-sm btn-primary" data-decision="approved">${p.type==="listen"?"仅保留回听提示":"接受"}</button>
-          ${!["fold","listen"].includes(p.type)?shortBtn("data-adjust","修改后接受"):""}
-          ${shortBtn('data-decision="rejected"',"保留原文")}
-          ${matching.length? shortBtn("data-preview-format","预览本段格式调整"):""}`:
-          `${shortBtn('data-decision="pending"',"撤销决定")}
+          ${p.lane==="conflict"?'<button type="button" class="btn btn-sm btn-primary" data-review-conflict>比较并裁决</button>':
+            p.lane==="deferred"?shortBtn("data-show-blocker",p.protected?"查看已有决定":"先核对文字"):
+            p.type==="fact" && !p.evidence.trim()?"":
+            p.repositioned?'<button type="button" class="btn btn-sm btn-primary" data-preview-format>预览本段格式调整</button>':
+            `<button type="button" class="btn btn-sm btn-primary" data-decision="approved">${p.type==="listen"?"仅保留回听提示":"接受"}</button>`}
+          ${p.type==="fact"?shortBtn("data-mark-unverified","已阅，未核实"):""}
+          ${!locked && !p.repositioned && !["fold","listen"].includes(p.type)?shortBtn("data-adjust","修改后接受"):""}
+          ${shortBtn('data-decision="rejected"',locked||p.type==="fact"?"不采用此条":"保留原文")}
+          ${matching.length && (!p.repositioned||locked)? shortBtn("data-preview-format","预览本段格式调整"):""}`:
+          `${shortBtn('data-decision="pending"',p.status==="unverified"?"返回待核对":"撤销决定")}
+          ${p.status==="unverified"?shortBtn("data-adjust","补充依据后接受"):""}
           ${p.status==="approved" && ["speaker","entity","text"].includes(p.type) && p.original && p.suggestion?
             shortBtn("data-add-term","加入词表"):""}`}
         </div>`:""}`:'<p class="review-caption">没有符合条件的建议。</p>'}`;
+    query(queue,"[data-decision-menu]")?.addEventListener("click",reviewGroups.summary);
     query(queue,"[data-hide-queue]").onclick=()=> {queueHidden=true;renderDocument();};
     const focus=chosen=>{
       selected=chosen?String(chosen.id):"";
@@ -852,7 +947,7 @@
     for (const id of ["review-kind","review-status"]) $(id).onchange=()=>{
       type=$("review-kind").value;
       filter=$("review-status").value;
-      focus(all.find(p=>(filter==="all" || p.status===filter) && (!type || type===p.type)));
+      focus(all.find(matchesFilter));
     };
     queue.querySelectorAll("[data-step]").forEach(b=>b.onclick=()=>focus(rows[at+Number(b.dataset.step)]));
     if (!s || doc.stale) return;
@@ -866,9 +961,16 @@
     bind("[data-undo-edit]",()=>undoGroup(p.history.at(-1).edit,p.history.at(-1).count));
     const next=rows[at+1] || rows[at-1];
     const advance={selected:next?String(next.id):"",target:next?.segment_id || s.id};
+    const decisionStamp=doc.decision_stamp;
+    bind("[data-mark-unverified]",()=>reviewGroups.note(p,advance));
+    bind("[data-undo-decision]",()=>reviewGroups.undo(p.undo_group,p.history.at(-1).count));
+    bind("[data-show-blocker]",()=>jumpLane("all",p.waiting_for));
+    bind("[data-review-conflict]",e=>reviewGroups.request(e.currentTarget,{kind:"conflict",id:p.id}));
+    bind("[data-preview-exact]",e=>reviewGroups.request(e.currentTarget,{kind:"exact",id:p.id}));
+    bind("[data-preview-format]",e=>reviewGroups.request(e.currentTarget,{kind:"format",segment_id:s.id}));
     queue.querySelectorAll("[data-decision]").forEach(b=>b.onclick=async()=>{
       const layers=b.dataset.decision==="approved"?layersIn(queue):[];
-      const result=await mutate("decide",{id:p.id,status:b.dataset.decision,save_to:layers},advance);
+      const result=await mutate("decide",{id:p.id,status:b.dataset.decision,save_to:layers,decision_stamp:decisionStamp},advance);
       if(result && layers.length)toast(result.terms_added?"已接受并加入词表。":"已接受，词条已存在。","success");
     });
     bind("[data-adjust]",()=>modal("修改后接受",`
@@ -880,14 +982,8 @@
         <div class="modal-footer">${closeBtn}<button type="submit" class="btn btn-primary">修改后接受</button></div>`,
         form=>{
           for(const el of form.querySelectorAll("[data-save-term]"))el.checked=layersIn(queue).includes(el.value);
-          form.onsubmit=e=>{e.preventDefault();mutate("decide",{id:p.id,status:"approved",suggestion:form.elements.suggestion.value,save_to:layersIn(form),
+          form.onsubmit=e=>{e.preventDefault();mutate("decide",{id:p.id,status:"approved",decision_stamp:decisionStamp,suggestion:form.elements.suggestion.value,save_to:layersIn(form),
             ...(p.type==="fact"?{evidence:form.elements.evidence.value.trim()}:{})},advance,form);};}));
-    bind("[data-preview-format]",()=>modal("核对本段格式调整",`
-      <p class="review-caption">仅处理下列低风险项目。涉及专名、数字及说话人的建议请逐条确认。</p>
-      <div class="rv-sample">${esc(s.original)}</div>
-      ${matching.map(m=>`<div class="rv-diff"><span>${esc(m.original)}</span><div>${esc(m.suggestion || "移除此处")}</div></div>`).join("")}
-      <div class="modal-footer">${closeBtn}<button type="submit" class="btn btn-primary">接受以上 ${matching.length} 处</button></div>`,
-      form=>form.onsubmit=e=>{e.preventDefault();mutate("approve_format",{segment_id:s.id,ids:matching.map(m=>m.id)},{target:s.id},form);}));
   }
 
   // Proposals refer to the original, with a code-point offset for repeated targets.
@@ -2558,6 +2654,10 @@
   });
   document.addEventListener("keydown", e => {
     if (e.key !== "Escape" || state.activeView !== "cleaning") return;
+    if(navToggle.getAttribute("aria-expanded")==="true" && !isModalOpen()){
+      navigation(false,true);
+      return;
+    }
     if (moreMenu && !moreMenu.classList.contains("hidden")) {
       e.stopPropagation();
       setMoreMenuOpen(false);
@@ -2651,7 +2751,9 @@
   const publications = new Map();
   const publishButton = $("review-publish");
   const publishLabel = "批量确认发布校对稿";
-  const outputRow = (item, text) => `<div class="rv-publish-result"><span>${esc(displayPath(item.rel_path))}</span><small>${esc(text)}</small></div>`;
+  const outputRow = (item, text, unresolved="") => `<div class="rv-publish-result">
+    <span>${esc(displayPath(item.rel_path))}${unresolved?`<span class="rv-publish-hold">${esc(unresolved)}</span>`:""}</span>
+    <small>${esc(text)}</small></div>`;
 
   function publicationDialog(proj, run=null) {
     const previous = document.activeElement;
@@ -2689,22 +2791,23 @@
     const selectable=items.filter(i=>i.stamp || i.repair_id);
     const skipped=items.filter(i=>i.reason);
     const mounted=getPrimaryProjectObj(proj)?.read_only;
+    const unresolved=i=>i.decision_counts?.unresolved??i.pending;
     const description = i => i.repair_id ? "仅补建检索" :
-      [i.published?"更新确认稿":"首次发布",i.pending?`待核对 ${i.pending} 条`:`已检查 ${i.checked}/${i.total} 段`].join(" · ");
+      [i.published?"更新确认稿":"首次发布",unresolved(i)?reviewGroups.unresolved(i.decision_counts):`已检查 ${i.checked}/${i.total} 段`].join(" · ");
     form.innerHTML=`
       ${mounted?"<small>外部只读挂载 · 只更新工作台中的校对记录和检索，原件受保护。</small>":""}
       ${selectable.length?`
         <div class="rv-line"><label class="inline-check"><input type="checkbox" id="rv-publish-all">全选可处理稿件</label>
           <strong class="rv-publish-summary" role="status"></strong></div>
-        <small>有待核对建议的草稿默认不选。只发布已接受的忠实校对内容，保留待核对项。原件不变，旧版 AI 摘要移入修改记录。</small>`:
+        <small>有未决事项的草稿默认不选。只发布已接受的忠实校对内容，保留待核对项和待查备注。原件不变，旧版 AI 摘要移入修改记录。</small>`:
         `<strong>${items.length?"没有需要批量发布或补建检索的稿件。":"还没有校对记录。请先打开访谈稿核对内容。"}</strong>`}
       <div class="rv-publish-list">
         ${selectable.map((item,i)=>`<label class="rv-publish-row">
-          <input type="checkbox" data-pick="${i}" ${!item.pending||item.repair_id?"checked":""}>
+          <input type="checkbox" data-pick="${i}" ${!unresolved(item)||item.repair_id?"checked":""}>
           <span>${esc(displayPath(item.rel_path))}</span><small>${esc(description(item))}</small>
         </label>`).join("")}
         ${skipped.length?`<details ${selectable.length?"":"open"}><summary>已跳过 ${skipped.length} 份</summary>
-          ${skipped.map(i=>outputRow(i,i.reason)).join("")}</details>`:""}
+          ${skipped.map(i=>outputRow(i,i.reason,reviewGroups.unresolved(i.decision_counts))).join("")}</details>`:""}
       </div>
       <div class="modal-footer">${closeBtn}${selectable.length?`<button type="button" class="btn btn-primary" id="rv-publish-go"></button>`:""}</div>`;
     if (!selectable.length) { query(form,"button").focus(); return; }
@@ -2714,10 +2817,12 @@
     const update=()=>{
       const rows=chosen(), repairs=rows.filter(i=>i.repair_id).length;
       const pending=rows.reduce((sum,i)=>sum+(i.stamp?i.pending:0),0);
+      const outstanding=rows.reduce((sum,i)=>sum+(i.stamp?unresolved(i):0),0);
       all.checked=rows.length===checks.length;
       all.indeterminate=!!rows.length && !all.checked;
       query(form,".rv-publish-summary").textContent=`已选 ${rows.length}/${checks.length} 份`+
-        (pending?` · 保留 ${pending} 条待核对`:"")+(repairs?` · 仅补检索 ${repairs} 份`:"");
+        (pending?` · 保留 ${pending} 条待核对`:"")+
+        (outstanding>pending?` · 另有 ${outstanding-pending} 条待查或回听`:"")+(repairs?` · 仅补检索 ${repairs} 份`:"");
       go.disabled=!rows.length;
       go.textContent=repairs===rows.length && repairs ? `补建检索 ${repairs} 份` :
         `确认发布 ${rows.length-repairs} 份`+(repairs?"并补建检索":"");
@@ -2777,7 +2882,7 @@
       updatePublication(run);
       const body={project:run.proj,rel_path:item.rel_path,confirmed:true,progressive:true};
       if (item.repair_id) body.repair_id=item.repair_id;
-      else Object.assign(body,{stamp:item.stamp,include_pending:!!item.pending});
+      else Object.assign(body,{stamp:item.stamp,include_pending:!!(item.decision_counts?.unresolved??item.pending)});
       try {
         const result=await post("publish_item",body,frame=>{
           if (frame.total && publications.get(run.proj)===run) {

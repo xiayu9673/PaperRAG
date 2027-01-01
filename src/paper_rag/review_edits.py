@@ -9,6 +9,7 @@ import time
 
 from paper_rag.feedback import InputProblem
 from paper_rag.review_core import STALE, _anchor, _digest, _encode, _field, _proposal
+from paper_rag.review_rules import effective_terms, needs_individual, sensitive_context
 from paper_rag.review_text import mark_times, parse_turns, time_label
 from paper_rag.studio_db import _utc_now
 
@@ -21,6 +22,11 @@ def _stamp(row, proposals):
         return None
     return (row["version"], row["published_id"], hashlib.sha256(_encode(proposals).encode()).hexdigest(),
             hashlib.sha256(row["progress_json"].encode()).hexdigest())
+
+
+def _rules(core,project):
+    terms=core._terms(project, include_global=True,with_confirmation=True)
+    return terms,hashlib.sha256(_encode(terms).encode()).hexdigest()
 
 
 def _positions(text, original, speaker, origin):
@@ -70,6 +76,7 @@ def _candidate(proposals, patch, start, picked_id, here):
 
 def preview(core, project, root, body):
     path, _ = core._resolve(project, root, body.get("rel_path"))
+    core.check_review_role(project,path)
     reach = body.get("reach", "one")
     kind = _field(body, "type", 24, "text")
     original = _field(body, "original", 120000)
@@ -104,10 +111,13 @@ def preview(core, project, root, body):
                 paths.append(rel)
 
     refs, cards, stamps = [], [], {}
+    terms, rules = _rules(core,project)
+    individual=kind in {"entity","number","speaker"} or needs_individual(original,suggestion)
     found_origin = False
     for rel in paths:
         try:
             _, file = core._resolve(project, root, rel)
+            core.check_review_role(project,rel)
             digest = _digest(file)
             with core.store._lock:
                 row = core._record(project, rel)
@@ -125,6 +135,8 @@ def preview(core, project, root, body):
             excluded.append({"path": rel, "reason": "无法读取或原稿已变化"})
             continue
         stamps[rel] = (digest, _stamp(row, proposals))
+        individual |= any(t["alias"]==original or t["canonical"] in (original,suggestion)
+                          for t in effective_terms(terms,rel))
         by_turn = defaultdict(list)
         for p in proposals:
             by_turn[p["segment_id"]].append(p)
@@ -152,6 +164,10 @@ def preview(core, project, root, body):
                             block = "本处已接受"
                     if block and reach == "one":
                         raise InputProblem(block + "，请从已接受记录中编辑或撤销。")
+                if sensitive_context(text,pos,pos+len(original)):
+                    individual=True
+                if prior and prior["type"] in ("speaker","number","entity","listen"):
+                    individual=True
                 slot = len(cards)
                 refs.append(None if block else (rel, turn["id"], pos, prior["id"] if prior else None))
                 context = turn["original"][:85] if kind == "speaker" else text[pos+len(original):pos+len(original)+38]
@@ -167,8 +183,9 @@ def preview(core, project, root, body):
         while len(core.edit_tickets) >= 12:
             core.edit_tickets.pop(next(iter(core.edit_tickets)))
         core.edit_tickets[ticket] = dict(expires=now+600, project=project, root=root, path=path, patch=patch,
-                                         refs=refs, stamps=stamps)
-    return {"ticket":ticket, "items":cards, "excluded":excluded, "files":len(stamps)}
+                                         refs=refs, stamps=stamps, rules=rules, epoch=core.store.project_epoch(project))
+    return {"ticket":ticket, "items":cards, "excluded":excluded, "files":len(stamps),
+            "individual":individual}
 
 
 def _write(core, row, turn, patch, start, previous, change, count):
@@ -180,6 +197,9 @@ def _write(core, row, turn, patch, start, previous, change, count):
     before = None
     if previous:
         before = {k:previous[k] for k in ("type","status","suggestion","target","evidence")}
+        for key in ("spelling_match","rule_id"):
+            if key in previous:
+                before[key]=previous[key]
     meta["history"] = (previous["history"] if previous else []) + [
         dict(at=now, status="approved", suggestion=data["suggestion"], action="edit",
              edit=change, count=count, prior=before)]
@@ -203,6 +223,8 @@ def apply(core, project, root, body):
         if (not plan or plan["expires"] < time.monotonic() or plan["project"] != project
                 or plan["root"] != root or plan["path"] != body.get("rel_path") or body.get("confirmed") is not True):
             raise InputProblem(EXPIRED)
+        if (core.store.project_epoch(project)!=plan["epoch"] or _rules(core,project)[1]!=plan["rules"]):
+            raise InputProblem(EXPIRED)
         slots = body.get("selected")
         if (not isinstance(slots,list) or not slots or
                 any(type(n) is not int or not 0 <= n < len(plan["refs"]) or not plan["refs"][n] for n in slots)
@@ -217,6 +239,7 @@ def apply(core, project, root, body):
         current_id = None
         for path in set(selected) | {plan["path"]}:
             _, target = core._resolve(project, root, path)
+            core.check_review_role(project,path)
             row = core._record(project,path)
             proposals = core._proposals(row["version"]) if row else []
             digest = _digest(target)
@@ -255,6 +278,7 @@ def undo(core, project, root, body):
             groups[raw["relative_path"]].append((raw["version"], _proposal(raw)))
         for path, items in groups.items():
             _, target = core._resolve(project,root,path)
+            core.check_review_role(project,path)
             row = core._record(project,path)
             if not row or any(version != row["version"] for version,_ in items):
                 raise InputProblem(STALE)
@@ -263,6 +287,9 @@ def undo(core, project, root, body):
                 prior = item["history"][-1]["prior"]
                 restored = {**item, **(prior or {"status":"rejected"})}
                 meta = _anchor(turns[item["segment_id"]], restored)
+                for key in ("spelling_match","rule_id"):
+                    if prior and key in prior:
+                        meta[key]=prior[key]
                 now = _utc_now()
                 meta["history"] = item["history"] + [
                     dict(at=now, status=restored["status"], suggestion=restored["suggestion"], action="undo_edit")]

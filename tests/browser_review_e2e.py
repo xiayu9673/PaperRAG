@@ -535,8 +535,10 @@ def exercise_edits(page, engine, base, requests):
     expect(loc("[data-match]")).to_have_count(4)
     expect(loc("[data-match]:disabled")).to_have_count(1)
     expect(loc("[data-match]:checked")).to_have_count(0)
-    loc("[data-check-all]").click()
-    loc("[data-match]").nth(2).uncheck()
+    # Saved proper names require explicit choices even in manual cross-file reuse.
+    expect(loc("[data-check-all]")).to_have_count(0)
+    loc("[data-match]").nth(1).check()
+    loc("[data-match]").nth(3).check()
     expect(loc("[data-picked]")).to_contain_text("已选 2 处 · 2 份")
     screenshot(page,"跨稿逐处预览")
     assert read(second)["segments"][0]["corrected"]=="您也去过青何村吗？"

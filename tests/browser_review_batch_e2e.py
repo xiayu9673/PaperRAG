@@ -84,6 +84,7 @@ def exercise(page, engine, base, requests):
     loc("[data-recheck]").click()
     expect(form).to_contain_text("没有需要批量发布")
     expect(form.get_by_text("已发布，可检索", exact=True)).to_have_count(32)
+    expect(form.locator(".rv-publish-hold").filter(has_text="未决 1 条")).to_have_count(16)
     page.keyboard.press("Escape")
     hits = page.evaluate("""async () => (await api('/api/search',{method:'POST',
       headers:{'Content-Type':'application/json'},body:JSON.stringify({kb:'primary',project:'default',

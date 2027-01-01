@@ -7,6 +7,7 @@ import logging
 
 from paper_rag.feedback import InputProblem
 from paper_rag.review_core import _changed, _encode, _render
+from paper_rag.review_decisions import Decisions
 
 logger = logging.getLogger(__name__)
 CHANGED = "预检后原件或校对记录已变化，请重新检查范围。"
@@ -28,10 +29,12 @@ def _inspect(core, project, root, rel):
     segments = _render(row, approved)
     if not any(t["corrected"].strip() for t in segments):
         raise InputProblem("没有可检索的正文，请核对已接受的修改。")
-    pending = sum(p["status"] == "pending" for p in proposals)
+    decisions = Decisions(core, row, proposals, segments)
+    counts = decisions.counts
+    pending = counts["pending"]
     checked = sum(t["checked"] for t in segments)
     published = row["published_id"]
-    info = dict(rel_path=path, pending=pending, checked=checked, total=len(segments),
+    info = dict(rel_path=path, pending=pending, decision_counts=counts, checked=checked, total=len(segments),
                 approved=len(approved), published=bool(published))
     if published and not _changed(segments, json.loads(row["published_json"])):
         info["repair_id"] = published
@@ -40,7 +43,7 @@ def _inspect(core, project, root, rel):
     else:
         # Source version alone does not change when an assistant or another window edits a draft.
         state = [project, str(target), row["version"], row["digest"], published, row["segments_json"],
-                 row["progress_json"], proposals]
+                 row["progress_json"], proposals, decisions.stamp]
         info["stamp"] = hashlib.sha256(_encode(state).encode()).hexdigest()
     return row, target, info
 
@@ -91,7 +94,7 @@ def publish_item(core, index, body, progress_cb=None):
                 row, target, info = _inspect(core, project, root, rel)
                 if not info.get("stamp") or info["stamp"] != body.get("stamp"):
                     raise InputProblem(CHANGED)
-                if info["pending"] and body.get("include_pending") is not True:
+                if info["decision_counts"]["unresolved"] and body.get("include_pending") is not True:
                     raise InputProblem("这份稿件仍有待核对建议，请核对范围后再确认。")
                 rel = info["rel_path"]
                 version = core._progress(row, "confirm", {}, {})["published_id"]
